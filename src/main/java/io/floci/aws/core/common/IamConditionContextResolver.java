@@ -52,7 +52,7 @@ import io.floci.aws.services.lambda.LambdaRuntimeManagementService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.lambdaweb.model.WebFunctionEndpoint;
-import io.floci.aws.services.memorydb.MemoryDbParameterGroupService;
+import io.floci.aws.services.memorydb.MemoryDbGroupService;
 import io.floci.aws.services.memorydb.MemoryDbParameterGroupTarget;
 import io.floci.aws.services.s3.S3ControlTagConditionKeys;
 import io.floci.aws.services.s3.S3ObjectActions;
@@ -300,7 +300,7 @@ public class IamConditionContextResolver {
     private final ResolvedServiceCatalog serviceCatalog;
     private final Instance<BatchSchedulingPolicyService> batchSchedulingPolicies;
 
-    private final Instance<MemoryDbParameterGroupService> memoryDbParameterGroups;
+    private final Instance<MemoryDbGroupService> memoryDbGroups;
 
     private final Instance<CloudWatchLogsService> logsService;
 
@@ -325,7 +325,7 @@ public class IamConditionContextResolver {
             Instance<LambdaRuntimeManagementService> runtimeManagement,
             Instance<EcrService> ecrService,
             Instance<CloudFrontFunctionTesting> cloudFrontFunctionTesting,
-            Instance<MemoryDbParameterGroupService> memoryDbParameterGroups,
+            Instance<MemoryDbGroupService> memoryDbGroups,
             Instance<BatchSchedulingPolicyService> batchSchedulingPolicies,
             Instance<RequestConditionSpelling> requestConditionSpellings,
             Instance<StoredResourceArns> storedResourceArns,
@@ -334,7 +334,7 @@ public class IamConditionContextResolver {
                 config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys,
                 lambdaService, athenaPreparedStatements, kinesisService, athenaBatchQueryService,
                 eksAccessEntryUpdates, runtimeManagement, ecrService, cloudFrontFunctionTesting,
-                memoryDbParameterGroups, batchSchedulingPolicies, requestConditionSpellings, storedResourceArns,
+                memoryDbGroups, batchSchedulingPolicies, requestConditionSpellings, storedResourceArns,
                 regionResolver, Clock.systemUTC());
     }
 
@@ -394,13 +394,13 @@ public class IamConditionContextResolver {
             Instance<LambdaRuntimeManagementService> runtimeManagement,
             Instance<EcrService> ecrService,
             Instance<CloudFrontFunctionTesting> cloudFrontFunctionTesting,
-            Instance<MemoryDbParameterGroupService> memoryDbParameterGroups,
+            Instance<MemoryDbGroupService> memoryDbGroups,
             Instance<BatchSchedulingPolicyService> batchSchedulingPolicies) {
         this(dynamoDbFacade, ec2Service, s3Service, logsService, iamService, lambdaWebService, requestContext,
                 config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys,
                 lambdaService, athenaPreparedStatements, kinesisService, athenaBatchQueryService,
                 eksAccessEntryUpdates, runtimeManagement, ecrService, cloudFrontFunctionTesting,
-                memoryDbParameterGroups, batchSchedulingPolicies, null, null, null, Clock.systemUTC());
+                memoryDbGroups, batchSchedulingPolicies, null, null, null, Clock.systemUTC());
     }
 
     public IamConditionContextResolver(Instance<DynamoDbFacade> dynamoDbFacade,
@@ -472,13 +472,13 @@ public class IamConditionContextResolver {
             Instance<LambdaRuntimeManagementService> runtimeManagement,
             Instance<EcrService> ecrService,
             Instance<CloudFrontFunctionTesting> cloudFrontFunctionTesting,
-            Instance<MemoryDbParameterGroupService> memoryDbParameterGroups,
+            Instance<MemoryDbGroupService> memoryDbGroups,
             Instance<BatchSchedulingPolicyService> batchSchedulingPolicies) {
         this(dynamoDbFacade, ec2Service, s3Service, logsService, iamService, lambdaWebService, requestContext,
                 config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys,
                 lambdaService, athenaPreparedStatements, kinesisService, athenaBatchQueryService,
                 eksAccessEntryUpdates, runtimeManagement, ecrService, cloudFrontFunctionTesting,
-                memoryDbParameterGroups, batchSchedulingPolicies, null, null, null, clock);
+                memoryDbGroups, batchSchedulingPolicies, null, null, null, clock);
     }
 
     private IamConditionContextResolver(Instance<DynamoDbFacade> dynamoDbFacade,
@@ -501,7 +501,7 @@ public class IamConditionContextResolver {
             Instance<LambdaRuntimeManagementService> runtimeManagement,
             Instance<EcrService> ecrService,
             Instance<CloudFrontFunctionTesting> cloudFrontFunctionTesting,
-            Instance<MemoryDbParameterGroupService> memoryDbParameterGroups,
+            Instance<MemoryDbGroupService> memoryDbGroups,
             Instance<BatchSchedulingPolicyService> batchSchedulingPolicies,
             Instance<RequestConditionSpelling> requestConditionSpellings,
             Instance<StoredResourceArns> storedResourceArns,
@@ -527,7 +527,7 @@ public class IamConditionContextResolver {
         this.runtimeManagement = runtimeManagement;
         this.ecrService = ecrService;
         this.cloudFrontFunctionTesting = cloudFrontFunctionTesting;
-        this.memoryDbParameterGroups = memoryDbParameterGroups;
+        this.memoryDbGroups = memoryDbGroups;
         this.batchSchedulingPolicies = batchSchedulingPolicies;
         this.requestConditionSpellings = requestConditionSpellings;
         this.storedResourceArns = new StoredResourceArnsByNamespace(storedResourceArns);
@@ -1590,13 +1590,13 @@ public class IamConditionContextResolver {
             }
         }
         if (!"memorydb:CreateParameterGroup".equals(action)
-                && memoryDbParameterGroups != null && memoryDbParameterGroups.isResolvable()) {
+                && memoryDbGroups != null && memoryDbGroups.isResolvable()) {
             String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
             String account = requestContext.getAccountId() == null ? config.defaultAccountId() : requestContext.getAccountId();
             String partition = requestContext.getPartition() == null
                     ? AwsRegions.partitionFor(region) : requestContext.getPartition();
             String arn = MemoryDbParameterGroupTarget.resourceArn(action, body, partition, region, account);
-            memoryDbParameterGroups.get().iamTags(arn, partition, region, account).forEach((key, value) ->
+            memoryDbGroups.get().parameterGroupTags(arn, partition, region, account).forEach((key, value) ->
                     conditions.computeIfAbsent(RESOURCE_TAG_PREFIX + key, ignored -> new ArrayList<>()).add(value));
         }
         return conditions.isEmpty() ? null : conditions;

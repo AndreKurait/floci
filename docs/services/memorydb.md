@@ -69,6 +69,12 @@ refused inside `MULTI`/`EXEC`, with the same reply as ElastiCache (see
 | `DescribeACLs` | List ACLs, `open-access` included |
 | `UpdateACL` | Add users to an ACL and take others off it |
 | `DeleteACL` | Delete an ACL no cluster has |
+| `CreateParameterGroup` | Create a parameter group with its family's default values |
+| `DescribeParameterGroups` | List parameter groups, the default ones included |
+| `UpdateParameterGroup` | Change up to 20 parameter values |
+| `ResetParameterGroup` | Give the named parameters, or all, their default values again |
+| `DeleteParameterGroup` | Delete a parameter group no cluster uses |
+| `DescribeParameters` | Page through effective parameters for one group |
 | `CreateSubnetGroup` | Create a subnet group from subnets of one VPC |
 | `DescribeSubnetGroups` | List subnet groups, the `default` one included |
 | `UpdateSubnetGroup` | Change a subnet group's description or subnets |
@@ -76,12 +82,6 @@ refused inside `MULTI`/`EXEC`, with the same reply as ElastiCache (see
 | `ListTags` | List tags for a cluster, user, ACL, subnet group or parameter group |
 | `TagResource` | Add tags to a cluster, user, ACL, subnet group or parameter group |
 | `UntagResource` | Remove tags from a cluster, user, ACL, subnet group or parameter group |
-| `CreateParameterGroup` | Create a standalone parameter group for a supported family |
-| `DeleteParameterGroup` | Delete a custom parameter group, its overrides and tags |
-| `DescribeParameterGroups` | Page through scoped default and custom parameter groups |
-| `DescribeParameters` | Page through effective parameters for one group |
-| `UpdateParameterGroup` | Validate and apply up to twenty parameter overrides atomically |
-| `ResetParameterGroup` | Reset selected overrides or all overrides to family defaults |
 <!-- floci:actions:end -->
 
 
@@ -125,58 +125,46 @@ the cluster; see [Who reaches a resource in a VPC](ec2.md#who-reaches-a-resource
 without its subnet group stays reachable from every VPC of its account and Region until you create it again.
 
 Names are stored in lower case. A group's subnets must exist in the caller's account, else the request fails with
-`InvalidParameterValueException`, and be in one VPC, else it fails with `InvalidSubnet`. An update keeps the group in its
-VPC. The `default` group cannot be deleted, nor one that a cluster is in (`SubnetGroupInUseFault`). Floci does not place a
-cluster's nodes in particular subnets, so `UpdateSubnetGroup` never answers `SubnetInUse`, and `SupportedNetworkTypes` is
-not returned.
+`InvalidParameterValueException`, and be in one VPC, else it fails with `InvalidSubnet`. A group has up to 20 subnets, which support
+a network type in common: the guide adds IPv6-only subnets to groups for IPv6 alone, so one beside an IPv4-only or a
+dual-stack subnet is refused with `SubnetNotAllowedFault`. An update keeps the group in its VPC. The `default` group cannot
+be deleted, nor one that a cluster is in or is being created in (`SubnetGroupInUseFault`). Floci does not place a cluster's
+nodes in particular subnets, so `UpdateSubnetGroup` takes a subnet off a group in use and never answers `SubnetInUse`.
 
-## Standalone parameter groups
+## Parameter groups
 
-`CreateParameterGroup`, `DeleteParameterGroup`, `DescribeParameterGroups`,
-`DescribeParameters`, `UpdateParameterGroup` and `ResetParameterGroup` manage
-standalone metadata for `memorydb_redis6`, `memorydb_redis7` and `memorydb_valkey7`.
-The five default groups include the Redis 7 and Valkey 7 search variants.
-`ListTags`, `TagResource` and `UntagResource` also accept parameter group ARNs.
+Every account has MemoryDB's default parameter groups, which cannot be changed, tagged or deleted. A group of your own
+starts with its family's defaults (`memorydb_redis6`, `memorydb_redis7` or `memorydb_valkey7`), and
+`UpdateParameterGroup` checks each value against the parameter's allowed ones. The parameters of the version 7 families
+are the ones AWS recorded for `memorydb_valkey7`, and those of `memorydb_redis6` come from the developer guide. Both are
+vendored by `tools/aws/fetch_memorydb_parameters.py`.
 
-For every kind of resource, `UntagResource` answers with the tags that are left. A request that names a key the
-resource does not have is refused with `TagNotFoundFault` and removes nothing. Both are as
+A cluster takes the parameter group its `ParameterGroupName` names, or the default one of its engine version, and
+`UpdateCluster` can give it another. The group has to be of the engine version's family: the
+[guide](https://docs.aws.amazon.com/memorydb/latest/devguide/parametergroups.management.html) says a cluster "can only use
+parameter groups, default or custom," from it. The group is recorded only: its values are not set on the Valkey container.
+An engine version AWS does not offer gets no parameter group unless one is named. A group that a cluster has cannot be
+deleted (`InvalidParameterGroupStateFault`).
+
+Names are stored in lower case. A list of groups or parameters is paged with a `MaxResults` from 20 to 100. For every kind
+of resource, `UntagResource` answers with the tags that are left. A request that names a key the resource does not have is
+refused with `TagNotFoundFault` and removes nothing. Both are as
 [AWS's evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/memorydb/check_tag_mutations_merge_and_are_atomic.py)
 records them for users, ACLs and parameter groups.
 
-Names are stored lowercase, with the documented 1-255 ASCII character syntax.
-Custom groups retain descriptions, tags and parameter overrides in the configured
-storage mode, scoped to the caller's account, Region and partition. New
-storage keys include the partition. Existing same-scope records remain readable
-and mutable at their legacy keys without migration during authorization lookups.
-Default group parameters cannot be changed or deleted; their tags use a separate stored overlay.
-Updates and resets validate the complete batch before publishing an immutable
-replacement. Reset drains current group operations and refuses new operations
-until storage reset finishes, including when another reset hook fails.
+IAM checks an operation that names a group on the group's ARN, in lower case, with the tags the group has then, and one
+that names none on `*`. `CreateParameterGroup` uses `*`; one with tags also needs `memorydb:TagResource` on the ARN of the
+new group.
 
-The versioned catalog contains 56 parameter definitions with family-specific
-availability. Its provenance and corrections are recorded in
-`docs/memorydb-parameter-catalog-provenance.json` and each catalog entry.
-Documented and recorded values override conflicting compatibility-source values.
-This is a bounded metadata catalog, with some source-derived descriptions and
-minimum engine versions; it is not a complete, independently verified AWS catalog.
-An unavailable stored catalog version fails explicitly instead of changing defaults.
-A cluster keeps and returns the name of its parameter group, which must exist, but the group does not
-configure the running engine and can be deleted while a cluster names it.
-`maxmemory-clients` is a source-derived local extension. In a November 2026
-`us-east-1` probe, MemoryDB's Redis 7 and Valkey 7 parameter groups rejected that
-parameter as unknown. Its local text domain is not an AWS value-validation claim.
+Groups stored by an earlier Floci are taken over with their values and tags when Floci starts. That Floci cannot read them
+any more afterwards, so keep a copy of the data directory if you may go back. It knew a few parameters that MemoryDB does
+not have, such as `busy-reply-threshold`. A group keeps the value of one, but `DescribeParameters` leaves it out and
+`UpdateParameterGroup` refuses it. A default group keeps the tags it had, which can no longer be changed.
 
-Both describe operations return sorted pages. The local `MaxResults` range is
-20-100, with a default of 100. Authenticated continuation tokens bind the operation,
-caller scope, selector, page size and current snapshot. Changes to that snapshot,
-restart or reset invalidate its tokens. The optional description has a local
-255-character ceiling. Hybrid storage keeps its normal asynchronous durability.
+While `POST /_floci/state/reset` runs, changes of parameter and subnet groups, and requests that IAM checks with a group's
+tags, answer `ServiceUnavailable` (503).
 
-IAM checks named operations on the canonical parameter group ARN and unfiltered
-collection requests on `*`. Create itself uses `*`; a tagged create additionally
-requires `memorydb:TagResource` on the lowercase ARN that will be stored.
-Resource-tag conditions read current scoped tags without creating or migrating
-records. Authorization and the subsequent mutation are separate operations.
+Not implemented: the multi-Region parameter groups.
 
 ## CloudFormation
 
@@ -199,9 +187,8 @@ member given anything but a JSON boolean or the text `true` or `false` in any ca
 while its condition key, `memorydb:TLSEnabled`, carries no value. A structure, list or map of the
 wrong kind is refused the same way. MemoryDB's own wording for this error has not been measured;
 Floci answers as KMS's JSON deserializer was measured to, `NUMBER_VALUE can not be converted to a
-Boolean` for a number. The parameter group operations then refuse any member the check passes that
-is not of its modeled JSON type, a boolean given as text included, with
-`InvalidParameterValueException`.
+Boolean` for a number. The parameter group operations then refuse a number or boolean where MemoryDB
+has text, such as `"ParameterGroupName": 5`, with `InvalidParameterValueException`.
 
 ## Configuration
 

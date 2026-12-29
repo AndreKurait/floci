@@ -65,7 +65,7 @@ class MemoryDbSubnetGroupIntegrationTest {
 
         memorydb("CreateCluster", """
                 {"ClusterName":"it-lost","NodeType":"db.t4g.small","ACLName":"open-access","SubnetGroupName":"it-gone"}
-                """).statusCode(400).body("__type", equalTo("SubnetGroupNotFoundFault"));
+                """).statusCode(400).body("__type", equalTo("InvalidParameterCombinationException"));
         memorydb("CreateCluster", """
                 {"ClusterName":"it-plain","NodeType":"db.t4g.small","ACLName":"open-access"}
                 """).statusCode(200).body("Cluster.SubnetGroupName", equalTo("default"));

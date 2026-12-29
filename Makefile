@@ -344,7 +344,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify lambda-source-refusals-fetch lambda-source-refusals-verify redshift-data-credentials-fetch redshift-data-credentials-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify amazonmq-configurations-fetch amazonmq-configurations-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify codebuild-sharing-actions-fetch codebuild-sharing-actions-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-role-trust-fetch scheduler-role-trust-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify kinesisanalytics-maintenance-windows-fetch kinesisanalytics-maintenance-windows-verify rds-sqlserver-options-fetch rds-sqlserver-options-verify organizations-full-aws-access-fetch organizations-full-aws-access-verify \
+        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify lambda-source-refusals-fetch lambda-source-refusals-verify redshift-data-credentials-fetch redshift-data-credentials-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify memorydb-parameters-fetch memorydb-parameters-verify amazonmq-configurations-fetch amazonmq-configurations-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify codebuild-sharing-actions-fetch codebuild-sharing-actions-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-role-trust-fetch scheduler-role-trust-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify kinesisanalytics-maintenance-windows-fetch kinesisanalytics-maintenance-windows-verify rds-sqlserver-options-fetch rds-sqlserver-options-verify organizations-full-aws-access-fetch organizations-full-aws-access-verify \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync ec2-instance-types-sync eks-access-policies-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -602,6 +602,19 @@ redshift-data-credentials-verify: ## Fail when the pages src/main/resources/aws/
 
 iam-quotas-fetch: ## Read IAM's quotas and character limits, as the IAM user guide and the General Reference give them, into src/main/resources/aws/iam-quotas.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_iam_quotas.py
+
+# src/main/resources/aws/memorydb-parameters.json, MemoryDB's engine versions, default parameter groups and the
+# parameters of each family, is copied from the MemoryDB developer guide and AWS's recorded answers by
+# tools/aws/fetch_memorydb_parameters.py (make memorydb-parameters-fetch).
+memorydb-parameters-fetch: ## Read MemoryDB's engine versions, default parameter groups and parameters into src/main/resources/aws/memorydb-parameters.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_memorydb_parameters.py
+
+memorydb-parameters-verify: ## Fail when the guide or the recordings src/main/resources/aws/memorydb-parameters.json vendors no longer say what the file does (network)
+	$(PYTHON) tools/aws/fetch_memorydb_parameters.py --verify
+
+MEMORYDB_PARAMETERS_PATHS := src/main/resources/aws/memorydb-parameters.json \
+	tools/aws/fetch_memorydb_parameters.py tools/aws/test_fetch_memorydb_parameters.py \
+	tools/aws/fetch_sqs_redrive_permissions.py tools/aws/vendored_sources.py
 
 control-catalog-fetch: ## Read the domains, objectives and common controls of AWS Control Catalog into src/main/resources/aws/control-catalog.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_control_catalog.py
@@ -2257,6 +2270,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	check iam-access-denied-messages-verify "$(IAM_ACCESS_DENIED_MESSAGES_PATHS)" "the policy types an access denied message names"; \
 	check control-catalog-verify "$(CONTROL_CATALOG_PATHS)" "the domains, objectives and common controls of AWS Control Catalog"; \
 	check amazonmq-configurations-verify "$(AMAZONMQ_CONFIGURATIONS_PATHS)" "what an Amazon MQ broker configuration can hold"; \
+	check memorydb-parameters-verify "$(MEMORYDB_PARAMETERS_PATHS)" "MemoryDB's engine versions and parameters"; \
 	check kinesisanalytics-maintenance-windows-verify "$(KINESISANALYTICS_MAINTENANCE_WINDOWS_PATHS)" "the maintenance windows of Managed Service for Apache Flink"; \
 	check rds-sqlserver-options-verify "$(RDS_SQLSERVER_OPTIONS_PATHS)" "the collations, time zones and processor features of RDS for SQL Server"; \
 	check redshift-data-credentials-verify "$(REDSHIFT_DATA_CREDENTIALS_PATHS)" "the permission the Redshift Data API needs to sign in"; \
