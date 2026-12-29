@@ -31,8 +31,8 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
     @Test
     @SuppressWarnings("unchecked")
     void enforcesPoolHeaderAndScopesAndExposesClaims() throws Exception {
-        UserPool allowedPool = cognitoService.createUserPool(Map.of("PoolName", "allowed-pool"), "us-east-1");
-        UserPool otherPool = cognitoService.createUserPool(Map.of("PoolName", "other-pool"), "us-east-1");
+        UserPool allowedPool = cognitoService.createUserPool(Map.of("PoolName", "allowed-pool"), "us-east-1", null);
+        UserPool otherPool = cognitoService.createUserPool(Map.of("PoolName", "other-pool"), "us-east-1", null);
         Map<String, Object> allowed = issueTokens(allowedPool);
         Map<String, Object> other = issueTokens(otherPool);
         String accessToken = (String) allowed.get("AccessToken");
@@ -117,7 +117,7 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
 
     @Test
     void rejectsTokensOfDeletedUser() throws Exception {
-        UserPool pool = cognitoService.createUserPool(Map.of("PoolName", "deleted-user-pool"), "us-east-1");
+        UserPool pool = cognitoService.createUserPool(Map.of("PoolName", "deleted-user-pool"), "us-east-1", null);
         Map<String, Object> tokens = issueTokens(pool);
         String accessToken = (String) tokens.get("AccessToken");
         String idToken = (String) tokens.get("IdToken");
@@ -151,7 +151,7 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
     @ValueSource(strings = {"", ", \"providerARNs\": null"})
     void mergingPartialCognitoAuthorizerKeepsRetainedMethodAuthorized(String providerArnsField)
             throws Exception {
-        UserPool pool = cognitoService.createUserPool(Map.of("PoolName", "merge-pool"), "us-east-1");
+        UserPool pool = cognitoService.createUserPool(Map.of("PoolName", "merge-pool"), "us-east-1", null);
         String idToken = (String) issueTokens(pool).get("IdToken");
         String apiId = given().contentType(ContentType.JSON)
                 .body(Map.of("name", "cognito-merge-test"))
@@ -189,8 +189,8 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
 
     @Test
     void explicitCognitoPoolListsReplacePriorPools() throws Exception {
-        UserPool oldPool = cognitoService.createUserPool(Map.of("PoolName", "old-merge-pool"), "us-east-1");
-        UserPool newPool = cognitoService.createUserPool(Map.of("PoolName", "new-merge-pool"), "us-east-1");
+        UserPool oldPool = cognitoService.createUserPool(Map.of("PoolName", "old-merge-pool"), "us-east-1", null);
+        UserPool newPool = cognitoService.createUserPool(Map.of("PoolName", "new-merge-pool"), "us-east-1", null);
         String oldToken = (String) issueTokens(oldPool).get("IdToken");
         String newToken = (String) issueTokens(newPool).get("IdToken");
         String apiId = given().contentType(ContentType.JSON)

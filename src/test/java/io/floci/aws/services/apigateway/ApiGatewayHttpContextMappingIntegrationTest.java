@@ -153,7 +153,7 @@ class ApiGatewayHttpContextMappingIntegrationTest {
 
     @Test
     void mapsCognitoListClaimsIntoHttpProxyHeaders() throws Exception {
-        UserPool pool = cognitoService.createUserPool(Map.of("PoolName", "groups-mapping"), "us-east-1");
+        UserPool pool = cognitoService.createUserPool(Map.of("PoolName", "groups-mapping"), "us-east-1", null);
         String username = "group-user-" + UUID.randomUUID();
         cognitoService.adminCreateUser(pool.getId(), username,
                 Map.of("email", username + "@example.com"), "TempPass1!");

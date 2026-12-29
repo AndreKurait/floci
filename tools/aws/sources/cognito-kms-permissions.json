@@ -1,0 +1,22 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-custom-sender-triggers.html",
+      "https://docs.aws.amazon.com/cognito/latest/developerguide/data-protection.html"
+    ],
+    "fetcher": "tools/aws/fetch_cognito_kms_permissions.py",
+    "retrieved": "2026-12-29",
+    "note": "The Amazon Cognito developer guide's sentences on the grant that whoever creates or updates a user pool with a custom sender trigger creates on its AWS KMS key, with the permission that takes and the pair of the grant's encryption context, and the service the requests come through."
+  },
+  "symmetric": "Create a symmetric encryption key in AWS Key Management Service (AWS KMS).",
+  "grant": {
+    "creates": "The IAM principal that creates or updates your user pool creates a one-time grant against the KMS key that Amazon Cognito uses to encrypt the code.",
+    "needs": "Grant this principal CreateGrant permissions for your KMS key.",
+    "action": "kms:CreateGrant",
+    "context": {
+      "key": "userpool-id",
+      "holds": "us-west-2_EXAMPLE"
+    }
+  },
+  "viaService": "cognito-idp.us-east-1.amazonaws.com"
+}

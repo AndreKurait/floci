@@ -58,6 +58,7 @@ import io.floci.aws.services.cognito.verification.CustomSenderCodeEncryptor;
 import io.floci.aws.services.cognito.verification.VerificationCode;
 import io.floci.aws.services.cognito.verification.VerificationCodeException;
 import io.floci.aws.services.cognito.verification.VerificationCodeService;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
 import io.floci.aws.services.kms.KmsService;
@@ -239,6 +240,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     /** The key behind {@link #simulatedUserBytes}, drawn per instance so they are not computable offline. */
     private final byte[] simulatedUserKey = newSimulatedUserKey();
     private final CustomSenderCodeEncryptor customSenderCodeEncryptor;
+    private final CognitoCustomSenderKeys customSenderKeys;
     private final CognitoSesIdentityAccess sesIdentityAccess;
     private final TlsCertificateManager certificateManager;
     private final boolean enforceTokenValidityLimits;
@@ -281,7 +283,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             SesService sesService, SnsService snsService, KmsService kmsService, Clock clock,
             TlsCertificateManager certificateManager, ServiceCallAuthorizer serviceCallAuthorizer,
             ServiceRoleRequestAuthorizer serviceRoleRequests, ServiceRoleAuthorizer serviceRoles,
-            CurrentVertxRequest currentRequest) {
+            CognitoCustomSenderKeys customSenderKeys, CurrentVertxRequest currentRequest) {
         this(
                 storageFactory.create("cognito", "cognito-pools.json",
                         new TypeReference<Map<String, UserPool>>() {}),
@@ -313,6 +315,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 clock,
                 emulatorConfig.services().cognito().enforceTokenValidityLimits(),
                 new CustomSenderCodeEncryptor(kmsService),
+                customSenderKeys,
                 new CognitoSesIdentityAccess(serviceCallAuthorizer),
                 () -> RequestSourceAddress.ofCurrent(currentRequest)
         );
@@ -465,13 +468,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         this(poolStore, clientStore, resourceServerStore, domainStore, identityProviderStore, userStore, groupStore,
                 revokedTokenStore, authEventStore, baseUrl, cloudFrontDomainSuffix, regionResolver, triggers,
                 acmService, verificationCodeService, messageDispatcher, certificateManager, clock,
-                enforceTokenValidityLimits, customSenderCodeEncryptor, new CognitoSesIdentityAccess(null),
+                enforceTokenValidityLimits, customSenderCodeEncryptor, null, new CognitoSesIdentityAccess(null),
                 () -> null);
     }
 
     /**
-     * As above, with what decides whether a user pool may send as Amazon Cognito from the SES identity its email
-     * configuration names, and the address a request came from. The constructors above check the identity's Region
+     * As above, with what decides whether a caller may have Amazon Cognito use the key of a custom sender trigger and
+     * whether a user pool may send as Amazon Cognito from the SES identity its email configuration names, and the
+     * address a request came from. The constructors above take no custom sender trigger, check the identity's Region
      * alone, as with IAM enforcement off, and know no address.
      */
     CognitoService(StorageBackend<String, UserPool> poolStore,
@@ -492,6 +496,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             Clock clock,
             boolean enforceTokenValidityLimits,
             CustomSenderCodeEncryptor customSenderCodeEncryptor,
+            CognitoCustomSenderKeys customSenderKeys,
             CognitoSesIdentityAccess sesIdentityAccess,
             Supplier<String> requestAddress) {
         this.poolStore = poolStore;
@@ -511,6 +516,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         this.verificationCodeService = verificationCodeService;
         this.messageDispatcher = messageDispatcher;
         this.customSenderCodeEncryptor = customSenderCodeEncryptor;
+        this.customSenderKeys = customSenderKeys;
         this.sesIdentityAccess = sesIdentityAccess;
         this.certificateManager = certificateManager;
         this.enforceTokenValidityLimits = enforceTokenValidityLimits;
@@ -524,8 +530,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     // ──────────────────────────── User Pools ────────────────────────────
 
+    /** As {@link #createUserPool(Map, String, Caller)}, for nobody, whom IAM enforcement lets use no KMS key. */
+    UserPool createUserPool(Map<String, Object> request, String region) {
+        return createUserPool(request, region, null);
+    }
+
+    /** Creates a user pool, {@code caller} using the KMS key of the custom sender triggers it has. */
     @SuppressWarnings("unchecked")
-    public UserPool createUserPool(Map<String, Object> request, String region) {
+    public UserPool createUserPool(Map<String, Object> request, String region, Caller caller) {
         String name = (String) request.get("PoolName");
         Map<String, String> userPoolTags = (Map<String, String>) request.get("UserPoolTags");
         rejectUnknownReservedTags(userPoolTags,"UserPoolTaggingException");
@@ -540,7 +552,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         pool.setClientIdOverride(getClientIdOverride(userPoolTags));
         pool.setClientSecretOverride(ReservedTags.extractOverrideCognitoClientSecret(userPoolTags));
         populateUserPool(pool, request);
-        requireCustomSenderKey(pool, true, region);
+        String senderKey = customSenderKey(pool);
+        if (senderKey != null) {
+            customSenderKeys.create(caller, senderKey, pool.getArn());
+        }
         sesIdentityAccess.check(request, pool.getArn());
 
         ensureSigningKeyId(pool);
@@ -551,23 +566,19 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
-     * Measured (eu-west-1, 2026-10-16): a custom sender trigger needs a KMSKeyID, on CreateUserPool
-     * and UpdateUserPool alike, and CreateUserPool refuses a key that does not exist, since the grant
-     * Cognito creates on it fails.
+     * The KMS key of the pool's custom sender triggers, null for a pool without one. Measured (eu-west-1,
+     * 2026-10-16): such a trigger needs a KMSKeyID, on CreateUserPool and UpdateUserPool alike.
      */
-    private void requireCustomSenderKey(UserPool pool, boolean create, String region) {
+    private static @Nullable String customSenderKey(UserPool pool) {
         Map<String, Object> config = pool.getLambdaConfig();
         if (config == null || (!config.containsKey("CustomEmailSender") && !config.containsKey("CustomSMSSender"))) {
-            return;
+            return null;
         }
         if (!(config.get("KMSKeyID") instanceof String keyId) || keyId.isBlank()) {
             throw new AwsException("InvalidParameterException",
                     "KMSKeyId parameter is required when Custom SMS/Email Lambda trigger is used.", 400);
         }
-        if (create && customSenderCodeEncryptor != null && !customSenderCodeEncryptor.keyExists(keyId, region)) {
-            throw new AwsException("InvalidParameterException", "Encountered error when CreateGrant was attempted"
-                    + " on the input KMS key - Key '" + keyId + "' does not exist", 400);
-        }
+        return keyId;
     }
 
     private @Nullable String getClientIdOverride(Map<String, String> userPoolTags) {
@@ -579,7 +590,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return overrideMode;
     }
 
-    public UserPool updateUserPool(Map<String, Object> request, String region) {
+    /** As {@link #updateUserPool(Map, String, Caller)}, for nobody, whom IAM enforcement lets use no KMS key. */
+    UserPool updateUserPool(Map<String, Object> request, String region) {
+        return updateUserPool(request, region, null);
+    }
+
+    /** Updates a user pool, {@code caller} using the KMS key of the custom sender triggers the request gives it. */
+    public UserPool updateUserPool(Map<String, Object> request, String region, Caller caller) {
         String id = (String) request.get("UserPoolId");
         synchronized (poolLock(id)) {
             UserPool pool = describeUserPoolRefusingSilently(id);
@@ -587,7 +604,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
             populateUserPool(updatedPool, request);
             if (request.containsKey("LambdaConfig")) {
-                requireCustomSenderKey(updatedPool, false, region);
+                String senderKey = customSenderKey(updatedPool);
+                if (senderKey != null) {
+                    customSenderKeys.update(caller, senderKey, updatedPool.getArn());
+                }
             }
             if (request.get("PoolName") instanceof String poolName && !poolName.isBlank()) {
                 updatedPool.setName(poolName);
