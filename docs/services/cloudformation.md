@@ -4066,8 +4066,11 @@ A resource an update had replaced is the original again, and the next update com
 gave that original: its security group rules, SSH keys, table policy and the like. A resource whose rollback fails
 is left `UPDATE_FAILED` with the reason, and the stack settles in `UPDATE_ROLLBACK_FAILED`. That includes one whose
 own update failed and could not be undone, and a replaced Kinesis stream or Auto Scaling group whose original was
-deleted outside the stack: the replacement stays. As on AWS, `UpdateStack` and an `UPDATE` change set are then refused
-with `ValidationError` (`Stack:<arn> is in UPDATE_ROLLBACK_FAILED state and can not be updated.`). Two ways out remain:
+deleted outside the stack: the replacement stays. For a dynamic reference that has another value by now, the reason
+names the property and the kind of the reference, such as `secretsmanager`, but neither the secret nor its value.
+
+As on AWS, `UpdateStack` and an `UPDATE` change set are refused in `UPDATE_ROLLBACK_FAILED`, with `ValidationError`
+(`Stack:<arn> is in UPDATE_ROLLBACK_FAILED state and can not be updated.`). Two ways out remain:
 
 - `DeleteStack` deletes the stack and its resources, the `UPDATE_FAILED` ones included (see
   [Deletion Policies](#deletion-policies)).

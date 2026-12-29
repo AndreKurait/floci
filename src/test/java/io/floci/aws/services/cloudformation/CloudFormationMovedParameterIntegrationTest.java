@@ -185,7 +185,7 @@ class CloudFormationMovedParameterIntegrationTest extends CloudFormationMovedPar
         cloudFormationService.describeStacks(stack.name(), REGION).getFirst().replaceSsmReferenceValues(Map.of());
         put("threshold", "9");
 
-        assertNotPutBack(created, template);
+        assertNotPutBack(created, template, "ssm");
     }
 
     /** The stack keeps a digest of a secret, which tells whether the rollback still reads what the alarm had. */
@@ -203,17 +203,18 @@ class CloudFormationMovedParameterIntegrationTest extends CloudFormationMovedPar
             assertNotifications(created, "then", 5);
             secrets.putSecretValue(request -> request.secretId(secret).secretString("9"));
 
-            assertNotPutBack(created, template);
+            assertNotPutBack(created, template, "secretsmanager");
         } finally {
             secrets.deleteSecret(request -> request.secretId(secret).forceDeleteWithoutRecovery(true));
         }
     }
 
-    private void assertNotPutBack(Stack created, String template) {
+    private void assertNotPutBack(Stack created, String template, String kind) {
         stack.update(template.formatted(failingResourceAfter("Alarm")), "UPDATE_ROLLBACK_FAILED");
 
-        assertEquals("Rollback is not implemented for AWS::CloudWatch::Alarm", cloudFormation().describeStackResource(
-                request -> request.stackName(stack.name()).logicalResourceId("Alarm"))
+        assertEquals("Not rolled back: Threshold reads a dynamic reference (" + kind + ") and no longer resolves to "
+                + "the value it was last written with.", cloudFormation().describeStackResource(
+                        request -> request.stackName(stack.name()).logicalResourceId("Alarm"))
                 .stackResourceDetail().resourceStatusReason());
         assertNotifications(created, "then", 9);
         assertEquals(Map.of(), keptValues());
