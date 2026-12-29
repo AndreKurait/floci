@@ -5367,11 +5367,101 @@
       "sts:IdentityTokenScope",
       "sts:SubjectMode"
     ],
+    "swf:CountClosedWorkflowExecutions": [
+      "swf:tagFilter.tag",
+      "swf:typeFilter.name",
+      "swf:typeFilter.version"
+    ],
+    "swf:CountOpenWorkflowExecutions": [
+      "swf:tagFilter.tag",
+      "swf:typeFilter.name",
+      "swf:typeFilter.version"
+    ],
+    "swf:CountPendingActivityTasks": [
+      "swf:taskList.name"
+    ],
+    "swf:CountPendingDecisionTasks": [
+      "swf:taskList.name"
+    ],
+    "swf:DeleteActivityType": [
+      "swf:activityType.name",
+      "swf:activityType.version"
+    ],
+    "swf:DeleteWorkflowType": [
+      "swf:workflowType.name",
+      "swf:workflowType.version"
+    ],
+    "swf:DeprecateActivityType": [
+      "swf:activityType.name",
+      "swf:activityType.version"
+    ],
+    "swf:DeprecateWorkflowType": [
+      "swf:workflowType.name",
+      "swf:workflowType.version"
+    ],
+    "swf:DescribeActivityType": [
+      "swf:activityType.name",
+      "swf:activityType.version"
+    ],
+    "swf:DescribeWorkflowType": [
+      "swf:workflowType.name",
+      "swf:workflowType.version"
+    ],
+    "swf:ListClosedWorkflowExecutions": [
+      "swf:tagFilter.tag",
+      "swf:typeFilter.name",
+      "swf:typeFilter.version"
+    ],
+    "swf:ListOpenWorkflowExecutions": [
+      "swf:tagFilter.tag",
+      "swf:typeFilter.name",
+      "swf:typeFilter.version"
+    ],
+    "swf:PollForActivityTask": [
+      "swf:taskList.name"
+    ],
+    "swf:PollForDecisionTask": [
+      "swf:taskList.name"
+    ],
     "swf:RegisterActivityType": [
+      "swf:defaultTaskList.name",
+      "swf:name",
       "swf:version"
     ],
     "swf:RegisterWorkflowType": [
+      "swf:defaultTaskList.name",
+      "swf:name",
       "swf:version"
+    ],
+    "swf:RespondActivityTaskCompleted": [
+      "swf:activityType.name",
+      "swf:activityType.version",
+      "swf:tagList.member.0",
+      "swf:tagList.member.1",
+      "swf:tagList.member.2",
+      "swf:tagList.member.3",
+      "swf:tagList.member.4",
+      "swf:taskList.name",
+      "swf:workflowType.name",
+      "swf:workflowType.version"
+    ],
+    "swf:StartWorkflowExecution": [
+      "swf:tagList.member.0",
+      "swf:tagList.member.1",
+      "swf:tagList.member.2",
+      "swf:tagList.member.3",
+      "swf:tagList.member.4",
+      "swf:taskList.name",
+      "swf:workflowType.name",
+      "swf:workflowType.version"
+    ],
+    "swf:UndeprecateActivityType": [
+      "swf:activityType.name",
+      "swf:activityType.version"
+    ],
+    "swf:UndeprecateWorkflowType": [
+      "swf:workflowType.name",
+      "swf:workflowType.version"
     ],
     "synthetics:DescribeCanaries": [
       "synthetics:Names"
@@ -8063,7 +8153,52 @@
     "sts:TransitiveTagKeys": [
       "ArrayOfString"
     ],
+    "swf:activityType.name": [
+      "String"
+    ],
+    "swf:activityType.version": [
+      "String"
+    ],
+    "swf:defaultTaskList.name": [
+      "String"
+    ],
+    "swf:name": [
+      "String"
+    ],
+    "swf:tagFilter.tag": [
+      "String"
+    ],
+    "swf:tagList.member.0": [
+      "String"
+    ],
+    "swf:tagList.member.1": [
+      "String"
+    ],
+    "swf:tagList.member.2": [
+      "String"
+    ],
+    "swf:tagList.member.3": [
+      "String"
+    ],
+    "swf:tagList.member.4": [
+      "String"
+    ],
+    "swf:taskList.name": [
+      "String"
+    ],
+    "swf:typeFilter.name": [
+      "String"
+    ],
+    "swf:typeFilter.version": [
+      "String"
+    ],
     "swf:version": [
+      "String"
+    ],
+    "swf:workflowType.name": [
+      "String"
+    ],
+    "swf:workflowType.version": [
       "String"
     ],
     "synthetics:Names": [
@@ -18803,14 +18938,180 @@
         "TokenType"
       ]
     },
+    "swf:CountClosedWorkflowExecutions": {
+      "swf:tagFilter.tag": [
+        "tagFilter.tag"
+      ],
+      "swf:typeFilter.name": [
+        "typeFilter.name"
+      ],
+      "swf:typeFilter.version": [
+        "typeFilter.version"
+      ]
+    },
+    "swf:CountOpenWorkflowExecutions": {
+      "swf:tagFilter.tag": [
+        "tagFilter.tag"
+      ],
+      "swf:typeFilter.name": [
+        "typeFilter.name"
+      ],
+      "swf:typeFilter.version": [
+        "typeFilter.version"
+      ]
+    },
+    "swf:CountPendingActivityTasks": {
+      "swf:taskList.name": [
+        "taskList.name"
+      ]
+    },
+    "swf:CountPendingDecisionTasks": {
+      "swf:taskList.name": [
+        "taskList.name"
+      ]
+    },
+    "swf:DeleteActivityType": {
+      "swf:activityType.name": [
+        "activityType.name"
+      ],
+      "swf:activityType.version": [
+        "activityType.version"
+      ]
+    },
+    "swf:DeleteWorkflowType": {
+      "swf:workflowType.name": [
+        "workflowType.name"
+      ],
+      "swf:workflowType.version": [
+        "workflowType.version"
+      ]
+    },
+    "swf:DeprecateActivityType": {
+      "swf:activityType.name": [
+        "activityType.name"
+      ],
+      "swf:activityType.version": [
+        "activityType.version"
+      ]
+    },
+    "swf:DeprecateWorkflowType": {
+      "swf:workflowType.name": [
+        "workflowType.name"
+      ],
+      "swf:workflowType.version": [
+        "workflowType.version"
+      ]
+    },
+    "swf:DescribeActivityType": {
+      "swf:activityType.name": [
+        "activityType.name"
+      ],
+      "swf:activityType.version": [
+        "activityType.version"
+      ]
+    },
+    "swf:DescribeWorkflowType": {
+      "swf:workflowType.name": [
+        "workflowType.name"
+      ],
+      "swf:workflowType.version": [
+        "workflowType.version"
+      ]
+    },
+    "swf:ListClosedWorkflowExecutions": {
+      "swf:tagFilter.tag": [
+        "tagFilter.tag"
+      ],
+      "swf:typeFilter.name": [
+        "typeFilter.name"
+      ],
+      "swf:typeFilter.version": [
+        "typeFilter.version"
+      ]
+    },
+    "swf:ListOpenWorkflowExecutions": {
+      "swf:tagFilter.tag": [
+        "tagFilter.tag"
+      ],
+      "swf:typeFilter.name": [
+        "typeFilter.name"
+      ],
+      "swf:typeFilter.version": [
+        "typeFilter.version"
+      ]
+    },
+    "swf:PollForActivityTask": {
+      "swf:taskList.name": [
+        "taskList.name"
+      ]
+    },
+    "swf:PollForDecisionTask": {
+      "swf:taskList.name": [
+        "taskList.name"
+      ]
+    },
     "swf:RegisterActivityType": {
+      "swf:defaultTaskList.name": [
+        "defaultTaskList.name"
+      ],
+      "swf:name": [
+        "name"
+      ],
       "swf:version": [
         "version"
       ]
     },
     "swf:RegisterWorkflowType": {
+      "swf:defaultTaskList.name": [
+        "defaultTaskList.name"
+      ],
+      "swf:name": [
+        "name"
+      ],
       "swf:version": [
         "version"
+      ]
+    },
+    "swf:StartWorkflowExecution": {
+      "swf:tagList.member.0": [
+        "tagList.at(0)"
+      ],
+      "swf:tagList.member.1": [
+        "tagList.at(1)"
+      ],
+      "swf:tagList.member.2": [
+        "tagList.at(2)"
+      ],
+      "swf:tagList.member.3": [
+        "tagList.at(3)"
+      ],
+      "swf:tagList.member.4": [
+        "tagList.at(4)"
+      ],
+      "swf:taskList.name": [
+        "taskList.name"
+      ],
+      "swf:workflowType.name": [
+        "workflowType.name"
+      ],
+      "swf:workflowType.version": [
+        "workflowType.version"
+      ]
+    },
+    "swf:UndeprecateActivityType": {
+      "swf:activityType.name": [
+        "activityType.name"
+      ],
+      "swf:activityType.version": [
+        "activityType.version"
+      ]
+    },
+    "swf:UndeprecateWorkflowType": {
+      "swf:workflowType.name": [
+        "workflowType.name"
+      ],
+      "swf:workflowType.version": [
+        "workflowType.version"
       ]
     },
     "synthetics:DescribeCanaries": {
@@ -23522,11 +23823,89 @@
       "SubjectMode": "webIdentityTokenSubjectModeType",
       "TokenType": "webIdentityTokenTypeType"
     },
+    "swf:CountClosedWorkflowExecutions": {
+      "tagFilter.tag": "Tag",
+      "typeFilter.name": "Name",
+      "typeFilter.version": "VersionOptional"
+    },
+    "swf:CountOpenWorkflowExecutions": {
+      "tagFilter.tag": "Tag",
+      "typeFilter.name": "Name",
+      "typeFilter.version": "VersionOptional"
+    },
+    "swf:CountPendingActivityTasks": {
+      "taskList.name": "Name"
+    },
+    "swf:CountPendingDecisionTasks": {
+      "taskList.name": "Name"
+    },
+    "swf:DeleteActivityType": {
+      "activityType.name": "Name",
+      "activityType.version": "Version"
+    },
+    "swf:DeleteWorkflowType": {
+      "workflowType.name": "Name",
+      "workflowType.version": "Version"
+    },
+    "swf:DeprecateActivityType": {
+      "activityType.name": "Name",
+      "activityType.version": "Version"
+    },
+    "swf:DeprecateWorkflowType": {
+      "workflowType.name": "Name",
+      "workflowType.version": "Version"
+    },
+    "swf:DescribeActivityType": {
+      "activityType.name": "Name",
+      "activityType.version": "Version"
+    },
+    "swf:DescribeWorkflowType": {
+      "workflowType.name": "Name",
+      "workflowType.version": "Version"
+    },
+    "swf:ListClosedWorkflowExecutions": {
+      "tagFilter.tag": "Tag",
+      "typeFilter.name": "Name",
+      "typeFilter.version": "VersionOptional"
+    },
+    "swf:ListOpenWorkflowExecutions": {
+      "tagFilter.tag": "Tag",
+      "typeFilter.name": "Name",
+      "typeFilter.version": "VersionOptional"
+    },
+    "swf:PollForActivityTask": {
+      "taskList.name": "Name"
+    },
+    "swf:PollForDecisionTask": {
+      "taskList.name": "Name"
+    },
     "swf:RegisterActivityType": {
+      "defaultTaskList.name": "Name",
+      "name": "Name",
       "version": "Version"
     },
     "swf:RegisterWorkflowType": {
+      "defaultTaskList.name": "Name",
+      "name": "Name",
       "version": "Version"
+    },
+    "swf:StartWorkflowExecution": {
+      "tagList.at(0)": "Tag",
+      "tagList.at(1)": "Tag",
+      "tagList.at(2)": "Tag",
+      "tagList.at(3)": "Tag",
+      "tagList.at(4)": "Tag",
+      "taskList.name": "Name",
+      "workflowType.name": "Name",
+      "workflowType.version": "Version"
+    },
+    "swf:UndeprecateActivityType": {
+      "activityType.name": "Name",
+      "activityType.version": "Version"
+    },
+    "swf:UndeprecateWorkflowType": {
+      "workflowType.name": "Name",
+      "workflowType.version": "Version"
     },
     "synthetics:DescribeCanaries": {
       "Names.*": "CanaryName"
@@ -28126,11 +28505,89 @@
       "SubjectMode": "string",
       "TokenType": "string"
     },
+    "swf:CountClosedWorkflowExecutions": {
+      "tagFilter.tag": "string",
+      "typeFilter.name": "string",
+      "typeFilter.version": "string"
+    },
+    "swf:CountOpenWorkflowExecutions": {
+      "tagFilter.tag": "string",
+      "typeFilter.name": "string",
+      "typeFilter.version": "string"
+    },
+    "swf:CountPendingActivityTasks": {
+      "taskList.name": "string"
+    },
+    "swf:CountPendingDecisionTasks": {
+      "taskList.name": "string"
+    },
+    "swf:DeleteActivityType": {
+      "activityType.name": "string",
+      "activityType.version": "string"
+    },
+    "swf:DeleteWorkflowType": {
+      "workflowType.name": "string",
+      "workflowType.version": "string"
+    },
+    "swf:DeprecateActivityType": {
+      "activityType.name": "string",
+      "activityType.version": "string"
+    },
+    "swf:DeprecateWorkflowType": {
+      "workflowType.name": "string",
+      "workflowType.version": "string"
+    },
+    "swf:DescribeActivityType": {
+      "activityType.name": "string",
+      "activityType.version": "string"
+    },
+    "swf:DescribeWorkflowType": {
+      "workflowType.name": "string",
+      "workflowType.version": "string"
+    },
+    "swf:ListClosedWorkflowExecutions": {
+      "tagFilter.tag": "string",
+      "typeFilter.name": "string",
+      "typeFilter.version": "string"
+    },
+    "swf:ListOpenWorkflowExecutions": {
+      "tagFilter.tag": "string",
+      "typeFilter.name": "string",
+      "typeFilter.version": "string"
+    },
+    "swf:PollForActivityTask": {
+      "taskList.name": "string"
+    },
+    "swf:PollForDecisionTask": {
+      "taskList.name": "string"
+    },
     "swf:RegisterActivityType": {
+      "defaultTaskList.name": "string",
+      "name": "string",
       "version": "string"
     },
     "swf:RegisterWorkflowType": {
+      "defaultTaskList.name": "string",
+      "name": "string",
       "version": "string"
+    },
+    "swf:StartWorkflowExecution": {
+      "tagList.at(0)": "string",
+      "tagList.at(1)": "string",
+      "tagList.at(2)": "string",
+      "tagList.at(3)": "string",
+      "tagList.at(4)": "string",
+      "taskList.name": "string",
+      "workflowType.name": "string",
+      "workflowType.version": "string"
+    },
+    "swf:UndeprecateActivityType": {
+      "activityType.name": "string",
+      "activityType.version": "string"
+    },
+    "swf:UndeprecateWorkflowType": {
+      "workflowType.name": "string",
+      "workflowType.version": "string"
     },
     "synthetics:DescribeCanaries": {
       "Names.*": "string"
@@ -29840,8 +30297,25 @@
     "sts:AssumeRoot": "query",
     "sts:GetScopedCredentials": "query",
     "sts:GetWebIdentityToken": "query",
+    "swf:CountClosedWorkflowExecutions": "json",
+    "swf:CountOpenWorkflowExecutions": "json",
+    "swf:CountPendingActivityTasks": "json",
+    "swf:CountPendingDecisionTasks": "json",
+    "swf:DeleteActivityType": "json",
+    "swf:DeleteWorkflowType": "json",
+    "swf:DeprecateActivityType": "json",
+    "swf:DeprecateWorkflowType": "json",
+    "swf:DescribeActivityType": "json",
+    "swf:DescribeWorkflowType": "json",
+    "swf:ListClosedWorkflowExecutions": "json",
+    "swf:ListOpenWorkflowExecutions": "json",
+    "swf:PollForActivityTask": "json",
+    "swf:PollForDecisionTask": "json",
     "swf:RegisterActivityType": "json",
     "swf:RegisterWorkflowType": "json",
+    "swf:StartWorkflowExecution": "json",
+    "swf:UndeprecateActivityType": "json",
+    "swf:UndeprecateWorkflowType": "json",
     "synthetics:DescribeCanaries": "rest-json",
     "synthetics:DescribeCanariesLastRun": "rest-json",
     "timestream-influxdb:RestoreFromDbBackup": "json",
@@ -32576,6 +33050,52 @@
   },
   "operationActions": {
     "airflow:CheckAuthorization": "airflow:AccessAirflowResource"
+  },
+  "pseudoActions": {
+    "swf:RespondDecisionTaskCompleted": {
+      "entries": "decisions",
+      "actions": {
+        "swf:CancelTimer": {},
+        "swf:CancelWorkflowExecution": {},
+        "swf:CompleteWorkflowExecution": {},
+        "swf:ContinueAsNewWorkflowExecution": {
+          "swf:tagList.member.0": "tagList.at(0)",
+          "swf:tagList.member.1": "tagList.at(1)",
+          "swf:tagList.member.2": "tagList.at(2)",
+          "swf:tagList.member.3": "tagList.at(3)",
+          "swf:tagList.member.4": "tagList.at(4)",
+          "swf:taskList.name": "taskList.name",
+          "swf:workflowType.version": "workflowTypeVersion",
+          "swf:workflowTypeVersion": "workflowTypeVersion"
+        },
+        "swf:FailWorkflowExecution": {},
+        "swf:RecordMarker": {},
+        "swf:RequestCancelActivityTask": {},
+        "swf:RequestCancelExternalWorkflowExecution": {},
+        "swf:ScheduleActivityTask": {
+          "swf:activityType.name": "activityType.name",
+          "swf:activityType.version": "activityType.version",
+          "swf:taskList.name": "taskList.name"
+        },
+        "swf:SignalExternalWorkflowExecution": {},
+        "swf:StartChildWorkflowExecution": {
+          "swf:tagList.member.0": "tagList.at(0)",
+          "swf:tagList.member.1": "tagList.at(1)",
+          "swf:tagList.member.2": "tagList.at(2)",
+          "swf:tagList.member.3": "tagList.at(3)",
+          "swf:tagList.member.4": "tagList.at(4)",
+          "swf:taskList.name": "taskList.name",
+          "swf:workflowType.name": "workflowType.name",
+          "swf:workflowType.version": "workflowType.version"
+        },
+        "swf:StartTimer": {}
+      },
+      "notCarried": [
+        "aws:SecureTransport",
+        "aws:SourceIP",
+        "aws:UserAgent"
+      ]
+    }
   },
   "arnKeyResources": {
     "bedrock:Converse": {

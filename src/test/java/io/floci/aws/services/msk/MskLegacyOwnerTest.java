@@ -31,7 +31,7 @@ class MskLegacyOwnerTest extends LegacyOwnerContract {
     @Override
     protected void start(StorageFactory stores) {
         new MskService(stores, mock(EmulatorConfig.class), regions, mock(RedpandaManager.class),
-                mock(MskBrokerAddresses.class));
+                mock(MskBrokerAddresses.class), mock(MskClusterKeys.class));
     }
 
     private static String arn(String account, String resource) {

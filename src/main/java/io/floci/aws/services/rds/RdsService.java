@@ -1281,6 +1281,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             instance.setAutoMinorVersionUpgrade(autoMinorVersionUpgrade);
             instance.setEngineIdentifier(engineIdentifier);
             resolvedSettings.applyTo(instance);
+            instance.tagStartedBackups(resolvedSettings.automatedBackupTags());
             instance.setEngineState(engineState);
             // Public access is of an instance in a VPC: one behind a gateway has none to keep for a later VPC.
             instance.setPubliclyAccessible(!gatewayMember && (publiclyAccessible != null
@@ -2626,6 +2627,23 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return new AutomatedBackupPage<>(page.items(), page.marker());
     }
 
+    /** Tags the automated backups that started with a DB instance just restored; without backups there are none. */
+    public synchronized DbInstance tagNewInstanceBackups(String region, String instanceId, Map<String, String> tags) {
+        String effectiveRegion = effectiveRegion(region);
+        DbInstance instance = getDbInstance(instanceId, effectiveRegion);
+        instance.tagStartedBackups(tags);
+        putInstanceForScope(currentAccountId(), effectiveRegion, instance.getDbInstanceIdentifier(), instance);
+        return RESPONSE_COPIER.convertValue(instance, DbInstance.class);
+    }
+
+    /** Tags the automated backups of a DB cluster just made; a cluster always has them. */
+    public synchronized void tagNewClusterBackups(String region, String clusterId, Map<String, String> tags) {
+        String effectiveRegion = effectiveRegion(region);
+        DbCluster cluster = getDbCluster(clusterId, effectiveRegion);
+        cluster.setAutomatedBackupTags(tags);
+        putClusterForScope(currentAccountId(), effectiveRegion, cluster.getDbClusterIdentifier(), cluster);
+    }
+
     /** Deletes a retained or stopped replicated backup, named by its source's DbiResourceId or its ARN. */
     public synchronized DbInstanceAutomatedBackup deleteDbInstanceAutomatedBackup(
             String region, String dbiResourceId, String backupsArn) {
@@ -2658,8 +2676,16 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      *
      * @param caller who names the key; null where the request is made for none, who is checked for nothing
      */
-    public synchronized DbInstanceAutomatedBackup startDbInstanceAutomatedBackupsReplication(
+    public DbInstanceAutomatedBackup startDbInstanceAutomatedBackupsReplication(
             String region, String sourceInstanceArn, Integer backupRetentionPeriod, String kmsKeyId, Caller caller) {
+        return startDbInstanceAutomatedBackupsReplication(region, sourceInstanceArn, backupRetentionPeriod, kmsKeyId,
+                Map.of(), caller);
+    }
+
+    /** As the other start of a replication, with {@code tags} for the replica, which gets none of its source's. */
+    public synchronized DbInstanceAutomatedBackup startDbInstanceAutomatedBackupsReplication(
+            String region, String sourceInstanceArn, Integer backupRetentionPeriod, String kmsKeyId,
+            Map<String, String> tags, Caller caller) {
         String effectiveRegion = effectiveRegion(region);
         DbInstance source = requireReplicationSource(sourceInstanceArn, effectiveRegion);
         String sourceId = source.getDbInstanceIdentifier();
@@ -2683,6 +2709,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         replica.setLatestTime(now);
         replica.setBackupRetentionPeriod(retention);
         replica.setKmsKeyId(keyArn);
+        replica.setTags(tags);
         instanceAutomatedBackups.put(key, replica);
         source.getAutomatedBackupReplicationArns().add(replica.getDbInstanceAutomatedBackupsArn());
         putInstanceForScope(currentAccountId(), replica.getRegion(), sourceId, source);
@@ -2812,7 +2839,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         Instant now = Instant.now();
         List<DbInstanceAutomatedBackup> all = new ArrayList<>();
         for (DbInstance instance : listDbInstances(null, region)) {
-            if (isBlank(instance.getDbClusterIdentifier()) && instance.getBackupRetentionPeriod() > 0) {
+            if (instance.keepsAutomatedBackups()) {
                 all.add(activeInstanceBackupOf(instance, region, now));
             }
         }
@@ -2862,6 +2889,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         backup.setLatestTime(now);
         backup.setBackupRetentionPeriod(instance.getBackupRetentionPeriod());
         backup.setKmsKeyId(instance.getKmsKeyId());
+        backup.setTags(instance.getAutomatedBackupTags());
         return backup;
     }
 
@@ -2921,6 +2949,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         backup.setEarliestTime(cluster.getCreatedAt() != null ? cluster.getCreatedAt() : now);
         backup.setLatestTime(now);
         backup.setBackupRetentionPeriod(cluster.getBackupRetentionPeriod());
+        backup.setTags(cluster.getAutomatedBackupTags());
         String dataKey = clusterBackupDataKey(region, cluster.getDbClusterResourceId());
         if (cluster.getStatus() == DbInstanceStatus.DELETING && snapshotData.get(dataKey).isPresent()) {
             backup.setDataSaved(true);
@@ -2994,8 +3023,31 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     /** {@code db-XXXX} names the instance; its backups are {@code auto-backup:ab-XXXX}, as in AWS. */
     private String instanceBackupArn(String region, String dbiResourceId) {
+        return regionResolver.buildArn("rds", region, instanceBackupResource(dbiResourceId));
+    }
+
+    private static String instanceBackupResource(String dbiResourceId) {
         String suffix = dbiResourceId.startsWith("db-") ? dbiResourceId.substring("db-".length()) : dbiResourceId;
-        return regionResolver.buildArn("rds", region, RdsResourceType.AUTOMATED_BACKUP.resource("ab-" + suffix));
+        return RdsResourceType.AUTOMATED_BACKUP.resource("ab-" + suffix);
+    }
+
+    /** The ARN of the automated backups a live instance has of its own; null while it has none. */
+    private String liveBackupArn(DbInstance instance) {
+        return instance.keepsAutomatedBackups() && instance.getDbiResourceId() != null
+                && instance.getDbInstanceArn() != null
+                ? besideArn(instance.getDbInstanceArn(), instanceBackupResource(instance.getDbiResourceId())) : null;
+    }
+
+    private String liveBackupArn(DbCluster cluster) {
+        return cluster.getDbClusterResourceId() != null && cluster.getDbClusterArn() != null
+                ? besideArn(cluster.getDbClusterArn(),
+                        RdsResourceType.CLUSTER_AUTOMATED_BACKUP.resource(cluster.getDbClusterResourceId())) : null;
+    }
+
+    /** The ARN of {@code resource} in the partition, Region and account of {@code arn}. */
+    private static String besideArn(String arn, String resource) {
+        AwsArnUtils.Arn own = AwsArnUtils.parse(arn);
+        return new AwsArnUtils.Arn(own.partition(), own.service(), own.region(), own.accountId(), resource).toString();
     }
 
     private String instanceBackupDataKey(String region, String dbiResourceId) {
@@ -3468,8 +3520,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * promoted instance before it is available again, so the same reboot runs here: connections
      * drop, the container, endpoint and data stay.
      */
+    public DbInstance promoteReadReplica(String id, Integer backupRetentionPeriod, String preferredBackupWindow,
+                                         String region) {
+        return promoteReadReplica(id, backupRetentionPeriod, preferredBackupWindow, Map.of(), region);
+    }
+
+    /** As {@link #promoteReadReplica(String, Integer, String, String)}, with tags for the backups it starts. */
     public synchronized DbInstance promoteReadReplica(String id, Integer backupRetentionPeriod,
-                                                      String preferredBackupWindow, String region) {
+                                                      String preferredBackupWindow, Map<String, String> backupTags,
+                                                      String region) {
         String effectiveRegion = effectiveRegion(region);
         DbInstance replica = getDbInstance(id, effectiveRegion);
         requireReadReplica(replica);
@@ -3501,7 +3560,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
 
         unlinkReadReplica(replica);
+        boolean startsBackups = replica.getBackupRetentionPeriod() == 0;
         replica.setBackupRetentionPeriod(retention);
+        if (startsBackups) {
+            replica.tagStartedBackups(backupTags);
+        }
         if (backupWindow != null && !backupWindow.isBlank()) {
             replica.setPreferredBackupWindow(backupWindow);
         }
@@ -5021,6 +5084,54 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                             resourceId, cluster);
                 }, cluster::setTags);
             }
+            case AUTOMATED_BACKUP -> {
+                DbInstanceAutomatedBackup kept = readTagResourceByArn(instanceAutomatedBackups, targetArn,
+                        backup -> backup.getInstance().getDbiResourceId(),
+                        DbInstanceAutomatedBackup::getDbInstanceAutomatedBackupsArn).orElse(null);
+                if (kept != null) {
+                    yield new TagHandle(kept.getTags(), updated -> {
+                        kept.setTags(updated);
+                        instanceAutomatedBackups.put(
+                                dbResourceKey(effectiveRegion, kept.getInstance().getDbiResourceId()), kept);
+                    }, kept::setTags);
+                }
+                DbInstance live = readTagResourceByArn(instances, targetArn,
+                        DbInstance::getDbInstanceIdentifier, this::liveBackupArn).orElse(null);
+                if (live == null) {
+                    if (storedOnly) {
+                        yield null;
+                    }
+                    throw instanceBackupNotFound(targetArn);
+                }
+                yield new TagHandle(live.getAutomatedBackupTags(), updated -> {
+                    live.setAutomatedBackupTags(updated);
+                    putInstanceForScope(currentAccountId(), effectiveRegion, live.getDbInstanceIdentifier(), live);
+                }, live::setAutomatedBackupTags);
+            }
+            case CLUSTER_AUTOMATED_BACKUP -> {
+                DbClusterAutomatedBackup kept = readTagResourceByArn(clusterAutomatedBackups, targetArn,
+                        backup -> backup.getCluster().getDbClusterResourceId(),
+                        DbClusterAutomatedBackup::getDbClusterAutomatedBackupsArn).orElse(null);
+                if (kept != null) {
+                    yield new TagHandle(kept.getTags(), updated -> {
+                        kept.setTags(updated);
+                        clusterAutomatedBackups.put(
+                                dbResourceKey(effectiveRegion, kept.getCluster().getDbClusterResourceId()), kept);
+                    }, kept::setTags);
+                }
+                DbCluster live = readTagResourceByArn(clusters, targetArn,
+                        DbCluster::getDbClusterIdentifier, this::liveBackupArn).orElse(null);
+                if (live == null) {
+                    if (storedOnly) {
+                        yield null;
+                    }
+                    throw clusterBackupNotFound(targetArn);
+                }
+                yield new TagHandle(live.getAutomatedBackupTags(), updated -> {
+                    live.setAutomatedBackupTags(updated);
+                    putClusterForScope(currentAccountId(), effectiveRegion, live.getDbClusterIdentifier(), live);
+                }, live::setAutomatedBackupTags);
+            }
             case DB_SUBNET_GROUP -> {
                 DbSubnetGroup group = readTagResource(subnetGroups, targetArn, resourceId, DbSubnetGroup::getDbSubnetGroupArn)
                         .orElseGet(() -> storedOnly ? null : subnetGroupNamedByArn(resourceId, effectiveRegion));
@@ -6013,7 +6124,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (autoMinorVersionUpgrade != null) {
             instance.setAutoMinorVersionUpgrade(autoMinorVersionUpgrade);
         }
+        boolean startsBackups = instance.getBackupRetentionPeriod() == 0;
         effective.applyTo(instance);
+        if (startsBackups) {
+            instance.tagStartedBackups(effective.automatedBackupTags());
+        }
         instance.setEngineState(engineState);
         if (restartForUpgrade) {
             instance.setStatus(DbInstanceStatus.MODIFYING);

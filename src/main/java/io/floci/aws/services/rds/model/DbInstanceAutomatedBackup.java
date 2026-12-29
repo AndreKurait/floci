@@ -3,6 +3,8 @@ package io.floci.aws.services.rds.model;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * A DB instance's automated backups as DescribeDBInstanceAutomatedBackups reports them. A live
@@ -27,6 +29,7 @@ public class DbInstanceAutomatedBackup {
     private Instant latestTime;
     private int backupRetentionPeriod;
     private String kmsKeyId;
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     /** Whether the source's data was saved with the backup, so a restore from it can copy it. */
     private boolean dataSaved;
 
@@ -55,6 +58,11 @@ public class DbInstanceAutomatedBackup {
 
     public String getKmsKeyId() { return kmsKeyId; }
     public void setKmsKeyId(String kmsKeyId) { this.kmsKeyId = kmsKeyId; }
+
+    public Map<String, String> getTags() { return tags; }
+    public void setTags(Map<String, String> tags) {
+        this.tags = tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>();
+    }
 
     public boolean isDataSaved() { return dataSaved; }
     public void setDataSaved(boolean dataSaved) { this.dataSaved = dataSaved; }

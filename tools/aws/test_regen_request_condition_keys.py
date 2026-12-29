@@ -3341,6 +3341,22 @@ def test_the_vendored_table_reads_the_containers_of_a_batch_job_definition():
     assert any("nestedEntries is not what" in problem for problem in validate(broken))
 
 
+def test_the_vendored_table_checks_each_decision_of_a_workflow_as_an_action_of_its_own():
+    document = json.loads(OUTPUT.read_text())
+    decided = document["pseudoActions"]["swf:RespondDecisionTaskCompleted"]
+    assert list(document["pseudoActions"]) == ["swf:RespondDecisionTaskCompleted"] and len(decided["actions"]) == 12
+    assert decided["actions"]["swf:ScheduleActivityTask"] == {
+        "swf:activityType.name": "activityType.name", "swf:activityType.version": "activityType.version",
+        "swf:taskList.name": "taskList.name"}
+    assert decided["actions"]["swf:StartTimer"] == {}
+    assert any("does not check each of its decisions" in problem
+               for problem in validate({**document, "pseudoActions": {}}))
+    for broken in ({"entries": "decisions", "actions": {}, "notCarried": []}, {**decided, "notCarried": ["swf:name"]},
+                   {**decided, "actions": {"sns:Publish": {}}}):
+        assert any("pseudoActions is not the entries" in problem for problem in validate(
+            {**document, "pseudoActions": {"swf:RespondDecisionTaskCompleted": broken}}))
+
+
 def test_the_vendored_table_checks_each_entry_of_a_list_with_its_own_keys():
     document = json.loads(OUTPUT.read_text())
     assert document["entryLists"] == {"acm-pca:BatchCreateCertificateAuthorityReplica": "Replicas",
@@ -4451,6 +4467,19 @@ def test_a_list_may_be_counted_in_a_flat_form(path, carried):
 def test_what_is_no_list_is_not_counted():
     with pytest.raises(ValueError, match="counts what is no list"):
         r.flat_carried(shard_model(), "Message", "Mode.count()", "query")
+
+
+def test_a_place_of_a_list_is_read_from_a_json_body_alone():
+    model = {"shapes": {"Start": {"members": {"tagList": {"shape": "Tags"}, "name": {"shape": "Tag"}}},
+                        "Tags": {"type": "list", "member": {"shape": "Tag"}}, "Tag": {"type": "string"}}}
+    assert r.carried_member(model, "Start", "tagList.at(0)", False) == ("tagList.at(0)", "Tag")
+    assert r._input_path(model, "Start", "tagList.at(0)") == "tagList.at(0)"
+    with pytest.raises(ValueError, match="no list of a JSON body"):
+        r.carried_member(model, "Start", "tagList.at(0)", True)
+    with pytest.raises(ValueError, match="no list of a JSON body"):
+        r.carried_member(model, "Start", "name.at(0)", False)
+    with pytest.raises(ValueError, match="steps into a member of the list tagList"):
+        r.flat_carried(model, "Start", "tagList.at(0)", "query")
 
 
 @pytest.mark.parametrize("path", ["Zones.count()", "Shards.distinct()"])

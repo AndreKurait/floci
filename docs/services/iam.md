@@ -3361,14 +3361,16 @@ function's policy can grant another account (see
 is part of the function checked, `function:<name>:<qualifier>`, but for an operation whose
 `FunctionName` botocore documents as "The name or ARN of the Lambda function" alone and whose request
 has no `Qualifier`, such as `UpdateFunctionCode`: it acts on the function whatever the name ends in, and
-is checked on `function:<name>`. `Qualifier` names a version or alias for the provisioned concurrency
+is checked on `function:<name>`. `ListDurableExecutionJobs`, `GetDurableExecutionJob` and
+`CancelDurableExecutionJob` keep the version in the name, as the guide says Lambda authorizes them "against
+the function ARN from the request". `Qualifier` names a version or alias for the provisioned concurrency
 operations, which the Service Reference gives the function's version and alias, and for the operations
 the Lambda Developer Guide's table restricts to one ("Fine-tuning the Resources and
 Conditions sections of policies"), where botocore documents `Qualifier` as naming it: `AddPermission`,
 `RemovePermission`, `Invoke` and `InvokeWithResponseStream` (as `lambda:InvokeFunction`),
 `ListDurableExecutionsByFunction`, `StopDurableExecutionsByFunction` and the four `FunctionUrlConfig`
-operations. Such a request giving a `Qualifier`, `$LATEST` included, is checked on
-`function:<name>:<qualifier>` and not on the function. A name that already names a version or alias is
+operations, and for `ListDurableExecutionJobs`, whose member the guide names. Such a request giving a
+`Qualifier`, `$LATEST` included, is checked on `function:<name>:<qualifier>` and not on the function. A name that already names a version or alias is
 checked on it, whatever `Qualifier` gives, as the guide has a request name one "by passing a version ARN
 or alias ARN in the GetFunction `FunctionName` parameter, or by setting a value in the GetFunction
 `Qualifier` parameter" (the table's `unqualified` alias and version): a name and a `Qualifier` that agree
@@ -3950,8 +3952,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   Amazon Data Firehose's come from its developer guide, for the operations that turn a stream's encryption on and those
   that put records. It says nothing of the encryption context or the grant, so the condition keys on them are
   undecided: see [KMS keys](firehose.md#kms-keys).
-  Lambda's for a Web Function revision come from its developer guide, for the two operations that create one, with the
-  encryption context the guide gives. What Lambda itself needs on the key is under `serviceGrants`: see
+  Lambda's for a Web Function revision come from its developer guide, for the two operations that create one and the one
+  that reads its environment variables, with the encryption context the guide gives. What Lambda itself needs on the key is under `serviceGrants`: see
   [KMS keys](lambda-web-functions.md#kms-keys).
   Bedrock AgentCore's for a memory come from its developer guide's policy for whoever sets one up, which names the
   actions AWS's create handler of `AWS::BedrockAgentCore::Memory` needs too. It says nothing of the grant or the
@@ -3962,9 +3964,15 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   OpenSearch Service's come from its developer guide's page on encryption at rest, for each operation with a `KmsKeyId`
   in `EncryptionAtRestOptions`. It doesn't say what the grant holds, so the condition keys on it are undecided: see
   [KMS keys](opensearch.md#kms-keys).
+  Amazon MSK's come from the create and update handlers of `AWS::MSK::Cluster`, for each operation with a
+  `dataVolumeKMSKeyId`, where the managed policy `AmazonMSKFullAccess` allows them too: see
+  [KMS keys](msk.md#kms-keys).
   What the execution role of an EventBridge pipe needs on the pipe's customer managed key is under `roleKeys` instead,
   by the resource, from the EventBridge user guide: no operation's caller makes those requests. See
   [Customer managed keys](pipes.md#kms-keys).
+  So is what the service role of a Bedrock AgentCore gateway needs, from the AgentCore developer guide, with the
+  encryption context and the grant's operations its example key policy gives. The guide doesn't say who the grant is
+  for, so a condition on that is undecided: see [KMS keys](bedrock-agentcore.md#gateway-kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).
@@ -4760,8 +4768,8 @@ As with passed roles, an operation Floci does not serve is in the table too.
   gives the member its own `tagging`). A request including `capacityTags` empty is checked too, with no tags,
   and a request leaving them out needs no `batch:SetCapacityTags`.
 - Not read: an operation whose request carries no tags, which the Service Reference lists with a
-  tagging action all the same (RDS `DeleteDBInstance` and DynamoDB `UpdateTable`, among others), and one whose
-  tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
+  tagging action all the same (RDS `DeleteDBInstance` and CloudFormation `ExecuteChangeSet`, among others), and
+  one whose tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
   `SpotFleetRequestConfig` and Bedrock AgentCore's `CreateRegistry` deep in its authorizer configuration, and
   Batch's `computeResources.tags`, which go to the instances and take `batch:ComputeResourcesTag/<key>` rather
   than `aws:RequestTag/<key>`.

@@ -2,6 +2,7 @@ package io.floci.aws.services.controltower;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.controltower.model.EnabledBaseline;
 import io.floci.aws.services.controltower.model.LandingZone;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
@@ -66,6 +67,49 @@ class ControlTowerStoredResourceArnsTest {
         assertTrue(stored.storedTags(control + "0").isEmpty());
         assertTrue(stored.storedTags("arn:aws:controltower:us-east-1:000000000101:enabledbaseline/ABC").isEmpty());
         assertTrue(stored.storedTags("arn:aws:guardduty:us-east-1:000000000101:detector/abc").isEmpty());
+    }
+
+    /**
+     * What a landing zone governed goes with it, so nothing of it comes back with the next one, the tags of the Identity
+     * Center baseline whose ARN is always the same least of all. Another Region's stays.
+     */
+    @Test
+    void aDecommissionedLandingZoneLeavesNoTagsBehind() throws Exception {
+        String landingZone = landingZone("web");
+        String identityCenter = "arn:aws:controltower:us-east-1:000000000101:enabledbaseline/FLOCIIDCBASELINE1";
+        landingZones.tagEnabledBaseline(ACCOUNT, REGION, identityCenter, Map.of("team", "web"));
+        String baseline = landingZones.enableBaseline(ACCOUNT, REGION, baseline(REGION)).arn();
+        String control = controls.enable(ACCOUNT, REGION, control()).arn();
+        String otherBaseline = landingZones.enableBaseline(ACCOUNT, "us-west-2", baseline("us-west-2")).arn();
+        String otherControl = controls.enable(ACCOUNT, "us-west-2", control()).arn();
+        assertEquals(Map.of("team", "web"), stored.storedTags(identityCenter));
+
+        landingZones.deleteLandingZone(ACCOUNT, REGION,
+                json("{\"landingZoneIdentifier\":\"" + landingZone + "\"}"));
+        landingZone("next");
+
+        assertEquals(List.of(identityCenter), landingZones.listEnabledBaselines(ACCOUNT, REGION).stream()
+                .map(EnabledBaseline::getArn).toList());
+        assertEquals(List.of(), controls.list(REGION, json("{}")).controls());
+        for (String gone : List.of(identityCenter, baseline, control)) {
+            assertEquals(Map.of(), stored.storedTags(gone), gone);
+        }
+        assertEquals(Map.of("team", "ops"), stored.storedTags(otherBaseline));
+        assertEquals(Map.of("team", "ops"), stored.storedTags(otherControl));
+    }
+
+    private JsonNode baseline(String region) throws Exception {
+        return json("""
+                {"baselineIdentifier":"arn:aws:controltower:%s::baseline/17BSJV3IGJ2QSGA2","baselineVersion":"5.0",
+                 "targetIdentifier":"arn:aws:organizations::000000000101:ou/o-test/ou-stored1","tags":{"team":"ops"}}
+                """.formatted(region));
+    }
+
+    private JsonNode control() throws Exception {
+        return json("""
+                {"controlIdentifier":"arn:aws:controlcatalog:::control/fixture",
+                 "targetIdentifier":"arn:aws:organizations::000000000101:ou/o-test/ou-stored1","tags":{"team":"ops"}}
+                """);
     }
 
     /** A landing zone stored before storage was account-aware is read in place: the lookup migrates nothing. */

@@ -186,6 +186,9 @@ public class IamConditionContextResolver {
      */
     private static final String DISTINCT_STEP = "distinct()";
 
+    /** A step of a member path to the one element of a list at a place in it ({@code tagList.at(0)}, the first tag). */
+    private static final Pattern ELEMENT_STEP = Pattern.compile("at\\((\\d+)\\)");
+
     /** What a boolean key holds where the request leaves open which of the two it is: IAM reads it as each. */
     private static final List<String> EITHER = List.of("true", "false");
 
@@ -3108,7 +3111,8 @@ public class IamConditionContextResolver {
      * will be /name/child~1name"): {@code patchOperations[path=/policy].op}. The {@code value} after such a step is
      * the one the operations leave there ({@link #patched}), and the {@code op} of one that leaves its path empty is
      * {@code remove}, as the API Gateway developer guide turns mutual TLS off by replacing its truststore's URI with
-     * an empty value. A last step {@link #COUNT_STEP} gives how many entries the list there has, and
+     * an empty value. A step {@link #ELEMENT_STEP} steps into the one element of a list at its place, none where the
+     * list ends before it. A last step {@link #COUNT_STEP} gives how many entries the list there has, and
      * {@link #DISTINCT_STEP} how many different values, each nothing for none and for what is no list.
      */
     private static List<String> jsonValues(JsonNode node, String[] path, int step, List<String> found, boolean bool) {
@@ -3147,6 +3151,11 @@ public class IamConditionContextResolver {
         if ("*".equals(path[step])) {
             node.forEach(element -> jsonValues(element, path, step + 1, found, bool));
             return found;
+        }
+        Matcher element = ELEMENT_STEP.matcher(path[step]);
+        if (element.matches()) {
+            return jsonValues(node.isArray() ? node.get(Integer.parseInt(element.group(1))) : null, path, step + 1,
+                    found, bool);
         }
         if (COUNT_STEP.equals(path[step])) {
             found.addAll(counted(node.isArray() ? node.size() : 0));
@@ -3561,6 +3570,24 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * The keys {@code action} is checked with where a request holds it as {@code attributes} and none is made for it
+     * ({@link RequestConditionKeys#pseudoAction}): a decision Amazon SWF is answered with. A key whose member
+     * {@code attributes} leaves out has no value. Empty for an action that is none of these.
+     */
+    public static Optional<Map<String, List<String>>> pseudoActionConditions(String action, JsonNode attributes) {
+        return Optional.ofNullable(RequestConditionKeys.pseudoAction(action)).map(pseudo -> {
+            Map<String, List<String>> conditions = new HashMap<>();
+            pseudo.members().forEach((key, member) -> {
+                List<String> values = memberValues(attributes, member, false, JSON_DOCUMENTS);
+                if (!values.isEmpty()) {
+                    conditions.put(key, values);
+                }
+            });
+            return conditions;
+        });
+    }
+
+    /**
      * The keys a request for {@code action} carries in its JSON {@code body}, read from the table in
      * {@code request-condition-keys.json} as {@link #requestMemberConditions} reads a JSON request's body: a request
      * a service sends another as the caller, such as the {@code kms:GenerateDataKey} S3 sends KMS with the encryption
@@ -3943,13 +3970,21 @@ public class IamConditionContextResolver {
      * action ({@link IamGlobalConditionKeys#carriedThroughEndpoint}), takes what the endpoint gives it
      * ({@link IamGlobalConditionKeys#endpointKeys}), none when the endpoint gives nothing. Each S3 key the action takes
      * that holds a property of how the request was signed or sent takes the one the connection gives it
-     * ({@link #putSigningKeys}).
+     * ({@link #putSigningKeys}). A key AWS says is not available for the action has no value
+     * ({@link RequestConditionKeys#pseudoAction}).
      */
     public static void putConnectionKeys(Map<String, List<String>> conditions, RequestConnection connection,
                                          String action) {
-        if (connection == null) {
-            return;
+        if (connection != null) {
+            putKeysOf(conditions, connection, action);
         }
+        RequestConditionKeys.PseudoAction pseudo = RequestConditionKeys.pseudoAction(action);
+        if (pseudo != null) {
+            conditions.keySet().removeIf(pseudo.notCarried()::contains);
+        }
+    }
+
+    private static void putKeysOf(Map<String, List<String>> conditions, RequestConnection connection, String action) {
         boolean viaService = isForwardedCall(conditions);
         RequestEndpoint endpoint = connection.endpoint();
         IamGlobalConditionKeys.requesterAddressKeys().stream()

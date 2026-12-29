@@ -2928,6 +2928,48 @@ class IamConditionContextResolverTest {
         }
     }
 
+    @Test
+    void aDecisionHasTheKeysOfItsAttributesAndNoneOfItsConnection() throws Exception {
+        assertEquals(Optional.of(Map.of("swf:taskList.name", List.of("own"), "swf:tagList.member.1", List.of("b"),
+                        "swf:workflowType.version", List.of("2"), "swf:workflowTypeVersion", List.of("2"))),
+                IamConditionContextResolver.pseudoActionConditions("swf:ContinueAsNewWorkflowExecution",
+                        mapper.readTree("""
+                                {"taskList": {"name": "own"}, "tagList": [null, "b"], "workflowTypeVersion": 2}""")));
+        assertEquals(Optional.of(Map.of()), IamConditionContextResolver.pseudoActionConditions("swf:StartTimer",
+                mapper.readTree("{\"timerId\": \"t\"}")));
+        assertEquals(Optional.of(Map.of()), IamConditionContextResolver.pseudoActionConditions(
+                "swf:ScheduleActivityTask", mapper.missingNode()));
+        assertEquals(Optional.empty(), IamConditionContextResolver.pseudoActionConditions(
+                "swf:RespondDecisionTaskCompleted", mapper.readTree("{}")));
+
+        RequestConnection connection = new RequestConnection("10.0.0.1", true,
+                Map.of("aws:UserAgent", "sdk", "aws:Referer", "page"));
+        Map<String, List<String>> decision = new HashMap<>();
+        IamConditionContextResolver.putConnectionKeys(decision, connection, "swf:StartTimer");
+        assertEquals(Map.of("aws:Referer", List.of("page")), decision);
+        Map<String, List<String>> answer = new HashMap<>();
+        IamConditionContextResolver.putConnectionKeys(answer, connection, "swf:RespondDecisionTaskCompleted");
+        assertEquals(Set.of("aws:Referer", "aws:SecureTransport", "aws:SourceIp", "aws:UserAgent"), answer.keySet());
+    }
+
+    @Test
+    void eachTagOfAnExecutionIsReadByItsPlace() throws Exception {
+        IamConditionContextResolver reading = resolverReading();
+        assertEquals(Map.of("swf:taskList.name", List.of("own"), "swf:tagList.member.0", List.of("a"),
+                        "swf:tagList.member.1", List.of("b")),
+                reading.jsonRequestConditions("swf:StartWorkflowExecution", mapper.readTree("""
+                        {"workflowId": "w", "tagList": ["a", "b"], "taskList": {"name": "own"}}"""),
+                        "us-east-1", "123456789012"));
+        assertEquals(Map.of("swf:tagList.member.0", List.of("a"), "swf:tagList.member.4", List.of("e")),
+                reading.jsonRequestConditions("swf:StartWorkflowExecution", mapper.readTree("""
+                        {"tagList": ["a", null, {}, [], "e", "f"]}"""), "us-east-1", "123456789012"));
+        for (String none : List.of("{}", "{\"tagList\": []}", "{\"tagList\": \"a\"}",
+                "{\"tagList\": {\"0\": \"a\"}}")) {
+            assertNull(reading.jsonRequestConditions("swf:StartWorkflowExecution", mapper.readTree(none), "us-east-1",
+                    "123456789012"));
+        }
+    }
+
     /**
      * A SageMaker request gives a key what each member the key's words name holds, at whatever depth: every instance
      * type of a cluster and of its groups, the key of its volume apart from that of its output, each by its ARN

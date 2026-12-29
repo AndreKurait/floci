@@ -80,7 +80,37 @@ A worker's or decider's answer carries only the `taskToken` of its task
 `RespondActivityTaskFailed`, `RespondActivityTaskCanceled` and
 `RecordActivityTaskHeartbeat`), and is checked against the domain that task is in.
 A token of no task is checked against `Resource: "*"` and then refused as unknown.
-SWF-specific condition keys are not yet evaluated.
+
+A condition can constrain the parameters that the
+[API summary of the SWF developer guide](https://docs.aws.amazon.com/amazonswf/latest/developerguide/swf-dev-iam.api.html)
+lists for an action. A key has no value where the request leaves its parameter out:
+
+| Key | Requests |
+|-----|----------|
+| `swf:taskList.name` | `PollForDecisionTask`, `PollForActivityTask`, `CountPendingDecisionTasks`, `CountPendingActivityTasks`, `StartWorkflowExecution` |
+| `swf:workflowType.name`, `swf:workflowType.version` | `StartWorkflowExecution`, and `DescribeWorkflowType`, `DeprecateWorkflowType`, `UndeprecateWorkflowType`, `DeleteWorkflowType` |
+| `swf:activityType.name`, `swf:activityType.version` | `DescribeActivityType`, `DeprecateActivityType`, `UndeprecateActivityType`, `DeleteActivityType` |
+| `swf:name`, `swf:version`, `swf:defaultTaskList.name` | `RegisterWorkflowType`, `RegisterActivityType` |
+| `swf:typeFilter.name`, `swf:typeFilter.version`, `swf:tagFilter.tag` | `ListOpenWorkflowExecutions`, `ListClosedWorkflowExecutions`, `CountOpenWorkflowExecutions`, `CountClosedWorkflowExecutions` |
+| `swf:tagList.member.0` to `swf:tagList.member.4` | `StartWorkflowExecution`: each key holds the tag at its place in `tagList` |
+
+An execution takes at most five tags, each a string. A request has at most one of `executionFilter`, `typeFilter`,
+`tagFilter` and `closeStatusFilter`, with the member that it filters by. The next page of a decision task's history is
+returned only for the domain and the task list that the task was polled with.
+
+Each decision of a `RespondDecisionTaskCompleted` is checked as an action of its own on the task's domain, such as
+`swf:ScheduleActivityTask`, beside the request itself. A decision that the caller's policies do not allow does not fail
+the request: its `*Failed` event has the cause `OPERATION_NOT_PERMITTED`, the other decisions are applied unless they
+close the execution, and the decider is given a fresh decision task. A decision has these keys, and not `aws:SourceIp`,
+`aws:UserAgent` or `aws:SecureTransport`:
+
+| Decision | Keys |
+|----------|------|
+| `ScheduleActivityTask` | `swf:activityType.name`, `swf:activityType.version`, `swf:taskList.name` |
+| `StartChildWorkflowExecution` | `swf:workflowType.name`, `swf:workflowType.version`, `swf:taskList.name`, `swf:tagList.member.0` to `swf:tagList.member.4` |
+| `ContinueAsNewWorkflowExecution` | `swf:taskList.name`, `swf:tagList.member.0` to `swf:tagList.member.4`, and its `workflowTypeVersion` as `swf:workflowTypeVersion`, the developer guide's key, and as `swf:workflowType.version`, the API reference's |
+
+AWS has no action for `ScheduleLambdaFunction`, so the check of the request alone decides it.
 
 ## Decisions
 
@@ -103,7 +133,7 @@ SWF-specific condition keys are not yet evaluated.
 
 A decision that cannot be applied appends its `*Failed` event with the AWS cause
 (`ACTIVITY_TYPE_DOES_NOT_EXIST`, `ACTIVITY_ID_ALREADY_IN_USE`, `TIMER_ID_UNKNOWN`,
-`UNHANDLED_DECISION`, …) instead of failing the request, and the decider is given a
+`UNHANDLED_DECISION`, `OPERATION_NOT_PERMITTED`, …) instead of failing the request, and the decider is given a
 fresh decision task. A closing decision must be last in the batch: a batch with anything
 after it is rejected with `ValidationException` ("Close must be last decision in list") and
 no decision is applied.

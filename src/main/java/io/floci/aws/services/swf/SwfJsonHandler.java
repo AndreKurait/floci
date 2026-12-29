@@ -1,12 +1,16 @@
 package io.floci.aws.services.swf;
 
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.swf.SwfService.Decision;
 import io.floci.aws.services.swf.SwfService.ExecutionFilter;
 import io.floci.aws.services.swf.SwfService.StartWorkflowExecutionRequest;
 import io.floci.aws.services.swf.model.SwfActivityTask;
 import io.floci.aws.services.swf.model.SwfActivityType;
+import io.floci.aws.services.swf.model.SwfConstants;
 import io.floci.aws.services.swf.model.SwfDecisionTask;
 import io.floci.aws.services.swf.model.SwfDomain;
 import io.floci.aws.services.swf.model.SwfHistoryEvent;
@@ -28,7 +32,10 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.ToDoubleFunction;
 
@@ -49,18 +56,26 @@ public class SwfJsonHandler {
 
     static final Duration POLL_TIMEOUT = Duration.ofSeconds(60);
 
+    /** The decisions that start an execution, with tags of its own. */
+    private static final Set<String> STARTING_DECISIONS =
+            Set.of("StartChildWorkflowExecution", "ContinueAsNewWorkflowExecution");
+
     private final SwfService service;
     private final ObjectMapper objectMapper;
     private final RegionResolver regionResolver;
+    private final IamEnforcementFilter enforcement;
 
     @Inject
-    public SwfJsonHandler(SwfService service, ObjectMapper objectMapper, RegionResolver regionResolver) {
+    public SwfJsonHandler(SwfService service, ObjectMapper objectMapper, RegionResolver regionResolver,
+                          IamEnforcementFilter enforcement) {
         this.service = service;
         this.objectMapper = objectMapper;
         this.regionResolver = regionResolver;
+        this.enforcement = enforcement;
     }
 
-    public Response handle(String action, JsonNode request, String region) {
+    /** {@code authorization} is the caller's credential, whose policies each decision of an answer is checked with. */
+    public Response handle(String action, JsonNode request, String region, String authorization) {
         return switch (action) {
             case "RegisterDomain" -> registerDomain(request, region);
             case "DescribeDomain" -> describeDomain(request, region);
@@ -107,7 +122,7 @@ public class SwfJsonHandler {
                     text(request, "domain"), nested(request, "taskList", "name")));
 
             case "PollForDecisionTask" -> pollForDecisionTask(request, region);
-            case "RespondDecisionTaskCompleted" -> respondDecisionTaskCompleted(request);
+            case "RespondDecisionTaskCompleted" -> respondDecisionTaskCompleted(request, authorization);
             case "PollForActivityTask" -> pollForActivityTask(request, region);
             case "RecordActivityTaskHeartbeat" -> recordActivityTaskHeartbeat(request);
             case "RespondActivityTaskCompleted" -> voidResponse(() -> service.respondActivityTaskCompleted(
@@ -295,7 +310,7 @@ public class SwfJsonHandler {
                 text(request, "executionStartToCloseTimeout"),
                 text(request, "taskStartToCloseTimeout"),
                 text(request, "childPolicy"),
-                parseStringList(request.path("tagList")),
+                executionTags(request.path("tagList"), "tagList"),
                 text(request, "lambdaRole")));
         ObjectNode response = objectMapper.createObjectNode();
         response.put("runId", runId);
@@ -413,43 +428,56 @@ public class SwfJsonHandler {
 
     /**
      * Builds the filter from whichever of the mutually exclusive filter members is present.
-     * SWF applies at most one of executionFilter/typeFilter/tagFilter, plus the time filter
-     * that matches the list flavour (startTimeFilter for open, either for closed).
+     * SWF takes at most one of executionFilter/typeFilter/tagFilter/closeStatusFilter, plus the time filter
+     * that matches the list flavour (startTimeFilter for open, either for closed). A filter without the member it
+     * filters by is refused, not dropped: its answer would hold every execution.
      */
     private ExecutionFilter buildFilter(JsonNode request, boolean closed) {
         ExecutionFilter filter = ExecutionFilter.all();
+        List<String> exclusive = new ArrayList<>();
 
-        JsonNode executionFilter = request.path("executionFilter");
-        if (executionFilter.hasNonNull("workflowId")) {
-            String workflowId = JsonNodes.asText(executionFilter.path("workflowId"));
+        String workflowId = filterValue(request, "executionFilter", "workflowId");
+        if (workflowId != null) {
+            exclusive.add("WorkflowExecutionFilter");
             filter = filter.and(execution -> workflowId.equals(execution.getWorkflowId()));
         }
 
-        JsonNode typeFilter = request.path("typeFilter");
-        if (typeFilter.hasNonNull("name")) {
-            String name = JsonNodes.asText(typeFilter.path("name"));
-            String version = JsonNodes.asText(typeFilter.path("version"), null);
+        String name = filterValue(request, "typeFilter", "name");
+        if (name != null) {
+            exclusive.add("WorkflowTypeFilter");
+            String version = nested(request, "typeFilter", "version");
             filter = filter.and(execution -> name.equals(execution.getWorkflowTypeName())
                     && (version == null || version.isEmpty() || version.equals(execution.getWorkflowTypeVersion())));
         }
 
-        JsonNode tagFilter = request.path("tagFilter");
-        if (tagFilter.hasNonNull("tag")) {
-            String tag = JsonNodes.asText(tagFilter.path("tag"));
+        String tag = filterValue(request, "tagFilter", "tag");
+        if (tag != null) {
+            exclusive.add("TagFilter");
             filter = filter.and(execution -> execution.getTagList().contains(tag));
         }
 
         if (closed) {
-            JsonNode closeStatusFilter = request.path("closeStatusFilter");
-            if (closeStatusFilter.hasNonNull("status")) {
-                String status = JsonNodes.asText(closeStatusFilter.path("status"));
+            String status = filterValue(request, "closeStatusFilter", "status");
+            if (status != null) {
+                exclusive.add("CloseStatusFilter");
                 filter = filter.and(execution -> status.equals(execution.getCloseStatus()));
             }
             filter = filter.and(timeFilter(request.path("closeTimeFilter"),
                     execution -> execution.getCloseTimestamp() != null ? execution.getCloseTimestamp() : 0.0));
         }
+        if (exclusive.size() > 1) {
+            throw SwfFaults.exclusiveFilters(exclusive);
+        }
         return filter.and(timeFilter(request.path("startTimeFilter"),
                 SwfWorkflowExecution::getStartTimestamp));
+    }
+
+    private static String filterValue(JsonNode request, String filter, String member) {
+        String value = nested(request, filter, member);
+        if (value == null && request.hasNonNull(filter)) {
+            throw SwfFaults.missingRequired(filter + "." + member);
+        }
+        return value;
     }
 
     private ExecutionFilter timeFilter(JsonNode filterNode,
@@ -491,6 +519,11 @@ public class SwfJsonHandler {
                 throw SwfFaults.invalidPageToken();
             }
             task = service.decisionTaskForToken(page.taskToken());
+            // "Keep all other arguments unchanged": the domain and the task list are what the caller was checked on.
+            if (!Objects.equals(task.getDomain(), text(request, "domain"))
+                    || !Objects.equals(task.getTaskList(), nested(request, "taskList", "name"))) {
+                throw SwfFaults.invalidPageToken();
+            }
             offset = page.offset();
         } else {
             Optional<SwfDecisionTask> maybeTask = service.pollForDecisionTask(region,
@@ -578,10 +611,25 @@ public class SwfJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response respondDecisionTaskCompleted(JsonNode request) {
-        service.respondDecisionTaskCompleted(text(request, "taskToken"),
-                parseDecisions(request.path("decisions")), text(request, "executionContext"));
+    private Response respondDecisionTaskCompleted(JsonNode request, String authorization) {
+        String taskToken = text(request, "taskToken");
+        service.respondDecisionTaskCompleted(taskToken,
+                parseDecisions(request.path("decisions"), permitted(taskToken, authorization)),
+                text(request, "executionContext"));
         return empty();
+    }
+
+    /**
+     * Whether the caller's policies allow a decision of the task {@code taskToken} is for, by its type and attributes:
+     * AWS checks each as an action of its own, {@code swf:<type>}, on the domain the task is in. A decision to schedule
+     * a Lambda function is no action, and the request's own check decides it.
+     */
+    private BiPredicate<String, JsonNode> permitted(String taskToken, String authorization) {
+        Optional<String> domain = taskToken == null ? Optional.empty() : service.findDomainArnOfTask(taskToken);
+        return (type, attributes) -> IamConditionContextResolver.pseudoActionConditions("swf:" + type, attributes)
+                .map(keys -> domain.isPresent() && enforcement.entryRefusal(authorization, "swf:" + type, domain.get(),
+                        keys).isEmpty())
+                .orElse(true);
     }
 
     /**
@@ -589,7 +637,7 @@ public class SwfJsonHandler {
      * attribute member name is the decision type with a lower-cased first letter, which is
      * how the model names every one of the thirteen decision types.
      */
-    private List<Decision> parseDecisions(JsonNode decisionsNode) {
+    private List<Decision> parseDecisions(JsonNode decisionsNode, BiPredicate<String, JsonNode> permitted) {
         List<Decision> decisions = new ArrayList<>();
         if (!decisionsNode.isArray()) {
             return decisions;
@@ -601,7 +649,12 @@ public class SwfJsonHandler {
             }
             String attributesField = Character.toLowerCase(type.charAt(0)) + type.substring(1)
                     + "DecisionAttributes";
-            decisions.add(new Decision(type, toMap(node.path(attributesField))));
+            JsonNode attributes = node.path(attributesField);
+            if (STARTING_DECISIONS.contains(type)) {
+                executionTags(attributes.path("tagList"),
+                        "decisions." + (decisions.size() + 1) + ".member." + attributesField + ".tagList");
+            }
+            decisions.add(new Decision(type, toMap(attributes), permitted.test(type, attributes)));
         }
         return decisions;
     }
@@ -710,6 +763,32 @@ public class SwfJsonHandler {
                     tags.put(key, JsonNodes.asText(entry.path("value"), ""));
                 }
             }
+        }
+        return tags;
+    }
+
+    /**
+     * The tags of an execution, at most five, each a string, as IAM reads each by its place in the list: the member of
+     * the request at {@code path}.
+     */
+    private static List<String> executionTags(JsonNode tagList, String path) {
+        List<String> tags = parseStringList(tagList);
+        if (tags == null) {
+            return null;
+        }
+        for (int i = 0; i < tags.size(); i++) {
+            JsonNode tag = tagList.get(i);
+            if (tag.isNull()) {
+                throw SwfFaults.missingRequired(path + "." + (i + 1) + ".member");
+            }
+            if (!tag.isValueNode()) {
+                throw SwfFaults.validationConstraint(tag.toString(), path + "." + (i + 1) + ".member",
+                        "Member must be a string.");
+            }
+        }
+        if (tags.size() > SwfConstants.MAX_EXECUTION_TAGS) {
+            throw SwfFaults.validation(SmithyValidationErrors.message(List.of(SmithyValidationErrors.sizeOutOfRange(
+                    path, tags.size(), 0, SwfConstants.MAX_EXECUTION_TAGS))));
         }
         return tags;
     }

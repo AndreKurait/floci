@@ -400,9 +400,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         String name = (String) request.get("name");
         String description = (String) request.get("description");
 
-        @SuppressWarnings("unchecked")
-        Map<String, String> tags = request.get("tags") instanceof Map<?, ?> m
-                ? (Map<String, String>) m : new HashMap<>();
+        Map<String, String> tags = requestTags(request);
 
         String customId = ReservedTags.extractOverrideApiId(tags);
         String apiId = customId != null ? customId : shortId(10);
@@ -1541,11 +1539,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         if (request.get("canarySettings") instanceof Map<?, ?> canary) {
             stage.setCanarySettings(canarySettings(canary));
         }
-        if (request.get("tags") instanceof Map<?, ?> tags) {
-            tags.forEach((k, v) -> {
-                if (k instanceof String key && v instanceof String val) stage.getTags().put(key, val);
-            });
-        }
+        stage.getTags().putAll(requestTags(request));
         if (request.get("accessLogSettings") instanceof Map<?, ?> logs) {
             stage.setAccessLogSettings(new Stage.AccessLogSettings(
                     logs.get("destinationArn") instanceof String arn ? arn : null,
@@ -2512,11 +2506,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         }
         apiKey.setStageKeys(stageKeys);
 
-        Map<String, String> tags = new HashMap<>();
-        if (request.get("tags") instanceof Map<?, ?> rawTags) {
-            rawTags.forEach((key, value) -> tags.put(String.valueOf(key), String.valueOf(value)));
-        }
-        apiKey.setTags(tags);
+        apiKey.setTags(requestTags(request));
 
         apiKeyStore.put(apiKeyGlobalKey(region, apiKey.getId()), apiKey);
         LOG.infov("Created API Key {0}", apiKey.getId());
@@ -2761,10 +2751,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             throw new AwsException("BadRequestException", "Usage Plan name must be specified", 400);
         }
         UsagePlan.Limits limits = UsagePlanLimits.fromRequest(request);
-        Map<String, String> tags = new HashMap<>();
-        if (request.get("tags") instanceof Map<?, ?> rawTags) {
-            rawTags.forEach((key, value) -> tags.put(String.valueOf(key), String.valueOf(value)));
-        }
+        Map<String, String> tags = requestTags(request);
 
         String customId = ReservedTags.extractOverrideApiId(tags);
         String planId = customId != null ? customId : shortId(10);
@@ -3503,6 +3490,24 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             }
         }
         return false;
+    }
+
+    /**
+     * The tags of a create's {@code request}, each value as its text, none without {@code tags}. A null value is
+     * refused, as a server refuses a null in a map: left out, it would make the resource without a tag that the request
+     * was checked with.
+     */
+    private static Map<String, String> requestTags(Map<String, Object> request) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        if (request.get("tags") instanceof Map<?, ?> given) {
+            given.forEach((key, value) -> {
+                if (value == null) {
+                    throw ApiGatewayErrors.tagValueNotString(String.valueOf(key));
+                }
+                tags.put(String.valueOf(key), String.valueOf(value));
+            });
+        }
+        return tags;
     }
 
     private static Map<String, String> stringMap(Object value) {
@@ -4288,10 +4293,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         applyRequestedDomainSettings(domain, request);
         // Nothing is provisioned behind the domain, so it is usable as soon as it exists.
         domain.setDomainNameStatus("AVAILABLE");
-        if (request.get("tags") instanceof Map<?, ?> tags && !tags.isEmpty()) {
-            Map<String, String> copied = new LinkedHashMap<>();
-            tags.forEach((key, value) -> copied.put(String.valueOf(key), String.valueOf(value)));
-            domain.setTags(copied);
+        Map<String, String> tags = requestTags(request);
+        if (!tags.isEmpty()) {
+            domain.setTags(tags);
         }
 
         // AWS enforces global uniqueness of custom domain names across all regions. The check and
@@ -7928,13 +7932,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         // than transitioning PENDING → AVAILABLE as it does in AWS.
         link.setStatus("AVAILABLE");
 
-        if (request.get("tags") instanceof Map<?, ?> tags) {
-            Map<String, String> stringTags = new HashMap<>();
-            tags.forEach((k, v) -> {
-                if (k != null && v != null) stringTags.put(k.toString(), v.toString());
-            });
-            link.setTags(stringTags);
-        }
+        link.setTags(requestTags(request));
 
         vpcLinkStore.put(vpcLinkKey(region, link.getId()), link);
         LOG.infov("Created VPC Link: {0} ({1}) in {2}", link.getName(), link.getId(), region);

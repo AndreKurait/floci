@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.msk.MskScramSecretsService;
@@ -53,12 +54,15 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
     private final MskService msk;
     private final MskScramSecretsService scramSecrets;
     private final CfnResourceAccess access;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public MskCfnProvisioner(MskService msk, MskScramSecretsService scramSecrets, CfnResourceAccess access) {
+    public MskCfnProvisioner(MskService msk, MskScramSecretsService scramSecrets, CfnResourceAccess access,
+                             CfnOperationCaller operationCaller) {
         this.msk = msk;
         this.scramSecrets = scramSecrets;
         this.access = access;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -101,8 +105,8 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
                     "EnhancedMonitoring", "LoggingInfo", "ConfigurationInfo", "OpenMonitoring", "StorageMode",
                     "Rebalancing")), CreateClusterRequest.class);
             request.setTags(tags);
-            create(CLUSTER, request.getClusterName(), "ConflictException",
-                    () -> r.setPhysicalId(msk.createCluster(request).getClusterArn()));
+            create(CLUSTER, request.getClusterName(), "ConflictException", () -> r.setPhysicalId(
+                    msk.createCluster(request, operationCaller.caller(ctx.region())).getClusterArn()));
             awaitActive(r.getPhysicalId());
         } else {
             String arn = r.getPhysicalId();

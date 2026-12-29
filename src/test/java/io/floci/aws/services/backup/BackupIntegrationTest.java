@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.backup.model.BackupJob;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.TestTime;
 import io.quarkus.arc.Arc;
 import io.quarkus.test.junit.QuarkusMock;
@@ -57,6 +58,7 @@ class BackupIntegrationTest {
 
     private static final String AUTH = "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/backup/aws4_request";
     private static final String EU_AUTH = "AWS4-HMAC-SHA256 Credential=test/20260205/eu-west-1/backup/aws4_request";
+    private static final String S3_AUTH = "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/s3/aws4_request";
     private static final String VAULT_NAME = "test-vault";
     private static final String IAM_ROLE = "arn:aws:iam::000000000000:role/backup-role";
     private static final String RESOURCE_ARN = "arn:aws:dynamodb:us-east-1:000000000000:table/my-table";
@@ -72,6 +74,7 @@ class BackupIntegrationTest {
 
     @BeforeAll
     static void runJobsOnAControlledTimeline() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().backup().jobCompletionDelaySeconds()).thenReturn(JOB_COMPLETION_DELAY_SECONDS);
         QuarkusMock.installMockForType(new BackupService(
@@ -81,6 +84,7 @@ class BackupIntegrationTest {
                 Arc.container().instance(SnsService.class).get(),
                 Arc.container().instance(BackupTopicAccess.class).get(),
                 Arc.container().instance(BackupVaultKeys.class).get(),
+                Arc.container().instance(BackupSourceTags.class).get(),
                 time.clock(), time.newScheduler()), BackupService.class);
     }
 
@@ -349,7 +353,8 @@ class BackupIntegrationTest {
                 {
                   "BackupVaultName": "%s",
                   "ResourceArn": "%s",
-                  "IamRoleArn": "%s"
+                  "IamRoleArn": "%s",
+                  "RecoveryPointTags": {"env": "prod"}
                 }
                 """.formatted(VAULT_NAME, RESOURCE_ARN, IAM_ROLE))
         .when()
@@ -359,6 +364,31 @@ class BackupIntegrationTest {
             .body("BackupJobId", notNullValue())
             .body("BackupVaultArn", containsString("backup-vault:"))
             .extract().path("BackupJobId");
+    }
+
+    @Test
+    @Order(41)
+    void aRecoveryPointTagUnderTheReservedPrefixIsRefused() {
+        given()
+            .header("Authorization", AUTH)
+            .contentType("application/json")
+            .body("""
+                {
+                  "BackupVaultName": "%s",
+                  "ResourceArn": "%s",
+                  "IamRoleArn": "%s",
+                  "RecoveryPointTags": {"env": "prod", "aws:cloudformation:stack-name": "other"}
+                }
+                """.formatted(VAULT_NAME, RESOURCE_ARN, IAM_ROLE))
+        .when()
+            .put("/backup-jobs")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterValueException"))
+            .body("message", equalTo("Invalid tag key, tag keys must not contain reserved prefix \"aws:\""));
+        given().header("Authorization", AUTH)
+        .when().get("/backup-jobs/?backupVaultName=" + VAULT_NAME)
+        .then().statusCode(200).body("BackupJobs.BackupJobId", equalTo(List.of(jobId)));
     }
 
     @Test
@@ -373,7 +403,8 @@ class BackupIntegrationTest {
             .body("BackupJobId", equalTo(jobId))
             .body("State", equalTo("CREATED"))
             .body("PercentDone", equalTo("0.0"))
-            .body("BackupVaultName", equalTo(VAULT_NAME));
+            .body("BackupVaultName", equalTo(VAULT_NAME))
+            .body("$", not(hasKey("RecoveryPointTags")));
 
         // One second in, the job is running; it stays so until the completion delay is up.
         time.advance(Duration.ofSeconds(1).minusMillis(1));
@@ -538,7 +569,8 @@ class BackupIntegrationTest {
             .statusCode(200)
             .body("RecoveryPointArn", equalTo(recoveryPointArn))
             .body("BackupVaultName", equalTo(VAULT_NAME))
-            .body("Status", equalTo("COMPLETED"));
+            .body("Status", equalTo("COMPLETED"))
+            .body("$", not(hasKey("Tags")));
     }
 
     @Test
@@ -551,7 +583,29 @@ class BackupIntegrationTest {
         .then()
             .statusCode(200)
             .body("RecoveryPoints", hasSize(1))
-            .body("RecoveryPoints[0].RecoveryPointArn", equalTo(recoveryPointArn));
+            .body("RecoveryPoints[0].RecoveryPointArn", equalTo(recoveryPointArn))
+            .body("RecoveryPoints[0]", not(hasKey("Tags")));
+    }
+
+    @Test
+    @Order(51)
+    void recoveryPointTagsCanBeListedAddedAndRemoved() {
+        given().header("Authorization", AUTH)
+        .when().get("/tags/" + recoveryPointArn)
+        .then().statusCode(200).body("Tags", equalTo(Map.of("env", "prod")));
+
+        given().header("Authorization", AUTH).contentType("application/json")
+            .body("{\"Tags\":{\"team\":\"platform\"}}")
+        .when().post("/tags/" + recoveryPointArn)
+        .then().statusCode(200).body(emptyString());
+        given().header("Authorization", AUTH).contentType("application/json")
+            .body("{\"TagKeyList\":[\"env\"]}")
+        .when().post("/untag/" + recoveryPointArn)
+        .then().statusCode(200).body(emptyString());
+
+        given().header("Authorization", AUTH)
+        .when().get("/tags/" + recoveryPointArn)
+        .then().statusCode(200).body("Tags", equalTo(Map.of("team", "platform")));
     }
 
     @Test
@@ -598,6 +652,56 @@ class BackupIntegrationTest {
         .then()
             .statusCode(200)
             .body("NumberOfRecoveryPoints", equalTo(0));
+    }
+
+    @Test
+    @Order(56)
+    void aRecoveryPointHasTheTagsOfTheResourceAndThoseOfTheJobBeforeThem() {
+        String table = "arn:aws:dynamodb:us-east-1:000000000000:table/backup-source-tags";
+        dynamoDb("CreateTable", """
+                {"TableName":"backup-source-tags","BillingMode":"PAY_PER_REQUEST",
+                 "AttributeDefinitions":[{"AttributeName":"id","AttributeType":"S"}],
+                 "KeySchema":[{"AttributeName":"id","KeyType":"HASH"}],
+                 "Tags":[{"Key":"env","Value":"table"},{"Key":"owner","Value":"platform"}]}""");
+        given().header("Authorization", S3_AUTH).when().put("/backup-source-tags").then().statusCode(200);
+        given().header("Authorization", S3_AUTH).contentType("application/xml")
+            .body("<Tagging><TagSet><Tag><Key>env</Key><Value>bucket</Value></Tag></TagSet></Tagging>")
+        .when().put("/backup-source-tags?tagging").then().statusCode(204);
+        try {
+            assertRecoveryPointTags(table, Map.of("env", "prod", "owner", "platform"));
+            assertRecoveryPointTags("arn:aws:s3:::backup-source-tags", Map.of("env", "prod"));
+            assertRecoveryPointTags("arn:aws:s3:::backup-source-tags", "{}", Map.of("env", "bucket"));
+        } finally {
+            dynamoDb("DeleteTable", "{\"TableName\":\"backup-source-tags\"}");
+            given().header("Authorization", S3_AUTH).when().delete("/backup-source-tags").then().statusCode(204);
+        }
+    }
+
+    private static void assertRecoveryPointTags(String resourceArn, Map<String, String> expected) {
+        assertRecoveryPointTags(resourceArn, "{\"env\":\"prod\"}", expected);
+    }
+
+    /** Backs {@code resourceArn} up with {@code jobTags} and deletes the recovery point again. */
+    private static void assertRecoveryPointTags(String resourceArn, String jobTags, Map<String, String> expected) {
+        String job = given().header("Authorization", AUTH).contentType("application/json")
+            .body("""
+                {"BackupVaultName":"%s","ResourceArn":"%s","IamRoleArn":"%s","RecoveryPointTags":%s}
+                """.formatted(VAULT_NAME, resourceArn, IAM_ROLE, jobTags))
+        .when().put("/backup-jobs").then().statusCode(200).extract().path("BackupJobId");
+        completeJob(job);
+        String recoveryPoint = given().header("Authorization", AUTH).when().get("/backup-jobs/" + job)
+                .then().statusCode(200).extract().path("RecoveryPointArn");
+        given().header("Authorization", AUTH).when().get("/tags/" + recoveryPoint)
+                .then().statusCode(200).body("Tags", equalTo(expected));
+        given().header("Authorization", AUTH)
+        .when().delete("/backup-vaults/" + VAULT_NAME + "/recovery-points/" + recoveryPoint).then().statusCode(204);
+    }
+
+    private static void dynamoDb(String operation, String body) {
+        given().contentType("application/x-amz-json-1.0")
+            .header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/dynamodb/aws4_request")
+            .header("X-Amz-Target", "DynamoDB_20120810." + operation).body(body)
+        .when().post("/").then().statusCode(200);
     }
 
     // ── Tags ───────────────────────────────────────────────────────────────────

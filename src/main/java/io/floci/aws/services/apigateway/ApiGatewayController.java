@@ -1472,7 +1472,7 @@ public class ApiGatewayController {
         Map<String, String> tags = new HashMap<>();
         members.forEach((key, value) -> {
             if (!(value instanceof String text)) {
-                throw new AwsException("BadRequestException", "The value of tag " + key + " must be a string.", 400);
+                throw ApiGatewayErrors.tagValueNotString(String.valueOf(key));
             }
             tags.put(String.valueOf(key), text);
         });

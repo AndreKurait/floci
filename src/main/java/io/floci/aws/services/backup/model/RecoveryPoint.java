@@ -5,10 +5,14 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.util.Map;
+
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class RecoveryPoint {
+
+    public static final String TAGS_FIELD = "Tags";
 
     @JsonProperty("RecoveryPointArn")
     private String recoveryPointArn;
@@ -57,6 +61,11 @@ public class RecoveryPoint {
 
     @JsonProperty("LastRestoreTime")
     private Long lastRestoreTime;
+
+    // ListTags answers them; BackupController strips them from the recovery point itself, which has no such member.
+    // Null on recovery points stored before they existed.
+    @JsonProperty(TAGS_FIELD)
+    private volatile Map<String, String> tags;
 
     public RecoveryPoint() {}
 
@@ -107,4 +116,7 @@ public class RecoveryPoint {
 
     public Long getLastRestoreTime() { return lastRestoreTime; }
     public void setLastRestoreTime(Long lastRestoreTime) { this.lastRestoreTime = lastRestoreTime; }
+
+    public Map<String, String> getTags() { return tags; }
+    public void setTags(Map<String, String> tags) { this.tags = tags; }
 }

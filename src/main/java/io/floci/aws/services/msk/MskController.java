@@ -1,9 +1,11 @@
 package io.floci.aws.services.msk;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.msk.model.ConfigurationRevision;
 import io.floci.aws.services.msk.model.ConfigurationRevisionDetail;
 import io.floci.aws.services.msk.model.CreateClusterRequest;
@@ -22,8 +24,11 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 
 import java.nio.charset.StandardCharsets;
 import java.time.format.DateTimeFormatter;
@@ -53,20 +58,28 @@ public class MskController {
 
     @POST
     @Path("/v1/clusters")
-    public Response createCluster(CreateClusterRequest request) {
-        MskCluster cluster = mskService.createCluster(request);
+    public Response createCluster(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                  CreateClusterRequest request) {
+        MskCluster cluster = mskService.createCluster(request, caller(headers, uriInfo));
         return Response.ok(Map.of("clusterArn", cluster.getClusterArn(), "clusterName", cluster.getClusterName(), "state", cluster.getState())).build();
     }
 
     @POST
     @Path("/api/v2/clusters")
-    public Response createClusterV2(CreateClusterV2Request request) {
-        MskCluster cluster = mskService.createCluster(request);
+    public Response createClusterV2(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                    CreateClusterV2Request request) {
+        MskCluster cluster = mskService.createCluster(request, caller(headers, uriInfo));
         return Response.ok(Map.of(
                 "clusterArn", cluster.getClusterArn(),
                 "clusterName", cluster.getClusterName(),
                 "state", cluster.getState(),
                 "clusterType", clusterType(cluster))).build();
+    }
+
+    /** Who a request to AWS KMS is made as: whoever signed the one being served. */
+    private static Caller caller(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
     }
 
     @GET

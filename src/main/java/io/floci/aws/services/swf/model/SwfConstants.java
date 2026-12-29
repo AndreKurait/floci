@@ -93,6 +93,9 @@ public final class SwfConstants {
 
     public static final String TIMEOUT_NONE = "NONE";
 
+    /** The tags an execution has at most: "You can specify a maximum of 5 tags." */
+    public static final int MAX_EXECUTION_TAGS = 5;
+
     private SwfConstants() {
     }
 

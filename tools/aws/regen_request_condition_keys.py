@@ -207,6 +207,11 @@ it. Two readings say which, and where:
   or destination, on a service's quota, on a web ACL's logging or on a resource policy gives its key the member
   fetch_named_member_conditions.py names, whose docstring lists each.
 - `ssm`: the four resource data sync operations read `ssm:SyncType` from `SyncType`.
+- `swf`: a request is checked with the parameters the SWF developer guide's API summary says can be constrained on its
+  action: the task list it polls, counts or starts with (`swf:taskList.name`), the workflow or activity type it names,
+  the name, version and default task list one registers, the type or the tag it filters executions by, and each of the
+  first five tags of an execution it starts (`swf:tagList.member.0` from `tagList.at(0)`). The decisions a
+  RespondDecisionTaskCompleted holds, which the guide lists as a pseudo API, are actions of their own (`pseudoActions`).
 
 The table comes from two sources:
 
@@ -253,7 +258,10 @@ whether the first instance of a line is read, as one mailbox, or every one, each
 its `From`, `To`, `Cc`, `Bcc` and `Return-Path`). `keyValues` gives the values a key supports, where the source of its
 operation's parameters lists them (`airflow:ResourceType`'s `DAG`, `Connection` and on) or its row names the member of a
 request that takes them (`rds:DatabaseEngine`, "refer to the engine parameter in CreateDBInstance API"), and `operationActions` the
-action such a source says its operation is authorized as. `keyTypes` gives each key the types
+action such a source says its operation is authorized as. `pseudoActions` gives an action whose request holds entries
+that are actions of their own, each checked with a policy as a request is (SWF's decisions), the list they are in
+(`entries`), each with the member of its attributes that gives each of its keys a value (`actions`), and the global keys
+the source says are not available for one (`notCarried`), as it spells them. `keyTypes` gives each key the types
 the reference gives it, so a key holding an ARN is given no value of another form. A member that takes a name as well
 as an ARN (ECS's `cluster`, Secrets Manager's `SecretId`) gives such a key the ARN of the resource the name names
 instead, the one `arnKeyResources` gives in the request resources table's spelling, which the request is checked on
@@ -361,6 +369,7 @@ import fetch_ses_endpoint_conditions
 import fetch_ses_mail_manager_conditions
 import fetch_ses_sending_conditions
 import fetch_stepfunctions_version_permissions
+import fetch_swf_conditions
 import fetch_sts_conditions
 import fetch_sts_source_identity
 import http_fetch
@@ -382,6 +391,8 @@ REST_PROTOCOLS = ("rest-json", "rest-xml")
 # The last step of a path that holds how many a list of a flat form has, in place of the `*` standing for each of them:
 # its structures (`NodeGroupConfiguration.count()`), or its different values (`PreferredAvailabilityZones.distinct()`).
 COUNT_STEPS = {"count()": "structure", "distinct()": "scalar"}
+# A step of a member's path to the one element of a list at a place in it, counted from none (`tagList.at(0)`).
+ELEMENT_STEP_RE = fetch_elasticache_conditions.ELEMENT_STEP_RE
 # A `<Member>=<value>` part of a key's format, and a member's place in the format the table writes.
 FORMAT_VALUE_RE = re.compile(r"(?P<member>[A-Za-z]+)=<[a-z-]+>")
 FORMAT_PLACE_RE = re.compile(r"\{(?P<member>[A-Za-z]+)}")
@@ -650,6 +661,7 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
     "states": [{"model": "stepfunctions",
                 "source": REPO_ROOT / "tools/aws/sources/stepfunctions-version-permissions.json",
                 "fetcher": fetch_stepfunctions_version_permissions}],
+    "swf": [{"model": "swf", "source": fetch_swf_conditions.OUTPUT, "fetcher": fetch_swf_conditions}],
     "ses": [{"model": "ses", "source": REPO_ROOT / "tools/aws/sources/ses-sending-conditions.json",
              "fetcher": fetch_ses_sending_conditions},
             {"model": "mailmanager", "source": REPO_ROOT / "tools/aws/sources/ses-mail-manager-condition-keys.json",
@@ -1948,8 +1960,10 @@ def _stepped(model: dict, shape: str, names: list[str], steps: list[str]) -> str
 
 
 def uncaptured(path: str) -> str:
-    """A member path with each step a variable is filled from (`*()`, `*(<member>)`) as the element step it is, `*`."""
-    return ".".join("*" if step.startswith("*(") else step for step in path.split("."))
+    """A member path with each step a variable is filled from (`*()`, `*(<member>)`), and each to one element of a list
+    by its place (`ELEMENT_STEP_RE`), as the element step it is, `*`."""
+    return ".".join("*" if step.startswith("*(") or ELEMENT_STEP_RE.fullmatch(step) else step
+                    for step in path.split("."))
 
 
 def _named_readable(model: dict, shape: str, path: str, path_labels: bool = False) -> bool:
@@ -2348,6 +2362,12 @@ def carried_member(model: dict, shape: str, path: str, xml: bool) -> tuple[str, 
     steps = []
     for index, step in enumerate(path.split(".")):
         spec = model["shapes"][shape]
+        if ELEMENT_STEP_RE.fullmatch(step):
+            if xml or spec.get("type") != "list":
+                raise ValueError(f"{path} reaches one element of what is no list of a JSON body")
+            steps.append(step)
+            shape = spec["member"]["shape"]
+            continue
         if step == "*":
             element = spec.get("member") or spec["value"]
             if xml and ("member" not in spec or spec.get("flattened")):
@@ -2571,6 +2591,17 @@ def validate(document: dict) -> list[str]:
               "nodeProperties.nodeRangeProperties.*.container", "ecsProperties.taskProperties.*.containers.*"
               } <= set(nested.get("batch:RegisterJobDefinition", [])):
         problems.append("batch:RegisterJobDefinition does not check each container of its job definition on its own")
+    pseudo = document.get("pseudoActions", {})
+    if not isinstance(pseudo, dict) or any(
+            set(held) != {"entries", "actions", "notCarried"} or not held["actions"]
+            or not all(name.split(":", 1)[0] == action.split(":", 1)[0] and name not in actions
+                       and all(isinstance(path, str) for path in keys.values())
+                       for name, keys in held["actions"].items())
+            or not all(key.startswith("aws:") for key in held["notCarried"]) for action, held in pseudo.items()):
+        problems.append("pseudoActions is not the entries of an action's request that are actions of their own, each "
+                        "with the member giving each of its keys a value")
+    elif "swf:ScheduleActivityTask" not in pseudo.get("swf:RespondDecisionTaskCompleted", {}).get("actions", {}):
+        problems.append("swf:RespondDecisionTaskCompleted does not check each of its decisions on its own")
     if defaults.get("kms:GetKeyPolicy", {}).get("kms:PolicyName") != "default":
         problems.append("kms:GetKeyPolicy does not give kms:PolicyName the value default without a PolicyName")
     member_values = document.get("memberValues", {})
@@ -4260,7 +4291,8 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                              for key, form in sorted(SERVICES[namespace]["forms"].items())
                              if any(key in keys for keys in actions.values())},
             "memberHeaders": headers, "keyValues": key_values(actions, data),
-            "operationActions": operation_actions(actions)}, provenance
+            "operationActions": operation_actions(actions),
+            "pseudoActions": pseudo_actions()}, provenance
 
 
 # A failure an entry's code is documented with that refuses the entry to its caller: PutEvents' "AccessDeniedException
@@ -4602,6 +4634,11 @@ def names_member(action: str, model: dict, names: list[str]) -> str:
     if len(found) != 1:
         raise ValueError(f"{action}'s request has {len(found)} members holding {', '.join(names)}, not one")
     return carried_member(model, shape, found[0], model["metadata"]["protocol"] == "rest-xml")[0]
+
+
+def pseudo_actions() -> dict[str, dict]:
+    """What each action's request holds that a vendored page says is an action of its own (`pseudoActions`)."""
+    return json.loads(fetch_swf_conditions.OUTPUT.read_text(encoding="utf-8"))["pseudoActions"]
 
 
 def operation_actions(actions: dict[str, list[str]]) -> dict[str, str]:

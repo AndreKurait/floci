@@ -174,6 +174,40 @@ class RdsResourceIamIntegrationTest {
         }
     }
 
+    /** An automated backup is checked with its own tags, while its instance lives and once it is retained. */
+    @Test
+    void anAutomatedBackupIsCheckedWithItsTags() {
+        String name = "iam-backup-" + UUID.randomUUID().toString().substring(0, 12);
+        String user = "rds-backup-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        policy(user, """
+                [{"Effect":"Allow","Action":["rds:ListTagsForResource","rds:DeleteDBInstanceAutomatedBackup"],
+                  "Resource":"*"},
+                 {"Effect":"Deny","Action":["rds:ListTagsForResource","rds:DeleteDBInstanceAutomatedBackup"],
+                  "Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/Keep":"yes"}}}]
+                """);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+                RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                        credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String resourceId = root.createDBInstance(r -> r.dbInstanceIdentifier(name).engine("postgres")
+                    .dbInstanceClass("db.t3.micro").allocatedStorage(20).masterUsername("admin")
+                    .masterUserPassword("Password12345").tagSpecifications(specification ->
+                            specification.resourceType("auto-backup").tags(tag("Keep", "yes"))))
+                    .dbInstance().dbiResourceId();
+            String arn = "arn:aws:rds:us-east-1:" + ACCOUNT + ":auto-backup:ab-" + resourceId.substring("db-".length());
+            denied(() -> limited.listTagsForResource(r -> r.resourceName(arn)));
+            root.deleteDBInstance(r -> r.dbInstanceIdentifier(name).skipFinalSnapshot(true)
+                    .deleteAutomatedBackups(false));
+            denied(() -> limited.listTagsForResource(r -> r.resourceName(arn)));
+            denied(() -> limited.deleteDBInstanceAutomatedBackup(r -> r.dbiResourceId(resourceId)));
+            denied(() -> limited.deleteDBInstanceAutomatedBackup(r -> r.dbInstanceAutomatedBackupsArn(arn)));
+            root.removeTagsFromResource(r -> r.resourceName(arn).tagKeys("Keep"));
+            assertEquals(List.of(), limited.listTagsForResource(r -> r.resourceName(arn)).tagList());
+            limited.deleteDBInstanceAutomatedBackup(r -> r.dbiResourceId(resourceId));
+        }
+    }
+
     @ParameterizedTest
     @CsvSource({"cluster,cluster-pg,CreateDBCluster", "db,pg,CreateDBInstance"})
     void aCreateNeedsItsExplicitParameterGroupButTagsOnlyTheNewDatabase(String type, String groupType, String action) {

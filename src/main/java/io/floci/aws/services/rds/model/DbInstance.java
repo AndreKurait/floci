@@ -88,6 +88,8 @@ public class DbInstance {
     private String masterUserSecretStatus;
     private String masterUserSecretKmsKeyId;
     private volatile Map<String, String> tags = new LinkedHashMap<>();
+    /** The tags of the automated backups it has while its retention is above 0, which are not its own. */
+    private volatile Map<String, String> automatedBackupTags = new LinkedHashMap<>();
     private List<DbRoleAssociation> associatedRoles = new ArrayList<>();
     private Instant createdAt;
     private int proxyPort;
@@ -282,7 +284,13 @@ public class DbInstance {
     public void setKmsKeyId(String kmsKeyId) { this.kmsKeyId = kmsKeyId; }
 
     public int getBackupRetentionPeriod() { return backupRetentionPeriod; }
-    public void setBackupRetentionPeriod(int backupRetentionPeriod) { this.backupRetentionPeriod = backupRetentionPeriod; }
+    /** A retention of 0 ends the automated backups, and their tags with them. */
+    public void setBackupRetentionPeriod(int backupRetentionPeriod) {
+        this.backupRetentionPeriod = backupRetentionPeriod;
+        if (backupRetentionPeriod == 0) {
+            automatedBackupTags = new LinkedHashMap<>();
+        }
+    }
 
     public String getPreferredBackupWindow() { return preferredBackupWindow; }
     public void setPreferredBackupWindow(String preferredBackupWindow) { this.preferredBackupWindow = preferredBackupWindow; }
@@ -337,6 +345,21 @@ public class DbInstance {
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>(); }
+
+    public Map<String, String> getAutomatedBackupTags() { return automatedBackupTags; }
+    public void setAutomatedBackupTags(Map<String, String> tags) {
+        this.automatedBackupTags = tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>();
+    }
+
+    /** Whether it has automated backups of its own; those of a cluster's instance are the cluster's. */
+    public boolean keepsAutomatedBackups() {
+        return backupRetentionPeriod > 0 && (dbClusterIdentifier == null || dbClusterIdentifier.isBlank());
+    }
+
+    /** Tags the automated backups that start with the retention it was just given. */
+    public void tagStartedBackups(Map<String, String> tags) {
+        setAutomatedBackupTags(keepsAutomatedBackups() ? tags : null);
+    }
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }

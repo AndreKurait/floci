@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.TagHandler;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -45,6 +46,15 @@ public class ApiGatewayTagHandler implements TagHandler {
     @Override
     public boolean tagResourceUsesPut() {
         return true;
+    }
+
+    @Override
+    public void checkTagRequest(String arn, JsonNode request) {
+        for (Map.Entry<String, JsonNode> tag : request.path("tags").properties()) {
+            if (tag.getValue().isNull()) {
+                throw ApiGatewayErrors.tagValueNotString(tag.getKey());
+            }
+        }
     }
 
     @Override

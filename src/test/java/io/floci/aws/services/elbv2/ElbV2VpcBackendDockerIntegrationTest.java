@@ -12,6 +12,7 @@ import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -207,8 +208,9 @@ class ElbV2VpcBackendDockerIntegrationTest {
 
     private void response(Balancer alb, List<NetworkInterface> interfaces, boolean permitted) throws Exception {
         Reply reply = alb.http().request(HttpMethod.GET, alb.port(), "127.0.0.1", PATH)
-                .compose(request -> request.putHeader("Host", alb.loadBalancer().dnsName()).send())
-                .compose(response -> response.body().map(body -> new Reply(response.statusCode(), body.toString())))
+                .compose(request -> ClientAnswers.answer(request.putHeader("Host", alb.loadBalancer().dnsName()),
+                        response -> response.body()
+                                .map(body -> new Reply(response.statusCode(), body.toString()))))
                 .toCompletionStage().toCompletableFuture().get(16, TimeUnit.SECONDS);
         if (!permitted) {
             assertTrue(reply.status() == 502 || reply.status() == 504, reply.toString());

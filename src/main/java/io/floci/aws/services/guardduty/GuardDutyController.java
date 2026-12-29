@@ -78,7 +78,7 @@ public class GuardDutyController {
             if (request == null || !request.isObject()) {
                 throw new AwsException("BadRequestException", "Request body must be a JSON object.", 400);
             }
-            return JsonNodes.dropNulls(request);
+            return JsonNodes.dropNulls(request, "tags");
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {

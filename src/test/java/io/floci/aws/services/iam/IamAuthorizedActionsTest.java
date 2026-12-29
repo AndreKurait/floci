@@ -290,13 +290,14 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("es:UpgradeDomain"));
     }
 
-    // Catches: a Web Function revision whose key only its creator, or nobody, is asked for.
+    // Catches: a Web Function revision whose key only its creator, or nobody, is asked for, or not its reader.
     @Test
     void theCreatorOfAWebFunctionRevisionAndLambdaItselfAreAskedForItsKey() {
         for (String operation : List.of("CreateWebFunction", "CreateWebFunctionRevision")) {
             assertEquals(List.of("kms:DescribeKey", "kms:GenerateDataKey", "kms:Decrypt"),
                     keyActions("lambda:" + operation));
         }
+        assertEquals(List.of("kms:Decrypt"), keyActions("lambda:GetWebFunctionRevision"));
         assertEquals(List.of("kms:Decrypt"), IamAuthorizedActions.grantedTo("lambda", "kms"));
     }
 
@@ -310,6 +311,15 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("bedrock-agentcore:UpdateMemory"));
     }
 
+    /** AWS's handlers of AWS::MSK::Cluster need these two, and AmazonMSKFullAccess allows them. */
+    @Test
+    void theOperationsThatEncryptAnMskClusterNeedTheKeyActionsOfItsHandlers() {
+        for (String operation : List.of("CreateCluster", "CreateClusterV2", "UpdateSecurity")) {
+            assertEquals(List.of("kms:CreateGrant", "kms:DescribeKey"), keyActions("kafka:" + operation));
+        }
+        assertEquals(List.of(), keyActions("kafka:UpdateMonitoring"));
+    }
+
     /** The EventBridge user guide's example key policy allows these three to a pipe's execution role. */
     @Test
     void theRoleOfAPipeNeedsTheKeyActionsOfTheEventBridgeGuide() {
@@ -317,6 +327,14 @@ class IamAuthorizedActionsTest {
                 IamAuthorizedActions.roleKey("pipes:pipe").stream()
                         .map(IamAuthorizedActions.Forwarded::action).toList());
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.roleKey("pipes:other"));
+    }
+
+    /** The AgentCore guide's key policy allows these to "the gateway service role". AWS names the first in a refusal. */
+    @Test
+    void theRoleOfAGatewayNeedsTheKeyActionsOfTheAgentCoreGuide() {
+        assertEquals(List.of("kms:GenerateDataKey", "kms:DescribeKey", "kms:Decrypt", "kms:CreateGrant"),
+                IamAuthorizedActions.roleKey("bedrock-agentcore:gateway").stream()
+                        .map(IamAuthorizedActions.Forwarded::action).toList());
     }
 
     private static List<String> keyActions(String operation) {
