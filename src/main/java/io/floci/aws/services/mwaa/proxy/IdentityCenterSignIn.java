@@ -24,6 +24,9 @@ public interface IdentityCenterSignIn {
      */
     Optional<String> session(User user, Role role);
 
+    /** Whether the user of that ID still has access to IAM Identity Center, asked at each request of a session. */
+    boolean hasAccess(String userId);
+
     /** {@code userCode} is what the user confirms at {@code verificationUri}. */
     record DeviceCode(String deviceCode, String userCode, String verificationUri, Instant expiresAt) {
     }
