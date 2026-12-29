@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.DockerException;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.testing.IndependentServiceSettingsProfile;
@@ -32,6 +33,7 @@ import java.util.Map;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 
@@ -43,6 +45,9 @@ import static org.mockito.Mockito.when;
 @QuarkusTest
 @TestProfile(IndependentServiceSettingsProfile.class)
 class Ec2LocalDiskDockerIntegrationTest {
+
+    @Inject
+    Ec2VolumeBlockDeviceManager volumes;
 
     @Inject
     Ec2Service ec2Service;
@@ -97,6 +102,9 @@ class Ec2LocalDiskDockerIntegrationTest {
                 output(instance, "echo kept > /data/document");
                 assertEquals("kept", output(instance, "cat /logs/document"), "Both mounts show the one disk");
                 assertTrue(backingMib(instanceId) < 100, "The disk takes only what is written");
+                AwsException mountedStill = assertThrows(AwsException.class, () -> volumes.eraseLocalDisk(instance));
+                assertTrue(mountedStill.getMessage().contains("busy"), mountedStill.getMessage());
+                assertEquals("kept", output(instance, "cat /data/document"));
                 assertEquals(1, sdk.describeVolumes(request -> request.filters(filter ->
                         filter.name("attachment.instance-id").values(instanceId))).volumes().size(),
                         "EC2 knows the root volume only");
@@ -117,11 +125,16 @@ class Ec2LocalDiskDockerIntegrationTest {
 
                 sdk.stopInstances(request -> request.instanceIds(instanceId));
                 awaitState(instance, "stopped");
+                loseFileSystem(instanceId);
                 sdk.startInstances(request -> request.instanceIds(instanceId));
                 awaitState(instance, "running");
                 assertEquals("lost+found", output(instance, "ls -A /data"));
+                assertTrue(backingMib(instanceId) < 100, "Nor does an erased disk take more");
                 output(instance, "echo again > /data/document");
 
+                sdk.stopInstances(request -> request.instanceIds(instanceId));
+                awaitState(instance, "stopped");
+                loseFileSystem(instanceId);
                 sdk.terminateInstances(request -> request.instanceIds(instanceId));
                 awaitState(instance, "terminated");
                 String volume = ContainerStorageHelper.resourceName(config, "ec2", null,
@@ -161,6 +174,13 @@ class Ec2LocalDiskDockerIntegrationTest {
 
     private static String backingFile(String instanceId) {
         return "/volumes/vol-" + instanceId.substring(2) + ".raw";
+    }
+
+    /** Leaves the disk as an erasure that was cut short does. */
+    private void loseFileSystem(String instanceId) {
+        ContainerExec.Result lost = execIn(helper(), "dd if=/dev/zero of=" + backingFile(instanceId)
+                + " bs=1M count=1 conv=notrunc && ! blkid -p " + backingFile(instanceId));
+        assertEquals(0, lost.exitCode(), lost.summary());
     }
 
     private long backingMib(String instanceId) {
