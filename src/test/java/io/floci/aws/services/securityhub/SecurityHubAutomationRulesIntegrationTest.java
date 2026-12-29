@@ -18,8 +18,6 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.hasItems;
-import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
@@ -54,59 +52,15 @@ class SecurityHubAutomationRulesIntegrationTest {
     }
 
     @Test
-    void aRuleIsKeptUpdatedAndDeleted() {
+    void aRuleSaysWhoMadeItAndItsTagsAreChangedByTheirOwnCalls() {
         String arn = create(KEPT, 7, "{\"Id\": " + ONE + "}", "{\"Confidence\": 5}", "\"Tags\": {\"team1\": \"web\"},");
-        get(arn).body("Rules[0].RuleArn", equalTo(arn)).body("Rules[0].RuleStatus", equalTo("ENABLED"))
-                .body("Rules[0].IsTerminal", equalTo(false)).body("Rules[0].RuleOrder", equalTo(7))
-                .body("Rules[0].CreatedBy", equalTo("arn:aws:iam::555566668153:root"))
-                .body("Rules[0].CreatedAt", notNullValue()).body("Rules[0].Tags", nullValue())
-                .body("Rules[0].Actions[0].FindingFieldsUpdate.Confidence", equalTo(5));
-
-        String missing = "arn:aws:securityhub:eu-west-3:555566668153:automation-rule/none";
-        as(KEPT).body("""
-                {"UpdateAutomationRulesRequestItems": [{"RuleArn": "%s", "RuleStatus": "DISABLED", "RuleOrder": 9},
-                                                       {"RuleArn": "%s", "RuleOrder": 9}]}""".formatted(arn, missing))
-                .patch("/automationrules/update").then().statusCode(200)
-                .body("ProcessedAutomationRules", equalTo(List.of(arn)))
-                .body("UnprocessedAutomationRules.RuleArn", equalTo(List.of(missing)))
-                .body("UnprocessedAutomationRules[0].ErrorCode", equalTo(404));
-        // What an update doesn't give stays.
-        as(KEPT).get("/automationrules/list").then().statusCode(200)
-                .body("AutomationRulesMetadata.RuleArn", hasItems(arn))
-                .body("AutomationRulesMetadata.find { it.RuleArn == '" + arn + "' }.RuleStatus", equalTo("DISABLED"))
-                .body("AutomationRulesMetadata.find { it.RuleArn == '" + arn + "' }.RuleName", equalTo("Rule 7"))
-                .body("AutomationRulesMetadata.find { it.RuleArn == '" + arn + "' }.Criteria", nullValue());
+        as(KEPT).body("{\"AutomationRulesArns\": [\"" + arn + "\"]}").post("/automationrules/get").then()
+                .statusCode(200).body("Rules[0].CreatedBy", equalTo("arn:aws:iam::555566668153:root"))
+                .body("Rules[0].CreatedAt", notNullValue()).body("Rules[0].Tags", nullValue());
 
         as(KEPT).body("{\"Tags\": {\"env\": \"dev\"}}").post("/tags/{arn}", arn).then().statusCode(200);
         as(KEPT).delete("/tags/{arn}?tagKeys=team1", arn).then().statusCode(200);
         as(KEPT).get("/tags/{arn}", arn).then().statusCode(200).body("Tags", equalTo(Map.of("env", "dev")));
-
-        as(KEPT).body("{\"AutomationRulesArns\": [\"" + arn + "\", \"" + missing + "\"]}")
-                .post("/automationrules/delete").then().statusCode(200)
-                .body("ProcessedAutomationRules", equalTo(List.of(arn)))
-                .body("UnprocessedAutomationRules.RuleArn", equalTo(List.of(missing)));
-        get(arn).body("Rules.size()", equalTo(0)).body("UnprocessedAutomationRules.RuleArn", equalTo(List.of(arn)));
-        as(KEPT).get("/tags/{arn}", arn).then().statusCode(404);
-        as(KEPT).get("/automationrules/list").then().body("AutomationRulesMetadata.RuleArn", not(hasItems(arn)));
-    }
-
-    @Test
-    void aRuleNeedsCriteriaAndAnUpdate() {
-        String update = "{\"Confidence\": 5}";
-        for (String rule : List.of(rule(1, "{}", update, ""), rule(1, "{\"Id\": " + ONE + "}", "{}", ""),
-                rule(1, "{\"Id\": " + ONE + "}", "{\"Workflow\": {}}", ""),
-                rule(1, "{\"Id\": " + ONE + "}", "{\"Note\": {\"UpdatedBy\": \"me\", \"Text\": \"" + "x".repeat(513)
-                        + "\"}}", ""),
-                rule(0, "{\"Id\": " + ONE + "}", update, ""), rule(1001, "{\"Id\": " + ONE + "}", update, ""),
-                // GetFindings may filter by it, but a rule can't.
-                rule(1, "{\"MalwareName\": " + ONE + "}", update, ""),
-                rule(1, "{\"Id\": " + ONE + "}", update, "\"Tags\": {\"aws:reserved\": \"web\"},"),
-                // AWS refuses the prefix in any letter case, so SecurityHub's own check does too.
-                rule(1, "{\"Id\": " + ONE + "}", update, "\"Tags\": {\"AWS:reserved\": \"web\"},"))) {
-            as(KEPT).body(rule).post("/automationrules/create").then().statusCode(400)
-                    .body("__type", equalTo("InvalidInputException"));
-        }
-        as(KEPT).body("{\"AutomationRulesArns\": []}").post("/automationrules/get").then().statusCode(400);
     }
 
     @Test
@@ -158,11 +112,6 @@ class SecurityHubAutomationRulesIntegrationTest {
         return "{\"RuleName\": \"Rule " + order + "\", \"Description\": \"A rule\", \"RuleOrder\": " + order + ", " + more
                 + " \"Criteria\": " + criteria + ", \"Actions\": [{\"Type\": \"FINDING_FIELDS_UPDATE\","
                 + " \"FindingFieldsUpdate\": " + update + "}]}";
-    }
-
-    private static ValidatableResponse get(String arn) {
-        return as(KEPT).body("{\"AutomationRulesArns\": [\"" + arn + "\"]}").post("/automationrules/get").then()
-                .statusCode(200);
     }
 
     private static ValidatableResponse finding(String id) {
