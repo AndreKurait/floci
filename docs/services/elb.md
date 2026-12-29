@@ -527,7 +527,7 @@ no blank lines, and its comments start with `#` and hold no `-`.
   refuse another with `SSLPolicyNotFound`. Floci reports a listener's policy but doesn't hold its TLS connections to
   the policy's protocols and ciphers.
 - `DescribeAccountLimits` returns standard default limits (e.g., 50 load balancers per region, 100 target groups, etc.).
-- Responses from HTTP targets preserve repeated header values, including multiple `Set-Cookie` headers. This also applies when a target rejects a WebSocket upgrade.
+- Responses from HTTP targets preserve repeated header values, including multiple `Set-Cookie` headers. This also applies when a target rejects a WebSocket upgrade. Lambda targets do the same for each name in `multiValueHeaders`.
 - Duration-based ALB target stickiness is applied for instance and IP targets when
   `stickiness.enabled=true` and `stickiness.type=lb_cookie` (the default type). Requests
   without a usable cookie select a target normally; subsequent requests carrying the
