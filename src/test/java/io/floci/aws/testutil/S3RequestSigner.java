@@ -3,6 +3,7 @@ package io.floci.aws.testutil;
 import io.floci.aws.core.common.Digests;
 import io.restassured.filter.Filter;
 import io.restassured.filter.FilterContext;
+import io.restassured.http.Header;
 import io.restassured.response.Response;
 import io.restassured.specification.FilterableRequestSpecification;
 import io.restassured.specification.FilterableResponseSpecification;
@@ -32,8 +33,7 @@ import java.util.stream.Collectors;
  *
  * <p>Attach with {@code given().filter(S3RequestSigner.signedAs("test", "test"))} in place of a
  * hand-written {@code Authorization} header. The signature covers the method, the raw path, the
- * query string, {@code host}, {@code x-amz-content-sha256}, {@code x-amz-date} and, when a
- * session token is given, {@code x-amz-security-token}; the content hash is the SHA-256 of the
+ * query string, {@code host} and every {@code x-amz-} header; the content hash is the SHA-256 of the
  * body the request carries. The {@code with*} methods return a copy that deliberately deviates
  * (a stale timestamp, a forged signature, a wrong content hash) for the rejection cases.
  * {@link #presignedQuery} signs the same credential into a presigned URL's query string instead.
@@ -123,16 +123,31 @@ public final class S3RequestSigner implements Filter {
     }
 
     private void sign(FilterableRequestSpecification request) throws Exception {
-        headersFor(request.getMethod(), URI.create(request.getURI()), bodyBytes(request.getBody()))
-                .forEach(request::header);
+        headersFor(request.getMethod(), URI.create(request.getURI()), amzHeaders(request),
+                bodyBytes(request.getBody())).forEach(request::header);
+    }
+
+    /** The request's {@code x-amz-} headers with lowercase names, several of one name joined by commas. */
+    static Map<String, String> amzHeaders(FilterableRequestSpecification request) {
+        return request.getHeaders().asList().stream()
+                .filter(header -> header.getName().regionMatches(true, 0, "x-amz-", 0, 6))
+                .collect(Collectors.toMap(header -> header.getName().toLowerCase(Locale.ROOT), Header::getValue,
+                        (first, second) -> first + "," + second));
     }
 
     /**
      * The headers a signed request must carry ({@code Authorization}, {@code x-amz-date},
      * {@code x-amz-content-sha256} and, with a session token, {@code X-Amz-Security-Token}), for
-     * tests that send with a client other than RestAssured.
+     * tests that send with a client other than RestAssured. An {@code x-amz-} header added to them is
+     * not signed; pass it to {@link #headersFor(String, URI, Map, byte[])} for that.
      */
     public Map<String, String> headersFor(String method, URI uri, byte[] body) throws Exception {
+        return headersFor(method, uri, Map.of(), body);
+    }
+
+    /** As {@link #headersFor(String, URI, byte[])}, signing {@code amzHeaders} as well, which are not in the result. */
+    public Map<String, String> headersFor(String method, URI uri, Map<String, String> amzHeaders, byte[] body)
+            throws Exception {
         Instant at = signedAt != null ? signedAt : Instant.now();
         String amzDate = AMZ_DATE.format(at);
         String scopeDate = amzDate.substring(0, 8);
@@ -140,19 +155,17 @@ public final class S3RequestSigner implements Filter {
                 ? contentSha256Override
                 : Digests.sha256Hex(body);
 
-        List<String[]> headers = new ArrayList<>();
+        Map<String, String> headers = new TreeMap<>(amzHeaders);
         if (signHost) {
-            headers.add(new String[]{"host", host(uri)});
+            headers.put("host", host(uri));
         }
-        headers.add(new String[]{"x-amz-content-sha256", contentSha256});
-        headers.add(new String[]{"x-amz-date", amzDate});
+        headers.put("x-amz-content-sha256", contentSha256);
+        headers.put("x-amz-date", amzDate);
         if (sessionToken != null) {
-            headers.add(new String[]{"x-amz-security-token", sessionToken});
+            headers.put("x-amz-security-token", sessionToken);
         }
-        String signedHeaders = headers.stream().map(h -> h[0]).collect(Collectors.joining(";"));
-        String canonicalHeaders = headers.stream()
-                .map(h -> h[0] + ":" + h[1] + "\n")
-                .collect(Collectors.joining());
+        String signedHeaders = String.join(";", headers.keySet());
+        String canonicalHeaders = canonicalHeaders(headers);
 
         String rawPath = uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/" : uri.getRawPath();
         String canonicalRequest = method + "\n"

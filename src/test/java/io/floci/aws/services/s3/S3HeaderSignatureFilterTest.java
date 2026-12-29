@@ -4,6 +4,7 @@ import io.floci.aws.testutil.S3RequestSigner;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
@@ -185,6 +186,9 @@ class S3HeaderSignatureFilterTest {
             return null;
         }).when(ctx).setProperty(anyString(), any());
         when(ctx.getHeaderString(anyString())).thenAnswer(call -> headers.get(call.getArgument(0)));
+        MultivaluedMap<String, String> received = new MultivaluedHashMap<>();
+        headers.forEach(received::add);
+        when(ctx.getHeaders()).thenReturn(received);
         when(ctx.getMethod()).thenReturn("PUT");
         UriInfo uri = mock(UriInfo.class);
         when(uri.getRequestUri()).thenReturn(address);

@@ -16,6 +16,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 /**
@@ -82,7 +83,7 @@ public final class S3SigV4aRequestSigner implements Filter {
     public Response filter(FilterableRequestSpecification request,
                            FilterableResponseSpecification response, FilterContext ctx) {
         try {
-            headersFor(request.getMethod(), URI.create(request.getURI()),
+            headersFor(request.getMethod(), URI.create(request.getURI()), S3RequestSigner.amzHeaders(request),
                     S3RequestSigner.bodyBytes(request.getBody()))
                     .forEach(request::header);
         } catch (Exception e) {
@@ -92,11 +93,16 @@ public final class S3SigV4aRequestSigner implements Filter {
     }
 
     public Map<String, String> headersFor(String method, URI uri, byte[] body) throws IOException {
+        return headersFor(method, uri, Map.of(), body);
+    }
+
+    private Map<String, String> headersFor(String method, URI uri, Map<String, String> amzHeaders, byte[] body)
+            throws IOException {
         String amzDate = AMZ_DATE.format(Instant.now());
         String scopeDate = amzDate.substring(0, 8);
         String contentSha256 = contentSha256Override != null ? contentSha256Override : Digests.sha256Hex(body);
 
-        Map<String, String> signed = new LinkedHashMap<>();
+        Map<String, String> signed = new TreeMap<>(amzHeaders);
         signed.put("host", S3RequestSigner.host(uri));
         signed.put("x-amz-content-sha256", contentSha256);
         signed.put("x-amz-date", amzDate);
@@ -104,9 +110,7 @@ public final class S3SigV4aRequestSigner implements Filter {
             signed.put("x-amz-region-set", regionSet);
         }
         String signedHeaders = String.join(";", signed.keySet());
-        String canonicalHeaders = signed.entrySet().stream()
-                .map(header -> header.getKey() + ":" + header.getValue() + "\n")
-                .collect(Collectors.joining());
+        String canonicalHeaders = S3RequestSigner.canonicalHeaders(signed);
         String canonicalRequest = method + "\n" + rawPath(uri) + "\n"
                 + S3RequestSigner.canonicalQueryString(uri.getRawQuery()) + "\n"
                 + canonicalHeaders + "\n" + signedHeaders + "\n" + contentSha256;

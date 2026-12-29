@@ -81,6 +81,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * Serves viewer requests routed to a CloudFront distribution (via {@link CloudFrontDistributionFilter})
@@ -732,6 +733,16 @@ public class CloudFrontServingController {
                     .map(CloudFrontOriginRequestBuilder.Header::value)
                     .toList();
             return values.isEmpty() ? null : String.join(",", values);
+        }
+
+        /**
+         * Without the ID that CloudFront adds to a request the viewer has signed: a signature for an S3 origin leaves
+         * it out, one for a custom origin has it.
+         */
+        @Override
+        public Set<String> headerNames() {
+            return request.headers().stream().map(CloudFrontOriginRequestBuilder.Header::name)
+                    .filter(name -> !"x-amz-cf-id".equalsIgnoreCase(name)).collect(Collectors.toSet());
         }
 
         @Override

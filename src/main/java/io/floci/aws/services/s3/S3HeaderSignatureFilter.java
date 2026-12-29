@@ -32,8 +32,10 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Verifies the SigV4 signature carried in the {@code Authorization} header of an S3 request when
@@ -61,7 +63,8 @@ import java.util.Optional;
  * {@code 403 InvalidAccessKeyId}, and a session past its expiry, sent with its own token,
  * {@code 400 ExpiredToken}; a request more than fifteen minutes from server time is
  * {@code 403 RequestTimeTooSkewed}; a signature that does not verify is
- * {@code 403 SignatureDoesNotMatch}; and a body that does not match its declared hash is
+ * {@code 403 SignatureDoesNotMatch}; an {@code x-amz-} header that the signature does not cover is
+ * {@code 403 AccessDenied} with its name; and a body that does not match its declared hash is
  * {@code 400 XAmzContentSHA256Mismatch}.
  *
  * <h2>Deliberate deviations from real AWS</h2>
@@ -168,6 +171,9 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
         /** The header's value, several of one name joined by commas, or null when the request has none. */
         String header(String name);
 
+        /** The names of the headers that whoever sent the request could sign. */
+        Set<String> headerNames();
+
         /** The host the request is sent to, which names the bucket when it is virtual-hosted. */
         String host();
 
@@ -194,6 +200,11 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
         @Override
         public String header(String name) {
             return ctx.getHeaderString(name);
+        }
+
+        @Override
+        public Set<String> headerNames() {
+            return ctx.getHeaders().keySet();
         }
 
         @Override
@@ -292,6 +303,10 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
         }
         if (!matches) {
             throw ChunkSignatures.mismatch();
+        }
+        List<String> unsigned = PreSignedUrlFilter.unsignedAmzHeaders(request.headerNames(), signed.signedHeaders());
+        if (!unsigned.isEmpty()) {
+            throw PreSignedUrlFilter.headersNotSigned(unsigned);
         }
         return new VerifiedPayload(declaredHash, ChunkSignatures.following(declaredHash, signed.signature(),
                 accessKeyId, secretKey.get(), amzDate, signed.region()));
@@ -499,7 +514,6 @@ public class S3HeaderSignatureFilter implements ContainerRequestFilter {
     }
 
     private static void abort(ContainerRequestContext ctx, AwsException refusal) {
-        ctx.abortWith(PreSignedUrlFilter.errorResponse(
-                refusal.getHttpStatus(), refusal.getErrorCode(), refusal.getMessage()));
+        ctx.abortWith(PreSignedUrlFilter.errorResponse(refusal));
     }
 }

@@ -92,6 +92,16 @@ class S3SigV4aIntegrationTest {
     }
 
     @Test
+    @Order(8)
+    void headerSignedRequestWithAnUnsignedAmzHeaderIsRejected() throws Exception {
+        given().headers(SIGNER.headersFor("GET", uri(PATH), new byte[0])).header("x-amz-checksum-mode", "ENABLED")
+                .when().get(PATH).then()
+                .statusCode(403).body("Error.Code", equalTo("AccessDenied"))
+                .body("Error.HeadersNotSigned", equalTo("x-amz-checksum-mode"));
+        given().filter(SIGNER).header("x-amz-checksum-mode", "ENABLED").when().get(PATH).then().statusCode(200);
+    }
+
+    @Test
     @Order(9)
     void headerNamingAnUnknownRegionIsMalformed() {
         given().filter(SIGNER.forRegions("mars-1")).when().get(PATH).then()

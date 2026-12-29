@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
@@ -266,7 +267,7 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
         if (unsignedHeaders.isEmpty()) {
             return false;
         }
-        requestContext.abortWith(headersNotSignedResponse(unsignedHeaders));
+        requestContext.abortWith(errorResponse(headersNotSigned(unsignedHeaders)));
         return true;
     }
 
@@ -465,43 +466,49 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
      * something, an ACL or a storage class for example, that whoever signed the URL did not allow.
      */
     static List<String> unsignedHeadersRequiringSignature(Set<String> requestHeaderNames, String signedHeaders) {
-        Set<String> normalizedSignedHeaders = List.of(signedHeaders.split(";"))
-                .stream()
-                .map(name -> name.toLowerCase(Locale.ROOT))
-                .collect(Collectors.toSet());
+        // A signed Range makes S3 require the If-Range that qualifies it to be signed too.
+        boolean signsRange = SigV4RequestValidator.containsHeader(signedHeaders.toLowerCase(Locale.ROOT), "range");
+        return unsignedHeaders(requestHeaderNames, signedHeaders,
+                name -> name.startsWith("x-amz-") || signsRange && "if-range".equals(name));
+    }
 
+    /** The {@code x-amz-} headers of a request that its signature does not cover, in lower case. */
+    static List<String> unsignedAmzHeaders(Set<String> requestHeaderNames, String signedHeaders) {
+        return unsignedHeaders(requestHeaderNames, signedHeaders, name -> name.startsWith("x-amz-"));
+    }
+
+    private static List<String> unsignedHeaders(Set<String> requestHeaderNames, String signedHeaders,
+                                                Predicate<String> toSign) {
+        String signed = signedHeaders.toLowerCase(Locale.ROOT);
         return requestHeaderNames.stream()
                 .map(name -> name.toLowerCase(Locale.ROOT))
-                .filter(name -> name.startsWith("x-amz-")
-                        // A signed Range makes S3 require the If-Range that qualifies it to be signed too.
-                        || ("if-range".equals(name) && normalizedSignedHeaders.contains("range")))
-                .filter(name -> !normalizedSignedHeaders.contains(name))
+                .filter(toSign)
+                .filter(name -> !SigV4RequestValidator.containsHeader(signed, name))
                 .distinct()
                 .sorted()
                 .toList();
     }
 
-    /** S3's XML error document; also the shape the ingress filter uses to refuse an S3-signed request. */
-    public static Response errorResponse(int status, String code, String message) {
-        String xml = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("Error")
-                  .elem("Code", code)
-                  .elem("Message", message)
-                .end("Error")
-                .build();
-        return Response.status(status).entity(xml).type(MediaType.APPLICATION_XML).build();
+    static AwsException headersNotSigned(List<String> headerNames) {
+        return new AwsException("AccessDenied", "There were headers present in the request which were not signed", 403,
+                Map.of("HeadersNotSigned", String.join(",", headerNames)));
     }
 
-    private static Response headersNotSignedResponse(List<String> headerNames) {
-        String xml = new XmlBuilder()
+    /** S3's XML error document; also the shape the ingress filter uses to refuse an S3-signed request. */
+    public static Response errorResponse(int status, String code, String message) {
+        return errorResponse(new AwsException(code, message, status));
+    }
+
+    static Response errorResponse(AwsException refusal) {
+        XmlBuilder xml = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                 .start("Error")
-                  .elem("Code", "AccessDenied")
-                  .elem("Message", "There were headers present in the request which were not signed")
-                  .elem("HeadersNotSigned", String.join(",", headerNames))
-                .end("Error")
-                .build();
-        return Response.status(403).entity(xml).type(MediaType.APPLICATION_XML).build();
+                  .elem("Code", refusal.getErrorCode())
+                  .elem("Message", refusal.getMessage());
+        if (refusal.getExtendedData() != null) {
+            refusal.getExtendedData().forEach((name, value) -> xml.elem(name, value.toString()));
+        }
+        return Response.status(refusal.getHttpStatus()).entity(xml.end("Error").build())
+                .type(MediaType.APPLICATION_XML).build();
     }
 }
