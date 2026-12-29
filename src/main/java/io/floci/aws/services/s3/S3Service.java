@@ -12754,6 +12754,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     private static final String VERSION_STORAGE_ROOT = ".versions";
     private static final Set<String> RESERVED_BUCKET_NAMES = Set.of(
             ACCOUNT_STORAGE_ROOT, VERSION_STORAGE_ROOT, ANNOTATION_STORAGE_ROOT);
+    private static final List<String> RESERVED_BUCKET_PREFIXES = List.of("sthree-", "amzn-s3-demo-");
+    private static final List<String> RESERVED_BUCKET_SUFFIXES = List.of(
+            S3AccessPointService.ALIAS_SUFFIX, "--ol-s3", ".mrap", TABLE_WAREHOUSE_BUCKET_SUFFIX);
 
     /**
      * Floci does not hold bucket names to AWS's DNS rules, but a name must still be one directory:
@@ -12771,6 +12774,22 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 && !RESERVED_BUCKET_NAMES.contains(bucketName);
         if (!pathSafe) {
             throw new AwsException("InvalidBucketName", "The specified bucket is not valid.", 400);
+        }
+    }
+
+    /**
+     * Refuses to make a bucket under a name S3 reserves
+     * (<a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html">user guide</a>). Asked
+     * for a CreateBucket and for a stack's bucket: S3 Tables names its warehouses so itself, and a bucket that has
+     * such a name already is used as any other.
+     */
+    public static void requireUnreservedBucketName(String bucketName) {
+        String name = bucketName.toLowerCase(Locale.ROOT);
+        if (RESERVED_BUCKET_PREFIXES.stream().anyMatch(name::startsWith)) {
+            throw new AwsException("AccessDenied", "The requested bucket name starts with a reserved prefix", 403);
+        }
+        if (RESERVED_BUCKET_SUFFIXES.stream().anyMatch(name::endsWith)) {
+            throw new AwsException("AccessDenied", "The requested bucket name ends with a reserved suffix", 403);
         }
     }
 
