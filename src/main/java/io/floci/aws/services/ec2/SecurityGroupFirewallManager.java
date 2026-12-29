@@ -932,6 +932,16 @@ public class SecurityGroupFirewallManager
                                      Map<String, String> extraLabels, String hostIp, List<String> workloadHosts,
                                      boolean ipv6, List<String> linkLocalIps, List<String> extraHosts,
                                      String endpointIpv4Address) {
+        return createNamespace(service, resourceId, accountId, region, dockerNetwork, portBindings, extraLabels,
+                hostIp, workloadHosts, ipv6, linkLocalIps, extraHosts, endpointIpv4Address, null);
+    }
+
+    /** As above, {@code hostName} being the host name of the helper and its workloads (null = the helper's ID). */
+    public Namespace createNamespace(String service, String resourceId, String accountId, String region,
+                                     Optional<String> dockerNetwork, Map<Integer, Integer> portBindings,
+                                     Map<String, String> extraLabels, String hostIp, List<String> workloadHosts,
+                                     boolean ipv6, List<String> linkLocalIps, List<String> extraHosts,
+                                     String endpointIpv4Address, String hostName) {
         if (!enabled()) {
             throw new IllegalStateException("Security-group enforcement is disabled");
         }
@@ -951,6 +961,7 @@ public class SecurityGroupFirewallManager
                 .withName(name)
                 .withDockerNetwork(dockerNetwork)
                 .withEndpointIpv4Address(endpointIpv4Address)
+                .withDnsName(hostName)
                 // Workloads join this network namespace and use its resolver and hosts file.
                 .withEmbeddedDns()
                 .withEntrypoint(List.of("sh", "-c"))
