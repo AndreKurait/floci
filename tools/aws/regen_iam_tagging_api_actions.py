@@ -32,9 +32,9 @@ the service's API does. A type with several candidates on a side must have every
 record, so a type that gains a candidate is decided rather than widened unseen. `also` lists the actions a type needs
 on top, every one of them, from the vendored sources' notes ("to tag an Amazon S3 bucket, you must also have the
 s3:GetBucketTagging permission") and `also` records, and `UNMEASURED_ALSO`, which no page gives. `requestKeys` gives
-each action the request-tag keys the reference lists for it or for the type (`aws:RequestTag/${TagKey}`,
-`aws:TagKeys`), which Floci gives that action alone: the tags of a TagResources request, and the keys an UntagResources
-request removes as `aws:TagKeys`.
+each action the request-tag keys the reference lists for it, for its row of the type or for the type
+(`aws:RequestTag/${TagKey}`, `aws:TagKeys`), which Floci gives that action alone: the tags of a TagResources request,
+and the keys an UntagResources request removes as `aws:TagKeys`.
 
 A namespace whose tagging actions name no resource type at all, as Cloud Map's do, has them under the type `*`, checked
 on `*` (`on`) for every ARN of the namespace, as the reference's actions are. A namespace whose ARN formats give one
@@ -215,9 +215,10 @@ def _documents_by_namespace(documents: list[dict]) -> dict[str, dict]:
 def entry_request_keys(entry: dict, type_keys: set[str], action_keys: Callable[[str], set[str]],
                        by_method: bool = False) -> dict[str, list[str]]:
     """Each action of an entry with the request-tag keys Floci gives it (`requestKeys`): those the reference lists for
-    the action (`action_keys`) or for the entry's type (`type_keys`), but for an action a namespace authorized by
-    method also needs, which is checked on the resource itself and takes its own action's alone. The sync reads the
-    keys from the reference and the offline check from the vendored descriptions' `requestKeys`, both through here."""
+    the action and its row of the type (`action_keys`) or for the entry's type (`type_keys`), but for an action a
+    namespace authorized by method also needs, which is checked on the resource itself and takes its own action's
+    alone. The sync reads the keys from the reference and the offline check from the vendored descriptions'
+    `requestKeys`, both through here."""
     sided = {*entry["tag"], *entry["untag"], *(action for path in (entry.get("byPath") or {}).values()
                                                for side in path.values() for action in side)}
     also = {action for side in (entry.get("also") or {}).values() for action in side}
@@ -230,9 +231,15 @@ def entry_request_keys(entry: dict, type_keys: set[str], action_keys: Callable[[
     return keys
 
 
-def _reference_keys(actions: dict[str, dict]) -> Callable[[str], set[str]]:
-    """The condition keys the reference lists for an action of the namespace whose actions by name are `actions`."""
-    return lambda action: set((actions.get(action.split(":", 1)[1]) or {}).get("ActionConditionKeys") or [])
+def _reference_keys(actions: dict[str, dict], kind: str) -> Callable[[str], set[str]]:
+    """The condition keys the reference lists for an action of the namespace whose actions by name are `actions`, for
+    the action itself or in its row of the type `kind`."""
+    def listed(action: str) -> set[str]:
+        found = actions.get(action.split(":", 1)[1]) or {}
+        rows = [found.get("ActionConditionKeys"), *(row.get("ConditionKeys") for row in found.get("Resources") or []
+                                                     if row.get("Name") == kind)]
+        return {key for keys in rows for key in keys or []}
+    return listed
 
 
 def candidates(namespace: str, document: dict, sides: dict[str, tuple[str, ...]], described: set[str],
@@ -277,8 +284,8 @@ def _type_keys(document: dict) -> dict[str, set[str]]:
             or []}
 
 
-def _with_keys(entry: dict, actions: dict[str, dict], type_keys: set[str]) -> dict:
-    keys = entry_request_keys(entry, type_keys, _reference_keys(actions))
+def _with_keys(entry: dict, actions: dict[str, dict], kind: str, type_keys: set[str]) -> dict:
+    keys = entry_request_keys(entry, type_keys, _reference_keys(actions, kind))
     if keys:
         entry["requestKeys"] = keys
     return entry
@@ -384,8 +391,8 @@ def by_method(routes: dict, arn_formats: dict[str, dict[str, str]], documents: d
                                     f"TagResource and its UntagResource")
         actions = {action.get("Name"): action for action in (document or {}).get("Actions") or []}
         # An action it also needs is checked on the resource itself, so it takes the keys its own action lists.
-        keys = entry_request_keys(entry, _type_keys(document or {}).get(kind) or set(), _reference_keys(actions),
-                                  by_method=True)
+        keys = entry_request_keys(entry, _type_keys(document or {}).get(kind) or set(),
+                                  _reference_keys(actions, ANY_TYPE), by_method=True)
         if keys:
             entry["requestKeys"] = keys
         found[namespace] = {ANY_TYPE: _ordered(entry)}
@@ -476,7 +483,7 @@ def build_namespaces(documents: list[dict], inputs: dict) -> tuple[dict[str, dic
                 entry["also"] = extras
             if kind == ANY_TYPE:
                 entry["on"] = "*"
-            entries[kind] = _ordered(_with_keys(entry, actions, type_keys.get(kind) or set()))
+            entries[kind] = _ordered(_with_keys(entry, actions, kind, type_keys.get(kind) or set()))
         if entries:
             result[namespace] = entries
     entries, method_problems = by_method(inputs["routes"], arn_formats, by_namespace, also)
@@ -745,11 +752,11 @@ def _entry_actions(entry: dict) -> set[str]:
 
 
 def request_key_problems(namespaces: dict[str, dict[str, dict]], vendored: dict, methods: dict[str, str]) -> list[str]:
-    """Each entry whose `requestKeys` are not, in full, what the vendored descriptions' `requestKeys` give its actions
-    and type (`entry_request_keys`), so a key dropped from or added to an action fails the offline check; and each
-    entry naming an action whose keys are not vendored. A namespace authorized by method (`methods`) takes the keys of
-    the type its URL-encoded ARN names."""
-    listed, typed = vendored["actions"], vendored["types"]
+    """Each entry whose `requestKeys` are not, in full, what the vendored descriptions' `requestKeys` give its actions,
+    their rows of its type and that type (`entry_request_keys`), so a key dropped from or added to an action fails the
+    offline check; and each entry naming an action whose keys are not vendored. A namespace authorized by method
+    (`methods`) takes the keys of the type its URL-encoded ARN names."""
+    listed, rows, typed = vendored["actions"], vendored["rows"], vendored["types"]
     problems = []
     for namespace, kinds in namespaces.items():
         for kind, entry in kinds.items():
@@ -760,7 +767,8 @@ def request_key_problems(namespaces: dict[str, dict[str, dict]], vendored: dict,
                                 f"tools/aws/fetch_service_authorization_tagging.py")
                 continue
             type_keys = set(((typed.get(namespace) or {}).get(methods.get(namespace, kind))) or [])
-            wanted = entry_request_keys(entry, type_keys, lambda action: set(listed[action]),
+            wanted = entry_request_keys(entry, type_keys, lambda action: {*listed[action],
+                                                                          *(rows.get(action) or {}).get(kind, [])},
                                         by_method=namespace in methods)
             given = entry.get("requestKeys") or {}
             if given != wanted:

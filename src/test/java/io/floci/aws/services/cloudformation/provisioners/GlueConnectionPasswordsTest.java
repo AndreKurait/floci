@@ -10,6 +10,7 @@ import io.floci.aws.services.glue.model.Connection;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -96,6 +97,20 @@ class GlueConnectionPasswordsTest {
         assertTrue(saved.contains(Digests.sha256Hex(PASSWORD)), saved);
         assertTrue(saved.contains(Digests.sha256Hex(SCRAM_PASSWORD)), saved);
         assertTrue(saved.contains("db.example:9092"), saved);
+    }
+
+    @Test
+    void theRequestARollbackIsAskedForWithHoldsWhatDecidesItAlone() {
+        assertEquals(InPlaceCfnLifecycle.MAPPER.readTree("""
+                {"Name": "lake", "ConnectionType": "DATABRICKS",
+                 "ConnectionProperties": {"CREDENTIAL_VENDING_MODE": "AWS_VENDED", "INSTANCE_URL": "https://lake"},
+                 "AuthenticationConfiguration": {"KmsKeyArn": "key", "SecretArn": "secret"}}"""),
+                GlueDefinitionCfnProvisioner.decided((ObjectNode) InPlaceCfnLifecycle.MAPPER.readTree("""
+                {"Name": "lake", "Description": "orders", "ConnectionType": "DATABRICKS",
+                 "ConnectionProperties": {"INSTANCE_URL": "https://lake", "WAREHOUSE_ID": "w", "PASSWORD": "p",
+                   "CREDENTIAL_VENDING_MODE": "AWS_VENDED"},
+                 "AuthenticationConfiguration": {"AuthenticationType": "OAUTH2", "KmsKeyArn": "key",
+                   "SecretArn": "secret", "OAuth2Properties": {"OAuth2GrantType": "CLIENT_CREDENTIALS"}}}""")));
     }
 
     @Test

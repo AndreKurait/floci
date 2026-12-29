@@ -223,6 +223,8 @@ curl -H "Host: www.example.org" http://localhost:4566/
     - `example.com` and the names in it need a review by ACM first. AWS holds back other well-known names too, which
       Floci does not.
 - With `enableAutoSubDomain`, a new branch that matches a pattern gets a subdomain.
+- Floci's own host names (`localhost.floci.io`, `localhost.localstack.cloud`, `FLOCI_HOSTNAME` and the host of
+  `FLOCI_BASE_URL`) always lead to its API, also when a domain has one of them. Names under them can serve a site.
 - Deleting a branch removes its subdomains.
 - A `CUSTOM` certificate has to be an issued one in ACM in `us-east-1` that covers every subdomain. ACM lists
   the domain under its `InUseBy`, and refuses to delete it meanwhile. Floci serves the hosts with its own certificate.

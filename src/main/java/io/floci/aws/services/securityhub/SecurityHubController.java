@@ -320,7 +320,7 @@ public class SecurityHubController {
     @GET
     @Path("/insights/results/{insightArn: .+}")
     public Response getInsightResults(@Context HttpHeaders headers, @PathParam("insightArn") String insightArn) {
-        ObjectNode insight = insightsService.insight(region(headers), insightArn);
+        ObjectNode insight = insightsService.insightOfResults(region(headers), insightArn);
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode results = response.putObject("InsightResults").put(SecurityHubInsightsService.ARN, insightArn)
                 .set("GroupByAttribute", insight.get("GroupByAttribute"));

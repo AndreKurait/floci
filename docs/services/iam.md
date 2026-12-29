@@ -1177,7 +1177,7 @@ validation.
 |--------|-------------|
 | CreateLoginProfile | Creates a console password login profile for a user. |
 | GetLoginProfile | Returns a user's login profile. |
-| UpdateLoginProfile | Updates a user's login profile password and/or reset-required flag. |
+| UpdateLoginProfile | Updates a user's login profile password, reset-required flag and sign-in session limit. |
 | DeleteLoginProfile | Deletes a user's login profile. |
 | ChangePassword | Changes the console password of the user who is calling. |
 
@@ -1188,9 +1188,11 @@ required on `UpdateLoginProfile`, matching the AWS API.
 A user holds at most one login profile: `CreateLoginProfile` on a user that already has one
 returns `EntityAlreadyExists`; `Get`/`Update`/`DeleteLoginProfile` on a user with none return
 `NoSuchEntity`. `Password` is required on `CreateLoginProfile` and optional on
-`UpdateLoginProfile`; an omitted field on `UpdateLoginProfile` (`Password` or
-`PasswordResetRequired`) leaves that field unchanged, unlike `UpdateAccountPasswordPolicy`'s
-wholesale replace. A password must be 1–128 characters from AWS's documented password character
+`UpdateLoginProfile`; an omitted field on `UpdateLoginProfile` (`Password`,
+`PasswordResetRequired` or `MaxSigninSessionDuration`) leaves that field unchanged, unlike `UpdateAccountPasswordPolicy`'s
+wholesale replace. `MaxSigninSessionDuration`, 3,600 to 7,776,000 seconds, is stored and answered by `GetLoginProfile`,
+and `ResetMaxSigninSessionDuration` takes it off; it limits sessions of `signin:CreateOAuth2Token`, which Floci does not
+have. A password must be 1–128 characters from AWS's documented password character
 class, and when the account has an [account password policy](#account-password-policy) set, it is
 also checked against that policy's length and character-class requirements, with
 `PasswordPolicyViolation` returned on either action if it doesn't comply, naming the one rule the
@@ -3941,6 +3943,15 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   is `undocumented`: see [KMS keys](backup.md#kms-keys).
   S3 Vectors' come from the S3 user guide's list of required permissions, for the operations on vectors, and from AWS's
   create handlers of its two resource types: see [KMS keys](s3vectors.md#kms-keys).
+  Amazon Data Firehose's come from its developer guide, for the operations that turn a stream's encryption on and those
+  that put records. It says nothing of the encryption context or the grant, so the condition keys on them are
+  undecided: see [KMS keys](firehose.md#kms-keys).
+  Aurora DSQL's come from the create and update handlers of `AWS::DSQL::Cluster`, for each operation with a
+  `kmsEncryptionKey`, where its user guide requires them too, with the encryption context the guide gives: see
+  [KMS keys](dsql.md#kms-keys).
+  What the execution role of an EventBridge pipe needs on the pipe's customer managed key is under `roleKeys` instead,
+  by the resource, from the EventBridge user guide: no operation's caller makes those requests. See
+  [Customer managed keys](pipes.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).
@@ -6892,6 +6903,24 @@ floci populates:
   `AWS::CloudFormation::StackSet` is checked with the Regions of the instances it makes or drops, and its own
   `UpdateStackSet` names none. The same script vendors the rows into
   `tools/aws/sources/cloudformation-request-condition-keys.json`.
+- The keys whose row in the Service Authorization Reference names what the request holds, under another name than the
+  request's own member. Each is read from that member, for a direct request and for one a stack makes, and has no value
+  where the request leaves it out:
+
+    | Key | Member | Operations |
+    |---|---|---|
+    | `account:AlternateContactTypes` | `AlternateContactType` | `PutAlternateContact`, `GetAlternateContact`, `DeleteAlternateContact` |
+    | `ecr:AccountSetting` | `name` | `PutAccountSetting`, `GetAccountSetting` |
+    | `iam:RequestSigninSessionDuration` | `MaxSigninSessionDuration` | `CreateRole`, `UpdateRole`, `CreateLoginProfile`, `UpdateLoginProfile` |
+    | `iam:RequestIdentityCenterInstanceArn` | `IdentityCenterInstanceArn` | `CreateOpenIDConnectProvider`, `UpdateOpenIDConnectProvider`, `CreateSAMLProvider`, `UpdateSAMLProvider` |
+    | `logs:DeliveryDestinationResourceArn` | `deliveryDestinationConfiguration.destinationResourceArn` | `PutDeliveryDestination` |
+    | `logs:LogGeneratingResourceArns` | `resourceArn` | `PutDeliverySource` |
+    | `servicequotas:service` | `ServiceCode` | `GetServiceQuota`, `RequestServiceQuotaIncrease`, `ListRequestedServiceQuotaChangeHistoryByQuota`, `PutServiceQuotaIncreaseRequestIntoTemplate`, `GetServiceQuotaIncreaseRequestFromTemplate` |
+    | `wafv2:LogDestinationResource` | `LoggingConfiguration.LogDestinationConfigs` | `PutLoggingConfiguration` |
+    | `xray:ResourcePolicyName` | `PolicyName` | `PutResourcePolicy`, `DeleteResourcePolicy` |
+
+  The same script vendors the rows and botocore's words on each member into
+  `tools/aws/sources/<service>-request-condition-keys.json`.
 - The AWS Glue keys on the network of a job, as the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsglue.html)
   gives them: `glue:VpcIds`, `glue:SubnetIds` and `glue:SecurityGroupIds` of a `CreateJob` or `UpdateJob`, made directly
@@ -6903,6 +6932,12 @@ floci populates:
   They count as unknown there, so an `Allow` with one does not apply and a `Deny` does.
   `tools/aws/fetch_glue_connection_conditions.py` vendors the rows into
   `tools/aws/sources/glue-connection-condition-keys.json`.
+- The AWS Glue keys on the properties of a connection, from the same reference and by the same script:
+  `glue:InstanceUrl`, "the URL and INSTANCE_URL connection property specified in the request", and
+  `glue:CredentialVendingMode`, the `CREDENTIAL_VENDING_MODE` one, of a `CreateConnection` or `UpdateConnection`, made
+  directly or by a stack. A request that gives both `URL` and `INSTANCE_URL` is checked with each of the two values, so
+  an `Allow` has to match both and a `Deny` either one. A request without the property gives its key no value, although
+  AWS Glue then takes `AWS_VENDED` as the mode.
 - The Auto Scaling keys on what a group is made with, as the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2autoscaling.html)
   and the

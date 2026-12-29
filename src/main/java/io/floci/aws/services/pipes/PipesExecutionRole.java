@@ -93,6 +93,15 @@ public class PipesExecutionRole {
                 KinesisResourceType.STREAM.resource(PipesPoller.kinesisStreamName(arn))).toString();
     }
 
+    /** Why Pipes may not assume the role {@code roleArn} for the pipe {@code pipeArn}, or empty when it may. */
+    Optional<String> assumeRefusal(String roleArn, String pipeArn) {
+        if (!enforced()) {
+            return Optional.empty();
+        }
+        return serviceRoles.refusal(roleArn, AwsArnUtils.parse(pipeArn).accountId(), PIPES_PRINCIPAL, pipeArn,
+                List.of());
+    }
+
     /**
      * Why the role may not be used for the pipe at all, or what {@code permission} refuses of the pipe's account: the
      * role is missing or does not trust Pipes for the pipe, or {@code arn} is a resource of another partition or names
@@ -113,7 +122,6 @@ public class PipesExecutionRole {
                 return unusable;
             }
         }
-        return serviceRoles.refusal(roleArn, owner.accountId(), PIPES_PRINCIPAL, pipe.getArn(), List.of())
-                .or(() -> permission.apply(owner));
+        return assumeRefusal(roleArn, pipe.getArn()).or(() -> permission.apply(owner));
     }
 }

@@ -50,6 +50,7 @@ class PipesServiceTest {
     private static final String FIFO_TARGET = "arn:aws:sqs:us-east-1:000000000000:target.fifo";
     private static final String KINESIS_TARGET = "arn:aws:kinesis:us-east-1:000000000000:stream/target-stream";
     private static final String PIPE_ROLE = "arn:aws:iam::000000000000:role/role";
+    private static final String PIPE_ARN = "arn:aws:pipes:us-east-1:000000000000:pipe/sqs-pipe";
     private static final String KEY_ARN =
             "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
     private static final String LOG_GROUP_ARN = "arn:aws:logs:us-east-1:000000000000:log-group:/pipes/orders";
@@ -62,6 +63,7 @@ class PipesServiceTest {
     private AccountAwareStorageBackend<Pipe> storage;
     private PipesService pipesService;
     private PipesPoller poller;
+    private PipeKeys keys;
     private Instant lastModifiedBefore;
 
     @BeforeEach
@@ -74,7 +76,8 @@ class PipesServiceTest {
         RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
 
         poller = Mockito.mock(PipesPoller.class);
-        pipesService = new PipesService(storageFactory, regionResolver, poller);
+        keys = Mockito.mock(PipeKeys.class);
+        pipesService = new PipesService(storageFactory, regionResolver, poller, keys);
     }
 
     private static JsonNode sqsParameters(String groupId, String dedupId) {
@@ -1433,6 +1436,44 @@ class PipesServiceTest {
         assertNull(pipesService.describePipe("sqs-pipe", "us-east-1").getKmsKeyIdentifier());
     }
 
+    // Catches: a pipe stored under a key its role may not use, or an update that gives a pipe one.
+    @Test
+    void aKeyThePipesRoleMayNotUseIsRefusedAndNothingIsStored() {
+        AwsException refusal = new AwsException("ValidationException", "not authorized", 400);
+        Mockito.doThrow(refusal).when(keys).requireUsable("alias/refused", PIPE_ROLE, PIPE_ARN);
+        assertSame(refusal, assertThrows(AwsException.class,
+                () -> createPipeWith(new PipeSettings("alias/refused", null))));
+        assertThrows(AwsException.class, () -> pipesService.describePipe("sqs-pipe", "us-east-1"));
+
+        createPipeWith(new PipeSettings(KEY_ARN, null));
+        Mockito.verify(keys).requireUsable(KEY_ARN, PIPE_ROLE, PIPE_ARN);
+        assertSame(refusal, assertThrows(AwsException.class,
+                () -> updatePipeWith("changed", new PipeSettings("alias/refused", null))));
+        Pipe stored = pipesService.describePipe("sqs-pipe", "us-east-1");
+        assertEquals(KEY_ARN, stored.getKmsKeyIdentifier());
+        assertEquals("original", stored.getDescription());
+    }
+
+    // Catches: a pipe moved to a role that may not use the key it has, and a key checked where neither changes.
+    @Test
+    void anotherRoleHasToBeAllowedTheKeyThePipeKeeps() {
+        String other = PIPE_ROLE + "-other";
+        createPipeWith(PipeSettings.NONE);
+        updatePipeWithRole(other, PipeSettings.NONE);
+        Mockito.verifyNoInteractions(keys);
+
+        updatePipeWithRole(PIPE_ROLE, new PipeSettings(KEY_ARN, null));
+        Mockito.verify(keys).requireUsable(KEY_ARN, PIPE_ROLE, PIPE_ARN);
+        updatePipeWithRole(PIPE_ROLE, PipeSettings.NONE);
+        updatePipeWith("changed", PipeSettings.NONE);
+        Mockito.verifyNoMoreInteractions(keys);
+
+        updatePipeWithRole(other, PipeSettings.NONE);
+        Mockito.verify(keys).requireUsable(KEY_ARN, other, PIPE_ARN);
+        updatePipeWithRole(PIPE_ROLE, new PipeSettings("", null));
+        Mockito.verifyNoMoreInteractions(keys);
+    }
+
     @Test
     void updatePipeReplacesTheWholeLogConfigurationAndLeavesItWhenNoneIsGiven() {
         JsonNode original = sourceParameters("{\"Level\":\"INFO\",\"IncludeExecutionData\":[\"ALL\"],"
@@ -1585,6 +1626,11 @@ class PipesServiceTest {
     private Pipe updatePipeWith(String description, PipeSettings settings) {
         return pipesService.updatePipe("sqs-pipe", null, null, description, null, null, null, null, null,
                 settings, "us-east-1");
+    }
+
+    private void updatePipeWithRole(String roleArn, PipeSettings settings) {
+        pipesService.updatePipe("sqs-pipe", null, roleArn, null, null, null, null, null, null, settings,
+                "us-east-1");
     }
 
     private AwsException logConfigurationRefused(String logConfiguration) {

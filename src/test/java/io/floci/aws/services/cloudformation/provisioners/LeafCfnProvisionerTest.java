@@ -9,6 +9,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.model.RepositoryCreationTemplate.ExclusionFilter;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.DeliveryStreamEncryptionConfiguration;
@@ -814,7 +815,8 @@ class LeafCfnProvisionerTest {
     class Firehose {
 
         private final FirehoseService firehose = mock(FirehoseService.class);
-        private final FirehoseCfnProvisioner provisioner = new FirehoseCfnProvisioner(firehose);
+        private final FirehoseCfnProvisioner provisioner = new FirehoseCfnProvisioner(firehose,
+                mock(FirehoseKeyAuthorizer.class), mock(CfnOperationCaller.class));
 
         @Test
         void refIsTheStreamNameAndGetAttExposesArn() {

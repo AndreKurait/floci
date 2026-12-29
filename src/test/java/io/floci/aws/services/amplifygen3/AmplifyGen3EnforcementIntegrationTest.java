@@ -35,7 +35,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/** A policy that names an app or environment by its ARN or its tags decides the requests that name it by its name. */
+/** A policy that names a resource by its ARN or its tags decides the requests that name it by its name. */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class AmplifyGen3EnforcementIntegrationTest {
@@ -104,6 +104,43 @@ class AmplifyGen3EnforcementIntegrationTest {
         refused(gen3(key).when().delete(deployments + "/" + locked).then());
     }
 
+    @Test
+    void aDomainsArnAndTagsDecide() {
+        String app = app("dev");
+        String domains = "/apps/" + app + "/domains";
+        String www = "www." + app + ".test";
+        String key = user();
+
+        policy(statement("Allow", "amplifygen3:*", ARNS + app + "/domain/" + www));
+        gen3(key).body(domain(www, "dev", "https://one.test")).when().post(domains).then().statusCode(201)
+                .body("DomainAssociationArn", equalTo(ARNS + app + "/domain/" + www));
+        refused(gen3(key).body(domain("shop." + app + ".test", "dev", "https://one.test")).when().post(domains)
+                .then());
+        gen3(ACCOUNT).body(domain("shop." + app + ".test", "prod", "https://one.test")).when().post(domains).then()
+                .statusCode(201);
+        gen3(key).when().get(domains + "/" + www).then().statusCode(200);
+        refused(gen3(key).when().get(domains).then());
+        refused(gen3(key).when().get("/domains").then());
+
+        policy(statement("Allow", "amplifygen3:*", "*") + """
+                ,{"Effect":"Deny","Action":"amplifygen3:*","Resource":"*",
+                "Condition":{"StringEquals":{"aws:ResourceTag/stage":"prod"}}}""");
+        String locked = domains + "/shop." + app + ".test";
+        gen3(key).when().get(domains + "/" + www).then().statusCode(200);
+        refused(gen3(key).when().get(locked).then());
+        refused(gen3(key).body("{\"Routing\":{\"redirect\":{\"TargetUrl\":\"https://two.test\",\"StatusCode\":"
+                + "\"HTTP_301\"}}}").when().patch(locked).then());
+        refused(gen3(key).when().delete(locked).then());
+        gen3(ACCOUNT).when().get(locked).then().statusCode(200)
+                .body("Routing.redirect.TargetUrl", equalTo("https://one.test"));
+    }
+
+    private static String domain(String name, String stage, String target) {
+        return """
+                {"DomainName":"%s","DnsManagementType":"MANUAL","Tags":{"stage":"%s"},
+                 "Routing":{"redirect":{"TargetUrl":"%s","StatusCode":"HTTP_301"}}}""".formatted(name, stage, target);
+    }
+
     /** A visitor has no AWS credentials, and IAM decides alone who may route the site. */
     @Test
     void aSiteIsServedToAnyoneAndRoutedByWhoMay() throws Exception {
@@ -147,6 +184,11 @@ class AmplifyGen3EnforcementIntegrationTest {
         refused(gen3(key).when().post(alias + "/rollout/cancel").then());
         refused(gen3(key).when().delete(alias).then());
         gen3(ACCOUNT).when().get(alias).then().statusCode(200);
+
+        policy(statement("Allow", "amplifygen3:*", ARNS + app + "/domain/*"));
+        gen3(key).body("{\"DomainName\":\"www." + app + ".test\",\"DnsManagementType\":\"MANUAL\",\"Routing\":"
+                        + "{\"alias\":{\"AliasArn\":\"" + ARNS + app + "/environment/preview/alias/preview\"}}}").when()
+                .post("/apps/" + app + "/domains").then().statusCode(201);
     }
 
     private String deployment(String deployments, String upload, String stage) {

@@ -311,6 +311,14 @@ public class Ec2ContainerManager {
         }
     }
 
+    /** Once only the rules of {@code groupIds} changed. */
+    public void refreshSecurityGroupRules(String accountId, String region, Set<String> groupIds,
+                                          Supplier<SecurityGroupFirewallManager.Rules> current) {
+        if (firewallManager != null && firewallManager.enabled()) {
+            firewallManager.refreshRules(accountId, region, groupIds, current);
+        }
+    }
+
     /** Once an Interface endpoint for an AWS service in {@code vpcId} or a rule of its groups changed. */
     public void refreshServiceEndpoints(String vpcId) {
         if (firewallManager != null && firewallManager.enabled()) {

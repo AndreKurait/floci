@@ -6493,7 +6493,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         // AWS services encrypt what they store with symmetric encryption keys alone
         // (https://docs.aws.amazon.com/kms/latest/developerguide/symmetric-asymmetric.html)
-        if (!key.isEnabled() || "PendingDeletion".equals(key.getKeyState())
+        if (!key.isEnabled() || KmsService.isPendingDeletion(key)
                 || key.getKeySpec() != KmsKeySpec.SYMMETRIC_DEFAULT) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }

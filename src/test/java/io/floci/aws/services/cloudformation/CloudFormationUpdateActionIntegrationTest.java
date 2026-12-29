@@ -77,6 +77,32 @@ class CloudFormationUpdateActionIntegrationTest extends CloudFormationEnforcemen
         deleteStack(root);
     }
 
+    /** A policy on the tags of a request holds for those that an update gives or takes, and so does its rollback. */
+    @Test
+    void aQueueGetsAndLosesOnlyTheTagsItsCallerMayGiveAndTake() {
+        String notRed = """
+                {"Effect": "Deny", "Action": "sqs:TagQueue", "Resource": "*",
+                 "Condition": {"StringEquals": {"aws:RequestTag/team": "red"}}}""";
+        String keepsTeam = """
+                {"Effect": "Deny", "Action": "sqs:UntagQueue", "Resource": "*",
+                 "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": "team"}}}""";
+        String all = allow("sqs:TagQueue", "sqs:UntagQueue");
+        deploy("CreateStack", root, taggedQueue("blue"), "CREATE_COMPLETE");
+
+        assertUpdateRefused(taggedQueue("red"), "sqs:TagQueue", all + "," + notRed);
+        assertUpdateRefused(resource("AWS::SQS::Queue", ""), "sqs:UntagQueue", all + "," + keepsTeam);
+        deploy("UpdateStack", caller(STACKS_ONLY, all, notRed, keepsTeam), taggedQueue("green"), "UPDATE_COMPLETE");
+
+        deploy("UpdateStack", root, taggedQueue("red"), "UPDATE_COMPLETE");
+        assertUndoRefused(caller(STACKS_ONLY, all, notRed), taggedQueue("blue"), "sqs:TagQueue");
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        deleteStack(root);
+    }
+
+    private static String taggedQueue(String team) {
+        return resource("AWS::SQS::Queue", team(team).substring(2));
+    }
+
     private static String team(String value) {
         return ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"" + value + "\"}]";
     }

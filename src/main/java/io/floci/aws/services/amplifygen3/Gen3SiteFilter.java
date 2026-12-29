@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplifygen3;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.services.amplify.AmplifySiteFilter;
 import io.floci.aws.services.amplifygen3.Gen3Site.Hosted;
@@ -30,11 +31,14 @@ public class Gen3SiteFilter implements ContainerRequestFilter {
 
     // Looked up on use: a pre-matching filter is made at build time, and the services hold a SecureRandom.
     private final Instance<Gen3Site> site;
+    private final Instance<EmulatorConfig> config;
     private final CurrentVertxRequest currentVertxRequest;
 
     @Inject
-    public Gen3SiteFilter(Instance<Gen3Site> site, CurrentVertxRequest currentVertxRequest) {
+    public Gen3SiteFilter(Instance<Gen3Site> site, Instance<EmulatorConfig> config,
+                          CurrentVertxRequest currentVertxRequest) {
         this.site = site;
+        this.config = config;
         this.currentVertxRequest = currentVertxRequest;
     }
 
@@ -45,12 +49,12 @@ public class Gen3SiteFilter implements ContainerRequestFilter {
     @Override
     public void filter(ContainerRequestContext request) {
         String host = RequestHost.of(request);
-        if (host == null || !Gen3Site.isSiteHost(host) || AmplifySiteFilter.isRouted(request)) {
+        if (host == null || AmplifySiteFilter.isRouted(request)) {
             return;
         }
         Optional<Hosted> hosted = site.get().hosted(host);
-        if (hosted.isEmpty()) {
-            // No site's host, so it may be the name of a bucket.
+        if (hosted.isEmpty() || RequestHost.isOwnName(host, config.get())) {
+            // No site's host, so it may be the name of a bucket or of Floci itself.
             return;
         }
         String uri = currentVertxRequest.getCurrent().request().uri();

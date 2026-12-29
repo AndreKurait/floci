@@ -523,7 +523,8 @@ cannot use (disabled, or pending deletion) refuses with IAM enforcement off as w
 filters](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html) role policy has no KMS
 statement, so this is inferred from the Kinesis developer guide, which says that a producer "must have the
 `kms:GenerateDataKey` permission" on the stream's key. The role of a subscription filter that names a Kinesis stream
-directly needs the same with IAM enforcement on.
+directly needs the same with IAM enforcement on, and that of one that names a Firehose stream the permissions on the
+[delivery stream's key](firehose.md#kms-keys).
 
 Cross-account subscriptions require a destination access-policy grant to the source account. Data
 delivery resolves the destination in its owning account and rechecks that policy, role trust and target

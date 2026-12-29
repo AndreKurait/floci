@@ -360,6 +360,8 @@ public class RoleResourceAccessAuthorizer {
         Map<String, List<String>> keys = new LinkedHashMap<>(context);
         List<String> openKeys = new ArrayList<>(open);
         keys.keySet().removeIf(key -> without.stream().anyMatch(key::startsWith));
+        keys.computeIfPresent(IamPolicyEvaluator.OPEN_VALUES, (entry, names) -> names.stream()
+                .filter(key -> without.stream().noneMatch(key::startsWith)).toList());
         openKeys.removeIf(key -> without.stream().anyMatch(key::startsWith));
         for (String prefix : given.isEmpty() ? given : own) {
             if (given.contains(prefix)) {

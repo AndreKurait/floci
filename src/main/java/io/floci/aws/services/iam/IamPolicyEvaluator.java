@@ -290,6 +290,14 @@ public class IamPolicyEvaluator {
     /** What a name in {@link #OPEN_KEYS} starts with for the keys it excepts. */
     public static final String NOT_OPEN = "!";
     /**
+     * The entry of a request context that lists those of its condition keys that may have more values than it gives,
+     * for the same question as {@link #OPEN_KEYS}: the keys of the tags a request gives or takes away, of which some
+     * are known. A comparison that another value could change is taken to hold for an Allow and not for a Deny. One of
+     * any value that holds stays so whatever the others are, and one of all values that does not. It is no condition
+     * key either.
+     */
+    public static final String OPEN_VALUES = "floci-open-values";
+    /**
      * Present in a request context whose resource is open where its ARN has a {@code *}, for the same question as
      * {@link #OPEN_KEYS}: an Allow applies where its pattern matches some resource the ARN may stand for, a Deny only
      * where it matches every one. What a {@code *} in an ARN stands for is one part of it, so it has no colon: a
@@ -2292,8 +2300,8 @@ public class IamPolicyEvaluator {
      * never passes. {@code deny} says the statement is a Deny, which decides how a key the request spells more than
      * one way is read ({@link Spellings}): every comparison of a key, across all its blocks, reads the same spelling,
      * an Allow's holding for every spelling and a Deny's for at least one. It decides a comparison of an unknown key
-     * ({@link #UNKNOWN_KEYS}) and of an open one ({@link #OPEN_KEYS}) too. A key of one value the request gives several
-     * is read as each of them in the same way ({@link #readings}).
+     * ({@link #UNKNOWN_KEYS}), of an open one ({@link #OPEN_KEYS}) and of one with open values ({@link #OPEN_VALUES})
+     * too. A key of one value the request gives several is read as each of them in the same way ({@link #readings}).
      */
     private boolean matchesConditions(Map<String, Map<String, List<String>>> conditions,
                                        Map<String, List<String>> ctx, boolean policyVariables, boolean deny) {
@@ -2313,18 +2321,34 @@ public class IamPolicyEvaluator {
         }
         ListedKeys unknown = ListedKeys.unknown(ctx);
         ListedKeys open = ListedKeys.open(ctx);
+        ListedKeys openValues = ListedKeys.openValues(ctx);
         for (Map.Entry<String, List<KeyComparison>> key : comparisonsByKey.entrySet()) {
-            Predicate<List<String>> holds = ctxValues -> key.getValue().stream().allMatch(comparison ->
-                    reads(comparison, key.getKey(), unknown) ? deny
-                            : reads(comparison, key.getKey(), open) ? !deny
-                            : keyHolds(comparison.parsed(), comparison.condValues(), ctxValues, ctx,
-                                    comparison.substitute()));
+            Predicate<List<String>> holds = ctxValues -> key.getValue().stream().allMatch(comparison -> {
+                if (reads(comparison, key.getKey(), unknown)) {
+                    return deny;
+                }
+                if (reads(comparison, key.getKey(), open)) {
+                    return !deny;
+                }
+                boolean held = keyHolds(comparison.parsed(), comparison.condValues(), ctxValues, ctx,
+                        comparison.substitute());
+                return openValues.has(key.getKey()) && !staysSo(comparison.parsed(), held) ? !deny : held;
+            });
             List<List<String>> readings = readings(key.getKey(), ctx.get(key.getKey()));
             if (deny ? readings.stream().noneMatch(holds) : !readings.stream().allMatch(holds)) {
                 return false;
             }
         }
         return true;
+    }
+
+    /** Whether a comparison that is {@code held} for some of a key's values is so for them with any others. */
+    private static boolean staysSo(ParsedOperator parsed, boolean held) {
+        return "Null".equalsIgnoreCase(parsed.baseOp()) || switch (parsed.quantifier()) {
+            case FOR_ANY_VALUE -> held;
+            case FOR_ALL_VALUES -> !held;
+            case NONE -> false;
+        };
     }
 
     /**
@@ -2357,6 +2381,11 @@ public class IamPolicyEvaluator {
         /** The {@link #OPEN_KEYS} of {@code ctx}: a key it gives a value for is not open. */
         static ListedKeys open(Map<String, List<String>> ctx) {
             return new ListedKeys(names(ctx, OPEN_KEYS), ctx.keySet());
+        }
+
+        /** The {@link #OPEN_VALUES} of {@code ctx}. */
+        static ListedKeys openValues(Map<String, List<String>> ctx) {
+            return new ListedKeys(names(ctx, OPEN_VALUES), Set.of());
         }
 
         private static List<String> names(Map<String, List<String>> ctx, String entry) {

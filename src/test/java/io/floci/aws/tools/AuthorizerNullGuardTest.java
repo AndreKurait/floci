@@ -100,6 +100,7 @@ class AuthorizerNullGuardTest {
             entry("S3Service.snsKeyAuthorizers", REFUSES),
             entry("SchedulerExecutionRole.serviceRoles", REFUSES),
             entry("SchedulerExecutionRole.roleAccess", REFUSES),
+            entry("SchedulerExecutionRole.deliveryStreamKeys", REFUSES),
             entry("SchedulerExecutionRole.queueKeys", REFUSES),
             entry("SchedulerExecutionRole.topicKeys", REFUSES),
             entry("AslExecutor.lambdaTaskAuthorizer", "names condition keys here; the check itself needs it"),

@@ -31,6 +31,7 @@ import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
 import io.floci.aws.services.elasticache.container.ElastiCacheMemcachedContainerManager;
 import io.floci.aws.services.elasticache.container.ValkeyClusterFormation;
 import io.floci.aws.services.elasticache.model.AuthMode;
+import io.floci.aws.services.elasticache.model.AuthTokenUpdate;
 import io.floci.aws.services.elasticache.model.CacheCluster;
 import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.CacheParameterGroup;
@@ -383,6 +384,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         requireTransitEncryptionWithAuthToken(request.authMode(), request.authToken(),
                 settings.transitEncryptionEnabled());
         settings.validateTransitEncryption(effectiveTransitEncryption(request));
+        requireRequiredEncryptionForAccessControl(request, settings);
         requireCacheSubnetGroup(subnetGroups, request.cacheSubnetGroupName(), regionResolver);
         // resolved with the other validations, before a port is taken or a container started
         ReplicationGroupSettings resolvedSettings =
@@ -987,6 +989,46 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
             throw new AwsException("InvalidParameterCombination",
                     "Transit encryption must be enabled to use an auth token.", 400);
         }
+    }
+
+    /**
+     * A group whose mode is {@code preferred} takes unencrypted connections too, so AWS gives it no user groups
+     * ("create-replication-group returns an InvalidParameterCombination error",
+     * https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Clusters.RBAC.html#Users-groups-to-RGs) and no AUTH token
+     * (the mode "must be required or omitted for authentication",
+     * https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth.html#auth-using).
+     */
+    private static void requireRequiredEncryptionForAccessControl(CreateReplicationGroupRequest request,
+                                                                  ReplicationGroupSettings settings) {
+        if (!"preferred".equals(settings.transitEncryptionMode())) {
+            return;
+        }
+        if (request.userGroupIds() != null && !request.userGroupIds().isEmpty()) {
+            throw new AwsException("InvalidParameterCombination",
+                    "TransitEncryptionMode must be required to associate a user group.", 400);
+        }
+        if (request.authMode() == AuthMode.PASSWORD
+                || (request.authToken() != null && !request.authToken().isBlank())) {
+            throw new AwsException("InvalidParameterCombination",
+                    "TransitEncryptionMode must be required to use an auth token.", 400);
+        }
+    }
+
+    /**
+     * Refuses user groups for a group whose mode is still {@code preferred}, as a call to ModifyReplicationGroup "can't
+     * change the mode and add the user group" at once. An update of a stack may:
+     * https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Clusters.RBAC.html#Users-groups-to-RGs is about the call.
+     */
+    void requireTakesUserGroups(String groupId) {
+        if ("preferred".equals(getReplicationGroup(groupId).getTransitEncryptionMode())) {
+            throw modeTakesNoUserGroup();
+        }
+    }
+
+    /** "If you try, modify-replication-group returns an InvalidParameterValue error". */
+    private static AwsException modeTakesNoUserGroup() {
+        return new AwsException("InvalidParameterValue", "A user group cannot be associated with a replication group"
+                + " whose TransitEncryptionMode is preferred.", 400);
     }
 
     private static boolean effectiveTransitEncryption(CreateReplicationGroupRequest request) {
@@ -3230,6 +3272,19 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                                                     ReplicationGroupSettings settings,
                                                     List<String> securityGroupIds,
                                                     List<LogDeliveryConfiguration> logDeliveryConfigurations) {
+        return modifyReplicationGroup(groupId, userGroupIdsToAdd, userGroupIdsToRemove, removeUserGroups,
+                deleteAuthToken ? AuthTokenUpdate.DELETE : AuthTokenUpdate.NONE, settings, securityGroupIds,
+                logDeliveryConfigurations);
+    }
+
+    /** As above, with any change of the auth token. It takes effect at once, also without ApplyImmediately. */
+    public ReplicationGroup modifyReplicationGroup(String groupId, List<String> userGroupIdsToAdd,
+                                                    List<String> userGroupIdsToRemove,
+                                                    boolean removeUserGroups, AuthTokenUpdate authToken,
+                                                    ReplicationGroupSettings settings,
+                                                    List<String> securityGroupIds,
+                                                    List<LogDeliveryConfiguration> logDeliveryConfigurations) {
+        boolean deleteAuthToken = authToken.strategy() == AuthTokenUpdate.Strategy.DELETE;
         settings.validate();
         if (logDeliveryConfigurations != null) {
             logDeliveryConfigurations.forEach(LogDeliveryConfiguration::validate);
@@ -3249,6 +3304,14 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
             }
             // every check before any change: the store hands out its own object, so a mutation
             // made before a later refusal would stay visible
+            String mode = settings.transitEncryptionMode() != null
+                    ? settings.transitEncryptionMode() : group.getTransitEncryptionMode();
+            if (authToken.givesToken()) {
+                requireTakesTokenUpdate(group, authToken, encryptedInTransit, mode);
+            }
+            if (userGroupIdsToAdd != null && !userGroupIdsToAdd.isEmpty() && "preferred".equals(mode)) {
+                throw modeTakesNoUserGroup();
+            }
             synchronized (userGroupLock) {
                 Set<String> userGroupsToAdd = new LinkedHashSet<>();
                 Set<String> directUsersToAdd = new LinkedHashSet<>();
@@ -3309,6 +3372,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                 }
                 if (deleteAuthToken) {
                     group.setAuthToken(null);
+                    group.setPreviousAuthToken(null);
                 }
                 if (securityGroupIds != null) {
                     group.setSecurityGroupIds(securityGroupIds);
@@ -3321,6 +3385,9 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                     group.setTransitEncryptionEnabled(group.isEncryptedInTransit());
                     group.setAuthMode(group.getAuthToken() != null ? AuthMode.PASSWORD : AuthMode.NO_AUTH);
                 }
+                if (authToken.givesToken()) {
+                    updateAuthToken(group, authToken);
+                }
 
                 groups.put(groupId, group);
                 if (tookUnencrypted && group.transitEncryption() == TransitEncryption.REQUIRED) {
@@ -3328,6 +3395,66 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                 }
                 return group;
             }
+        }
+    }
+
+    /**
+     * "You can make this modification if the engine version is Valkey 7.2 or higher or Redis 5.0.6 or higher.
+     * ElastiCache must also have encryption in transit enabled and transit encryption mode required", and a SET gives
+     * the "same value as the last AUTH token" and "can only be used with a cluster that has 2 AUTH tokens or 1 optional
+     * AUTH token from using a ROTATE strategy before"
+     * (https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth.html#auth-modifyng-token). AWS refuses another
+     * token with InvalidParameterValue (aws-emulator-evaluation-suite,
+     * behavioral/elasticache/check_deploy_replication_group_cfn_auth_enforced.py).
+     */
+    private static void requireTakesTokenUpdate(ReplicationGroup group, AuthTokenUpdate update,
+                                                boolean encryptedInTransit, String transitEncryptionMode) {
+        if (!encryptedInTransit || "preferred".equals(transitEncryptionMode)) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Transit encryption must be enabled and required to change the auth token.", 400);
+        }
+        String oldest = "valkey".equalsIgnoreCase(group.getEngine()) ? "7.2" : "5.0.6";
+        if (!isEngineVersionAtLeast(group.getEngineVersion(), oldest)) {
+            throw new AwsException("InvalidParameterCombination", "The auth token can be changed from engine version "
+                    + oldest + " on, not in " + group.getEngineVersion() + ".", 400);
+        }
+        boolean optional = group.getAuthToken() != null && group.getAuthMode() != AuthMode.PASSWORD;
+        if (update.strategy() == AuthTokenUpdate.Strategy.SET) {
+            if (group.getPreviousAuthToken() == null && !optional) {
+                throw new AwsException("InvalidParameterCombination",
+                        "AuthTokenUpdateStrategy SET is allowed only after ROTATE.", 400);
+            }
+            if (!update.token().equals(group.getAuthToken())) {
+                throw new AwsException("InvalidParameterValue",
+                        "AuthTokenUpdateStrategy SET must be specified with the AuthToken of the last ROTATE.", 400);
+            }
+        }
+    }
+
+    /**
+     * Gives the group its new token. ROTATE leaves the one before it valid, and a group that asked for none open:
+     * "you can still connect without authentication. To require the AUTH token, ... use the SET update strategy."
+     */
+    private static void updateAuthToken(ReplicationGroup group, AuthTokenUpdate update) {
+        if (update.strategy() == AuthTokenUpdate.Strategy.SET) {
+            group.setPreviousAuthToken(null);
+            group.setAuthMode(AuthMode.PASSWORD);
+        } else if (!update.token().equals(group.getAuthToken())) {
+            group.setPreviousAuthToken(group.getAuthToken());
+            group.setAuthToken(update.token());
+        }
+    }
+
+    /**
+     * Gives the group back the tokens it had before an update that is undone: {@code newest} and the one {@code before}
+     * it, null where it had none. A token of that update is no longer taken.
+     */
+    public void restoreAuthTokens(String groupId, String newest, String before) {
+        synchronized (lockFor("rg:" + groupId)) {
+            ReplicationGroup group = getReplicationGroup(groupId);
+            group.setAuthToken(newest);
+            group.setPreviousAuthToken(before);
+            groups.put(groupId, group);
         }
     }
 
@@ -3357,7 +3484,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         } catch (AwsException e) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }
-        if (!key.isEnabled() || "PendingDeletion".equals(key.getKeyState())) {
+        if (!key.isEnabled() || KmsService.isPendingDeletion(key)) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }
         return key.getArn();
@@ -4210,9 +4337,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         }
 
         if (username == null || username.isEmpty() || "default".equals(username)) {
-            // AUTH password form: the group-level authToken first, unless user groups replaced it
-            if (group.getUserGroupIds().isEmpty() && group.getAuthToken() != null
-                    && password.equals(group.getAuthToken())) {
+            // AUTH password form: the group-level auth tokens first, unless user groups replaced them
+            if (group.getUserGroupIds().isEmpty() && group.takesAuthToken(password)) {
                 return true;
             }
             // Fall back to the "default" user among this group's members

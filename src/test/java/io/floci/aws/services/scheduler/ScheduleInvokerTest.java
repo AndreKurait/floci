@@ -28,6 +28,7 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service.PutEventsResult;
 import io.floci.aws.services.eventbridgev2.EventBusV2KeyAuthorizer;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.fis.FisService;
@@ -1684,7 +1685,7 @@ class ScheduleInvokerTest {
                 .flatMap(Optional::stream).findFirst());
         RoleAccessMocks.decideRequestChecks(roleAccess, Map::of);
         return new SchedulerExecutionRole(config, roleAccess, serviceRoles, mock(SqsKeyAuthorizer.class),
-                mock(SnsKeyAuthorizer.class), mock(KmsService.class));
+                mock(SnsKeyAuthorizer.class), mock(FirehoseKeyAuthorizer.class), mock(KmsService.class));
     }
 
     /**
@@ -1951,6 +1952,22 @@ class ScheduleInvokerTest {
 
         assertEquals("ServiceNotAvailableException", refused.getErrorCode());
         verifyNoInteractions(kinesisService, firehoseService);
+    }
+
+    // Catches: a record put into an encrypted stream as an execution role that may not use its key.
+    @ParameterizedTest
+    @ValueSource(strings = {DELIVERY_STREAM_ARN, "arn:aws:firehose:us-east-1:100000000012:deliverystream/orders"})
+    void aFirehoseTargetIsRefusedWhenTheExecutionRoleMayNotUseTheKeyOfTheStreamItReaches(String arn) {
+        when(executionRole.deliveryStreamKeyRefusal(any(), eq(DELIVERY_STREAM_ARN)))
+                .thenReturn(Optional.of("no kms:GenerateDataKey"));
+        Schedule schedule = scheduleIn("us-east-1", roleTarget(arn, "{}"));
+        schedule.setAccountId("000000000000");
+
+        AwsException refused = assertThrows(AwsException.class, () -> invoker.invoke(schedule, SCHEDULED_AT));
+
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        assertEquals("no kms:GenerateDataKey", refused.getMessage());
+        verifyNoTargetCalled();
     }
 
     @Test

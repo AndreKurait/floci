@@ -43,7 +43,6 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
      */
     private static final List<String> IMMUTABLE = List.of("KeySpec", "KeyUsage", "MultiRegion", "Origin");
     private static final String PENDING_IMPORT = "PendingImport";
-    private static final String PENDING_DELETION = "PendingDeletion";
     /** The template's PendingWindowInDays: the waiting period of the key once it leaves the stack. */
     private static final String PENDING_WINDOW_ATTR = "__FlociKmsPendingWindow";
     /** KMS's shortest deletion window, used to retire a key a failed create or update left behind. */
@@ -236,7 +235,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         // CloudFormation's handler finds a key scheduled for deletion gone: every update of one, whatever it changes,
         // fails NotFound (measured in us-east-1) before it writes anything, and the stack rolls
         // back with the key's policy and tags as they were.
-        if (PENDING_DELETION.equals(key.getKeyState())) {
+        if (KmsService.isPendingDeletion(key)) {
             throw new AwsException("NotFound", "Resource of type '" + KEY + "' with identifier '" + key.getKeyId()
                     + "' was not found.", 404);
         }

@@ -22,7 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The console sign-in session limit of a role over the wire: CreateRole takes
  * {@code MaxSigninSessionDuration}, GetRole and ListRoles answer it, UpdateRole changes it, and
- * {@code ResetMaxSigninSessionDuration} takes it off. A role never given one answers none.
+ * {@code ResetMaxSigninSessionDuration} takes it off. A role never given one answers none. A user's login profile
+ * has one of its own, by the same members.
  */
 @QuarkusTest
 class IamRoleSigninSessionDurationIntegrationTest {
@@ -95,6 +96,29 @@ class IamRoleSigninSessionDurationIntegrationTest {
         assertEquals(400, refused.statusCode());
         assertEquals("ValidationError", refused.awsErrorDetails().errorCode());
         assertThrows(IamException.class, this::role);
+    }
+
+    @Test
+    void aLoginProfileKeepsItsLimitThroughAPasswordChangeUntilItIsReset() {
+        iam.createUser(request -> request.userName(name));
+        try {
+            assertEquals(7200, iam.createLoginProfile(request -> request.userName(name).password("Sup3r$ecret!")
+                    .maxSigninSessionDuration(7200)).loginProfile().maxSigninSessionDuration());
+
+            iam.updateLoginProfile(request -> request.userName(name).password("An0ther$ecret!"));
+            assertEquals(7200, loginProfileLimit());
+            iam.updateLoginProfile(request -> request.userName(name).maxSigninSessionDuration(14400));
+            assertEquals(14400, loginProfileLimit());
+            iam.updateLoginProfile(request -> request.userName(name).resetMaxSigninSessionDuration(true));
+            assertNull(loginProfileLimit());
+        } finally {
+            iam.deleteLoginProfile(request -> request.userName(name));
+            iam.deleteUser(request -> request.userName(name));
+        }
+    }
+
+    private Integer loginProfileLimit() {
+        return iam.getLoginProfile(request -> request.userName(name)).loginProfile().maxSigninSessionDuration();
     }
 
     private Role role() {

@@ -6,6 +6,7 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -154,8 +155,8 @@ class KmsKeyCfnIntegrationTest {
      * handler's NotFound, as measured).
      */
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void sdkPendingDeletionUpdatePreservesPolicyAndTags(boolean includeTags) throws Exception {
+    @CsvSource({"false, PendingDeletion", "true, PendingDeletion", "false, PendingReplicaDeletion"})
+    void sdkPendingDeletionUpdatePreservesPolicyAndTags(boolean includeTags, String pending) throws Exception {
         String stack = "kms-pending-update-" + Long.toString(System.nanoTime(), 36);
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode template = mapper.createObjectNode();
@@ -163,6 +164,10 @@ class KmsKeyCfnIntegrationTest {
         String originalPolicy = "{\"Version\":\"2012-10-17\",\"Statement\":[],\"Id\":\"original\"}";
         properties.put("BypassPolicyLockoutSafetyCheck", true);
         properties.put("KeyPolicy", originalPolicy);
+        boolean replicated = "PendingReplicaDeletion".equals(pending);
+        if (replicated) {
+            properties.put("MultiRegion", true);
+        }
         if (includeTags) {
             properties.putArray("Tags").addObject().put("Key", "state").put("Value", "original");
         }
@@ -170,6 +175,9 @@ class KmsKeyCfnIntegrationTest {
             cfn.createStack(request -> request.stackName(stack).templateBody(template.toString()));
             assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
             String id = physicalId(cfn, stack, "Key");
+            if (replicated) {
+                kms.replicateKey(request -> request.keyId(id).replicaRegion("us-west-2"));
+            }
             kms.scheduleKeyDeletion(request -> request.keyId(id).pendingWindowInDays(7));
             properties.put("KeyPolicy", originalPolicy.replace("original", "updated"));
             if (includeTags) {
@@ -184,8 +192,7 @@ class KmsKeyCfnIntegrationTest {
                             && event.resourceStatusReason().contains("Resource of type 'AWS::KMS::Key' with identifier '"
                                     + id + "' was not found.")));
             assertEquals(originalPolicy, kms.getKeyPolicy(request -> request.keyId(id).policyName("default")).policy());
-            assertEquals("PendingDeletion", kms.describeKey(request -> request.keyId(id))
-                    .keyMetadata().keyStateAsString());
+            assertEquals(pending, kms.describeKey(request -> request.keyId(id)).keyMetadata().keyStateAsString());
             assertEquals(id, physicalId(cfn, stack, "Key"));
             if (includeTags) {
                 assertEquals("original", kms.listResourceTags(request -> request.keyId(id))

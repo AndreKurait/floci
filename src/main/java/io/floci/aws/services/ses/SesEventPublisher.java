@@ -6,6 +6,7 @@ import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.ses.model.CloudWatchDestination;
@@ -26,6 +27,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Publishes SES event-publishing notifications to the event destinations attached
@@ -40,7 +42,7 @@ import java.util.Map;
  * the identity for an identity notification (SES Developer Guide, "Set up an Amazon SNS event destination for
  * event publishing" and "Configuring Amazon SNS notifications for Amazon SES"). It delivers to a Firehose stream
  * through the destination's role, which must trust SES for the configuration set and may put records to the
- * stream.
+ * stream, and may use the stream's KMS key.
  */
 @ApplicationScoped
 public class SesEventPublisher {
@@ -54,18 +56,21 @@ public class SesEventPublisher {
     private final EventBridgeService eventBridgeService;
     private final CloudWatchMetricsService cloudWatchMetricsService;
     private final SesServiceAccess serviceAccess;
+    private final FirehoseKeyAuthorizer streamKeys;
     private final ObjectMapper objectMapper;
 
     @Inject
     public SesEventPublisher(SnsService snsService, FirehoseService firehoseService,
                              EventBridgeService eventBridgeService,
                              CloudWatchMetricsService cloudWatchMetricsService,
-                             SesServiceAccess serviceAccess, ObjectMapper objectMapper) {
+                             SesServiceAccess serviceAccess, FirehoseKeyAuthorizer streamKeys,
+                             ObjectMapper objectMapper) {
         this.snsService = snsService;
         this.firehoseService = firehoseService;
         this.eventBridgeService = eventBridgeService;
         this.cloudWatchMetricsService = cloudWatchMetricsService;
         this.serviceAccess = serviceAccess;
+        this.streamKeys = streamKeys;
         this.objectMapper = objectMapper;
     }
 
@@ -184,6 +189,12 @@ public class SesEventPublisher {
                     != SesServiceAccess.DeliveryAccess.USABLE) {
                 LOG.warnv("SES Firehose destination {0}: event {1} not delivered (role {2} does not let SES put "
                         + "records to {3}).", ed.getName(), eventType, roleArn, streamArn);
+                return;
+            }
+            Optional<String> keyRefusal = streamKeys.roleRefusal(roleArn, "PutRecord", streamArn);
+            if (keyRefusal.isPresent()) {
+                LOG.warnv("SES Firehose destination {0}: event {1} not delivered (role {2} may not use the KMS key of "
+                        + "{3}: {4}).", ed.getName(), eventType, roleArn, streamArn, keyRefusal.get());
                 return;
             }
             publishFirehose(streamArn, payloadJson, ed.getName(), eventType);

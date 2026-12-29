@@ -194,6 +194,38 @@ class XraySettingsIntegrationTest {
         call("EncryptionConfig", "").statusCode(200).body("EncryptionConfig", not(hasKey("KeyId")));
     }
 
+    /** X-Ray creates a grant on the key, and AWS KMS creates none on a key that is disabled or pending deletion. */
+    @Test
+    void aKeyWithoutAGrantForXrayIsRefusedAndTheSettingStays() {
+        String set = keyArn(key("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"));
+        call("PutEncryptionConfig", "{\"Type\":\"KMS\",\"KeyId\":\"" + set + "\"}").statusCode(200);
+        String key = key("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
+        String arn = keyArn(key);
+
+        kms("DisableKey", "{\"KeyId\":\"" + key + "\"}");
+        refusedKey(key, "The KMS key " + key + " cannot be used: " + arn + " is disabled.");
+        kms("EnableKey", "{\"KeyId\":\"" + key + "\"}");
+        kms("ScheduleKeyDeletion", "{\"KeyId\":\"" + key + "\",\"PendingWindowInDays\":7}");
+        refusedKey(arn, "The KMS key " + arn + " cannot be used: " + arn + " is pending deletion.");
+        refusedKey(keyArn("00000000-0000-0000-0000-000000000000"),
+                "Failed to create grant for customer master key. KMSKeyNotFound");
+        call("EncryptionConfig", "").statusCode(200).body("EncryptionConfig.KeyId", equalTo(set));
+
+        kms("CancelKeyDeletion", "{\"KeyId\":\"" + key + "\"}");
+        kms("EnableKey", "{\"KeyId\":\"" + key + "\"}");
+        call("PutEncryptionConfig", "{\"Type\":\"KMS\",\"KeyId\":\"" + key + "\"}").statusCode(200)
+                .body("EncryptionConfig.KeyId", equalTo(arn));
+        call("PutEncryptionConfig", "{\"Type\":\"NONE\"}").statusCode(200);
+    }
+
+    private void refusedKey(String key, String message) {
+        refused(INVALID, message, "PutEncryptionConfig", "{\"Type\":\"KMS\",\"KeyId\":\"" + key + "\"}");
+    }
+
+    private String keyArn(String id) {
+        return "arn:aws:kms:us-east-1:" + account + ":key/" + id;
+    }
+
     @Test
     void aResourcePolicyIsReplacedByItsLatestRevision() {
         policy("grant", GRANT, "").statusCode(200).body("ResourcePolicy.PolicyName", equalTo("grant"))
@@ -263,15 +295,16 @@ class XraySettingsIntegrationTest {
     }
 
     private String key(String spec, String usage) {
-        String authorization = EnforcementFixtures.auth(account, REGION, "kms");
-        String id = given().header("Authorization", authorization).header("X-Amz-Target", "TrentService.CreateKey")
-                .contentType("application/x-amz-json-1.1")
-                .body("{\"KeySpec\":\"" + spec + "\",\"KeyUsage\":\"" + usage + "\"}").post("/")
-                .then().statusCode(200).extract().path("KeyMetadata.KeyId");
-        cleanup.register(() -> given().header("Authorization", authorization)
-                .header("X-Amz-Target", "TrentService.ScheduleKeyDeletion").contentType("application/x-amz-json-1.1")
-                .body("{\"KeyId\":\"" + id + "\",\"PendingWindowInDays\":7}").post("/").then().statusCode(200));
+        String id = kms("CreateKey", "{\"KeySpec\":\"" + spec + "\",\"KeyUsage\":\"" + usage + "\"}")
+                .extract().path("KeyMetadata.KeyId");
+        cleanup.register(() -> kms("ScheduleKeyDeletion", "{\"KeyId\":\"" + id + "\",\"PendingWindowInDays\":7}"));
         return id;
+    }
+
+    private ValidatableResponse kms(String operation, String body) {
+        return given().header("Authorization", EnforcementFixtures.auth(account, REGION, "kms"))
+                .header("X-Amz-Target", "TrentService." + operation).contentType("application/x-amz-json-1.1")
+                .body(body).post("/").then().statusCode(200);
     }
 
     private static String quoted(String text) {

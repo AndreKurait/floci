@@ -14,6 +14,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
@@ -44,6 +45,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * Aurora DSQL's control plane: clusters, their tags and resource policies. Each cluster's
@@ -65,6 +67,8 @@ public class DsqlService implements Resettable, AccountPurgeable {
     static final String PENDING_SETUP = "PENDING_SETUP";
     static final String PENDING_DELETE = "PENDING_DELETE";
 
+    /** What the model lets a request name a key by. */
+    private static final Pattern KEY_NAME = Pattern.compile("[a-zA-Z0-9:/_-]+");
     private static final int MAX_RESULTS = 100;
     private static final int MAX_METRIC_GROUPS = 20;
     private static final int MAX_RECOVERY_PERIOD_DAYS = 35;
@@ -83,6 +87,7 @@ public class DsqlService implements Resettable, AccountPurgeable {
     private final DsqlPrincipals principals;
     private final IamPolicyEvaluator policyEvaluator;
     private final ObjectMapper objectMapper;
+    private final DsqlClusterKeys keys;
     private final boolean enabled;
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
     // Creates and deletions run inside, as what they start and stop outlives the storage.
@@ -91,15 +96,16 @@ public class DsqlService implements Resettable, AccountPurgeable {
     @Inject
     public DsqlService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                        DsqlDataPlane dataPlane, DsqlPrincipals principals, IamPolicyEvaluator policyEvaluator,
-                       ObjectMapper objectMapper) {
+                       ObjectMapper objectMapper, DsqlClusterKeys keys) {
         this(storageFactory.create("dsql", "dsql-clusters.json", new TypeReference<>() {}), regionResolver,
-                config.services().dsql().endpointSuffix(), dataPlane, principals, policyEvaluator, objectMapper,
+                config.services().dsql().endpointSuffix(), dataPlane, principals, policyEvaluator, objectMapper, keys,
                 config.services().dsql().enabled());
     }
 
     DsqlService(AccountAwareStorageBackend<DsqlCluster> clusters, RegionResolver regionResolver,
                 String endpointSuffix, DsqlDataPlane dataPlane, DsqlPrincipals principals,
-                IamPolicyEvaluator policyEvaluator, ObjectMapper objectMapper, boolean enabled) {
+                IamPolicyEvaluator policyEvaluator, ObjectMapper objectMapper, DsqlClusterKeys keys,
+                boolean enabled) {
         this.clusters = clusters;
         this.regionResolver = regionResolver;
         this.endpointSuffix = endpointSuffix;
@@ -107,6 +113,7 @@ public class DsqlService implements Resettable, AccountPurgeable {
         this.principals = principals;
         this.policyEvaluator = policyEvaluator;
         this.objectMapper = objectMapper;
+        this.keys = keys;
         this.enabled = enabled;
     }
 
@@ -117,23 +124,30 @@ public class DsqlService implements Resettable, AccountPurgeable {
                                      List<String> linkedClusterArns, String policy,
                                      boolean bypassPolicyLockoutSafetyCheck) {
         return createCluster(region, deletionProtectionEnabled, kmsEncryptionKey, tags, clientToken, witnessRegion,
-                linkedClusterArns, policy, bypassPolicyLockoutSafetyCheck, ClusterSettings.NONE);
+                linkedClusterArns, policy, bypassPolicyLockoutSafetyCheck, ClusterSettings.NONE, null);
     }
 
+    /**
+     * @param caller who uses the key {@code kmsEncryptionKey} names, checked for the permissions on it; with IAM
+     *               enforcement on, a key named for nobody is refused
+     */
     public DsqlCluster createCluster(String region, Boolean deletionProtectionEnabled, String kmsEncryptionKey,
                                      Map<String, String> tags, String clientToken, String witnessRegion,
                                      List<String> linkedClusterArns, String policy,
-                                     boolean bypassPolicyLockoutSafetyCheck, ClusterSettings settings) {
+                                     boolean bypassPolicyLockoutSafetyCheck, ClusterSettings settings,
+                                     Caller caller) {
         requireValid(settings);
+        requireKeyName(kmsEncryptionKey);
         String accountId = regionResolver.getAccountId();
         return gate.call(accountId, () -> create(accountId, region, deletionProtectionEnabled, kmsEncryptionKey, tags,
-                clientToken, witnessRegion, linkedClusterArns, policy, bypassPolicyLockoutSafetyCheck, settings));
+                clientToken, witnessRegion, linkedClusterArns, policy, bypassPolicyLockoutSafetyCheck, settings,
+                caller));
     }
 
     private DsqlCluster create(String accountId, String region, Boolean deletionProtectionEnabled,
                                String kmsEncryptionKey, Map<String, String> tags, String clientToken,
                                String witnessRegion, List<String> linkedClusterArns, String policy,
-                               boolean bypassPolicyLockoutSafetyCheck, ClusterSettings settings) {
+                               boolean bypassPolicyLockoutSafetyCheck, ClusterSettings settings, Caller caller) {
         synchronized (lockFor(accountId + "::" + region)) {
             String request = clientRequest(deletionProtectionEnabled, kmsEncryptionKey, tags, witnessRegion,
                     linkedClusterArns, policy, settings);
@@ -154,6 +168,7 @@ public class DsqlService implements Resettable, AccountPurgeable {
             String arn = clusterArn(region, identifier);
             String keptPolicy = policy == null ? null
                     : checkedPolicy(policy, arn, region, bypassPolicyLockoutSafetyCheck);
+            String key = customerKey("CreateCluster", caller, kmsEncryptionKey, arn);
             DsqlCluster cluster = new DsqlCluster();
             cluster.setIdentifier(identifier);
             cluster.setArn(arn);
@@ -162,7 +177,7 @@ public class DsqlService implements Resettable, AccountPurgeable {
             cluster.setCreationTime(Instant.now());
             // Measured: a cluster created without the member has deletion protection.
             cluster.setDeletionProtectionEnabled(deletionProtectionEnabled == null || deletionProtectionEnabled);
-            cluster.setKmsEncryptionKey(customerKey(kmsEncryptionKey));
+            cluster.setKmsEncryptionKey(key);
             cluster.setTags(tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags));
             cluster.setEndpoint(endpointFor(identifier, region));
             cluster.setClientToken(clientToken);
@@ -225,32 +240,37 @@ public class DsqlService implements Resettable, AccountPurgeable {
     public DsqlCluster updateCluster(String region, String identifier, Boolean deletionProtectionEnabled,
                                      String kmsEncryptionKey, String witnessRegion, List<String> linkedClusterArns) {
         return updateCluster(region, identifier, deletionProtectionEnabled, kmsEncryptionKey, witnessRegion,
-                linkedClusterArns, ClusterSettings.NONE);
+                linkedClusterArns, ClusterSettings.NONE, null);
     }
 
     /**
      * A member left null keeps its value. Metric groups given replace the whole set, so an empty list
      * turns every group off.
+     *
+     * @param caller who uses the key {@code kmsEncryptionKey} names, checked for the permissions on it; with IAM
+     *               enforcement on, a key named for nobody is refused
      */
     public DsqlCluster updateCluster(String region, String identifier, Boolean deletionProtectionEnabled,
                                      String kmsEncryptionKey, String witnessRegion, List<String> linkedClusterArns,
-                                     ClusterSettings settings) {
+                                     ClusterSettings settings, Caller caller) {
         requireValid(settings);
+        requireKeyName(kmsEncryptionKey);
         return whileNoReset(() -> update(region, identifier, deletionProtectionEnabled, kmsEncryptionKey,
-                witnessRegion, linkedClusterArns, settings));
+                witnessRegion, linkedClusterArns, settings, caller));
     }
 
     private DsqlCluster update(String region, String identifier, Boolean deletionProtectionEnabled,
                                String kmsEncryptionKey, String witnessRegion, List<String> linkedClusterArns,
-                               ClusterSettings settings) {
+                               ClusterSettings settings, Caller caller) {
         DsqlCluster cluster = getCluster(region, identifier);
+        String key = customerKey("UpdateCluster", caller, kmsEncryptionKey, cluster.getArn());
         synchronized (lockFor(cluster.getArn())) {
             apply(cluster, settings);
             if (deletionProtectionEnabled != null) {
                 cluster.setDeletionProtectionEnabled(deletionProtectionEnabled);
             }
             if (kmsEncryptionKey != null) {
-                cluster.setKmsEncryptionKey(customerKey(kmsEncryptionKey));
+                cluster.setKmsEncryptionKey(key);
             }
             if (witnessRegion != null) {
                 cluster.setWitnessRegion(blankToNull(witnessRegion));
@@ -798,9 +818,20 @@ public class DsqlService implements Resettable, AccountPurgeable {
         return value == null || value.isBlank() ? null : value;
     }
 
-    /** A customer-managed key, or null for AWS's own: blank, or the reserved AWS_OWNED_KMS_KEY (measured). */
-    private static String customerKey(String kmsEncryptionKey) {
-        return "AWS_OWNED_KMS_KEY".equals(kmsEncryptionKey) ? null : blankToNull(kmsEncryptionKey);
+    /**
+     * The ARN of the customer managed key {@code named} names, once {@code caller} may use it for the cluster
+     * {@code clusterArn}, or null for AWS's own: blank, or the reserved AWS_OWNED_KMS_KEY (measured).
+     */
+    private String customerKey(String operation, Caller caller, String named, String clusterArn) {
+        return "AWS_OWNED_KMS_KEY".equals(named) || blankToNull(named) == null ? null
+                : keys.use(operation, caller, named, clusterArn);
+    }
+
+    /** Refuses text that can name no key, by the model's pattern, as AWS's evaluation suite recorded it. */
+    private static void requireKeyName(String named) {
+        if (blankToNull(named) != null && !KEY_NAME.matcher(named).matches()) {
+            throw constraint("kmsEncryptionKey", "Member must satisfy regular expression pattern: " + KEY_NAME);
+        }
     }
 
     /** What a create asked for, which a later create with the same client token must repeat. */

@@ -13,6 +13,7 @@ import io.floci.aws.services.eventbridge.EventBridgeInvoker;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.EventBridgeTargetAccess;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.kinesis.KinesisService;
@@ -136,7 +137,8 @@ class EventBridgeCrossTenantTargetsTest {
                 null, new EventBridgeTargetAccess(config, serviceRoles, roleAccess, roleSessions,
                         new ServiceCallAuthorizer(config, evaluator, providers),
                         allowQueueKeys(), allowing(SnsKeyAuthorizer.class),
-                        allowing(KinesisKeyAuthorizer.class)));
+                        allowing(KinesisKeyAuthorizer.class),
+                        allowing(FirehoseKeyAuthorizer.class)));
     }
 
     // Catches: an event bus of another account delivered to with no role, against the user guide's rule.

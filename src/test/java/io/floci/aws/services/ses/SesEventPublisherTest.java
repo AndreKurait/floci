@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
@@ -83,6 +84,7 @@ class SesEventPublisherTest {
     @Mock private EmulatorConfig config;
     @Mock private S3Service s3Service;
     @Mock private IamConditionContextResolver conditionContext;
+    @Mock private FirehoseKeyAuthorizer streamKeys;
 
     private SesEventPublisher publisher;
 
@@ -91,7 +93,7 @@ class SesEventPublisherTest {
         publisher = new SesEventPublisher(snsService, firehoseService, eventBridgeService,
                 cloudWatchMetricsService,
                 new SesServiceAccess(config, snsService, kmsService, s3Service, serviceCallAuthorizer,
-                        serviceRoleAuthorizer, conditionContext), MAPPER);
+                        serviceRoleAuthorizer, conditionContext), streamKeys, MAPPER);
     }
 
     @Test
@@ -145,6 +147,18 @@ class SesEventPublisherTest {
         when(serviceRoleAuthorizer.refusal(ROLE_ARN, ACCOUNT, "ses.amazonaws.com", CONFIGURATION_SET_ARN,
                 List.of(new ServiceRoleAuthorizer.Permission("firehose:PutRecordBatch", STREAM_ARN))))
                 .thenReturn(Optional.of("The role is not authorized."));
+
+        publishSendEvent(configurationSetWithFirehoseDestination());
+
+        verify(firehoseService, never()).putRecord(any(), any(), any(), any());
+    }
+
+    // Catches: an event put into an encrypted stream as a role that may not use its key.
+    @Test
+    void aFirehoseEventDestinationWhoseRoleMayNotUseTheStreamsKeyGetsNothing() {
+        when(serviceRoleAuthorizer.refusal(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(streamKeys.roleRefusal(ROLE_ARN, "PutRecord", STREAM_ARN))
+                .thenReturn(Optional.of("not authorized to perform: kms:Decrypt"));
 
         publishSendEvent(configurationSetWithFirehoseDestination());
 

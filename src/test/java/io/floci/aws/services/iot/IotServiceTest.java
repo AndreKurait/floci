@@ -13,6 +13,7 @@ import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbItemAccess;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
@@ -37,6 +38,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -125,6 +128,7 @@ class IotServiceTest {
     private final SqsKeyAuthorizer queueKeys = mock(SqsKeyAuthorizer.class);
     private final SnsKeyAuthorizer topicKeys = mock(SnsKeyAuthorizer.class);
     private final KinesisKeyAuthorizer streamKeys = mock(KinesisKeyAuthorizer.class);
+    private final FirehoseKeyAuthorizer deliveryStreamKeys = mock(FirehoseKeyAuthorizer.class);
     private final IotRuleActionAccess ruleActions = mock(IotRuleActionAccess.class);
     private final KinesisService kinesis = mock(KinesisService.class);
     private final LambdaService lambda = mock(LambdaService.class);
@@ -173,7 +177,7 @@ class IotServiceTest {
                 logs,
                 inlineMock(FlociCertificateAuthority.class),
                 new IamPolicyEvaluator(mapper), null, () -> queueKeys, () -> topicKeys,
-                () -> streamKeys, ruleActions);
+                () -> streamKeys, () -> deliveryStreamKeys, ruleActions);
     }
 
     /**
@@ -601,6 +605,24 @@ class IotServiceTest {
         ArgumentCaptor<Record> record = ArgumentCaptor.forClass(Record.class);
         verify(firehose).putRecord(eq("metrics"), record.capture());
         assertEquals("{\"v\":1}", text(record.getValue()));
+    }
+
+    // Catches: a rule that puts records into an encrypted stream as a role that may not use its key, in either mode.
+    @ParameterizedTest
+    @CsvSource({"false,PutRecord", "true,PutRecordBatch"})
+    void firehoseActionPutsNothingAsARoleThatMayNotUseTheStreamsKey(boolean batchMode, String operation)
+            throws Exception {
+        String stream = "arn:aws:firehose:" + REGION + ":" + ACCOUNT + ":deliverystream/metrics";
+        when(firehose.streamArn(REGION, "metrics")).thenReturn(stream);
+        createRule("metricsRule", firehoseRule(null, batchMode));
+        doThrow(new AwsException("InvalidKMSResourceException", "the rule role may not use the key", 400))
+                .when(deliveryStreamKeys).requirePut(Caller.role(RULE_ROLE_ARN), operation, stream);
+
+        assertDoesNotThrow(() -> publish("[{\"v\":1}]"));
+
+        verify(deliveryStreamKeys).requirePut(Caller.role(RULE_ROLE_ARN), operation, stream);
+        verify(firehose, never()).putRecord(anyString(), any());
+        verify(firehose, never()).putRecordBatch(anyString(), any());
     }
 
     @Test

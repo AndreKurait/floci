@@ -2,6 +2,7 @@ package io.floci.aws.services.opensearch;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.docker.VpcResource;
@@ -10,6 +11,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.opensearch.model.AuthorizedPrincipal;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.OpenSearchVpcEndpoint;
 import io.floci.aws.services.opensearch.model.VpcOptions;
@@ -17,6 +19,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -28,7 +32,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * OpenSearch Service-managed VPC endpoints, scoped to an account and a region like the domains
@@ -49,6 +55,10 @@ public class OpenSearchVpcEndpointService {
     private static final int HTTPS_PORT = 443;
     private static final int ID_MIN = 5;
     private static final int ID_MAX = 256;
+    /** "A single domain can have a maximum of 10 authorized principals" (Developer Guide). */
+    private static final int MAX_PRINCIPALS = 10;
+    private static final String NO_VPC_DOMAIN = "Either the domain doesn't exist, it doesn't support creation of VPC"
+            + " endpoints, or you don't have permission to create a VPC endpoint for the domain.";
 
     private final AccountAwareStorageBackend<OpenSearchVpcEndpoint> endpoints;
     private final OpenSearchService domains;
@@ -82,7 +92,8 @@ public class OpenSearchVpcEndpointService {
 
     /**
      * Creates an endpoint for the domain the ARN names. A retry carrying the same {@code ClientToken}
-     * for the same domain answers the endpoint the first call created.
+     * for the same domain answers the endpoint the first call created. The domain can be another
+     * account's when that account has authorized the caller's.
      */
     public synchronized OpenSearchVpcEndpoint create(String domainArn, VpcOptions requested, Boolean egressEnabled,
                                                      String clientToken, String region) {
@@ -98,7 +109,7 @@ public class OpenSearchVpcEndpointService {
         }
         // The endpoint is kept in the request's Region, so a domain of another Region is refused as
         // unknown: neither Region's ListVpcEndpointsForDomain could otherwise find the endpoint.
-        Domain domain = domains.findDomainByArn(domainArn)
+        Domain domain = domains.findDomainByArn(domainArn).or(() -> authorizedDomain(domainArn))
                 .filter(found -> region.equals(AwsArnUtils.parse(found.getArn()).region()))
                 .orElseThrow(() -> new AwsException("ValidationException",
                         "Domain not found for ARN: " + domainArn, 400));
@@ -193,14 +204,18 @@ public class OpenSearchVpcEndpointService {
             return List.of();
         }
         String domainArn = domain.get().getArn();
-        return inRegion(region).stream()
+        return endpoints.scanAllAccounts().stream()
                 .filter(endpoint -> domainArn.equals(endpoint.getDomainArn()))
+                .sorted(Comparator.comparing(OpenSearchVpcEndpoint::getVpcEndpointId))
                 .toList();
     }
 
     /**
      * The VPCs the domain is reached in, each behind the security groups that decide there: a VPC domain's own and that
-     * of each VPC endpoint to it, whichever account made it. Null for a public domain, which any VPC reaches.
+     * of each VPC endpoint to it. Null for a public domain, which any VPC reaches. An endpoint of another account leads
+     * to the domain only while that account is authorized: {@code RevokeVpcEndpointAccess} "revokes access to an Amazon
+     * OpenSearch Service domain that was provided through an interface VPC endpoint" (API Reference), and a domain
+     * created again under a deleted one's name has authorized nobody yet.
      */
     public VpcResource vpcOf(String domainArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(domainArn);
@@ -215,7 +230,8 @@ public class OpenSearchVpcEndpointService {
         VpcResource vpc = in(domainArn, arn.accountId(), arn.region(), domain.getVpcOptions());
         for (AccountAwareStorageBackend.AccountEntry<OpenSearchVpcEndpoint> endpoint
                 : endpoints.scanAllAccountEntries(key -> key.startsWith(arn.region() + "::"))) {
-            if (domainArn.equals(endpoint.value().getDomainArn())) {
+            if (domainArn.equals(endpoint.value().getDomainArn())
+                    && (arn.accountId().equals(endpoint.accountId()) || authorizes(domain, endpoint.accountId()))) {
                 vpc = vpc.and(in("VPC endpoint " + endpoint.value().getVpcEndpointId() + " to " + domainArn,
                         endpoint.accountId(), arn.region(), endpoint.value().getVpcOptions()));
             }
@@ -232,9 +248,82 @@ public class OpenSearchVpcEndpointService {
                 new VpcResource.Ingress(resource, accountId, options.getSecurityGroupIds(), HTTPS_PORT));
     }
 
+    /** Lets a principal create endpoints for a domain in a VPC; authorizing it again replaces its Regions. */
+    public AuthorizedPrincipal authorize(String domainName, JsonNode request, String region) {
+        AuthorizedPrincipal principal = principal("AuthorizeVpcEndpointAccess", domainName, request);
+        changePrincipals(domainName, region, current -> {
+            List<AuthorizedPrincipal> changed = without(current, principal);
+            if (changed.size() >= MAX_PRINCIPALS) {
+                throw new AwsException("LimitExceededException",
+                        "A domain can have at most " + MAX_PRINCIPALS + " authorized principals.", 409);
+            }
+            changed.add(principal);
+            return changed;
+        });
+        return principal;
+    }
+
+    /** Takes a principal's access away. AWS was captured accepting one that had none. */
+    public void revoke(String domainName, JsonNode request, String region) {
+        AuthorizedPrincipal principal = principal("RevokeVpcEndpointAccess", domainName, request);
+        changePrincipals(domainName, region, current -> without(current, principal));
+    }
+
+    /** The principals authorized for the domain, none for a name no domain carries, as AWS was captured answering. */
+    public List<AuthorizedPrincipal> authorizedPrincipals(String domainName, String region) {
+        return domains.findDomain(domainName, region).map(Domain::getAuthorizedPrincipals).orElse(List.of());
+    }
+
+    private void changePrincipals(String domainName, String region, UnaryOperator<List<AuthorizedPrincipal>> change) {
+        Optional<Domain> domain = domains.findDomain(domainName, region);
+        if (domain.isPresent() && domain.get().getVpcOptions() == null) {
+            throw new AwsException("ValidationException", NO_VPC_DOMAIN, 400);
+        }
+        if (!domains.changeAuthorizedPrincipals(domainName, region, change)) {
+            throw new AwsException("ResourceNotFoundException", NO_VPC_DOMAIN, 404);
+        }
+    }
+
+    private static AuthorizedPrincipal principal(String operation, String domainName, JsonNode request) {
+        if (!(request instanceof ObjectNode members)) {
+            throw new AwsException("ValidationException", "The request body must be a JSON object.", 400);
+        }
+        OpenSearchRequestShapes.check(operation, members.deepCopy().put("DomainName", domainName));
+        if (request.hasNonNull("Account") == request.hasNonNull("Service")) {
+            throw new AwsException("ValidationException", "Specify either an Account or a Service.", 400);
+        }
+        if (request.hasNonNull("Account")) {
+            return new AuthorizedPrincipal(AuthorizedPrincipal.ACCOUNT, JsonNodes.asText(request.get("Account")), null);
+        }
+        JsonNode regions = request.path("ServiceOptions").path("SupportedRegions");
+        return new AuthorizedPrincipal(AuthorizedPrincipal.SERVICE, JsonNodes.asText(request.get("Service")),
+                regions.isArray() ? JsonNodes.asTexts(regions) : null);
+    }
+
+    private static List<AuthorizedPrincipal> without(List<AuthorizedPrincipal> principals, AuthorizedPrincipal one) {
+        return principals.stream().filter(principal -> !principal.names(one))
+                .collect(Collectors.toCollection(ArrayList::new));
+    }
+
+    /** The domain of another account that the ARN names, when that account has authorized the caller's. */
+    private Optional<Domain> authorizedDomain(String domainArn) {
+        return domainOfAnyAccount(domainArn).filter(domain -> !domain.isDeleted()
+                && authorizes(domain, regionResolver.getAccountId()));
+    }
+
+    private static boolean authorizes(Domain domain, String accountId) {
+        AuthorizedPrincipal account = new AuthorizedPrincipal(AuthorizedPrincipal.ACCOUNT, accountId, null);
+        return domain.getAuthorizedPrincipals().stream().anyMatch(principal -> principal.names(account));
+    }
+
+    private Optional<Domain> domainOfAnyAccount(String domainArn) {
+        return AwsArnUtils.isArnFor(domainArn, "es")
+                ? domains.findDomainForAccount(AwsArnUtils.parse(domainArn).accountId(), domainArn) : Optional.empty();
+    }
+
     /** The address a client reaches the endpoint's domain at, which in Floci is the domain's own. */
     public Optional<String> endpointAddress(OpenSearchVpcEndpoint endpoint) {
-        return domains.findDomainByArn(endpoint.getDomainArn())
+        return domainOfAnyAccount(endpoint.getDomainArn())
                 .map(domains::clientEndpoint)
                 .filter(address -> !address.isEmpty());
     }

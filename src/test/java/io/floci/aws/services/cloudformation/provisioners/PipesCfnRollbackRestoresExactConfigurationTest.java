@@ -7,6 +7,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.pipes.PipeKeys;
 import io.floci.aws.services.pipes.PipesPoller;
 import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.pipes.model.Pipe;
@@ -58,7 +59,7 @@ class PipesCfnRollbackRestoresExactConfigurationTest {
         when(storageFactory.create(anyString(), anyString(), any()))
                 .thenReturn(AccountAwareStorageBackend.inMemory(ACCOUNT_ID));
         pipes = spy(new PipesService(storageFactory, new RegionResolver(REGION, ACCOUNT_ID),
-                mock(PipesPoller.class)));
+                mock(PipesPoller.class), mock(PipeKeys.class)));
         provisioner = new PipesCfnProvisioner(pipes, MAPPER);
 
         engine = mock(CloudFormationTemplateEngine.class);

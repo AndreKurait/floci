@@ -42,7 +42,7 @@ selects Classic. With neither present the request goes to ELB v2.
 | ConfigureHealthCheck | Replaces the health check and re-arms Floci's checker. |
 | RegisterInstancesWithLoadBalancer | Registers EC2 instances and returns the full registered set. |
 | DeregisterInstancesFromLoadBalancer | Removes instances and returns the remaining set. |
-| DescribeInstanceHealth | Returns `InstanceStates` for the named instances, or for every registered instance. |
+| DescribeInstanceHealth | Returns health for named instances, including `OutOfService` for a deregistered EC2 instance. Omitting the IDs lists the registered instances and those whose connections still drain. Terminated instances are omitted. |
 | ModifyLoadBalancerAttributes | Updates cross-zone, access log, connection draining, connection settings, and additional attributes. Unsent members keep their current value. |
 | DescribeLoadBalancerAttributes | Returns the full attribute structure. |
 | ApplySecurityGroupsToLoadBalancer | Replaces the security groups. |

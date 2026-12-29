@@ -131,7 +131,7 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
         String region = ctx.region();
         String id = ctx.priorPhysicalId();
         KmsKey held = kms.describeKey(id, region);
-        if ("PendingDeletion".equals(held.getKeyState())) {
+        if (KmsService.isPendingDeletion(held)) {
             throw new AwsException("NotFound", "Resource of type '" + TYPE + "' with identifier '" + id
                     + "' was not found.", 404);
         }

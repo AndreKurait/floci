@@ -5,6 +5,7 @@ import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -13,10 +14,15 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.firehose.FirehoseClient;
+import software.amazon.awssdk.services.kms.KmsClient;
 
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -90,6 +96,33 @@ class SnsFirehoseRoleIntegrationTest {
 
         verify(firehose).putRecord(eq(ACCOUNT), eq(REGION), eq(stream), any(Record.class));
         assertEquals(List.of(), deadLetters());
+    }
+
+    // Catches: a message put into an encrypted stream as a role that may not use its key.
+    @Test
+    void aRoleThatMayNotUseTheStreamsKeyDeliversNothing() {
+        String records = statement("Allow", "firehose:PutRecord", streamArn);
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1);
+             FirehoseClient streams = AwsTestClients.create(FirehoseClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            String key = kms.createKey().keyMetadata().arn();
+            streams.createDeliveryStream(request -> request.deliveryStreamName(stream)
+                    .deliveryStreamEncryptionConfigurationInput(input -> input.keyType("CUSTOMER_MANAGED_CMK")
+                            .keyARN(key))
+                    .extendedS3DestinationConfiguration(s3 -> s3.bucketARN("arn:aws:s3:::sns-firehose")
+                            .roleARN("arn:aws:iam::" + ACCOUNT + ":role/delivery")));
+            iam.putRolePolicy(role, "Records", policyOf(records + ","
+                    + statement("Allow", "kms:GenerateDataKey", key)));
+            sns.publish(topicArn, null, "refused", null, REGION);
+            verify(firehose, never()).putRecord(any(), any(), any(), any());
+            assertEquals(List.of("refused"), deadLetters());
+
+            iam.putRolePolicy(role, "Records", policyOf(records + ","
+                    + statement("Allow", List.of("kms:GenerateDataKey", "kms:Decrypt"), key)));
+            sns.publish(topicArn, null, "delivered", null, REGION);
+            verify(firehose).putRecord(eq(ACCOUNT), eq(REGION), eq(stream), any(Record.class));
+            assertEquals(List.of(), deadLetters());
+            streams.deleteDeliveryStream(request -> request.deliveryStreamName(stream));
+        }
     }
 
     @Test

@@ -247,16 +247,50 @@ class IamAuthorizedActionsTest {
     @Test
     void theOperationsOfS3VectorsNeedTheKeyActionsOfTheirGuideAndHandlers() {
         for (String operation : List.of("PutVectors", "GetVectors", "ListVectors", "DeleteVectors", "QueryVectors")) {
-            assertEquals(List.of("kms:Decrypt"), keyActions(operation));
+            assertEquals(List.of("kms:Decrypt"), keyActions("s3vectors:" + operation));
         }
-        assertEquals(List.of("kms:GenerateDataKey"), keyActions("CreateVectorBucket"));
-        assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt"), keyActions("CreateIndex"));
-        assertEquals(List.of(), keyActions("GetIndex"));
+        assertEquals(List.of("kms:GenerateDataKey"), keyActions("s3vectors:CreateVectorBucket"));
+        assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt"), keyActions("s3vectors:CreateIndex"));
+        assertEquals(List.of(), keyActions("s3vectors:GetIndex"));
         assertEquals(List.of("kms:Decrypt"), IamAuthorizedActions.grantedTo("indexing.s3vectors", "kms"));
     }
 
+    /**
+     * The Amazon Data Firehose developer guide requires kms:GenerateDataKey and kms:Decrypt of who puts records into a
+     * stream encrypted with a customer managed key, and kms:CreateGrant of who turns that encryption on.
+     */
+    @Test
+    void theOperationsOfFirehoseNeedTheKeyActionsOfItsGuide() {
+        for (String operation : List.of("CreateDeliveryStream", "StartDeliveryStreamEncryption")) {
+            assertEquals(List.of("kms:CreateGrant"), keyActions("firehose:" + operation));
+        }
+        for (String operation : List.of("PutRecord", "PutRecordBatch")) {
+            assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt"), keyActions("firehose:" + operation));
+        }
+        assertEquals(List.of(), keyActions("firehose:StopDeliveryStreamEncryption"));
+    }
+
+    /** AWS's handlers of AWS::DSQL::Cluster need these four of the permissions the Aurora DSQL user guide requires. */
+    @Test
+    void theOperationsThatGiveADsqlClusterItsKeyNeedTheKeyActionsOfItsHandlers() {
+        for (String operation : List.of("CreateCluster", "UpdateCluster")) {
+            assertEquals(List.of("kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey", "kms:DescribeKey"),
+                    keyActions("dsql:" + operation));
+        }
+        assertEquals(List.of(), keyActions("dsql:GetCluster"));
+    }
+
+    /** The EventBridge user guide's example key policy allows these three to a pipe's execution role. */
+    @Test
+    void theRoleOfAPipeNeedsTheKeyActionsOfTheEventBridgeGuide() {
+        assertEquals(List.of("kms:DescribeKey", "kms:GenerateDataKey", "kms:Decrypt"),
+                IamAuthorizedActions.roleKey("pipes:pipe").stream()
+                        .map(IamAuthorizedActions.Forwarded::action).toList());
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.roleKey("pipes:other"));
+    }
+
     private static List<String> keyActions(String operation) {
-        return IamAuthorizedActions.forwarded("s3vectors:" + operation).stream()
+        return IamAuthorizedActions.forwarded(operation).stream()
                 .map(IamAuthorizedActions.Forwarded::action).toList();
     }
 

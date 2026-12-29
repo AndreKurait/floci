@@ -29,12 +29,12 @@ Floci implements the AWS Security Hub CSPM organization and central-configuratio
 | `BatchUpdateFindings` | Sets what a customer says of up to 100 findings, with per-finding failures |
 | `GetFindings` | Reads imported findings, filtered by any attribute AWS offers and sorted |
 | `CreateInsight` | Saves filters and the attribute their findings are grouped by |
-| `GetInsights` | Lists the custom insights, all or the named ones; managed insights are not implemented |
-| `GetInsightResults` | Counts the findings the insight matches by the values of its attribute, up to 100, the most frequent first |
+| `GetInsights` | Lists the custom insights, all or the named ones; an unknown one is `ResourceNotFoundException`. Managed insights are not implemented |
+| `GetInsightResults` | Counts the findings the insight matches by the values of its attribute, up to 100, the most frequent first; an unknown insight is `InvalidInputException` |
 | `UpdateInsight` | Changes what the request gives |
 | `DeleteInsight` | - |
 | `CreateActionTarget` | Makes a custom action under an ID of up to 20 alphanumeric characters |
-| `DescribeActionTargets` | Lists the custom actions, all or the named ones |
+| `DescribeActionTargets` | Lists the custom actions, all or the named ones; an unknown one is left out |
 | `UpdateActionTarget` | - |
 | `DeleteActionTarget` | - |
 | `CreateAutomationRule` | Makes a rule that updates the findings it matches, up to 100 in a Region; only an administrator account or one without an administrator may |
@@ -91,7 +91,7 @@ Each finding an import or an update adds or changes goes to the default EventBri
 
 Central organization configuration models asynchronous convergence. Changing to `CENTRAL` first reports organization status `PENDING`; a subsequent poll converges to `ENABLED`. Central configuration forces `AutoEnable` to `false` and `AutoEnableStandards` to `NONE`, as AWS does in the home and linked Regions. Configuration-policy association behaves similarly with `PENDING` followed by `SUCCESS`. Disassociation is represented as a pending transition before the association disappears.
 
-Configuration-policy and hub tags are persisted and returned through the shared Security Hub tagging routes. Tag keys and values use the AWS Security Hub constraints, including the reserved `aws:` prefix restriction.
+Automation-rule, configuration-policy, and hub tags are persisted and returned through the shared Security Hub tagging routes. Tag keys and values use the AWS Security Hub constraints, including the reserved `aws:` prefix restriction.
 
 `DisableSecurityHub` turns the hub off, and its settings, tags and enabled standards end with it; imported findings stay. `DeleteConfigurationPolicy` refuses a policy that a target still has.
 

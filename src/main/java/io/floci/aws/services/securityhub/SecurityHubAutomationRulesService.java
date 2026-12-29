@@ -130,8 +130,8 @@ public class SecurityHubAutomationRulesService {
         hub.requireSubscribed(region);
         String account = regionResolver.getAccountId();
         if (hub.administratorOf(region, account).filter(administrator -> !administrator.equals(account)).isPresent()) {
-            throw new AwsException("InvalidAccessException",
-                    "Only the Security Hub administrator account can manage automation rules.", 401);
+            throw new AwsException("AccessDeniedException",
+                    "Automation rules can only be managed from the Security Hub administrator account.", 403);
         }
     }
 

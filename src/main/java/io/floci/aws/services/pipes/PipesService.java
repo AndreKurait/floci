@@ -84,13 +84,16 @@ public class PipesService implements TagHandler, ResourceProvider {
     private final RegionResolver regionResolver;
     private final SignedMarkers listMarkers = new SignedMarkers(MAX_TOKEN_LENGTH);
     private final PipesPoller poller;
+    private final PipeKeys keys;
 
     @Inject
-    public PipesService(StorageFactory storageFactory, RegionResolver regionResolver, PipesPoller poller) {
+    public PipesService(StorageFactory storageFactory, RegionResolver regionResolver, PipesPoller poller,
+                        PipeKeys keys) {
         this.storage = storageFactory.create("pipes", "pipes.json",
                 new TypeReference<Map<String, Pipe>>() {});
         this.regionResolver = regionResolver;
         this.poller = poller;
+        this.keys = keys;
     }
 
     public void startPersistedPollers() {
@@ -138,6 +141,10 @@ public class PipesService implements TagHandler, ResourceProvider {
         }
 
         String arn = regionResolver.buildArn("pipes", region, PipesResourceType.PIPE.prefix() + name);
+        String kmsKey = emptyToNull(settings.kmsKeyIdentifier());
+        if (kmsKey != null) {
+            keys.requireUsable(kmsKey, roleArn, arn);
+        }
         Instant now = Instant.now();
 
         Pipe pipe = new Pipe();
@@ -154,7 +161,7 @@ public class PipesService implements TagHandler, ResourceProvider {
         pipe.setSourceParameters(sourceParameters);
         pipe.setTargetParameters(targetParameters);
         pipe.setEnrichmentParameters(enrichmentParameters);
-        pipe.setKmsKeyIdentifier(emptyToNull(settings.kmsKeyIdentifier()));
+        pipe.setKmsKeyIdentifier(kmsKey);
         pipe.setLogConfiguration(settings.logConfiguration());
         pipe.setTags(tags != null ? new HashMap<>(tags) : new HashMap<>());
         pipe.setCreationTime(now);
@@ -235,6 +242,7 @@ public class PipesService implements TagHandler, ResourceProvider {
             validateTargetConfiguration(target != null ? target : pipe.getTarget(),
                     targetParameters != null ? targetParameters : pipe.getTargetParameters());
             validateSettings(settings);
+            requireUsableKey(pipe, settings.kmsKeyIdentifier(), roleArn);
         }
 
         writeChange(key, pipe, () -> {
@@ -263,6 +271,18 @@ public class PipesService implements TagHandler, ResourceProvider {
         }
         LOG.infov("Updated pipe: {0}", name);
         return pipe;
+    }
+
+    /**
+     * Checks the key {@code pipe} has after an update that names {@code kmsKeyIdentifier} and {@code roleArn}, each
+     * null for the pipe's own. One that names no key and leaves the role as it was gives the pipe nothing new to use.
+     */
+    private void requireUsableKey(Pipe pipe, String kmsKeyIdentifier, String roleArn) {
+        String key = emptyToNull(kmsKeyIdentifier != null ? kmsKeyIdentifier : pipe.getKmsKeyIdentifier());
+        String role = roleArn != null ? roleArn : pipe.getRoleArn();
+        if (key != null && (kmsKeyIdentifier != null || !role.equals(pipe.getRoleArn()))) {
+            keys.requireUsable(key, role, pipe.getArn());
+        }
     }
 
     private static void applyDesiredState(Pipe pipe, DesiredState desiredState) {

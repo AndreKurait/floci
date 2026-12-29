@@ -3,6 +3,7 @@ package io.floci.aws.services.sns;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseResourceType;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
@@ -24,13 +25,15 @@ public class SnsFirehoseDelivery {
 
     private final FirehoseService firehoseService;
     private final ServiceRoleAuthorizer serviceRoles;
+    private final FirehoseKeyAuthorizer streamKeys;
     private final RegionResolver regionResolver;
 
     @Inject
     public SnsFirehoseDelivery(FirehoseService firehoseService, ServiceRoleAuthorizer serviceRoles,
-                               RegionResolver regionResolver) {
+                               FirehoseKeyAuthorizer streamKeys, RegionResolver regionResolver) {
         this.firehoseService = firehoseService;
         this.serviceRoles = serviceRoles;
+        this.streamKeys = streamKeys;
         this.regionResolver = regionResolver;
     }
 
@@ -40,13 +43,15 @@ public class SnsFirehoseDelivery {
     /**
      * Puts {@code data} on {@code stream} for {@code topicArn} as {@code roleArn}, or returns why the role may not: it
      * has to be a role of the subscriber's account {@code subscriber} that trusts {@code sns.amazonaws.com} for the
-     * topic, and be allowed {@code firehose:PutRecord} on the stream. Decided only under IAM enforcement.
+     * topic, and be allowed {@code firehose:PutRecord} on the stream and the use of the stream's KMS key. Decided only
+     * under IAM enforcement, but for a key that AWS KMS cannot use.
      */
     Optional<String> put(Stream stream, byte[] data, String roleArn, String subscriber, String topicArn) {
         String streamArn = regionResolver.buildArn("firehose", stream.region(), stream.accountId(),
                 FirehoseResourceType.DELIVERY_STREAM.resource(stream.name()));
         Optional<String> refusal = serviceRoles.refusal(roleArn, subscriber, ServicePrincipals.of("sns"), topicArn,
-                AwsArnUtils.parse(topicArn).accountId(), List.of(new Permission("firehose:PutRecord", streamArn)));
+                AwsArnUtils.parse(topicArn).accountId(), List.of(new Permission("firehose:PutRecord", streamArn)))
+                .or(() -> streamKeys.roleRefusal(roleArn, "PutRecord", streamArn));
         if (refusal.isEmpty()) {
             firehoseService.putRecord(stream.accountId(), stream.region(), stream.name(), new Record(data));
         }

@@ -28,8 +28,9 @@ verbs its description starts with.
 From the same Service Reference documents it copies, as `requestKeys`, the request-tag keys (`aws:RequestTag/${TagKey}`,
 `aws:TagKeys`) each action the tagging API action table may name lists, none among them: every tagging-only action,
 every action tools/aws/sources/tagging-api-permissions.json or tools/aws/sources/tagging-api-exceptions.json says a type
-also needs, and every action of a namespace authorized by HTTP method; and those each resource type lists, for the
-types listing any. The generator's offline check derives every entry's `requestKeys` from them.
+also needs, and every action of a namespace authorized by HTTP method; those each resource type lists, for the types
+listing any; and those only the action's row for a type lists, as Kinesis' do, and neither of the two. The generator's
+offline check derives every entry's `requestKeys` from them.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_service_authorization_tagging.py           # rewrite the vendored file
@@ -113,12 +114,14 @@ def request_keys(documents: dict[str, dict], also: set[str], methods: set[str]) 
     """The request-tag keys (`REQUEST_TAG_KEYS`) the Service Reference lists for each action the tagging API action
     table may name, and for each resource type that lists any: every tagging-only action, every action a vendored
     source says a type also needs, and every action of a namespace authorized by method, each with the keys it lists,
-    none among them; and each type of `documents` listing any, with those. The table gives an action the keys it or its
-    type lists, and the generator's offline check compares each entry's `requestKeys` with these."""
+    none among them; each type of `documents` listing any, with those; and each of the actions with the types whose row
+    of it alone lists some (`rows`). The table gives an action the keys it, its row for the type or the type lists, and
+    the generator's offline check compares each entry's `requestKeys` with these."""
     unread = sorted(action for action in also if action.split(":", 1)[0] not in documents)
     if unread:
         raise ValueError(f"{unread} are actions a type also needs in namespaces this file does not read")
     actions: dict[str, list[str]] = {}
+    rows: dict[str, dict[str, list[str]]] = {}
     types: dict[str, dict[str, list[str]]] = {}
     for namespace, document in sorted(documents.items()):
         listed = {action.get("Name"): action for action in document.get("Actions") or []}
@@ -137,7 +140,13 @@ def request_keys(documents: dict[str, dict], also: set[str], methods: set[str]) 
             found = [key for key in REQUEST_TAG_KEYS if key in keys]
             if found:
                 types.setdefault(namespace, {})[resource["Name"]] = found
-    return {"actions": actions, "types": types}
+        for name in sorted(wanted):
+            for row in listed[name].get("Resources") or []:
+                given = {*actions[f"{namespace}:{name}"], *types.get(namespace, {}).get(row["Name"], [])}
+                found = [key for key in REQUEST_TAG_KEYS if key in set(row.get("ConditionKeys") or []) - given]
+                if found:
+                    rows.setdefault(f"{namespace}:{name}", {})[row["Name"]] = found
+    return {"actions": actions, "types": types, "rows": rows}
 
 
 def tagging_only(document: dict) -> list[str]:
@@ -274,7 +283,8 @@ def build(fetch) -> dict:
             "note": "Each page of the Service Authorization Reference of a namespace with tagging-only actions, with "
                     "how its actions table is laid out, and each tagging-only action's description on each page that "
                     "lists it, copied as it stands; and the request-tag keys the Service Reference lists for each "
-                    "action the tagging API action table may name and for each resource type listing any.",
+                    "action the tagging API action table may name, for each resource type listing any and for each "
+                    "row of an action that alone lists some.",
         },
         "pages": pages,
         "actions": actions,

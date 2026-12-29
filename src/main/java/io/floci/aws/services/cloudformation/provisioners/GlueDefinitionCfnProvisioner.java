@@ -45,8 +45,12 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
     private static final String SECURITY_CONFIGURATION = "AWS::Glue::SecurityConfiguration";
     private static final String TRIGGER = "AWS::Glue::Trigger";
     private static final String WORKFLOW = "AWS::Glue::Workflow";
+    private static final String CREATE_CONNECTION = "glue:CreateConnection";
+    private static final String UPDATE_CONNECTION = "glue:UpdateConnection";
     private static final String CREATE_JOB = "glue:CreateJob";
     private static final String UPDATE_JOB = "glue:UpdateJob";
+    /** The properties of a connection that {@code glue:InstanceUrl} and {@code glue:CredentialVendingMode} hold. */
+    private static final String[] DECIDING_PROPERTIES = {"CREDENTIAL_VENDING_MODE", "INSTANCE_URL", "URL"};
     private static final int NAME_MAX = 255;
     /** The member of a connection's snapshot that names its passwords: the id they are held under, and their digests. */
     private static final String PASSWORDS_MEMBER = "FlociPasswords";
@@ -180,7 +184,10 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
         put(r, target, workflow, workflow.deepCopy(), GlueResourceType.WORKFLOW, ctx.resolveTags(props, "Tags"), ctx);
     }
 
-    /** {@code UpdateConnection} redefines the connection, so an update clears what the template drops. */
+    /**
+     * {@code UpdateConnection} redefines the connection, so an update clears what the template drops. The request is
+     * asked for as it is made, as its properties say which address the connection has and who vends its credentials.
+     */
     private void connection(StackResource r, JsonNode props, JsonNode values, boolean stub, ProvisionContext ctx) {
         ObjectNode input = structure(values, "ConnectionInput");
         Target target = target(r, props, text(input, "Name"), stub, ctx);
@@ -189,9 +196,32 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
         }
         ObjectNode create = take(values, "CatalogId");
         create.set("ConnectionInput", input.put("Name", target.name()));
-        put(r, target, create, create.deepCopy().put("Name", target.name()), GlueResourceType.CONNECTION,
-                ctx.resolveTags(props, "Tags"), ctx);
+        ObjectNode update = create.deepCopy().put("Name", target.name());
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        if (!target.update()) {
+            ObjectNode request = create.deepCopy();
+            tags.forEach(request.putObject("Tags")::put);
+            ctx.requireCreateRequest(CREATE_CONNECTION, SentRequest.json(request));
+        } else if (!ctx.changesTagsAlone(r)) {
+            ctx.requireUpdateCall(r, UPDATE_CONNECTION, update);
+            ObjectNode undo = take(values, "CatalogId").put("Name", target.name());
+            undo.set("ConnectionInput", decided(MAPPER.valueToTree(glue.getConnection(target.name(), false))));
+            ctx.undoneBy(r, UPDATE_CONNECTION, undo);
+        }
+        put(r, target, create, update, GlueResourceType.CONNECTION, tags, ctx);
         r.getAttributes().put("Name", target.name());
+    }
+
+    /**
+     * What the right to define {@code connection} is decided by, and nothing else of it: the stack keeps the request
+     * its rollback is asked for with, which no password may be in.
+     */
+    static ObjectNode decided(ObjectNode connection) {
+        ObjectNode input = take(connection, "Name", "ConnectionType");
+        input.set("ConnectionProperties", take(connection.path("ConnectionProperties"), DECIDING_PROPERTIES));
+        input.set("AuthenticationConfiguration",
+                take(connection.path("AuthenticationConfiguration"), "KmsKeyArn", "SecretArn"));
+        return input;
     }
 
     private void classifier(StackResource r, JsonNode props, JsonNode values, boolean stub, ProvisionContext ctx) {

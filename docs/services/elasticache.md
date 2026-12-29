@@ -18,6 +18,12 @@ on. AWS adds new TLS endpoints while a group is `preferred`; Floci serves both k
 endpoint. Serverless Redis/Valkey endpoints take TLS only. Unencrypted caches and Memcached
 retain their existing transport.
 
+A `preferred` group takes no user group and no AUTH token, as in AWS, since its clients could send
+their passwords unencrypted. `CreateReplicationGroup` answers `InvalidParameterCombination`.
+`ModifyReplicationGroup` answers `InvalidParameterValue` for a user group, also when the same call
+sets the mode to `required`: that takes a call of its own first. An update of a stack may do both
+at once; what AWS's CloudFormation does there is not documented.
+
 The cache listener uses a server certificate issued by Floci's shared local CA, including
 the default Floci endpoint names, IPv4 and IPv6 loopback, `host.docker.internal`,
 the `floci.base-url` host, and the configured Floci and cluster-announce hostnames.
@@ -89,6 +95,22 @@ check, is refused the same way. The client's password or token never reaches the
 relays the command with the backend user's private credentials instead. A cache
 without authentication relays these commands to the engine as sent.
 
+## Changing the AUTH token
+
+`ModifyReplicationGroup` with an `AuthToken` changes the token of a replication group, as `AuthTokenUpdateStrategy`
+says:
+
+- `ROTATE`, the default: the new token is taken beside the newest one before it, any older one no more. A group that
+  asked for no token stays open to clients without one, whatever they give, until a `SET`.
+- `SET`: only the token of the last `ROTATE` is taken, and every new connection needs it. The request gives that token;
+  it is refused with another one (`InvalidParameterValue`) and without a `ROTATE` before.
+- `DELETE`, without a token: both go, as the group moves to a user group in the same request.
+
+The change takes effect at once, also without `ApplyImmediately`, and connections that are open stay open. The group has
+to require encryption in transit and run Valkey 7.2, Redis 5.0.6 or newer, and a token has 16 to 128 printable
+characters without `/`, `"`, `@` and `%`. AWS documents these conditions but not the error codes of all of them; Floci
+answers `InvalidParameterCombination` or `InvalidParameterValue`.
+
 ## Supported Management Actions
 
 <!-- floci:actions:start -->
@@ -97,7 +119,7 @@ without authentication relays these commands to the engine as sent.
 | `ValidateIamAuthToken` | Validate an IAM auth token (data-plane auth) |
 | `CreateReplicationGroup` | Start a new Redis/Valkey cluster; `AtRestEncryptionEnabled`, `KmsKeyId` (resolved to the key ARN), `SnapshotRetentionLimit`, `SnapshotWindow`, `Tags`, `UserGroupIds` and `LogDeliveryConfigurations` are kept and returned, with the group `ARN`. Each enabled log delivery configuration reads back as `active`, or as `error` with a `Message` when it names a CloudWatch Logs group that does not exist (the group is not created); Floci delivers no logs. `UserGroupIds` needs `TransitEncryptionEnabled` or an `AuthToken` |
 | `DescribeReplicationGroups` | List clusters and their connection info |
-| `ModifyReplicationGroup` | Modify `SnapshotRetentionLimit` and `SnapshotWindow`, and the associated user groups (`UserGroupIdsToAdd`, `UserGroupIdsToRemove`, `RemoveUserGroups`). A cache with user groups no longer takes its AUTH token, `AuthTokenUpdateStrategy=DELETE` removes the token when adding a user group, and removing the last user group leaves the cache without access control. Changing the AUTH token (`ROTATE`, `SET`) is not supported |
+| `ModifyReplicationGroup` | Modify `SnapshotRetentionLimit` and `SnapshotWindow`, and the associated user groups (`UserGroupIdsToAdd`, `UserGroupIdsToRemove`, `RemoveUserGroups`). A cache with user groups no longer takes its AUTH token, `AuthTokenUpdateStrategy=DELETE` removes the token when adding a user group, and removing the last user group leaves the cache without access control. `AuthToken` changes the AUTH token, see [Changing the AUTH token](#changing-the-auth-token) |
 | `IncreaseReplicaCount` | Raise a cluster-mode-disabled group's replicas to `NewReplicaCount` (up to 5), with `ApplyImmediately=true`. See [Replicas and failover](#replicas-and-failover) |
 | `DecreaseReplicaCount` | Lower a cluster-mode-disabled group's replicas to `NewReplicaCount`, with `ApplyImmediately=true`; `ReplicasToRemove` is not supported |
 | `TestFailover` | Promote the next member of node group `0001` of a cluster-mode-disabled group with automatic failover enabled |
@@ -474,20 +496,26 @@ stays. Encryption in transit cannot be turned off, so an update that asks for it
 update fails, the group gets back what it had, except that encryption in transit that was turned on stays on, in the
 mode `preferred`.
 
+Another `AuthToken` is a `ROTATE`, the default of `ModifyReplicationGroup`, as the resource type has no property for the
+strategy: the group [takes the new token](#changing-the-auth-token) beside the one before it, until the next change or a
+`SET`. AWS documents the default but not whether the stack takes the former token away afterwards. A group that cannot
+take the token fails the update, and one whose update fails later takes the tokens it took before, not the new one. A
+template that drops the token leaves it to the group, with a warning in the log.
+
 An update of an
 [`AWS::ElastiCache::CacheCluster`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticache-cachecluster.html)
 calls `ModifyCacheCluster` for `VpcSecurityGroupIds`. A cluster whose template drops them has no groups of its own
 afterwards, and one gets its groups back when a later step of the update fails.
 
-As on AWS, these replace the group: an `AuthToken` where it had none, other `NumNodeGroups` or
-`NodeGroupConfiguration` unless the `UpdatePolicy` says `UseOnlineResharding`, and another `ReplicasPerNodeGroup`
-beside a `NodeGroupConfiguration`. Another `NumCacheNodes` replaces an `AWS::ElastiCache::CacheCluster` that names no
-Availability Zone. A replaced cache starts empty and needs another name, so the update of one with a name of its own
-fails.
+As on AWS, these replace the group: an `AuthToken` where the template before had none or a blank one, even if the group
+kept a token that an earlier template dropped, other `NumNodeGroups` or `NodeGroupConfiguration` unless the
+`UpdatePolicy` says `UseOnlineResharding`, and another `ReplicasPerNodeGroup` beside a `NodeGroupConfiguration`. Another
+`NumCacheNodes` replaces an `AWS::ElastiCache::CacheCluster` that names no Availability Zone. A replaced cache starts
+empty and needs another name, so the update of one with a name of its own fails.
 
 Everything else that AWS changes in place is ignored with a warning in the log that names it: of a replication group
-its description, node type, engine version, parameter group, failover, Multi-AZ and another `AuthToken`, and of a cache
-cluster everything but its security groups and tags.
+its description, node type, engine version, parameter group, failover and Multi-AZ, and of a cache cluster everything
+but its security groups and tags.
 
 ## OpenTelemetry metrics
 
@@ -791,6 +819,5 @@ script.
 
 An explicit `TransitEncryptionMode` (`preferred` or `required`) on a replication group is
 persisted and returned by create, modify and describe responses, including the member entries
-in `DescribeCacheClusters`. An unrelated modification preserves it. This is control-plane
-metadata; it does not establish data-plane TLS or plaintext rejection. Legacy records and
+in `DescribeCacheClusters`. An unrelated modification preserves it. Legacy records and
 requests that omit the mode do not acquire an invented value.

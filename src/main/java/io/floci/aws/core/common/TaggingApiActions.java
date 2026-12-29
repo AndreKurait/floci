@@ -11,6 +11,8 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -135,6 +137,32 @@ public final class TaggingApiActions {
     /** What a write on {@code side} needs on the resource {@code arn} names. */
     public static Needed needed(String arn, Side side) {
         return Holder.TABLE.needed(arn, side);
+    }
+
+    /**
+     * The request-tag keys that {@code action}, which gives or takes the tags of a resource, takes from its request, or
+     * empty where the file gives it none for any type: another service's, or one whose request has no such keys.
+     */
+    public static Optional<RequestKeys> requestKeys(String action) {
+        String namespace = action.substring(0, action.indexOf(':'));
+        List<List<String>> listed = Holder.TABLE.namespaces().getOrDefault(namespace, Map.of()).values().stream()
+                .filter(entry -> entry.requestKeys().containsKey(action)
+                        || entry.sides().values().stream().anyMatch(actions -> actions.contains(action)))
+                .map(entry -> entry.requestKeys().getOrDefault(action, List.of())).toList();
+        return listed.stream().allMatch(List::isEmpty) ? Optional.empty() : Optional.of(new RequestKeys(
+                listed.stream().anyMatch(keys -> keys.contains(REQUEST_TAG)),
+                listed.stream().allMatch(keys -> keys.contains(REQUEST_TAG)),
+                listed.stream().allMatch(keys -> keys.contains(TAG_KEYS))));
+    }
+
+    /**
+     * Which of the request-tag keys the Service Reference lists for an action, or for the types it is for.
+     *
+     * @param someTags  whether some of those has {@code aws:RequestTag/${TagKey}}
+     * @param everyTags whether each of them has
+     * @param tagKeys   whether each of them has {@code aws:TagKeys}
+     */
+    public record RequestKeys(boolean someTags, boolean everyTags, boolean tagKeys) {
     }
 
     private static final class Holder {

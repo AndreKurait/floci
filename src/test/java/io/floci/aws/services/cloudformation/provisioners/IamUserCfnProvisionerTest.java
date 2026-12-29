@@ -760,6 +760,47 @@ class IamUserCfnProvisionerTest {
     }
 
     @Test
+    void anUpdateSetsTheLimitOfTheSigninSessionAndItsRollbackTakesItOff() {
+        StackResource r = adoptExistingUser(null);
+        LoginProfile profile = new LoginProfile("my-user", "Sup3r$ecret!", false);
+        when(iam.getLoginProfile("my-user")).thenReturn(profile);
+        provisioner.provision(r, props("""
+                {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!", "MaxSigninSessionDuration": 7200}}
+                """), updateCtx("my-user"));
+        verify(iam).updateLoginProfile("my-user", null, null, 7200, false);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(iam).updateLoginProfile("my-user", null, null, null, true);
+    }
+
+    @Test
+    void anUpdateWithoutTheLimitTakesItOffAndItsRollbackPutsItBack() {
+        StackResource r = adoptExistingUser(null);
+        LoginProfile profile = new LoginProfile("my-user", "Sup3r$ecret!", false);
+        profile.setMaxSigninSessionDuration(7200);
+        when(iam.getLoginProfile("my-user")).thenReturn(profile);
+        provisioner.provision(r, props("""
+                {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!"}}
+                """), updateCtx("my-user"));
+        verify(iam).updateLoginProfile("my-user", null, null, null, true);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(iam).updateLoginProfile("my-user", null, null, 7200, false);
+    }
+
+    @Test
+    void aLimitOutsideItsRangeIsRefusedBeforeTheUserIsMade() {
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(resource(), props("""
+                {"UserName": "new-user", "LoginProfile": {"Password": "Sup3r$ecret!", "MaxSigninSessionDuration": 60}}
+                """), ctx()));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        verify(iam, never()).createUser(any(), any(), any());
+    }
+
+    @Test
     void updateLeavesAnUnchangedLoginProfileAlone() {
         StackResource r = adoptExistingUser(null);
         when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "Sup3r$ecret!", true));

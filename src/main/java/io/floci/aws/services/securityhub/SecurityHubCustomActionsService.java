@@ -39,7 +39,7 @@ public class SecurityHubCustomActionsService {
         List<ObjectNode> actions = resources.list(region, TYPE, ARN);
         String arn = resources.arn(region, TYPE, id);
         if (actions.stream().anyMatch(action -> arn.equals(JsonNodes.asText(action.path(ARN))))) {
-            throw new AwsException("ResourceConflictException", "Custom action " + arn + " already exists.", 409);
+            throw new AwsException("ResourceConflictException", "Action with Id: " + id + " already exists", 409);
         }
         if (actions.size() >= MAX_ACTIONS) {
             throw new AwsException("LimitExceededException",
@@ -52,16 +52,18 @@ public class SecurityHubCustomActionsService {
         return arn;
     }
 
-    /** The custom actions named, or all. */
+    /** The custom actions named, or all. One that does not exist is left out. */
     public synchronized PaginatedResult<ObjectNode> actions(String region, JsonNode request) {
         hub.requireSubscribed(region);
         SecurityHubRequestShapes.check("DescribeActionTargets", request);
-        return resources.page(region, TYPE, ARN, request, "ActionTargetArns");
+        return resources.page(region, TYPE, ARN, request, "ActionTargetArns",
+                arn -> resources.find(region, TYPE, arn));
     }
 
     public ObjectNode action(String region, String arn) {
         hub.requireSubscribed(region);
-        return resources.require(region, TYPE, arn);
+        return resources.find(region, TYPE, arn).orElseThrow(() ->
+                new AwsException("ResourceNotFoundException", "Given Arn: " + arn + " does not exist", 404));
     }
 
     public synchronized void update(String region, String arn, JsonNode request) {

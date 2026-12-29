@@ -293,6 +293,15 @@ class XrayIamEnforcementIntegrationTest {
         given().header("Authorization", auth(allowedKey, "xray")).contentType("application/json")
                 .body("{\"Type\":\"NONE\"}").post("/PutEncryptionConfig").then().statusCode(200);
         encryptionConfig().body("EncryptionConfig.Type", equalTo("NONE"));
+
+        // The state of the key is for a caller the key does not refuse.
+        given().header("Authorization", root).header("X-Amz-Target", "TrentService.ScheduleKeyDeletion")
+                .contentType("application/x-amz-json-1.1")
+                .body("{\"KeyId\":\"" + key + "\",\"PendingWindowInDays\":7}").post("/").then().statusCode(200);
+        refusedByKms(allowedKey, key, "kms:CreateGrant");
+        putEncryptionConfig(configurer, key).statusCode(400).body("__type", equalTo("InvalidRequestException"))
+                .body(containsString("is pending deletion"));
+        encryptionConfig().body("EncryptionConfig.Type", equalTo("NONE"));
     }
 
     private void refusedByKms(String accessKeyId, String key, String action) {

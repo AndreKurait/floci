@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /** Bounded Docker operations that must all finish before failure handling can quarantine helpers. */
 public final class PolicyApplyBatch {
@@ -18,6 +19,11 @@ public final class PolicyApplyBatch {
 
     /** As {@link #run(List)} with at most {@code width} operations at once; below 1 means the default. */
     public static void run(List<Runnable> operations, int width) {
+        run(operations, width, () -> false);
+    }
+
+    /** As {@link #run(List, int)}, but begins no further operation once {@code pause} is true and each worker ran one. */
+    static void run(List<Runnable> operations, int width, BooleanSupplier pause) {
         int maxWorkers = width < 1 ? DEFAULT_WORKERS : width;
         AtomicInteger next = new AtomicInteger();
         AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -34,6 +40,9 @@ public final class PolicyApplyBatch {
                             operations.get(item).run();
                         } catch (Throwable error) {
                             failure.compareAndSet(null, error);
+                        }
+                        if (pause.getAsBoolean()) {
+                            return;
                         }
                     }
                 });

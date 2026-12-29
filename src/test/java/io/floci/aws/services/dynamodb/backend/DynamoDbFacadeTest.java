@@ -23,6 +23,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.RecordingDynamoDbBackend.Invocation;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
@@ -221,6 +222,7 @@ class DynamoDbFacadeTest {
                 mock(FirehoseService.class), mock(CloudWatchLogsService.class),
                 inlineMock(FlociCertificateAuthority.class), new IamPolicyEvaluator(mapper), null,
                 AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class),
-                AllowingAuthorizers::allowStreamKeys, AllowingAuthorizers.allowing(IotRuleActionAccess.class));
+                AllowingAuthorizers::allowStreamKeys, () -> mock(FirehoseKeyAuthorizer.class),
+                AllowingAuthorizers.allowing(IotRuleActionAccess.class));
     }
 }

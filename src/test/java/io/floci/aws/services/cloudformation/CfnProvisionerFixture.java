@@ -11,6 +11,7 @@ import io.floci.aws.services.acmpca.AcmPcaService;
 import io.floci.aws.services.amazonmq.AmazonMqConfigurationService;
 import io.floci.aws.services.amazonmq.AmazonMqService;
 import io.floci.aws.services.amplifygen3.AmplifyGen3Service;
+import io.floci.aws.services.amplifygen3.Gen3Domains;
 import io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderService;
 import io.floci.aws.services.apigateway.ApiGatewayClientCertificateService;
 import io.floci.aws.services.apigateway.ApiGatewayService;
@@ -53,6 +54,7 @@ import io.floci.aws.services.cloudformation.provisioners.AcmPcaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmPcaPermissionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AmazonMqCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AmplifyGen3CfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.AmplifyGen3DomainCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AmplifyUiBuilderCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayAccountCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayApiKeyCfnProvisioner;
@@ -450,6 +452,7 @@ import io.floci.aws.services.emrserverless.EmrServerlessService;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.eventbridgev2.EventBusV2KeyAuthorizer;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.fis.FisService;
 import io.floci.aws.services.globalaccelerator.GlobalAcceleratorService;
@@ -704,6 +707,7 @@ final class CfnProvisionerFixture {
         private ElastiCacheMemcachedService elastiCacheMemcachedService;
         private ElastiCacheServerlessService elastiCacheServerlessService;
         private AmplifyGen3Service amplifyGen3Service;
+        private Gen3Domains gen3Domains;
         private AmplifyUiBuilderService amplifyUiBuilderService;
         private MwaaService mwaaService;
         private OpenSearchService openSearchService;
@@ -887,7 +891,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new CloudFrontCfnProvisioner(cloudFrontService));
             }
             if (firehoseService != null) {
-                discovered.add(new FirehoseCfnProvisioner(firehoseService));
+                discovered.add(new FirehoseCfnProvisioner(firehoseService, mock(FirehoseKeyAuthorizer.class),
+                        mock(CfnOperationCaller.class)));
             }
             discovered.add(new AthenaCfnProvisioner(mock(AthenaService.class), mock(AthenaPreparedStatementService.class),
                     mock(AthenaJsonHandler.class)));
@@ -1180,7 +1185,7 @@ final class CfnProvisionerFixture {
                         new RegionResolver("us-east-1", "000000000000")));
             }
             if (dsqlService != null) {
-                discovered.add(new DsqlCfnProvisioner(dsqlService));
+                discovered.add(new DsqlCfnProvisioner(dsqlService, mock(CfnOperationCaller.class)));
             }
             if (ssoAdminService != null) {
                 discovered.add(new SsoPermissionSetCfnProvisioner(ssoAdminService, CfnResourceAccesses.unchecked()));
@@ -1332,6 +1337,9 @@ final class CfnProvisionerFixture {
             }
             if (amplifyGen3Service != null && config != null) {
                 discovered.add(new AmplifyGen3CfnProvisioner(amplifyGen3Service, config));
+            }
+            if (gen3Domains != null) {
+                discovered.add(new AmplifyGen3DomainCfnProvisioner(gen3Domains, amplifyGen3Service, config));
             }
             if (amplifyUiBuilderService != null && config != null) {
                 discovered.add(new AmplifyUiBuilderCfnProvisioner(amplifyUiBuilderService, config));
@@ -1851,6 +1859,11 @@ final class CfnProvisionerFixture {
 
         public Builder amplifyGen3Service(AmplifyGen3Service s) {
             this.amplifyGen3Service = s;
+            return this;
+        }
+
+        public Builder gen3Domains(Gen3Domains s) {
+            this.gen3Domains = s;
             return this;
         }
 

@@ -4582,8 +4582,16 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     // Login Profiles
     // =========================================================================
 
-    /** A user holds at most one login profile: creating a second is EntityAlreadyExists. */
     public LoginProfile createLoginProfile(String userName, String password, boolean passwordResetRequired) {
+        return createLoginProfile(userName, password, passwordResetRequired, null);
+    }
+
+    /**
+     * A user holds at most one login profile: creating a second is EntityAlreadyExists. A null
+     * {@code maxSigninSessionDuration} leaves the sign-in session without a limit of the profile's own.
+     */
+    public LoginProfile createLoginProfile(String userName, String password, boolean passwordResetRequired,
+                                           Integer maxSigninSessionDuration) {
         getUser(userName);
         LoginProfile profile;
         synchronized (loginProfileLock) {
@@ -4596,6 +4604,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             // profile deleted and recreated takes its history with it.
             checkPasswordPolicy(password, null);
             profile = new LoginProfile(userName, password, passwordResetRequired);
+            profile.setMaxSigninSessionDuration(maxSigninSessionDuration);
             // Stamped from the service's clock, as every later password change is, so the
             // credential report compares times read from one timeline.
             Instant now = clock.instant();
@@ -4614,14 +4623,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                         "Login Profile for User " + userName + " cannot be found.", 404));
     }
 
+    public void updateLoginProfile(String userName, String password, Boolean passwordResetRequired) {
+        updateLoginProfile(userName, password, passwordResetRequired, null, false);
+    }
+
     /**
      * Replaces the fields the caller supplies; unlike {@link #updateAccountPasswordPolicy}, an
      * omitted field here carries over its previous value rather than resetting to a default.
-     * {@code Password} and {@code PasswordResetRequired} are independently optional on AWS's
-     * {@code UpdateLoginProfile}, so a caller rotating only the password must not accidentally
-     * clear the reset-required flag, and vice versa.
+     * {@code Password}, {@code PasswordResetRequired} and {@code MaxSigninSessionDuration} are independently
+     * optional on AWS's {@code UpdateLoginProfile}, so a caller rotating only the password must not accidentally
+     * clear the reset-required flag, and vice versa. {@code resetMaxSigninSessionDuration} takes the limit of the
+     * sign-in session off first, as {@link #updateRole} does for a role's.
      */
-    public void updateLoginProfile(String userName, String password, Boolean passwordResetRequired) {
+    public void updateLoginProfile(String userName, String password, Boolean passwordResetRequired,
+                                   Integer maxSigninSessionDuration, boolean resetMaxSigninSessionDuration) {
         synchronized (loginProfileLock) {
             LoginProfile profile = getLoginProfile(userName);
             if (password != null) {
@@ -4633,6 +4648,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             }
             if (passwordResetRequired != null) {
                 profile.setPasswordResetRequired(passwordResetRequired);
+            }
+            if (resetMaxSigninSessionDuration) {
+                profile.setMaxSigninSessionDuration(null);
+            }
+            if (maxSigninSessionDuration != null) {
+                profile.setMaxSigninSessionDuration(maxSigninSessionDuration);
             }
             loginProfiles.put(userName, profile);
         }

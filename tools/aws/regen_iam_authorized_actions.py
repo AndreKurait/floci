@@ -604,6 +604,15 @@ BACKUP_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/backup-kms-permissions.j
 # What an S3 vector bucket or index encrypted with a KMS key needs of AWS KMS, S3 Vectors' own and the caller's: the S3
 # user guide's page, as tools/aws/fetch_s3vectors_kms_permissions.py copies it.
 S3VECTORS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3vectors-kms-permissions.json"
+# What the caller of a delivery stream encrypted with a customer managed key needs of AWS KMS: the Amazon Data Firehose
+# developer guide's page, as tools/aws/fetch_firehose_kms_permissions.py copies it.
+FIREHOSE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/firehose-kms-permissions.json"
+# What the principal who selects a customer managed key for an Aurora DSQL cluster needs of AWS KMS, and the encryption
+# context of the requests: the user guide's page, as tools/aws/fetch_dsql_kms_permissions.py copies it.
+DSQL_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dsql-kms-permissions.json"
+# What the execution role of an EventBridge pipe needs on the pipe's customer managed key, and the encryption context of
+# the requests: the EventBridge user guide's page, as tools/aws/fetch_pipes_kms_permissions.py copies it.
+PIPES_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/pipes-kms-permissions.json"
 # The configurations of an EMR Serverless job run that name a key and what the user submitting the run needs of it: the
 # EMR Serverless user guide's pages, as tools/aws/fetch_emr_serverless_kms_permissions.py copies them.
 EMR_SERVERLESS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/emr-serverless-kms-permissions.json"
@@ -2624,6 +2633,28 @@ def load_s3vectors_kms_permissions(source: Path = S3VECTORS_KMS_PERMISSIONS) -> 
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_firehose_kms_permissions(source: Path = FIREHOSE_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon Data Firehose developer guide's sentences on the AWS KMS permissions the caller of a stream
+    encrypted with a customer managed key needs. The file is required: without it a caller could encrypt a stream with a
+    key that caller may not use, and put records into it, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_dsql_kms_permissions(source: Path = DSQL_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon Aurora DSQL user guide's sentences on the AWS KMS permissions the principal who selects a
+    customer managed key for a cluster needs, and on the encryption context of the requests. The file is required:
+    without it a caller could have a cluster encrypted with a key that caller may not use, with nothing beside the
+    operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_pipes_kms_permissions(source: Path = PIPES_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon EventBridge user guide's list of the AWS KMS permissions a pipe requires on its customer
+    managed key, with the role its example key policy allows them and the encryption context. The file is required:
+    without it a pipe could be given a key its execution role may not use."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_emr_serverless_kms_permissions(source: Path = EMR_SERVERLESS_KMS_PERMISSIONS) -> dict:
     """The vendored EMR Serverless user guide's configurations of a job run naming a key, and its paragraphs, policies
     and conditions on the user who submits the run. The file is required: without it a run whose logs or disks are
@@ -3169,6 +3200,8 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **backup_forwarded(documents, load_backup_kms_permissions(), via_services,
                                load_managed_policy_documents()),
             **s3vectors_forwarded(documents, load_s3vectors_kms_permissions()),
+            **firehose_forwarded(documents, load_firehose_kms_permissions(), via_services),
+            **dsql_forwarded(documents, load_dsql_kms_permissions(), load_managed_policy_documents()),
             **route53_forwarded(documents)}
 
 
@@ -7020,6 +7053,48 @@ def job_run_keys(documents: list[dict], source: dict, model: dict | None = None)
     return {"emr-serverless": dict(sorted(found.items()))}
 
 
+PIPES_NAMESPACE = "pipes"
+
+
+def role_keys(documents: list[dict], source: dict, model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a service makes as the role a resource names, on the customer managed key the resource is
+    encrypted with, by the resource's namespace and type. They are of the resource rather than of an operation, whose
+    caller they are not made as.
+
+    A pipe's are what the EventBridge user guide requires (`source`, `load_pipes_kms_permissions`): its example key
+    policy "provides the required permissions for a pipe" and allows them to the pipe's execution role alone. Each
+    carries, as `forwarded`'s do, the one resource type the Service Reference gives the action and the endpoint prefix
+    of botocore's `model` of Pipes. Those the policy holds to an encryption context send its pair, the pipe's ARN.
+    `undocumented` names the other condition keys the reference gives an action, `kms:ViaService` too: neither the page
+    nor the AWS KMS guide gives Pipes a value of it.
+
+    A context of another resource's ARN than one the reference gives Pipes, an action the reference doesn't give a key
+    alone, or one held to a context that its condition keys don't have, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    pipes = by_name.get(PIPES_NAMESPACE)
+    if pipes is None or "kms" not in by_name:
+        return {}
+    context = source["context"]
+    if context["service"] != PIPES_NAMESPACE or context["resource"] not in {
+            resource.get("Name") for resource in pipes.get("Resources") or []}:
+        raise ValueError(f"the encryption context of a pipe holds the ARN of a {context['service']} "
+                         f"{context['resource']}, no resource the Service Reference gives Pipes")
+    endpoint = (model or _botocore_model(PIPES_NAMESPACE))["metadata"]["endpointPrefix"]
+    uses = []
+    for action in source["required"]["actions"]:
+        listed, kinds = _action_and_types(by_name, action)
+        sent = KMS_CONTEXT_KEYS if action in context["actions"] else ()
+        taken = {key.replace("${EncryptionContextKey}", "*") for key in (listed or {}).get("ActionConditionKeys") or []}
+        if listed is None or kinds != ["key"] or not set(sent) <= taken:
+            raise ValueError(f"a pipe requires {action}, an action the Service Reference does not give a key alone or "
+                             f"gives no condition key on the encryption context the guide holds it to")
+        use = _forwarded_use(action, listed, kinds[0], endpoint)
+        use.pop("viaService", None)
+        uses.append({**use, **({"context": {"member": "EncryptionContext", "pairs": {context["key"]: "arn"}}}
+                               if sent else {}), **_undocumented(use, listed, sent)})
+    return {PIPES_NAMESPACE: {context["resource"]: uses}}
+
+
 def _structures_taken(model: dict, operation: str) -> dict[str, set[str]]:
     """The members of each structure the input of `operation` holds, at any depth, by the member that holds it."""
     found: dict[str, set[str]] = {}
@@ -8997,6 +9072,139 @@ def s3vectors_forwarded(documents: list[dict], source: dict, model: dict | None 
         return {**made, "context": context, **_undocumented(made, listed, KMS_CONTEXT_KEYS[1:])}
 
     return {"s3vectors": {name: [use(action) for action in needed[name]] for name in sorted(needed)}}
+
+
+FIREHOSE_VIA_SERVICE_NAME = "Amazon Data Firehose"
+# botocore's name of the key a request names for a stream, and of the error an operation answers where AWS KMS refuses
+# it.
+FIREHOSE_KEY_MEMBER = "KeyARN"
+FIREHOSE_KEY_ERROR = "InvalidKMSResourceException"
+
+
+def firehose_forwarded(documents: list[dict], source: dict, via_services: dict[str, str], model: dict | None = None
+                       ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an Amazon Data Firehose operation has Firehose make as the caller on the customer managed
+    key of a delivery stream, from the developer guide (`source`, `load_firehose_kms_permissions`): kms:GenerateDataKey
+    and kms:Decrypt for the operations that put records, and kms:CreateGrant for the two that turn the encryption on,
+    which are the ones whose request holds a `KeyARN` in botocore's `model` of Firehose.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint of Firehose's row in the AWS KMS guide (`via_services`, `load_via_services`). The guide gives nothing
+    of the requests, and of their encryption context that an application should assume nothing, so the rest is undecided
+    (`_undocumented_uses`). None carries `calledVia`.
+
+    Another endpoint than Firehose's, an operation the reference does not list or whose model has not the error of AWS
+    KMS's refusal, one naming a key that the guide gives nothing for, or an action the reference does not give a key
+    alone fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    firehose = by_name.get("firehose")
+    if firehose is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("firehose")
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(FIREHOSE_VIA_SERVICE_NAME, ""))
+    if via is None or via.group("endpoint") != model["metadata"]["endpointPrefix"]:
+        raise ValueError(f"the AWS KMS guide gives {FIREHOSE_VIA_SERVICE_NAME} the ViaService value "
+                         f"{via_services.get(FIREHOSE_VIA_SERVICE_NAME)}, not the endpoint of its operations in the "
+                         f"Region, {model['metadata']['endpointPrefix']}")
+    needed = {name: each["actions"] for each in (source["records"], source["encryption"])
+              for name in each["operations"]}
+    listed = {operation.get("Name") for operation in firehose.get("Operations") or []}
+    refusing = {name for name, operation in model["operations"].items()
+                if FIREHOSE_KEY_ERROR in [error["shape"] for error in operation.get("errors") or []]}
+    naming = {name for name in listed if FIREHOSE_KEY_MEMBER in _members_at_any_depth(model, name)}
+    if naming != set(source["encryption"]["operations"]) or not needed.keys() <= listed & refusing:
+        raise ValueError(f"the Firehose guide gives {sorted(needed)} what a key needs, and the Service Reference and "
+                         f"botocore have {sorted(naming)} naming a {FIREHOSE_KEY_MEMBER} and {sorted(refusing)} "
+                         f"answering {FIREHOSE_KEY_ERROR}")
+    return {"firehose": {name: _undocumented_uses(by_name, needed[name], via.group("endpoint"), name)
+                         for name in sorted(needed)}}
+
+
+# The CloudFormation type whose handlers make and change a cluster, botocore's name of the key a request names, and the
+# managed policy with the permissions of someone who selects one.
+DSQL_CLUSTER = "AWS::DSQL::Cluster"
+DSQL_KEY_MEMBER = "kmsEncryptionKey"
+DSQL_POLICY = "AmazonAuroraDSQLFullAccess"
+# "dsql.*.amazonaws.com": the endpoint of a service in any Region, as a policy's kms:ViaService has it.
+ANY_REGION_VIA_RE = re.compile(r"(?P<endpoint>[a-z0-9-]+)\.\*\.amazonaws\.com")
+
+
+def dsql_forwarded(documents: list[dict], source: dict, policies: dict, model: dict | None = None,
+                   kms_model: dict | None = None, handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an Aurora DSQL operation that gives a cluster a customer managed key has DSQL make as the
+    caller, on the key the request names. The user guide says of the principal who selects the key (`source`,
+    `load_dsql_kms_permissions`): "That principal, a user or role, must have the permissions on the AWS KMS key that
+    Aurora DSQL requires". The operations are those the Service Reference lists whose request names a
+    `kmsEncryptionKey` in botocore's `model` of DSQL: CreateCluster and UpdateCluster.
+
+    The guide lists the permissions DSQL requires of the key, but not which of them the two operations ask for. AWS's
+    handlers of AWS::DSQL::Cluster do (`handlers`, the vendored CloudFormation handler permissions): they call DSQL as
+    whom the stack acts as, with kms:Decrypt, kms:Encrypt, kms:GenerateDataKey and kms:DescribeKey for a create and an
+    update alike. The guide has to require each. The two it requires beside them, kms:ReEncryptFrom and
+    kms:ReEncryptTo, no handler has, so a key is given without them.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action and its `ViaService` key.
+    The AWS KMS guide has no row for DSQL, so its endpoint is the one AmazonAuroraDSQLFullAccess allows each of the
+    actions through (`policies`). A request that takes an encryption context in botocore's model of AWS KMS
+    (`kms_model`) carries the guide's, the cluster's identifier under its key, which that policy requires of it too.
+    `undocumented` names the other condition keys the reference gives an action. None carries `calledVia`.
+
+    Another endpoint than DSQL's, a context of anything but what the cluster's ARN ends with, a policy with another
+    condition, handlers that differ, no such operation, or an action the guide doesn't require or the reference doesn't
+    give a key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    dsql = by_name.get("dsql")
+    if dsql is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("dsql")
+    kms_model = kms_model or _botocore_model("kms")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    context = source["context"]
+    ends = "/${" + context["value"] + "}"
+    if not any(resource.get("Name", "").lower() == context["resource"] and arn.lower().endswith(ends.lower())
+               for resource in dsql.get("Resources") or [] for arn in resource.get("ARNFormats") or []):
+        raise ValueError(f"the encryption context of Aurora DSQL is the {context['value']} of a {context['resource']}, "
+                         f"which no ARN of the Service Reference ends with")
+    needed, updated = ([action for action in handlers[DSQL_CLUSTER]["handlers"][handler] if action.startswith("kms:")]
+                       for handler in ("create", "update"))
+    if not needed or sorted(needed) != sorted(updated):
+        raise ValueError(f"the create handler of {DSQL_CLUSTER} needs {needed} of AWS KMS and its update handler "
+                         f"{updated}, not the same")
+    endpoint = model["metadata"]["endpointPrefix"]
+    taking = set(_operations_taking(kms_model, "EncryptionContext"))
+    uses = []
+    for action in needed:
+        listed, kinds = _action_and_types(by_name, action)
+        if action not in source["required"]["actions"] or listed is None or kinds != ["key"]:
+            raise ValueError(f"the handlers of {DSQL_CLUSTER} need {action}, an action the Aurora DSQL guide does not "
+                             f"require or the Service Reference does not give a key alone")
+        carries = action.split(":")[1] in taking
+        _require_dsql_policy(policies, action, endpoint, context["key"] if carries else None)
+        use = _forwarded_use(action, listed, kinds[0], endpoint)
+        uses.append({**use, "context": {"member": "EncryptionContext", "pairs": {context["key"]: "name"}},
+                     **_undocumented(use, listed, KMS_CONTEXT_KEYS)} if carries
+                    else {**use, **_undocumented(use, listed)})
+    names = [operation["Name"] for operation in dsql.get("Operations") or []
+             if DSQL_KEY_MEMBER in _members_at_any_depth(model, operation["Name"])]
+    if not names:
+        raise ValueError(f"no operation of Aurora DSQL names a {DSQL_KEY_MEMBER} any more")
+    return {"dsql": {name: [dict(use) for use in uses] for name in sorted(names)}}
+
+
+def _require_dsql_policy(policies: dict, action: str, endpoint: str, context_key: str | None) -> None:
+    """Refuses a managed policy (`policies`) that allows `action` other than through `endpoint`, and with an encryption
+    context under `context_key` where the request carries one."""
+    for statement in policies.get(DSQL_POLICY, {}).get("Statement", []):
+        condition = statement.get("Condition", {})
+        if action not in statement.get("Action", []):
+            continue
+        vias = [ANY_REGION_VIA_RE.fullmatch(via) for via in condition.get("StringLike", {}).get("kms:ViaService", [])]
+        keyed = condition.get("ForAnyValue:StringEquals", {}).get(KMS_CONTEXT_KEYS[1])
+        if [via and via.group("endpoint") for via in vias] == [endpoint] and keyed == context_key:
+            return
+    raise ValueError(f"{DSQL_POLICY} does not allow {action} through {endpoint} with an encryption context under "
+                     f"{context_key}: its condition changed")
 
 
 def _members_at_any_depth(model: dict, operation: str) -> set[str]:
@@ -11813,6 +12021,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
         "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
         "jobRunKeys": job_run_keys(documents, load_emr_serverless_kms_permissions()),
+        "roleKeys": role_keys(documents, load_pipes_kms_permissions()),
         "heldForwarded": held,
         "createdRoles": roles,
         "stackProperties": stack_properties(documents),
@@ -12209,7 +12418,8 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                     or not HEADER_NAME_RE.match(str(bypass.get("header"))):
                 problems.append(f"governanceBypass {namespace}:{operation} is not an action of {namespace} and a "
                                 f"header")
-    for section, namespace, operations in [(section, *each) for section in ("forwarded", "volumeKeys", "jobRunKeys")
+    for section, namespace, operations in [(section, *each)
+                                           for section in ("forwarded", "volumeKeys", "jobRunKeys", "roleKeys")
                                            for each in (document.get(section) or {}).items()]:
         for operation, uses in (operations.items() if isinstance(operations, dict) else []):
             for use in (uses if isinstance(uses, list) else [None]):
@@ -13541,10 +13751,12 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_appconfig_kms_permissions
                 import fetch_backup_kms_permissions
                 import fetch_codeartifact_kms_permissions
+                import fetch_dsql_kms_permissions
                 import fetch_dynamodb_global_tables_permissions
                 import fetch_dynamodb_required_permissions
                 import fetch_ecr_kms_permissions
                 import fetch_efs_kms_permissions
+                import fetch_firehose_kms_permissions
                 import fetch_neptune_kms_permissions
                 import fetch_rds_kms_permissions
                 import fetch_s3_api_permissions
@@ -13605,6 +13817,12 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_backup_kms_permissions.fetch_all, "AWS Backup developer guide"),
                     (S3VECTORS_KMS_PERMISSIONS, load_s3vectors_kms_permissions(), fetch_s3vectors_kms_permissions,
                      fetch_s3vectors_kms_permissions.fetch_all, "Amazon S3 user guide"),
+                    (FIREHOSE_KMS_PERMISSIONS, load_firehose_kms_permissions(), fetch_firehose_kms_permissions,
+                     fetch_firehose_kms_permissions.fetch_all, "Amazon Data Firehose developer guide"),
+                    (DSQL_KMS_PERMISSIONS, load_dsql_kms_permissions(), fetch_dsql_kms_permissions,
+                     fetch_dsql_kms_permissions.fetch_all, "Amazon Aurora DSQL user guide"),
+                    (PIPES_KMS_PERMISSIONS, load_pipes_kms_permissions(), fetch_pipes_kms_permissions,
+                     fetch_pipes_kms_permissions.fetch_all, "Amazon EventBridge user guide"),
                     (SERVICE_PRINCIPAL_GRANTS, principal_grants, fetch_service_principal_grants,
                      lambda: (fetch_service_principal_grants.fetch_all(),),
                      "IAM user guide and Amazon SES developer guide"),
@@ -13818,6 +14036,7 @@ def main(argv: list[str] | None = None) -> int:
                           f"the EventBridge user guide does (run tools/aws/fetch_eventbridgev2_target_permissions.py)",
                           file=sys.stderr)
                     return 1
+                import fetch_pipes_kms_permissions
                 import fetch_pipes_role_permissions
                 if fetch_pipes_role_permissions.stale(load_pipes_role_permissions()):
                     print(f"error: {PIPES_ROLE_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the "
@@ -14051,6 +14270,7 @@ def main(argv: list[str] | None = None) -> int:
                     "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
                     "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
                     "jobRunKeys": job_run_keys(documents, load_emr_serverless_kms_permissions()),
+                    "roleKeys": role_keys(documents, load_pipes_kms_permissions()),
                     "heldForwarded": held,
                     "createdRoles": roles,
                     "stackProperties": stack_properties(documents),

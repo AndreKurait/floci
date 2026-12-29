@@ -171,10 +171,16 @@ is a `ValidationException`.
 | TestConnection | Accepts a connection name or an inline `TestConnectionInput` and answers with an empty body. |
 
 `ConnectionInput` is validated against the API reference: `Name` (1 to 255 characters), `ConnectionType`
-(the documented enumeration) and `ConnectionProperties` (the documented key list, at most 100 entries, and
-empty for a `NETWORK` connection) are required; `MatchCriteria` holds at most 10 entries. Credentials given
-under `AuthenticationConfiguration` are accepted and never returned by a read. A connection that uses
-`AuthenticationConfiguration` or the `SparkProperties`, `AthenaProperties` or `PythonProperties` maps reports
+and `ConnectionProperties` (at most 100 entries, and empty for a `NETWORK` connection) are required;
+`MatchCriteria` holds at most 10 entries. A type is one of the documented enumeration, or `DATABRICKS`, `SNOWFLAKE`,
+`WORKDAYLDQ` or one of the `DATABRICKS`, `SNOWFLAKE` and `WORKDAY` types ending in `ICEBERGRESTCATALOG`, which AWS's
+guides define connections of. The properties of a `JDBC`, `KAFKA`, `MONGODB`, `NETWORK`, `SFTP`, `CUSTOM`,
+`MARKETPLACE` or view validation connection are those of the reference's key list. Every other connector has properties
+of its own that AWS lists on no page, such as `INSTANCE_URL` and `WAREHOUSE_ID`, so Floci takes any name in capital
+letters there. `CREDENTIAL_VENDING_MODE` is `AWS_VENDED` or `SOURCE_VENDED`.
+
+Credentials given under `AuthenticationConfiguration` are accepted and never returned by a read. A connection that
+uses `AuthenticationConfiguration` or the `SparkProperties`, `AthenaProperties` or `PythonProperties` maps reports
 `ConnectionSchemaVersion` 2; the classic JDBC, Kafka and network shape reports 1.
 
 `HidePassword` removes `PASSWORD` and `ENCRYPTED_PASSWORD`, the two members the API reference defines as the

@@ -75,13 +75,16 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -140,6 +143,8 @@ public class SecurityGroupFirewallManager
     private volatile boolean policiesUnsettled;
     /** What each admitted helper's nftables table currently enforces, recorded only after it installed. */
     private final Map<String, Applied> applied = new HashMap<>();
+    /** Rule changes that no pass has installed yet. Added to without the monitor. */
+    private final Queue<RuleChange> waitingRules = new ConcurrentLinkedQueue<>();
     /**
      * The registrations that the last complete pass found, by identity: each of them and all that were there with it
      * enforce their complete policies toward each other. Replaced, never changed, so it is read without the monitor.
@@ -178,6 +183,11 @@ public class SecurityGroupFirewallManager
      * for a pass of its own, so each one can add a round.
      */
     private static final int MAX_ROUNDS = 20;
+    /**
+     * So many rounds of a pass let rule changes in between their writes. A caller that is answered can change its rules
+     * again, which the next round finds, so a pass that always gave way might never end. Later rounds let callers wait.
+     */
+    private static final int ROUNDS_THAT_GIVE_WAY = 3;
     /** A registration burst waits at most this long for its own policies before peers refresh. */
     private static final long COALESCE_NANOS = TimeUnit.SECONDS.toNanos(2);
     private static final long ADMISSION_TIMEOUT_NANOS = TimeUnit.MINUTES.toNanos(5);
@@ -1390,6 +1400,10 @@ public class SecurityGroupFirewallManager
         }
         install(target, peerEndpoints(), vpcResolvers(), emulatorOrigins(), selfAddresses(),
                 publicInstanceAddresses(), false);
+        if (!waitingRules.isEmpty() && !policiesUnsettled) {
+            // Many registrations in a row would keep a rule change from the monitor.
+            planning(this::installWaitingRules);
+        }
         Arrival arrival = currentArrival;
         currentArrival = null;
         arrived(arrival);
@@ -2449,13 +2463,17 @@ public class SecurityGroupFirewallManager
     }
 
     private void convergePolicies(boolean force) {
+        planning(() -> convergeRounds(force));
+    }
+
+    private void planning(Runnable work) {
         // Every policy compares every other namespace's identity, and the monitor keeps identities fixed. All are there
         // before any plan reads them, as the plans of a round are made side by side.
         passViews = new IdentityHashMap<>();
         endpoints.values().forEach(this::peerView);
         passEndpoints = new ConcurrentHashMap<>();
         try {
-            convergeRounds(force);
+            work.run();
         } finally {
             passViews = null;
             passEndpoints = null;
@@ -2504,8 +2522,8 @@ public class SecurityGroupFirewallManager
             Function<ProtectedEndpoint, Installation> planned =
                     target -> plan(target, peers, vpcResolvers, origins, self, publicInstances, again);
             // Withdraw old accepts before any peer learns a changed identity.
-            boolean changed = installTogether(unknown, planned);
-            changed |= installTogether(stable, planned);
+            boolean changed = installTogether(unknown, planned, false);
+            changed |= installTogether(stable, planned, round < ROUNDS_THAT_GIVE_WAY);
             if (!changed && endpoints.values().stream().allMatch(this::complete)) {
                 Set<DnsOrigin> found = Collections.newSetFromMap(new IdentityHashMap<>());
                 endpoints.values().forEach(endpoint -> found.add(endpoint.dnsOrigin()));
@@ -2519,35 +2537,65 @@ public class SecurityGroupFirewallManager
     /**
      * Plans the policies of {@code targets} side by side, all from what is installed now, and then installs those that
      * changed. Each admits only peers that enforce its target's identity already, so none of them has to come first.
-     * True when Docker ran.
+     * With {@code givesWay} it stops between two helpers for rule changes that wait, installs those and plans the rest
+     * anew, so a rule change does not wait for all of them. True when Docker ran.
      */
     private boolean installTogether(List<ProtectedEndpoint> targets,
-                                    Function<ProtectedEndpoint, Installation> planned) {
-        Installation[] plans = new Installation[targets.size()];
-        PolicyApplyBatch.run(IntStream.range(0, plans.length).<Runnable>mapToObj(index -> () -> {
-            requireRefreshing();
-            plans[index] = planned.apply(targets.get(index));
-        }).toList(), Runtime.getRuntime().availableProcessors());
+                                    Function<ProtectedEndpoint, Installation> planned, boolean givesWay) {
+        boolean ran = false;
+        List<ProtectedEndpoint> left = targets;
+        while (true) {
+            List<ProtectedEndpoint> now = left;
+            Installation[] plans = new Installation[now.size()];
+            PolicyApplyBatch.run(IntStream.range(0, plans.length).<Runnable>mapToObj(index -> () -> {
+                requireRefreshing();
+                plans[index] = planned.apply(now.get(index));
+            }).toList(), Runtime.getRuntime().availableProcessors());
+            Set<String> written = write(plans, givesWay);
+            ran |= !written.isEmpty();
+            left = new ArrayList<>();
+            for (Installation plan : plans) {
+                if (plan.changed() && !written.contains(plan.state().helperId())) {
+                    left.add(endpoints.get(plan.eniId()));
+                } else {
+                    applied.put(plan.eniId(), plan.state());
+                    retiredDevices.remove(plan.eniId());
+                }
+            }
+            if (left.isEmpty()) {
+                return ran;
+            }
+            installWaitingRules();
+            // A rule change gives its namespaces their new groups.
+            left.replaceAll(target -> endpoints.get(target.endpoint().eniId()));
+        }
+    }
+
+    /** Writes the plans that change a policy, or part of them when it gives way. Returns the helpers it wrote. */
+    private Set<String> write(Installation[] plans, boolean givesWay) {
         Map<String, List<Installation>> byHelper = new LinkedHashMap<>();
         for (Installation plan : plans) {
             if (plan.changed()) {
-                applied.remove(plan.eniId());
                 byHelper.computeIfAbsent(plan.state().helperId(), ignored -> new ArrayList<>()).add(plan);
             }
         }
-        // The monitor keeps identities fixed, and every worker finishes before publication or quarantine can write to
-        // any helper again.
-        PolicyApplyBatch.run(byHelper.values().stream().<Runnable>map(batch -> () -> {
-            for (Installation plan : batch) {
+        Set<String> begun = ConcurrentHashMap.newKeySet();
+        try {
+            // The monitor keeps identities fixed, and every worker finishes before publication or quarantine can write
+            // to any helper again.
+            PolicyApplyBatch.run(byHelper.entrySet().stream().<Runnable>map(batch -> () -> {
                 requireRefreshing();
-                apply(plan.state().helperId(), plan.state().rules());
-            }
-        }).toList(), policyWriteConcurrency());
-        for (Installation plan : plans) {
-            applied.put(plan.eniId(), plan.state());
-            retiredDevices.remove(plan.eniId());
+                begun.add(batch.getKey());
+                for (Installation plan : batch.getValue()) {
+                    apply(batch.getKey(), plan.state().rules());
+                }
+            }).toList(), policyWriteConcurrency(), () -> givesWay && !waitingRules.isEmpty());
+        } catch (RuntimeException failure) {
+            // What these enforce now is not known.
+            begun.forEach(helper -> byHelper.get(helper).forEach(plan -> applied.remove(plan.eniId())));
+            throw failure;
         }
-        return !byHelper.isEmpty();
+        return begun;
     }
 
     /** Every registered endpoint in ENI order, so a policy's text depends only on its inputs. */
@@ -2744,12 +2792,129 @@ public class SecurityGroupFirewallManager
         refreshPolicies(accountId, region, rules.groups(), rules.prefixLists());
     }
 
+    /** A change of the rules of {@code groupIds}, until they are in force. */
+    private record RuleChange(String accountId, String region, Set<String> groupIds, Supplier<Rules> current,
+                              CompletableFuture<Void> done) {}
+
+    /**
+     * Installs what {@code current} reads for the rules of {@code groupIds}, in the namespaces that hold one of them.
+     * Those rules are in no other policy, so what peers that come or go still have to be told is left to their own
+     * pass: the caller would otherwise write it to every namespace of the emulator before its own change. When this
+     * returns, the changed rules are in force. A pass that runs meanwhile installs them in between, or this does once
+     * it has the monitor.
+     */
+    public void refreshRules(String accountId, String region, Set<String> groupIds, Supplier<Rules> current) {
+        RuleChange change = new RuleChange(accountId, region, Set.copyOf(groupIds),
+                () -> RequestScopes.callAs(accountId, region, current), new CompletableFuture<>());
+        waitingRules.add(change);
+        Thread.ofVirtual().name("security-group-rules").start(() -> installInTurn(change));
+        try {
+            change.done().get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted awaiting changed security-group rules", e);
+        } catch (ExecutionException e) {
+            throw e.getCause() instanceof RuntimeException failure ? failure
+                    : new IllegalStateException("Could not install changed security-group rules", e.getCause());
+        }
+    }
+
+    private synchronized void installInTurn(RuleChange change) {
+        waitingRules.remove(change);
+        if (change.done().isDone()) {
+            return;
+        }
+        try {
+            refreshRulesAlone(change.accountId(), change.region(), change.groupIds(), change.current());
+            change.done().complete(null);
+        } catch (Throwable failure) {
+            change.done().completeExceptionally(failure);
+        }
+    }
+
+    /**
+     * Installs the rule changes that wait, with the monitor held and no policy being written. Those that fail are left
+     * to {@link #installInTurn}.
+     */
+    private void installWaitingRules() {
+        List<RuleChange> waiting = new ArrayList<>();
+        for (RuleChange next = waitingRules.poll(); next != null; next = waitingRules.poll()) {
+            waiting.add(next);
+        }
+        waiting.stream().collect(Collectors.groupingBy(change -> List.of(change.accountId(), change.region())))
+                .values().forEach(this::installBetween);
+    }
+
+    private void installBetween(List<RuleChange> changes) {
+        RuleChange any = changes.getFirst();
+        try {
+            // Each has stored its rules before it came here, so one look sees them all.
+            Rules rules = any.current().get();
+            takeUp(any.accountId(), any.region(), rules.groups(), rules.prefixLists()).forEach(this::close);
+            // The plans are made side by side and only read these.
+            endpoints.values().forEach(this::peerView);
+            installRules(any.accountId(), any.region(), changes.stream()
+                    .flatMap(change -> change.groupIds().stream()).collect(Collectors.toSet()));
+            changes.forEach(change -> change.done().complete(null));
+        } catch (RuntimeException failure) {
+            LOG.debugv(failure, "Left changed rules of {0} to a pass of their own", any.region());
+        }
+    }
+
+    /** {@link #refreshRules} for a caller that has the monitor, or gets it when no pass runs. */
+    synchronized void refreshRulesAlone(String accountId, String region, Set<String> groupIds,
+                                        Supplier<Rules> current) {
+        Rules rules = current.get();
+        if (policiesUnsettled) {
+            // A pass that failed closed namespaces, which only a whole one opens again.
+            refreshPolicies(accountId, region, rules.groups(), rules.prefixLists());
+            return;
+        }
+        List<ProtectedEndpoint> closing = takeUp(accountId, region, rules.groups(), rules.prefixLists());
+        if (!closing.isEmpty()) {
+            closeAndPass(closing);
+            return;
+        }
+        if (leftToShutdown()) {
+            return;
+        }
+        long started = System.nanoTime();
+        try {
+            planning(() -> installRules(accountId, region, groupIds));
+            policyPassNanos += System.nanoTime() - started;
+        } catch (RuntimeException failure) {
+            // Such as a helper that stopped meanwhile. The pass retires it, or closes what it cannot bring up to date.
+            LOG.debugv(failure, "Could not install changed rules of {0} alone", groupIds);
+            policyPass(false);
+        }
+    }
+
+    private void installRules(String accountId, String region, Set<String> groupIds) {
+        List<ProtectedEndpoint> holders = endpoints.values().stream()
+                .filter(target -> holdsAny(target.endpoint(), accountId, region, groupIds)
+                        || attachedOf(target.endpoint().eniId()).stream()
+                                .anyMatch(held -> holdsAny(held.endpoint(), accountId, region, groupIds)))
+                .toList();
+        List<SecurityGroupNftCompiler.Endpoint> peers = peerEndpoints();
+        List<String> resolvers = vpcResolvers();
+        List<SecurityGroupNftCompiler.EmulatorOrigin> origins = emulatorOrigins();
+        List<SelfAddress> self = selfAddresses();
+        Set<String> publicInstances = publicInstanceAddresses();
+        installTogether(holders, target -> plan(target, peers, resolvers, origins, self, publicInstances, false), false);
+    }
+
     /**
      * Refreshes the caller's EC2 instances and ECS tasks after a control-plane rule change. An interface one of whose
      * groups was deleted has its namespace closed, until it gets other groups.
      */
     public synchronized void refreshPolicies(String accountId, String region, Map<String, SecurityGroup> groups,
                                              Map<String, List<String>> prefixLists) {
+        closeAndPass(takeUp(accountId, region, groups, prefixLists));
+    }
+
+    /** Gives the account's interfaces in the Region their groups as they are now. Returns those that lost one. */
+    private List<ProtectedEndpoint> takeUp(String accountId, String region, Map<String, SecurityGroup> groups,
+                                           Map<String, List<String>> prefixLists) {
         List<ProtectedEndpoint> closing = new ArrayList<>();
         for (Map.Entry<String, ProtectedEndpoint> entry : new ArrayList<>(endpoints.entrySet())) {
             ProtectedEndpoint current = entry.getValue();
@@ -2778,6 +2943,10 @@ public class SecurityGroupFirewallManager
                 entry.setValue(new AttachedPolicy(updated, entry.getValue().device(), Map.copyOf(prefixLists)));
             }
         }
+        return closing;
+    }
+
+    private void closeAndPass(List<ProtectedEndpoint> closing) {
         try {
             // Before the pass, in which a helper that takes no policy closes every namespace: here it is stopped.
             closing.forEach(this::close);

@@ -2026,6 +2026,41 @@ class IamPolicyEvaluatorTest {
     }
 
     /**
+     * Of a request that takes the tag {@code team} away and may take others, a condition is decided where those could
+     * not change it, and is otherwise one that refuses nothing.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "Deny, ForAnyValue:StringEquals, team, DENY",
+            "Deny, ForAnyValue:StringEquals, cost, ALLOW",
+            "Deny, ForAnyValue:StringNotEquals, cost, DENY",
+            "Deny, ForAnyValue:StringNotEquals, team, ALLOW",
+            "Deny, ForAllValues:StringEquals, team, ALLOW",
+            "Deny, ForAllValues:StringEquals, cost, ALLOW",
+            "Deny, StringEquals, team, ALLOW",
+            "Deny, Null, true, ALLOW",
+            "Deny, Null, false, DENY",
+            "Allow, ForAnyValue:StringEquals, team, ALLOW",
+            "Allow, ForAnyValue:StringEquals, cost, ALLOW",
+            "Allow, ForAllValues:StringEquals, team, ALLOW",
+            "Allow, ForAllValues:StringEquals, cost, DENY",
+            "Allow, ForAllValues:StringLike, t*, ALLOW",
+            "Allow, StringEquals, cost, ALLOW",
+            "Allow, Null, true, DENY",
+            "Allow, Null, false, ALLOW"})
+    void aComparisonIsDecidedWhereOtherValuesOfTheKeyCouldNotChangeIt(String effect, String operator, String value,
+                                                                       Decision decision) {
+        String conditioned = ("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"%s\",\"Action\":\"*\","
+                + "\"Resource\":\"*\",\"Condition\":{\"%s\":{\"aws:tagkeys\":\"%s\"}}}]}")
+                .formatted(effect, operator, value);
+        Map<String, List<String>> context = Map.of("aws:TagKeys", List.of("team"),
+                IamPolicyEvaluator.OPEN_VALUES, List.of("aws:TagKeys"));
+
+        assertEquals(decision, evaluator.evaluate(CallerContext.of("Deny".equals(effect)
+                ? List.of(ALLOW_ALL, conditioned) : List.of(conditioned)), List.of(), "sqs:UntagQueue", "*", context));
+    }
+
+    /**
      * A key AWS types as one value the request gives several, StartTask's container instances, is read as each of them:
      * an Allow's condition has to hold for all, a Deny's for one, in whatever order the request names them.
      */
