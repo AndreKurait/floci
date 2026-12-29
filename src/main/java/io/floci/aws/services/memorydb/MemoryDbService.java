@@ -122,6 +122,21 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
 
     // ──────────────────────────── Clusters ────────────────────────────
 
+    /**
+     * Refuses a cluster that is to be filled from a snapshot. Floci takes no MemoryDB snapshots and reads no snapshot
+     * files, so the cluster would start without the data it is made for.
+     */
+    public static void refuseSnapshotSource(String snapshotName, List<String> snapshotArns) {
+        if (snapshotName != null && !snapshotName.isBlank()) {
+            throw new AwsException("InvalidParameterValueException",
+                    "A snapshot named " + snapshotName + " does not exist.", 400);
+        }
+        if (snapshotArns != null && !snapshotArns.isEmpty()) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Floci makes no MemoryDB cluster from a snapshot file: " + snapshotArns.getFirst(), 400);
+        }
+    }
+
     public Cluster createCluster(Cluster spec, String region) {
         return gate.call(regionResolver.getAccountId(), () -> provisionCluster(spec, region));
     }

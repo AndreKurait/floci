@@ -101,6 +101,7 @@ public class MemoryDbCfnProvisioner extends InPlaceCfnLifecycle {
             // A cluster encrypts in transit unless the template turns it off, as CreateCluster does.
             settings.setTlsEnabled(!Boolean.FALSE.equals(flag(values, "TLSEnabled")));
             settings.setTags(new LinkedHashMap<>(tags));
+            MemoryDbService.refuseSnapshotSource(text(values, "SnapshotName"), texts(values, "SnapshotArns"));
             create(CLUSTER, name, "ClusterAlreadyExistsFault",
                     () -> r.setPhysicalId(memoryDb.createCluster(settings, region).getName()));
         } else {

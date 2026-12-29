@@ -87,6 +87,29 @@ class MemoryDbHandlerTest {
                 "us-east-1").getStatus());
     }
 
+    /** A cluster that is to be filled from a snapshot is not made empty: Floci has no snapshots of MemoryDB. */
+    @Test
+    void aClusterFromASnapshotIsRefused() throws Exception {
+        assertRefused(handler.handle("CreateCluster", objectMapper.readTree("""
+                {"ClusterName": "carts", "ACLName": "open-access", "SnapshotName": "nightly"}"""), "us-east-1"),
+                "A snapshot named nightly does not exist.");
+        assertRefused(handler.handle("CreateCluster", objectMapper.readTree("""
+                {"ClusterName": "carts", "ACLName": "open-access",
+                 "SnapshotArns": ["arn:aws:s3:::backups/carts.rdb"]}"""), "us-east-1"),
+                "Floci makes no MemoryDB cluster from a snapshot file: arn:aws:s3:::backups/carts.rdb");
+        verify(service, never()).createCluster(any(), any());
+
+        assertEquals(200, handler.handle("CreateCluster", objectMapper.readTree("""
+                {"ClusterName": "carts", "ACLName": "open-access", "SnapshotArns": []}"""), "us-east-1").getStatus());
+    }
+
+    private static void assertRefused(Response refused, String message) {
+        assertEquals(400, refused.getStatus());
+        AwsErrorResponse error = (AwsErrorResponse) refused.getEntity();
+        assertEquals("InvalidParameterValueException", error.type());
+        assertEquals(message, error.message());
+    }
+
     /** TLSEnabled is read as IAM reads {@code memorydb:TLSEnabled}: {@code "TRUE"} is true, a number is refused. */
     @Test
     void createClusterReadsTlsEnabledAsIamReadsIt() throws Exception {

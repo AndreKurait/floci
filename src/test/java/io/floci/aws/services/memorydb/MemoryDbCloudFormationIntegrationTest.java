@@ -249,6 +249,24 @@ class MemoryDbCloudFormationIntegrationTest {
         return Ec2Service.defaultSubnetId(REGION, zone, "000000000000");
     }
 
+    @Test
+    void aClusterFromASnapshotFailsAndIsNotMade() {
+        for (Map.Entry<String, String> source : Map.of(
+                "\"SnapshotName\": \"nightly\"", "A snapshot named nightly does not exist.",
+                "\"SnapshotArns\": [\"arn:aws:s3:::backups/carts.rdb\"]",
+                "Floci makes no MemoryDB cluster from a snapshot file").entrySet()) {
+            String name = stack.name() + "-snapshot";
+            CfnStackWaits.createStack(stack.client(CloudFormationClient.builder()), name, """
+                    {"Resources": {"Cluster": {"Type": "AWS::MemoryDB::Cluster", "Properties": {"ClusterName": "%s",
+                      "ACLName": "open-access", "NodeType": "db.t4g.small", %s}}}}"""
+                    .formatted(name, source.getKey()), "ROLLBACK_COMPLETE");
+
+            assertThat(CfnStackWaits.failedResourceReason(name), containsString(source.getValue()));
+            CfnStackWaits.deleteStack(name);
+            assertThrows(AwsException.class, () -> memoryDb.getCluster(name, REGION));
+        }
+    }
+
     private String cluster(String step, String more) {
         boolean first = "one".equals(step);
         return """
