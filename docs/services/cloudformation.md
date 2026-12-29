@@ -653,6 +653,9 @@ server certificate, cluster, access entry, secret, queue, topic, stream, layer v
 - `aws:RequestedRegion` is the stack's Region, and for a service with one endpoint in the partition, as Route 53 and
   Amazon CloudFront are, [the Region of that endpoint](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html).
   For what a DynamoDB replica needs in its Region it is [that Region](dynamodb.md#iam-enforcement).
+- A resource the template gives no name is checked on any resource of its type. An Allow for some names of the type
+  (`replicationgroup:team-*`) is enough, and a Deny counts only where it covers every name. An Allow on another type
+  alone, `arn:aws:elasticache:*:*:subnetgroup:*` for a replication group, is not enough.
 - `AWS::CloudFormation::StackSet` instances act as the [execution role of their account](#stack-output-references-fngetstackoutput).
 - A Cloud Control API create or delete acts as its `RoleArn`, or as its caller.
 
