@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -98,7 +99,8 @@ class ApiGatewayControllerTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.resolveRegion(headers)).thenReturn(REGION);
         return new ApiGatewayController(
-                lambdaService, regionResolver, JacksonConfig.jsonMapper(), mock(CloudWatchLogsService.class))
+                lambdaService, regionResolver, JacksonConfig.jsonMapper(), mock(CloudWatchLogsService.class),
+                mock(IamEnforcementFilter.class))
                 .handleGet(headers, uriInfo, FUNCTION, "items");
     }
 
@@ -148,7 +150,8 @@ class ApiGatewayControllerTest {
         when(regionResolver.resolveRegion(headers)).thenReturn(REGION);
 
         ApiGatewayController controller = new ApiGatewayController(
-                lambdaService, regionResolver, JacksonConfig.jsonMapper(), mock(CloudWatchLogsService.class));
+                lambdaService, regionResolver, JacksonConfig.jsonMapper(), mock(CloudWatchLogsService.class),
+                mock(IamEnforcementFilter.class));
         return controller.handleDelete(headers, uriInfo, FUNCTION, "items", body);
     }
 }

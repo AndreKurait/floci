@@ -57,6 +57,7 @@ import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.services.redshiftdata.RedshiftDataJsonHandler;
 import io.floci.aws.services.s3.JsonPutObject;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.S3StoredResourceArns;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.scheduler.EcsTargetShape;
@@ -1703,7 +1704,8 @@ public class AslExecutor {
                         sdkManagementTaskInvoker == null ? null : sdkManagementTaskInvoker.secretsStoredResourceArns(),
                         sfnService == null || !sfnService.isResolvable() ? null : sfnService.get(),
                         schedulerService,
-                        eventBridgeInvoker == null ? null : eventBridgeInvoker.storedResourceArns()),
+                        eventBridgeInvoker == null ? null : eventBridgeInvoker.storedResourceArns(),
+                        s3Service == null ? null : new S3StoredResourceArns(s3Service)),
                 new TaskPermissions.RequestLookups(passedRoleLookups, dynamoDbTables(sm),
                         lambdaTaskAuthorizer == null ? null : lambdaTaskAuthorizer::requestConditionSpellingFor,
                         lambdaTaskAuthorizer == null ? null : lambdaTaskAuthorizer::checkContexts));
@@ -3596,10 +3598,12 @@ public class AslExecutor {
     }
 
     private String normalizeSqsErrorCode(String errorCode, boolean awsSdkStyleErrors) {
-        if (!awsSdkStyleErrors || errorCode == null || errorCode.isBlank()) {
-            return errorCode;
+        // A body SQS cannot read is refused with the error's whole shape ID.
+        String name = errorCode == null ? null : errorCode.substring(errorCode.lastIndexOf('#') + 1);
+        if (!awsSdkStyleErrors || name == null || name.isBlank()) {
+            return name;
         }
-        return switch (errorCode) {
+        return switch (name) {
             case "AWS.SimpleQueueService.NonExistentQueue" -> "QueueDoesNotExistException";
             case "UnsupportedOperation", "AWS.SimpleQueueService.UnsupportedOperation" -> "UnsupportedOperationException";
             case "AWS.SimpleQueueService.BatchRequestTooLong" -> "BatchRequestTooLongException";
@@ -3610,7 +3614,7 @@ public class AslExecutor {
             case "InvalidMessageContents" -> "InvalidMessageContentsException";
             case "OverLimit" -> "OverLimitException";
             case "RequestThrottled" -> "RequestThrottledException";
-            default -> errorCode;
+            default -> name;
         };
     }
 

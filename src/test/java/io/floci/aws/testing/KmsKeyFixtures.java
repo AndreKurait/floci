@@ -9,7 +9,8 @@ import java.util.function.Supplier;
 
 /**
  * A KMS key's policy and grants as KMS serves them to IAM enforcement ({@link ResourcePolicyProvider}), for the classes
- * that check a service's own requests on a key: a grant to the service, and a key policy that denies it one of them.
+ * that check a service's own requests on a key: a grant to the service, and a key policy that allows it them or denies
+ * it one.
  */
 public final class KmsKeyFixtures {
 
@@ -20,6 +21,14 @@ public final class KmsKeyFixtures {
     public static String defaultPolicy(String account) {
         return """
                 {"Version":"2012-10-17","Statement":[%s]}""".formatted(rootStatement(account));
+    }
+
+    /** The default key policy with a statement allowing {@code service} the {@code actions} on the key. */
+    public static String allowing(String account, String service, List<String> actions) {
+        return """
+                {"Version":"2012-10-17","Statement":[%s,
+                  {"Effect":"Allow","Principal":{"Service":"%s"},"Action":["%s"],"Resource":"*"}]}"""
+                .formatted(rootStatement(account), service, String.join("\",\"", actions));
     }
 
     /**

@@ -1014,6 +1014,12 @@ public class S3Controller {
 
             int max = resolveMaxKeys(maxKeys);
             boolean v1 = !"2".equals(listType);
+            // AWS's evaluation suite records both this and DeleteObject's refusal for an S3 Tables table's warehouse
+            // (table-warehouse-bucket-refuses-listing-and-object-delete).
+            if (!v1 && s3Service.holdsAnotherServicesData(bucket)) {
+                throw new AwsException("MethodNotAllowed",
+                        "The specified method is not allowed against this resource.", 405);
+            }
             String effectiveStartAfter = v1 && marker != null ? marker : startAfter;
             String effectiveContinuationToken = v1 ? null : continuationToken;
             S3Service.ListObjectsResult result = s3Service.listObjectsWithPrefixes(
@@ -1220,9 +1226,7 @@ public class S3Controller {
                     response.header(declared.headerName(), part.getChecksum().valueFor(declared));
                 }
                 appendServerSideEncryptionHeaders(response, upload);
-                appendSseCustomerHeaders(response,
-                        httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-algorithm"),
-                        httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-key-MD5"));
+                appendSseCustomerHeaders(response, upload);
                 return response.build();
             }
 
@@ -1905,6 +1909,9 @@ public class S3Controller {
                     httpHeaders.getHeaderString("x-amz-bypass-governance-retention"));
             String ifMatch = httpHeaders.getHeaderString("If-Match");
             s3Service.authorizeDeleteObject(bucket, key, versionId, authorization);
+            if (s3Service.holdsAnotherServicesData(bucket)) {
+                throw new AwsException("AccessDenied", "Access Denied", 403);
+            }
             authorizePreconditionReads("s3:DeleteObject", bucket, key, httpHeaders, uriInfo, authorization);
             // The bypass is needed only for a delete that removes a version under a governance lock.
             boolean overrides = bypass && s3Service.deleteOverridesGovernanceRetention(bucket, key, versionId);
@@ -2278,7 +2285,8 @@ public class S3Controller {
         }
         Optional<RequestTagChecks> tags = RequestTagChecks.of(operation, httpHeaders::getHeaderString,
                 ResteasyRequests.queryParameters(uriInfo), null);
-        List<String> actions = S3ObjectActions.settingActions(operation, httpHeaders::getHeaderString);
+        List<String> actions = S3ObjectActions.settingActions(operation, httpHeaders::getHeaderString,
+                () -> s3Service.fixedAcl(regionResolver.buildGlobalArn("s3", "", bucket + "/" + key)));
         Map<String, List<String>> carried = conditionContextResolver.withFoundResourceArns(operation,
                 S3ObjectActions.objectCreationConditions(operation, httpHeaders::getHeaderString, clock.instant()), null,
                 s3Service.findBucketRegion(bucket).orElse(null));
@@ -2619,7 +2627,7 @@ public class S3Controller {
         if (status == null) {
             throw malformedXml();
         }
-        s3Service.putBucketVersioning(bucket, status);
+        s3Service.putBucketVersioning(bucket, status, XmlParser.extractFirst(xml, "MfaDelete", null));
         return Response.ok().build();
     }
 
@@ -2686,6 +2694,10 @@ public class S3Controller {
                 .start("VersioningConfiguration", AwsNamespaces.S3);
         if (status != null) {
             xml.elem("Status", status);
+        }
+        String mfaDelete = s3Service.getBucketMfaDelete(bucket);
+        if (mfaDelete != null) {
+            xml.elem("MfaDelete", mfaDelete);
         }
         xml.end("VersioningConfiguration");
         return Response.ok(xml.build()).type(MediaType.APPLICATION_XML).build();
@@ -4037,9 +4049,7 @@ public class S3Controller {
                 .type(MediaType.APPLICATION_XML);
         appendServerSideEncryptionHeaders(response, destinationUpload);
         appendCopySourceVersionId(response, copied.sourceVersionId());
-        appendSseCustomerHeaders(response,
-                httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-algorithm"),
-                httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-key-MD5"));
+        appendSseCustomerHeaders(response, destinationUpload);
         return response.build();
     }
 

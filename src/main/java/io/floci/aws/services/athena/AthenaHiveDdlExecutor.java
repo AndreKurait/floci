@@ -74,11 +74,11 @@ final class AthenaHiveDdlExecutor {
         if (bucket != null) {
             return switch (statement) {
                 case AthenaHiveDdl.CreateIcebergTable create -> {
-                    icebergStatements.createTable(AthenaIcebergStatements.restCatalog(bucket), database, create);
+                    icebergStatements.createS3Table(bucket, database, create, access);
                     yield List.of();
                 }
                 case AthenaHiveDdl.DropTable drop -> {
-                    icebergStatements.dropS3Table(bucket, database, table, drop.ifExists());
+                    icebergStatements.dropS3Table(bucket, database, table, drop.ifExists(), access);
                     yield List.of();
                 }
                 case AthenaHiveDdl.Vacuum vacuum -> throw maintainedByS3();

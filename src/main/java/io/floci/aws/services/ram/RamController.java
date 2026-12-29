@@ -95,6 +95,7 @@ public class RamController {
         String name = JsonNodes.asText(request.path("name"));
         boolean allowExternalPrincipals = !request.hasNonNull("allowExternalPrincipals")
                 || allowsExternalPrincipals(request);
+        RamService.requireManagedPermissions(stringList(request.path("permissionArns")));
         ResourceShare share = service.createResourceShare(
                 name,
                 stringList(request.path("principals")),

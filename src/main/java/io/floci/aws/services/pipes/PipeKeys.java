@@ -12,7 +12,8 @@ import jakarta.inject.Inject;
  * permissions for a pipe" allows them to the pipe's execution role
  * (<a href="https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-encryption-pipes-cmkey.html">EventBridge User
  * Guide</a>), so with IAM enforcement on the role is asked for them, and not whoever creates or updates the pipe. Which
- * they are, and the encryption context, come from the generated table ({@link IamAuthorizedActions#roleKey}).
+ * they are, and the encryption context, come from the generated table ({@link IamAuthorizedActions#roleKey}). Pipes
+ * makes the requests with the credentials of the role, so they come through no other service.
  */
 @ApplicationScoped
 public class PipeKeys {
@@ -40,7 +41,7 @@ public class PipeKeys {
         });
         try {
             requests.requireKey(IamAuthorizedActions.roleKey("pipes:" + PipesResourceType.PIPE.stem()),
-                    Caller.role(roleArn), key, pipeArn);
+                    Caller.directRole(roleArn), key, pipeArn);
         } catch (AwsException refusal) {
             // Recorded by AWS's evaluation suite for the ARN of a key that is not there.
             throw refused("NotFoundException".equals(refusal.getErrorCode())

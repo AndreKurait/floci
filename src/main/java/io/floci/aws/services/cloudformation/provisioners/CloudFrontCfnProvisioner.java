@@ -31,6 +31,8 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -832,6 +834,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             }
             String ipv6Enabled = cfnText(dc, "IPV6Enabled", engine);
             CloudFrontService.refuseIpv6OnAMultiTenantDistribution(connectionMode, ipv6Enabled);
+            refuseMissingViewerChecks(dc, ctx);
             if (!ipv6Enabled.isEmpty()) {
                 config.setIPV6Enabled("true".equalsIgnoreCase(ipv6Enabled));
             }
@@ -867,6 +870,31 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("Id", dist.getId());
         r.getAttributes().put("DomainName", dist.getDomainName());
         r.getAttributes().put("Arn", dist.getArn());
+    }
+
+    /**
+     * Refuses a trust store or a connection function that the template did not name before. The one that a
+     * distribution of the stack was made with, when Floci did not read them, is left with it.
+     */
+    private void refuseMissingViewerChecks(JsonNode dc, ProvisionContext ctx) {
+        ObjectNode former = ctx.priorValues();
+        JsonNode held = former == null ? MissingNode.getInstance() : former.path("DistributionConfig");
+        String trustStore = trustStoreId(dc, ctx.engine());
+        String function = connectionFunctionId(dc, ctx.engine());
+        if (!ctx.restoresPrevious()) {
+            CloudFrontService.refuseMissingViewerChecks(
+                    Objects.equals(trustStore, trustStoreId(held, ctx.engine())) ? null : trustStore,
+                    Objects.equals(function, connectionFunctionId(held, ctx.engine())) ? null : function);
+        }
+    }
+
+    private String trustStoreId(JsonNode dc, CloudFormationTemplateEngine engine) {
+        return cfnTextOrNull(engine.resolveNodeOmittingNoValue(dc.path("ViewerMtlsConfig")).path("TrustStoreConfig"),
+                "TrustStoreId", engine);
+    }
+
+    private String connectionFunctionId(JsonNode dc, CloudFormationTemplateEngine engine) {
+        return cfnTextOrNull(engine.resolveNodeOmittingNoValue(dc.path("ConnectionFunctionAssociation")), "Id", engine);
     }
 
     /**

@@ -351,6 +351,24 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("bedrock:DeleteGuardrail"));
     }
 
+    /** SageMaker's API permissions reference, and for an update of an endpoint botocore's words on the key. */
+    @Test
+    void theOperationsThatGiveSageMakerAKeyNeedWhatItsReferenceLists() {
+        Map<String, List<String>> expected = Map.of(
+                "CreateDomain", List.of("kms:CreateGrant", "kms:Decrypt", "kms:DescribeKey",
+                        "kms:GenerateDataKeyWithoutPlaintext"),
+                "CreateEndpoint", List.of("kms:CreateGrant"), "UpdateEndpoint", List.of("kms:CreateGrant"),
+                "CreateTrainingJob", List.of("kms:CreateGrant"),
+                "CreateNotebookInstance", List.of("kms:DescribeKey", "kms:CreateGrant"),
+                "StartNotebookInstance", List.of("kms:DescribeKey", "kms:CreateGrant"),
+                "DeleteNotebookInstance", List.of("kms:DescribeKey"));
+        expected.forEach((operation, actions) -> {
+            List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("sagemaker:" + operation);
+            assertEquals(actions, uses.stream().map(IamAuthorizedActions.Forwarded::action).toList(), operation);
+            assertTrue(uses.stream().allMatch(use -> "sagemaker".equals(use.endpoint())), operation);
+        });
+    }
+
     /** AWS's handlers of a Redshift cluster, an integration and a serverless namespace need these on the key. */
     @Test
     void theOperationsThatGiveRedshiftAKeyNeedTheKeyActionsOfItsHandlers() {
@@ -419,6 +437,21 @@ class IamAuthorizedActionsTest {
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.roleKey("pipes:other"));
     }
 
+    /** SageMaker "calls CreateGrant directly with the execution role, not through another AWS service", says AWS. */
+    @Test
+    void theRoleOfATrainingJobMakesTheGrantOfItsVolumeThroughNoService() {
+        IamAuthorizedActions.Forwarded role = IamAuthorizedActions.roleKey("sagemaker:training-job").getFirst();
+        IamAuthorizedActions.Forwarded caller =
+                IamAuthorizedActions.forwarded("sagemaker:CreateTrainingJob").getFirst();
+        assertEquals("kms:CreateGrant", role.action());
+        assertNull(role.viaService());
+        assertFalse(role.unknown().contains("kms:ViaService"));
+        assertEquals("kms:ViaService", caller.viaService());
+        assertEquals(List.of("Encrypt", "Decrypt", "ReEncryptFrom", "ReEncryptTo", "GenerateDataKeyWithoutPlaintext",
+                "CreateGrant"), role.members().get("Operations"));
+        assertEquals(role.members(), caller.members());
+    }
+
     /** The AgentCore guide's key policy allows these to "the gateway service role". AWS names the first in a refusal. */
     @Test
     void theRoleOfAGatewayNeedsTheKeyActionsOfTheAgentCoreGuide() {
@@ -439,6 +472,80 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of("kms:DescribeKey"), keyActions("s3tables:CreateTableBucket"));
         assertEquals(List.of("kms:DescribeKey"), keyActions("s3tables:PutTableBucketEncryption"));
         assertEquals(List.of(), keyActions("s3tables:CreateTable"));
+    }
+
+    /**
+     * The Amazon S3 user guide's table of the actions of S3 Tables that S3's operations on a table's objects need. No
+     * action it gives an operation permits another of S3's, such as s3:DeleteObject.
+     */
+    @Test
+    void aTablesDataNeedsTheActionsOfTheS3Guide() {
+        assertEquals(Map.of("s3tables", Map.of(
+                "s3:GetObject", "s3tables:GetTableData",
+                "s3:GetObjectVersion", "s3tables:GetTableData",
+                "s3:ListMultipartUploadParts", "s3tables:GetTableData",
+                "s3:PutObject", "s3tables:PutTableData",
+                "s3:AbortMultipartUpload", "s3tables:PutTableData")), IamAuthorizedActions.heldDataActions());
+        assertTrue(IamAuthorizedActions.permitsHeldData("s3tables:PutTableData"));
+        assertFalse(IamAuthorizedActions.permitsHeldData("s3:PutObject"));
+    }
+
+    /**
+     * The Amazon S3 user guide gives each operation of S3 Tables' Iceberg REST endpoint its actions, and the Amazon
+     * Athena user guide lists those a statement's caller needs. Its list has s3tables:GetTable, not
+     * s3tables:GetTableMetadataLocation, and nothing that renames a table.
+     */
+    @Test
+    void whatAthenaAsksOfAnS3TablesCatalogNeedsTheActionsOfTheTwoGuides() {
+        assertEquals(List.of("s3tables:GetTable", "s3tables:GetTableData"), catalogActions("GetTableMetadataLocation"));
+        assertEquals(List.of("s3tables:CreateTable", "s3tables:PutTableData"), catalogActions("CreateTable"));
+        assertEquals(List.of("s3tables:UpdateTableMetadataLocation", "s3tables:PutTableData", "s3tables:GetTableData"),
+                catalogActions("UpdateTableMetadataLocation"));
+        assertEquals(List.of("s3tables:DeleteTable"), catalogActions("DeleteTable"));
+        assertEquals(List.of(new IamAuthorizedActions.CatalogAction("s3tables:CreateNamespace", "TableBucket")),
+                IamAuthorizedActions.catalogActions("athena", "CreateNamespace"));
+        assertEquals(List.of(), catalogActions("RenameTable"));
+        assertEquals(List.of(), IamAuthorizedActions.catalogActions("glue", "DeleteTable"));
+    }
+
+    /** An action that is none, one on no type of resource and an operation without any fail. */
+    @ParameterizedTest
+    @ValueSource(strings = {"[]", "[{\"action\": \"DeleteTable\", \"type\": \"Table\"}]",
+            "[{\"action\": \"s3tables:DeleteTable\"}]"})
+    void aMalformedCatalogActionIsRefused(String actions) {
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, ";
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
+                + "\"catalogActions\": {\"athena\": {\"DeleteTable\": " + actions + "}}}")));
+    }
+
+    private static List<String> catalogActions(String operation) {
+        return IamAuthorizedActions.catalogActions("athena", operation).stream()
+                .map(IamAuthorizedActions.CatalogAction::action).toList();
+    }
+
+    /** The EventBridge user guide for an event bus and a connection's secret, AWS's handlers for the other requests. */
+    @Test
+    void theOperationsThatGiveEventBridgeAKeyNeedWhatAwsListsForThem() {
+        for (String operation : List.of("CreateEventBus", "UpdateEventBus")) {
+            assertEquals(List.of("kms:GenerateDataKeyWithoutPlaintext", "kms:Decrypt", "kms:Encrypt",
+                    "kms:ReEncryptFrom", "kms:ReEncryptTo", "kms:DescribeKey"), keyActions("events:" + operation));
+            assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt", "kms:DescribeKey"), eventBridgeKeys(operation));
+        }
+        for (String operation : List.of("CreateArchive", "UpdateArchive")) {
+            assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt", "kms:ReEncryptFrom", "kms:ReEncryptTo",
+                    "kms:DescribeKey"), eventBridgeKeys(operation));
+        }
+        for (String operation : List.of("CreateConnection", "UpdateConnection")) {
+            assertTrue(IamAuthorizedActions.forwarded("events:" + operation).stream().allMatch(use ->
+                    "secretsmanager".equals(use.endpoint())), operation);
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.principalKey("events", operation));
+        }
+    }
+
+    private static List<String> eventBridgeKeys(String operation) {
+        return IamAuthorizedActions.principalKey("events", operation).stream()
+                .map(IamAuthorizedActions.Forwarded::action).toList();
     }
 
     private static List<String> keyActions(String operation) {

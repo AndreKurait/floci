@@ -61,6 +61,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "CloudWatch metric key index",
                 "CodeArtifact root package groups",
                 "CodeDeploy interrupted deployments",
+                "Cognito temporary password dates",
                 "DMS replication tasks",
                 "DocumentDB runtime",
                 "DynamoDB Streams pollers",

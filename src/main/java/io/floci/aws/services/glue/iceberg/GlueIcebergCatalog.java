@@ -8,6 +8,7 @@ import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
+import io.floci.aws.services.s3tables.S3TablesResourceType;
 import io.floci.aws.services.s3tables.S3TablesService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -42,6 +43,9 @@ import java.util.regex.Pattern;
  *
  * <p>The operations are the twelve AWS lists for the endpoint; Glue supports single-level namespaces only. Amazon S3
  * Tables' own endpoint ({@link S3TablesIcebergCatalog}) serves a table bucket through the overloads taking a store.
+ *
+ * <p>The overloads taking a catalog, on a table bucket, first check that whom Athena asks for may have S3 Tables do
+ * what the request does ({@link IcebergMetadataAccess#requireS3Tables}).
  */
 @ApplicationScoped
 public class GlueIcebergCatalog {
@@ -70,6 +74,9 @@ public class GlueIcebergCatalog {
             "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}",
             "DELETE /v1/{prefix}/namespaces/{namespace}/tables/{table}");
     private static final List<String> ENDPOINTS = endpoints("POST /v1/{prefix}/namespaces/{namespace}/properties");
+    /** The operations of S3 Tables that more than one request here is. */
+    private static final String GET_NAMESPACE = "GetNamespace";
+    private static final String CREATE_TABLE = "CreateTable";
 
     private final GlueIcebergStore glueStore;
     private final GlueCatalogService catalogs;
@@ -113,8 +120,9 @@ public class GlueIcebergCatalog {
         if (isDefault(catalog)) {
             prefix = catalog;
         } else {
-            prefix = federatedBucket(catalog).map(bucket -> bucket.catalogId().replace('/', ':'))
-                    .orElseThrow(() -> unsupported(catalog));
+            GlueCatalogService.FederatedBucket bucket = requireFederatedBucket(catalog);
+            requireS3Tables(bucket, "GetTableBucket", null, null);
+            prefix = bucket.catalogId().replace('/', ':');
         }
         ObjectNode config = mapper.createObjectNode();
         config.putObject("defaults");
@@ -134,7 +142,7 @@ public class GlueIcebergCatalog {
     // ─── Namespaces ───────────────────────────────────────────────────────────────
 
     public ObjectNode listNamespaces(String catalog, String parent) {
-        return listNamespaces(store(catalog), SINGLE_LEVEL_NAMESPACES, parent);
+        return listNamespaces(store(catalog, "ListNamespaces", null, null), SINGLE_LEVEL_NAMESPACES, parent);
     }
 
     /**
@@ -156,7 +164,7 @@ public class GlueIcebergCatalog {
     }
 
     public ObjectNode createNamespace(String catalog, JsonNode request) {
-        return createNamespace(store(catalog), SINGLE_LEVEL_NAMESPACES, request);
+        return createNamespace(store(catalog, "CreateNamespace", null, null), SINGLE_LEVEL_NAMESPACES, request);
     }
 
     ObjectNode createNamespace(IcebergCatalogStore store, String singleLevelOnly, JsonNode request) {
@@ -182,7 +190,7 @@ public class GlueIcebergCatalog {
     }
 
     public ObjectNode loadNamespace(String catalog, String namespace) {
-        return loadNamespace(store(catalog), SINGLE_LEVEL_NAMESPACES, namespace);
+        return loadNamespace(store(catalog, GET_NAMESPACE, namespace, null), SINGLE_LEVEL_NAMESPACES, namespace);
     }
 
     ObjectNode loadNamespace(IcebergCatalogStore store, String singleLevelOnly, String namespace) {
@@ -201,7 +209,7 @@ public class GlueIcebergCatalog {
 
     ObjectNode updateNamespaceProperties(String catalog, String namespace, JsonNode request) {
         requireBody(request);
-        IcebergCatalogStore store = store(catalog);
+        IcebergCatalogStore store = store(catalog, GET_NAMESPACE, namespace, null);
         List<String> removals = new ArrayList<>();
         request.path("removals").forEach(key -> removals.add(JsonNodes.asText(key)));
         IcebergCatalogStore.PropertyChanges changes = store.updateNamespaceProperties(
@@ -214,7 +222,7 @@ public class GlueIcebergCatalog {
     }
 
     void dropNamespace(String catalog, String namespace) {
-        dropNamespace(store(catalog), SINGLE_LEVEL_NAMESPACES, namespace);
+        dropNamespace(store(catalog, "DeleteNamespace", namespace, null), SINGLE_LEVEL_NAMESPACES, namespace);
     }
 
     void dropNamespace(IcebergCatalogStore store, String singleLevelOnly, String namespace) {
@@ -224,7 +232,7 @@ public class GlueIcebergCatalog {
     // ─── Tables ───────────────────────────────────────────────────────────────────
 
     public ObjectNode listTables(String catalog, String namespace) {
-        return listTables(store(catalog), SINGLE_LEVEL_NAMESPACES, namespace);
+        return listTables(store(catalog, "ListTables", namespace, null), SINGLE_LEVEL_NAMESPACES, namespace);
     }
 
     ObjectNode listTables(IcebergCatalogStore store, String singleLevelOnly, String namespace) {
@@ -245,7 +253,9 @@ public class GlueIcebergCatalog {
      * store that decides where tables live (S3 Tables) holds the table, empty, from here on.
      */
     public ObjectNode createTable(String catalog, String namespace, JsonNode request) {
-        return createTable(store(catalog), SINGLE_LEVEL_NAMESPACES, namespace, request);
+        requireBody(request);
+        return createTable(store(catalog, CREATE_TABLE, namespace, JsonNodes.asText(request.path("name"))),
+                SINGLE_LEVEL_NAMESPACES, namespace, request);
     }
 
     ObjectNode createTable(IcebergCatalogStore store, String singleLevelOnly, String namespace, JsonNode request) {
@@ -300,7 +310,24 @@ public class GlueIcebergCatalog {
     }
 
     public ObjectNode loadTable(String catalog, String namespace, String name, String snapshots) {
-        return loadTable(store(catalog), SINGLE_LEVEL_NAMESPACES, namespace, name, snapshots);
+        return loadTable(store(catalog, "GetTableMetadataLocation", namespace, name), SINGLE_LEVEL_NAMESPACES,
+                namespace, name, snapshots);
+    }
+
+    /**
+     * Where the files of a table bucket's table are, empty for a table the catalog doesn't hold. It is asked of no
+     * caller and told to none: Athena bounds what the query engine reaches in S3 with it, and S3 decides each request
+     * the engine makes there.
+     */
+    public Optional<String> tableLocation(String catalog, String namespace, String name) {
+        return federatedBucket(catalog).flatMap(bucket -> {
+            try {
+                return tableBucketStore(bucket).table(namespace, name).map(IcebergCatalogStore.StoredTable::location);
+            } catch (IcebergRestException e) {
+                LOG.debugv("No table {0}.{1} in {2}: {3}", namespace, name, bucket.bucketArn(), e.getMessage());
+                return Optional.empty();
+            }
+        });
     }
 
     ObjectNode loadTable(IcebergCatalogStore store, String singleLevelOnly, String namespace, String name,
@@ -319,7 +346,7 @@ public class GlueIcebergCatalog {
     }
 
     void tableExists(String catalog, String namespace, String name) {
-        tableExists(store(catalog), SINGLE_LEVEL_NAMESPACES, namespace, name);
+        tableExists(store(catalog, "GetTable", namespace, name), SINGLE_LEVEL_NAMESPACES, namespace, name);
     }
 
     void tableExists(IcebergCatalogStore store, String singleLevelOnly, String namespace, String name) {
@@ -333,7 +360,22 @@ public class GlueIcebergCatalog {
      * the table.
      */
     public ObjectNode commitTable(String catalog, String namespace, String name, JsonNode request) {
-        return commitTable(store(catalog), SINGLE_LEVEL_NAMESPACES, null, namespace, name, request);
+        requireBody(request);
+        IcebergCatalogStore store = store(catalog, "UpdateTableMetadataLocation", namespace, name);
+        if (creates(request)) {
+            store = store(catalog, CREATE_TABLE, namespace, name);
+        }
+        return commitTable(store, SINGLE_LEVEL_NAMESPACES, null, namespace, name, request);
+    }
+
+    /** Whether a commit creates its table: it requires that there is none. */
+    private static boolean creates(JsonNode request) {
+        for (JsonNode requirement : request.path("requirements")) {
+            if ("assert-create".equals(JsonNodes.asText(requirement.path("type")))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -346,10 +388,7 @@ public class GlueIcebergCatalog {
         String ns = namespace(namespace, singleLevelOnly);
         store.namespaceProperties(ns);
         Optional<IcebergCatalogStore.StoredTable> existing = store.table(ns, name);
-        boolean creating = false;
-        for (JsonNode requirement : request.path("requirements")) {
-            creating |= "assert-create".equals(JsonNodes.asText(requirement.path("type")));
-        }
+        boolean creating = creates(request);
         if (creating && existing.isEmpty() && createRefused != null) {
             throw IcebergRestException.badRequest(createRefused);
         }
@@ -415,7 +454,7 @@ public class GlueIcebergCatalog {
      * metadata, goes with it, as S3 Tables' DeleteTable deletes it.
      */
     public void dropTable(String catalog, String namespace, String name) {
-        dropTable(store(catalog), SINGLE_LEVEL_NAMESPACES, namespace, name);
+        dropTable(store(catalog, "DeleteTable", namespace, name), SINGLE_LEVEL_NAMESPACES, namespace, name);
     }
 
     void dropTable(IcebergCatalogStore store, String singleLevelOnly, String namespace, String name) {
@@ -431,15 +470,37 @@ public class GlueIcebergCatalog {
 
     // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-    /** The store of the catalog a request's path names. */
-    private IcebergCatalogStore store(String catalog) {
+    /**
+     * The store of the catalog a request's path names. A table bucket's is given only to a request whose
+     * {@code operation}, as S3 Tables names it, on {@code namespace} and {@code name}, null for none, is allowed
+     * ({@link #requireS3Tables}).
+     */
+    private IcebergCatalogStore store(String catalog, String operation, String namespace, String name) {
         if (isDefault(catalog)) {
             return glueStore;
         }
-        return federatedBucket(catalog)
-                .<IcebergCatalogStore>map(bucket -> new S3TablesIcebergStore(s3Tables, bucket.bucketArn(),
-                        regionResolver.getRegion(), false))
-                .orElseThrow(() -> unsupported(catalog));
+        GlueCatalogService.FederatedBucket bucket = requireFederatedBucket(catalog);
+        requireS3Tables(bucket, operation, namespace, name);
+        return tableBucketStore(bucket);
+    }
+
+    private S3TablesIcebergStore tableBucketStore(GlueCatalogService.FederatedBucket bucket) {
+        return new S3TablesIcebergStore(s3Tables, bucket.bucketArn(), regionResolver.getRegion(), false);
+    }
+
+    /**
+     * Refuses {@code operation} on {@code bucket} to a caller Athena asks it for who may not have S3 Tables do it. A
+     * table the bucket doesn't hold is any of its tables, as S3 Tables has not given it an ID yet.
+     */
+    private void requireS3Tables(GlueCatalogService.FederatedBucket bucket, String operation, String namespace,
+                                 String name) {
+        metadataAccess.requireS3Tables(operation, bucket.bucketArn(), namespace, name,
+                () -> s3Tables.tableArn(bucket.bucketArn(), namespace, name, regionResolver.getRegion())
+                        .orElse(bucket.bucketArn() + S3TablesResourceType.TABLE.prefix() + "*"));
+    }
+
+    private GlueCatalogService.FederatedBucket requireFederatedBucket(String catalog) {
+        return federatedBucket(catalog).orElseThrow(() -> unsupported(catalog));
     }
 
     private boolean isDefault(String catalog) {

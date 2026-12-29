@@ -100,6 +100,8 @@ public class FlowLogService {
             Map.entry("pkt-src-aws-service", 5), Map.entry("pkt-dst-aws-service", 5),
             Map.entry("flow-direction", 5), Map.entry("traffic-path", 5));
 
+    private static final Pattern FLOW_LOG_ID = Pattern.compile("fl-[0-9a-f]+");
+
     /**
      * One ${field-name} token of a LogFormat.
      *
@@ -400,6 +402,24 @@ public class FlowLogService {
         }
     }
 
+    /**
+     * DeleteFlowLogs as a caller asks for it: every id has to name a flow log of the Region, else none is deleted.
+     * AWS's evaluation suite records both refusals, and the flow log named beside an absent one kept.
+     */
+    void deleteNamedFlowLogs(String region, List<String> flowLogIds) {
+        if (!flowLogIds.stream().allMatch(id -> FLOW_LOG_ID.matcher(id).matches())) {
+            throw new AwsException("InvalidParameterValue", "1 validation error detected: Value '" + flowLogIds
+                    + "' at 'flowLogId' has an invalid format", 400);
+        }
+        List<String> absent = flowLogIds.stream().filter(id -> flowLogOf(region, id).isEmpty()).distinct().toList();
+        if (!absent.isEmpty()) {
+            throw new AwsException("InvalidFlowLogId.NotFound", "These flow log ids in the input list are not found: "
+                    + "[TotalCount: " + absent.size() + "] " + String.join(" ", absent), 400);
+        }
+        deleteFlowLogs(region, flowLogIds);
+    }
+
+    /** Deletes those of the flow logs that are there, and names them. */
     public List<String> deleteFlowLogs(String region, List<String> flowLogIds) {
         List<String> deleted = new ArrayList<>();
         if (flowLogIds == null) {

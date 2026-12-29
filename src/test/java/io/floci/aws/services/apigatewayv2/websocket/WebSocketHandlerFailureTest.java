@@ -21,11 +21,13 @@ import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.ServerWebSocket;
+import io.vertx.ext.web.Router;
 import io.vertx.ext.web.RoutingContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -108,6 +110,25 @@ class WebSocketHandlerFailureTest {
         when(invoker.invoke(eq(REGION), eq("api"), eq("prod"), anyString(),
                 same(integration), nullable(String.class), anyMap(), anyMap(), anyMap()))
                 .thenReturn(new WebSocketIntegrationInvoker.IntegrationResult(200, null, null, Map.of()));
+    }
+
+    /** WebSocket APIs belong to API Gateway V2, whatever the switch of the REST APIs says. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void webSocketRoutesAreRegisteredOnlyWithApiGatewayV2Enabled(boolean enabled) {
+        EmulatorConfig switches = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(switches.hostname()).thenReturn(Optional.empty());
+        when(switches.services().apigateway().enabled()).thenReturn(!enabled);
+        when(switches.services().apigatewayv2().enabled()).thenReturn(enabled);
+        Router router = mock(Router.class, RETURNS_DEEP_STUBS);
+
+        new WebSocketHandler(apiService, connections, selection, events, invoker, authorizer,
+                mock(RegionResolver.class), switches, mapper, vertx).init(router);
+
+        int registered = enabled ? 1 : 0;
+        verify(router, times(registered)).route();
+        verify(router, times(registered)).route("/ws/*");
+        verify(router, times(registered)).route("/:stage");
     }
 
     @Test

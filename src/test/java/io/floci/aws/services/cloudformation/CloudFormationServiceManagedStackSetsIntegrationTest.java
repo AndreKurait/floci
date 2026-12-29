@@ -134,7 +134,8 @@ class CloudFormationServiceManagedStackSetsIntegrationTest {
                 .formParam("Accounts.member.1", targetAccount)
                 .formParam("Regions.member.1", REGION)
                 .post("/").then().statusCode(400)
-                .body(containsString("InvalidOperationException"));
+                .body(containsString("ValidationError"))
+                .body(containsString("can only have OrganizationalUnit as target"));
 
         assertQueueAbsent(targetAccount, queue);
     }
@@ -215,7 +216,8 @@ class CloudFormationServiceManagedStackSetsIntegrationTest {
                 .formParam("Regions.member.1", REGION)
                 .formParam("RetainStacks", "false")
                 .post("/").then().statusCode(400)
-                .body(containsString("InvalidOperationException"));
+                .body(containsString("ValidationError"))
+                .body(containsString("can only have OrganizationalUnit as target"));
         assertQueueVisible(targetAccount, queue);
 
         cloudFormation(management, "DeleteStackInstances")

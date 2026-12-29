@@ -2,6 +2,7 @@ package io.floci.aws.services.sqs;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -17,6 +18,7 @@ import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicyRefusal;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -205,7 +207,7 @@ class SqsJsonProtocolTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", containsString("BatchRequestTooLong"));
+            .body("__type", equalTo("com.amazonaws.sqs#BatchRequestTooLong"));
     }
 
     @Test
@@ -539,7 +541,7 @@ class SqsJsonProtocolTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterValue"))
+            .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"))
             .body("message", equalTo("the parameter 'value' may not be null"));
 
         String listBody = "{\"QueueUrl\":\"" + queueUrl + "\"}";
@@ -570,7 +572,7 @@ class SqsJsonProtocolTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterValue"))
+            .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"))
             .body("message", equalTo("the parameter 'value' may not be null"));
     }
 
@@ -588,7 +590,7 @@ class SqsJsonProtocolTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterValue"))
+            .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"))
             .body("message", equalTo("the parameter 'value' may not be null"));
     }
 
@@ -606,7 +608,7 @@ class SqsJsonProtocolTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterValue"))
+            .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"))
             .body("message", equalTo("the parameter 'value' may not be null"));
     }
 
@@ -621,7 +623,7 @@ class SqsJsonProtocolTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ReceiptHandleIsInvalid"))
+            .body("__type", equalTo("com.amazonaws.sqs#ReceiptHandleIsInvalid"))
             .body("message", equalTo("The input receipt handle is invalid."));
 
         given()
@@ -766,7 +768,7 @@ class SqsJsonProtocolTest {
                     .body("{\"QueueUrl\":\"" + rangeQueueUrl + "\",\"WaitTimeSeconds\":" + invalid + "}")
                 .when().post("/").then()
                     .statusCode(400)
-                    .body("__type", equalTo("InvalidParameterValue"))
+                    .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"))
                     .body("message", containsString("WaitTimeSeconds"));
             }
         } finally {
@@ -844,7 +846,7 @@ class SqsJsonProtocolTest {
             .when().post("/")
             .then()
                 .statusCode(400)
-                .body("__type", equalTo("TooManyEntriesInBatchRequest"));
+                .body("__type", equalTo("com.amazonaws.sqs#TooManyEntriesInBatchRequest"));
 
             assertMessageCounts(batchQueueUrl, "0", "0");
 
@@ -883,7 +885,7 @@ class SqsJsonProtocolTest {
             .when().post("/")
             .then()
                 .statusCode(400)
-                .body("__type", equalTo("TooManyEntriesInBatchRequest"));
+                .body("__type", equalTo("com.amazonaws.sqs#TooManyEntriesInBatchRequest"));
 
             assertMessageCounts(batchQueueUrl, "0", "2");
 
@@ -896,7 +898,7 @@ class SqsJsonProtocolTest {
             .when().post("/")
             .then()
                 .statusCode(400)
-                .body("__type", equalTo("TooManyEntriesInBatchRequest"));
+                .body("__type", equalTo("com.amazonaws.sqs#TooManyEntriesInBatchRequest"));
 
             assertMessageCounts(batchQueueUrl, "0", "2");
         } finally {
@@ -926,7 +928,7 @@ class SqsJsonProtocolTest {
                 .when().post("/")
                 .then()
                     .statusCode(400)
-                    .body("__type", equalTo("MissingParameter"));
+                    .body("__type", equalTo("com.amazon.coral.service#MissingRequiredParameterException"));
 
                 given()
                     .contentType(CONTENT_TYPE)
@@ -935,7 +937,7 @@ class SqsJsonProtocolTest {
                 .when().post("/")
                 .then()
                     .statusCode(400)
-                    .body("__type", equalTo("InvalidParameterValue"));
+                    .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"));
             }
 
             given()
@@ -977,7 +979,7 @@ class SqsJsonProtocolTest {
                 .when().post("/")
                 .then()
                     .statusCode(400)
-                    .body("__type", equalTo("EmptyBatchRequest"))
+                    .body("__type", equalTo("com.amazonaws.sqs#EmptyBatchRequest"))
                     .body("message", equalTo(testCase.getValue()));
             }
         } finally {
@@ -1057,7 +1059,7 @@ class SqsJsonProtocolTest {
             .when().post("/")
             .then().statusCode(400)
                 .header("x-amzn-query-error", equalTo("InvalidParameterValue;Sender"))
-                .body("__type", equalTo("InvalidParameterValue"));
+                .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"));
         } finally {
             given()
                 .contentType(CONTENT_TYPE)
@@ -1121,7 +1123,7 @@ class SqsJsonProtocolTest {
             .body("{\"QueueUrl\":\"" + delayQueueUrl + "\",\"MessageBody\":\"x\",\"DelaySeconds\":901}")
         .when().post("/").then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterValue"))
+            .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"))
             .body("message", equalTo("Value 901 for parameter DelaySeconds is invalid. Reason: Must be >= 0 and <= 900."));
 
         // Larger than an int: must not wrap around to a valid delay.
@@ -1131,7 +1133,7 @@ class SqsJsonProtocolTest {
             .body("{\"QueueUrl\":\"" + delayQueueUrl + "\",\"MessageBody\":\"x\",\"DelaySeconds\":4294967296}")
         .when().post("/").then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterValue"));
+            .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"));
 
         given()
             .contentType(CONTENT_TYPE)
@@ -1140,7 +1142,7 @@ class SqsJsonProtocolTest {
                     + "{\"Id\":\"late\",\"MessageBody\":\"x\",\"DelaySeconds\":4294967296}]}")
         .when().post("/").then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterValue"));
+            .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"));
     }
 
     @Test
@@ -1160,7 +1162,7 @@ class SqsJsonProtocolTest {
                     + "\"DelaySeconds\":5}")
         .when().post("/").then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterValue"));
+            .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"));
 
         given()
             .contentType(CONTENT_TYPE)
@@ -1171,7 +1173,7 @@ class SqsJsonProtocolTest {
                     + "{\"Id\":\"plain\",\"MessageBody\":\"c\",\"MessageGroupId\":\"g\"}]}")
         .when().post("/").then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterValue"))
+            .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"))
             .body("message", equalTo("Value 5 for parameter DelaySeconds is invalid. "
                     + "Reason: The request include parameter that is not valid for this queue type."));
 
@@ -1201,7 +1203,7 @@ class SqsJsonProtocolTest {
                         + "\"MessageAttributes\":{\"empty\":{\"DataType\":\"String\",\"StringValue\":\"\"}}}")
             .when().post("/").then()
                 .statusCode(400)
-                .body("__type", equalTo("InvalidParameterValue"))
+                .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"))
                 .body("message", equalTo(
                         "Message (user) attribute 'empty' must contain a non-empty value of type 'String'."));
 
@@ -1212,7 +1214,7 @@ class SqsJsonProtocolTest {
                         + "\"MessageAttributes\":{\"count\":{\"DataType\":\"Number.int\",\"StringValue\":\"\"}}}")
             .when().post("/").then()
                 .statusCode(400)
-                .body("__type", equalTo("InvalidParameterValue"));
+                .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"));
 
             given()
                 .contentType(CONTENT_TYPE)
@@ -1221,7 +1223,7 @@ class SqsJsonProtocolTest {
                         + "\"MessageAttributes\":{\"bin\":{\"DataType\":\"Binary\",\"BinaryValue\":\"not base64!\"}}}")
             .when().post("/").then()
                 .statusCode(400)
-                .body("__type", equalTo("InvalidParameterValue"));
+                .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"));
 
             given()
                 .contentType(CONTENT_TYPE)
@@ -1230,7 +1232,7 @@ class SqsJsonProtocolTest {
                         + "\"MessageAttributes\":{\"bin\":{\"DataType\":\"Binary\",\"BinaryValue\":\"\"}}}")
             .when().post("/").then()
                 .statusCode(400)
-                .body("__type", equalTo("InvalidParameterValue"));
+                .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"));
 
             given()
                 .contentType(CONTENT_TYPE)
@@ -1239,7 +1241,7 @@ class SqsJsonProtocolTest {
                         + "\"MessageAttributes\":{\"novalue\":{\"DataType\":\"String\"}}}")
             .when().post("/").then()
                 .statusCode(400)
-                .body("__type", equalTo("InvalidParameterValue"))
+                .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"))
                 .body("message", equalTo(
                         "Message (user) attribute 'novalue' must contain a non-empty value of type 'String'."));
 
@@ -1250,7 +1252,7 @@ class SqsJsonProtocolTest {
                         + "\"MessageAttributes\":{\"notype\":{\"StringValue\":\"v\"}}}")
             .when().post("/").then()
                 .statusCode(400)
-                .body("__type", equalTo("InvalidParameterValue"))
+                .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"))
                 .body("message", equalTo("Missing required parameter DataType"));
 
             given()
@@ -1260,7 +1262,7 @@ class SqsJsonProtocolTest {
                         + "\"MessageAttributes\":{\"odd\":{\"DataType\":\"Strin\",\"StringValue\":\"v\"}}}")
             .when().post("/").then()
                 .statusCode(400)
-                .body("__type", equalTo("InvalidParameterValue"))
+                .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"))
                 .body("message", equalTo("Type for parameter MessageAttributes.Attribute_name.DataType must be "
                         + "prefixed with \"String\", \"Binary\", or \"Number\", but was: Strin"));
 
@@ -1293,7 +1295,7 @@ class SqsJsonProtocolTest {
                         + "{\"a\":{\"DataType\":\"String\",\"StringValue\":\"\"}}}]}")
             .when().post("/").then()
                 .statusCode(400)
-                .body("__type", equalTo("BatchRequestTooLong"));
+                .body("__type", equalTo("com.amazonaws.sqs#BatchRequestTooLong"));
 
             String fittingBody = "x".repeat(300_000);
             given()
@@ -1306,7 +1308,7 @@ class SqsJsonProtocolTest {
                         + "{\"big\":{\"StringValue\":\"" + "y".repeat(200_000) + "\"}}}]}")
             .when().post("/").then()
                 .statusCode(400)
-                .body("__type", equalTo("BatchRequestTooLong"));
+                .body("__type", equalTo("com.amazonaws.sqs#BatchRequestTooLong"));
 
             assertMessageCounts(attributeQueueUrl, "2", "0");
         } finally {
@@ -1362,6 +1364,25 @@ class SqsJsonProtocolTest {
     }
 
     @Test
+    void aBodyThatIsNotJsonIsRefusedAsTheServiceFrameworkRefusesIt() {
+        // Without the filter that shows AWS's JSON types as application/json.
+        String body = given().noFilters()
+            .contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AmazonSQS.ListQueues")
+            .body("{\"MaxResults\":")
+        .when().post("/")
+        .then().statusCode(400)
+            .contentType(CONTENT_TYPE)
+            .header("Content-Length", notNullValue())
+            .header("x-amzn-query-error", "MalformedInput;Sender")
+            .extract().asString();
+        JsonPath error = JsonPath.from(body);
+        assertEquals("com.amazon.coral.service#SerializationException", error.getString("__type"));
+        assertNotNull(error.getString("Message"));
+        assertNull(error.getString("message"));
+    }
+
+    @Test
     void redrivePolicyNamingAMissingQueueIsRejected() {
         String policy = "{\"deadLetterTargetArn\":\"arn:aws:sqs:us-east-1:" + ACCOUNT_ID
                 + ":json-no-such-dlq\",\"maxReceiveCount\":1}";
@@ -1372,7 +1393,7 @@ class SqsJsonProtocolTest {
                     + policy.replace("\"", "\\\"") + "\"}}")
         .when().post("/")
         .then().statusCode(400)
-            .body("__type", containsString("InvalidParameterValue"))
+            .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"))
             .body("message", equalTo(redrivePolicyRefusal(policy, MISSING_TARGET)));
 
         given()

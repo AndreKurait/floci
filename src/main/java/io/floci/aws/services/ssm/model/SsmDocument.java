@@ -55,6 +55,10 @@ public class SsmDocument {
     @JsonProperty("DeletedVersions")
     private Set<Long> deletedVersions = new TreeSet<>();
 
+    /** The version ModifyDocumentPermission shared with an account, by its ID, where that is not the default one. */
+    @JsonProperty("SharedVersions")
+    private Map<String, String> sharedVersions = new LinkedHashMap<>();
+
     @JsonProperty("Tags")
     private volatile Map<String, String> tags = new LinkedHashMap<>();
 
@@ -70,6 +74,11 @@ public class SsmDocument {
         if (content != null) {
             this.versions.put("1", content);
         }
+    }
+
+    public Map<String, String> getSharedVersions() { return sharedVersions; }
+    public void setSharedVersions(Map<String, String> sharedVersions) {
+        this.sharedVersions = sharedVersions == null ? new LinkedHashMap<>() : new LinkedHashMap<>(sharedVersions);
     }
 
     public String getName() { return name; }

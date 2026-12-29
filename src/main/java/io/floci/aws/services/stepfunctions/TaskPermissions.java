@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -140,9 +141,16 @@ record TaskPermissions(String deniedError, List<Permission> permissions, String 
      *                       it such a request's group is open
      * @param events         the secret an HTTP task's connection stores its credentials in; without it the secret's
      *                       permissions are not asked for
+     * @param s3             the ACL an object has whatever a PutObject names; without it an object has none such
      */
     record ControlServices(StoredResourceArns cloudFormation, StoredResourceArns secrets,
-                           StoredResourceArns states, StoredResourceArns scheduler, StoredResourceArns events) {
+                           StoredResourceArns states, StoredResourceArns scheduler, StoredResourceArns events,
+                           StoredResourceArns s3) {
+
+        ControlServices(StoredResourceArns cloudFormation, StoredResourceArns secrets, StoredResourceArns states,
+                        StoredResourceArns scheduler, StoredResourceArns events) {
+            this(cloudFormation, secrets, states, scheduler, events, null);
+        }
     }
 
     /**
@@ -346,11 +354,11 @@ record TaskPermissions(String deniedError, List<Permission> permissions, String 
             return Optional.of(dynamoDbSdk(AslExecutor.capitalizeFirst(integration.api()), input, machine, lookups));
         }
         if (integration.is("s3", "putObject") || integration.isSdk("s3", "putObject")) {
-            return Optional.of(s3PutObject(input, machine, lookups));
+            return Optional.of(s3PutObject(input, machine, control.s3(), lookups));
         }
         if (integration.isSdkService("redshiftdata") && integration.suffix().isEmpty()) {
             return Optional.of(redshiftData(AslExecutor.capitalizeFirst(integration.api()), input, machine,
-                    redshiftData));
+                    redshiftData, lookups));
         }
         if (integration.isSdkService("rdsdata") && "executeStatement".equals(integration.api())) {
             return Optional.of(rdsData(AslExecutor.capitalizeFirst(integration.api()), input, machine, lookups));
@@ -548,13 +556,14 @@ record TaskPermissions(String deniedError, List<Permission> permissions, String 
      * {@code Tagging}, each with the condition keys its headers would carry. A request naming no bucket or key is
      * answered by the integration.
      */
-    private static TaskPermissions s3PutObject(JsonNode input, StateMachine machine, RequestLookups lookups) {
+    private static TaskPermissions s3PutObject(JsonNode input, StateMachine machine, StoredResourceArns s3,
+                                               RequestLookups lookups) {
         String bucket = JsonNodes.asText(input.path("Bucket"), "");
         String key = JsonNodes.asText(input.path("Key"), null);
         if (bucket.isBlank() || key == null) {
             return accessDenied("S3.", List.of());
         }
-        return accessDenied("S3.", requestChecks("s3:PutObject", input, machine, null, lookups));
+        return accessDenied("S3.", requestChecks("s3:PutObject", input, machine, s3, lookups));
     }
 
     /**
@@ -627,26 +636,31 @@ record TaskPermissions(String deniedError, List<Permission> permissions, String 
 
     /**
      * The check an EventBridge target of the Data API gets, on what the request names: its cluster, its workgroup
-     * or its session's target. An operation on no resource, as statement operations are in the service reference,
+     * or its session's target, with the condition keys the same request made directly has, whose the session or the
+     * statement it names is. An operation on no resource, as statement operations are in the service reference,
      * is checked on {@code *}. A request that names nothing it needs, or an operation the Data API does not
      * have, is answered by the service. A secret the request names is checked too; the temporary credentials the Data
      * API signs in with where it names none are checked by the service, as for any caller.
      */
     private static TaskPermissions redshiftData(String operation, JsonNode input, StateMachine machine,
-                                                StoredResourceArns stored) {
+                                                StoredResourceArns stored, RequestLookups lookups) {
         String namedAs = "redshift-data:" + operation;
         String action = IamAuthorizedActions.actionFor("redshift-data", operation);
         if (!input.isObject() || !RequestResources.reads(namedAs)) {
             return accessDenied(REDSHIFT_DATA_PREFIX, List.of());
         }
-        if (RequestResources.actsOnNoResource(namedAs)) {
-            return accessDenied(REDSHIFT_DATA_PREFIX, List.of(new Permission(action, ANY_RESOURCE)));
-        }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         List<Permission> permissions = new ArrayList<>();
+        Consumer<String> check = target -> lookups.contexts(namedAs, SentRequest.json(input), owner,
+                        new RequestChecks.Check(action, target, Map.of()))
+                .forEach(keys -> permissions.add(new Permission(action, target, Map.copyOf(keys))));
+        if (RequestResources.actsOnNoResource(namedAs)) {
+            check.accept(ANY_RESOURCE);
+            return accessDenied(REDSHIFT_DATA_PREFIX, permissions);
+        }
         for (String target : RequestResources.ofBody(namedAs, input, owner.partition(), owner.region(),
                 owner.accountId(), stored)) {
-            permissions.add(new Permission(action, target));
+            check.accept(target);
             // A secret named without its ARN has no resource to authorize against, and the Data API refuses it.
             String secret = text(input.path("SecretArn"));
             if (AwsArnUtils.isArn(secret)) {

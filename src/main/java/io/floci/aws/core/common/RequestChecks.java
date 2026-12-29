@@ -560,7 +560,8 @@ public final class RequestChecks {
             }
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()
                     || !companion.actsOn(resources) || !setIn(companion, request)
-                    || S3ObjectActions.isDefaultPrivateAcl(companion, sentHeaders(request))) {
+                    || S3ObjectActions.isDefaultAcl(companion, sentHeaders(request),
+                            () -> S3ObjectActions.fixedAcl(stored, resources))) {
                 continue;
             }
             Map<String, List<String>> keys = new LinkedHashMap<>();
@@ -609,7 +610,7 @@ public final class RequestChecks {
      * The headers a direct request would send for {@code request}'s members that {@link S3ObjectActions} reads: its
      * canned ACL, as {@code x-amz-acl}, and the grant and Object Lock headers ({@link S3ObjectActions#headersOfMembers}).
      * An explicit {@code private} ACL beside no grant sets no ACL, so it calls for no ACL action, as the filter reads it
-     * ({@link S3ObjectActions#isDefaultPrivateAcl}).
+     * ({@link S3ObjectActions#isDefaultAcl}).
      */
     private static Function<String, String> sentHeaders(SentRequest request) {
         Function<String, String> others = S3ObjectActions.headersOfMembers(request::value);

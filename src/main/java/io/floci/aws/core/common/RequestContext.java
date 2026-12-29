@@ -34,6 +34,19 @@ public class RequestContext {
     private PresentedApiKey apiKey;
     private String forwardedVia;
     private Set<String> servedScopes;
+    private GivenEncryptionContext givenEncryptionContext;
+
+    /**
+     * The encryption context the request gives for its service's requests to AWS KMS, null without the setting, outside
+     * a request and once it is answered.
+     */
+    public GivenEncryptionContext getGivenEncryptionContext() {
+        return givenEncryptionContext;
+    }
+
+    void setGivenEncryptionContext(GivenEncryptionContext given) {
+        givenEncryptionContext = given;
+    }
 
     public String getVerifiedAccountId() {
         return verifiedAccountId;

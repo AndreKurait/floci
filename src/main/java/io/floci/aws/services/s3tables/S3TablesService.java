@@ -1,11 +1,13 @@
 package io.floci.aws.services.s3tables;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -15,6 +17,7 @@ import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
 import io.floci.aws.services.s3tables.model.TableBucket;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -31,15 +34,18 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 @ApplicationScoped
-public class S3TablesService {
+public class S3TablesService implements Resettable, AccountPurgeable {
     private static final Logger LOG = Logger.getLogger(S3TablesService.class);
     private static final String BUCKET_PREFIX = S3TablesResourceType.BUCKET.prefix();
     private static final String TABLE_INFIX = S3TablesResourceType.TABLE.prefix();
+    /** What a table's {@code warehouseLocation} puts before the name of the S3 bucket it is. */
+    private static final String WAREHOUSE_SCHEME = "s3://";
     private static final String NAMESPACE_INFIX = S3TablesResourceType.NAMESPACE.prefix();
     private static final int LIST_PAGE_SIZE = 1000;
     private static final int MAX_LIST_TABLES = 1000;
@@ -62,6 +68,11 @@ public class S3TablesService {
     private final S3Service s3Service;
     private final IcebergTableMetadataWriter icebergMetadata;
     private final S3TablesKeys keys;
+    /**
+     * The table whose data a warehouse holds, by the bucket's name. S3 asks for it while it holds a lock of the bucket,
+     * which this service takes while it holds its own monitor, so it is read without that monitor.
+     */
+    private final Map<String, StoredResourceArns.DataHolder> tablesByWarehouse = new ConcurrentHashMap<>();
 
     @Inject
     public S3TablesService(StorageFactory factory, RegionResolver regionResolver, S3Service s3Service,
@@ -71,6 +82,21 @@ public class S3TablesService {
         this.s3Service = s3Service;
         this.icebergMetadata = icebergMetadata;
         this.keys = keys;
+        for (TableBucket bucket : AccountAwareStorageBackend.valuesInEveryAccount(store, key -> true)) {
+            bucket.getNamespaces().values().stream().flatMap(namespace -> namespace.getTables().values().stream())
+                    .forEach(table -> indexWarehouse(bucket, table));
+        }
+    }
+
+    /** A reset clears the stored tables itself. */
+    @Override
+    public void clear() {
+        tablesByWarehouse.clear();
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        tablesByWarehouse.values().removeIf(table -> accountId.equals(AwsArnUtils.parse(table.arn()).accountId()));
     }
 
     /** As the method below for nobody, whom IAM enforcement lets name no KMS key. */
@@ -194,7 +220,11 @@ public class S3TablesService {
     public synchronized Object getTableEncryption(String tableBucketArn, String namespaceName, String name,
                                                   String region) {
         TableBucket bucket = getTableBucket(tableBucketArn, region);
-        Object configuration = getTable(bucket, namespaceName, name).getEncryptionConfiguration();
+        return tableEncryption(bucket, getTable(bucket, namespaceName, name));
+    }
+
+    private static Object tableEncryption(TableBucket bucket, S3Table table) {
+        Object configuration = table.getEncryptionConfiguration();
         return configuration == null ? bucketEncryption(bucket) : configuration;
     }
 
@@ -296,13 +326,14 @@ public class S3TablesService {
                         ? bucket.getStorageClassConfiguration() : storageClassConfiguration), tags);
         table.setNamespaceId(namespace.getNamespaceId());
         table.setTableBucketId(bucket.getTableBucketId());
-        S3TablesKeys.keyOf(encryptionConfiguration == null ? bucketEncryption(bucket) : encryptionConfiguration)
-                .ifPresent(kmsKey -> keys.requireMaintainable(kmsKey, table.getArn()));
-        table.setWarehouseLocation(createWarehouse(region));
+        S3TablesKeys.keyOf(tableEncryption(bucket, table))
+                .ifPresent(key -> keys.requireMaintainable(key, table.getArn()));
+        createWarehouse(bucket, table, region);
         try {
             Map<?, ?> iceberg = icebergToWrite(metadata);
             if (iceberg != null) {
-                table.setMetadataLocation(icebergMetadata.writeInitialMetadata(table.getWarehouseLocation(), iceberg));
+                table.setMetadataLocation(icebergMetadata.writeInitialMetadata(S3TablesKeys.maintenanceOf(table),
+                        table.getWarehouseLocation(), iceberg));
             }
             namespace.getTables().put(name, table);
             persist(bucket, region);
@@ -459,6 +490,26 @@ public class S3TablesService {
         return Stream.of(bucket.getResourcePolicy(), tablePolicy).filter(Objects::nonNull).toList();
     }
 
+    /**
+     * The table whose data the S3 bucket {@code name} holds, in whichever account it is, with the condition keys its
+     * namespace and its name give and the KMS key of its encryption, which no request changes once the table is there;
+     * empty for a bucket that is no table's warehouse, whatever its name ends in.
+     */
+    public Optional<StoredResourceArns.DataHolder> tableOfWarehouse(String name) {
+        return Optional.ofNullable(tablesByWarehouse.get(name));
+    }
+
+    /** Has {@link #tableOfWarehouse} answer {@code table}, by the names it has now, for its warehouse if it has one. */
+    private void indexWarehouse(TableBucket bucket, S3Table table) {
+        String location = table.getWarehouseLocation();
+        if (location != null && location.startsWith(WAREHOUSE_SCHEME)) {
+            tablesByWarehouse.put(location.substring(WAREHOUSE_SCHEME.length()), new StoredResourceArns.DataHolder(
+                    table.getArn(), Map.of("s3tables:namespace", table.getNamespace(),
+                            "s3tables:tableName", table.getName()),
+                    S3TablesKeys.keyOf(tableEncryption(bucket, table)).orElse(null)));
+        }
+    }
+
     /** The table bucket {@code arn} names, or the bucket of the table it names, in the account and Region it names. */
     private Optional<TableBucket> storedBucketOf(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "s3tables")) {
@@ -589,7 +640,7 @@ public class S3TablesService {
         List<S3Table> backfilled = new ArrayList<>();
         for (S3Table table : tables) {
             if (table.getWarehouseLocation() == null) {
-                table.setWarehouseLocation(createWarehouse(region));
+                createWarehouse(bucket, table, region);
                 backfilled.add(table);
             }
         }
@@ -608,22 +659,30 @@ public class S3TablesService {
     }
 
     /**
-     * Creates the bucket that holds a table's data and metadata files and returns its location, as
+     * Creates the bucket that holds a table's data and metadata files and gives the table its location, as
      * S3 Tables gives every table a warehouse of its own: an Iceberg client such as Spark's
-     * {@code S3TablesCatalog} writes there and commits with {@code UpdateTableMetadataLocation}.
+     * {@code S3TablesCatalog} writes there and commits with {@code UpdateTableMetadataLocation}. The bucket is known as
+     * the table's before it is there.
      */
-    private String createWarehouse(String region) {
+    private void createWarehouse(TableBucket bucket, S3Table table, String region) {
         String name = UUID.randomUUID() + S3Service.TABLE_WAREHOUSE_BUCKET_SUFFIX;
-        s3Service.createBucket(name, region);
-        return "s3://" + name;
+        table.setWarehouseLocation(WAREHOUSE_SCHEME + name);
+        indexWarehouse(bucket, table);
+        try {
+            s3Service.createBucket(name, region);
+        } catch (RuntimeException e) {
+            tablesByWarehouse.remove(name);
+            table.setWarehouseLocation(null);
+            throw e;
+        }
     }
 
     /** Deletes a table's warehouse with everything in it, as deleting an S3 Tables table deletes its data. */
     private void deleteWarehouse(String warehouseLocation) {
-        if (warehouseLocation == null || !warehouseLocation.startsWith("s3://")) {
+        if (warehouseLocation == null || !warehouseLocation.startsWith(WAREHOUSE_SCHEME)) {
             return;
         }
-        String name = warehouseLocation.substring("s3://".length());
+        String name = warehouseLocation.substring(WAREHOUSE_SCHEME.length());
         try {
             String keyMarker = null;
             String versionIdMarker = null;
@@ -652,6 +711,7 @@ public class S3TablesService {
             }
             LOG.debugv("Warehouse bucket {0} was already gone", name);
         }
+        tablesByWarehouse.remove(name);
     }
 
     public synchronized S3Table renameTable(String tableBucketArn, String namespaceName, String name, String newNamespaceName,
@@ -672,6 +732,7 @@ public class S3TablesService {
         table.setNamespace(targetNamespaceName);
         table.setNamespaceId(targetNamespace.getNamespaceId());
         table.setName(targetName);
+        indexWarehouse(bucket, table);
         touch(table);
         targetNamespace.getTables().put(targetName, table);
         persist(bucket, region);

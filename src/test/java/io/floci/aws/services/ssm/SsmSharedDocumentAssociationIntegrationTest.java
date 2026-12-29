@@ -1,5 +1,6 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.testing.AwsSdkErrors;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -96,6 +97,48 @@ class SsmSharedDocumentAssociationIntegrationTest {
                 owner.deleteDocument(r -> r.name(shared).force(true));
             }
         }
+    }
+
+    /** The guide: "If you don't specify a version, the system shares the Default version of the document." */
+    @Test
+    void theVersionTheOwnerSharesIsKeptAndReturned() {
+        String name = "shared-version-" + UUID.randomUUID().toString().substring(0, 8);
+        try (SsmClient owner = AwsTestClients.create(SsmClient.builder(), OWNER, Region.US_EAST_1)) {
+            createDocument(owner, name);
+            try {
+                share(owner, name, null);
+                assertEquals("$DEFAULT", sharedVersion(owner, name));
+                share(owner, name, "$LATEST");
+                assertEquals("$LATEST", sharedVersion(owner, name));
+                share(owner, name, "$ALL");
+                assertEquals("$ALL", sharedVersion(owner, name));
+
+                AwsSdkErrors.assertAwsError("ValidationException", 400, "1 validation error detected: Value at "
+                                + "'sharedDocumentVersion' failed to satisfy constraint: Member must satisfy regular "
+                                + "expression pattern: ([$]LATEST|[$]DEFAULT|[$]ALL)",
+                        () -> share(owner, name, "2"));
+                assertEquals("$ALL", sharedVersion(owner, name));
+
+                owner.modifyDocumentPermission(
+                        r -> r.name(name).permissionType("Share").accountIdsToRemove(ACCOUNT));
+                share(owner, name, null);
+                assertEquals("$DEFAULT", sharedVersion(owner, name));
+            } finally {
+                owner.modifyDocumentPermission(
+                        r -> r.name(name).permissionType("Share").accountIdsToRemove(ACCOUNT));
+                owner.deleteDocument(r -> r.name(name).force(true));
+            }
+        }
+    }
+
+    private static void share(SsmClient owner, String document, String version) {
+        owner.modifyDocumentPermission(r -> r.name(document).permissionType("Share").accountIdsToAdd(ACCOUNT)
+                .sharedDocumentVersion(version));
+    }
+
+    private static String sharedVersion(SsmClient owner, String document) {
+        return owner.describeDocumentPermission(r -> r.name(document).permissionType("Share"))
+                .accountSharingInfoList().getFirst().sharedDocumentVersion();
     }
 
     private static String arn(String document) {

@@ -464,7 +464,7 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         return groups;
     }
 
-    /** The {@code OperationPreferences} the resource declares, which every operation it starts is recorded with. */
+    /** The {@code OperationPreferences} the resource declares, which every operation it starts goes by. */
     private static StackSetOperationPreferences resolvePreferences(JsonNode props, ProvisionContext ctx) {
         JsonNode declared = props.path("OperationPreferences");
         JsonNode node = declared.isMissingNode() || declared.isNull() ? null : ctx.engine().resolveNode(declared);

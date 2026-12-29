@@ -31,8 +31,9 @@ class ServiceEnablementIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"/2016-08-19/account-settings", "/2018-10-31/layers",
-            "/2020-04-22/code-signing-configs", "/2021-10-31/functions/absent/url"})
-    void separateLambdaManagementControllersHonorServiceDisablement(String path) {
+            "/2020-04-22/code-signing-configs", "/2021-10-31/functions/absent/url", "/lambda-url/absent/",
+            "/_api/absent/items"})
+    void separateLambdaControllersHonorServiceDisablement(String path) {
         given().get(path).then().statusCode(400)
                 .body("__type", equalTo("ServiceNotAvailableException"))
                 .body("message", equalTo("Service lambda is not enabled."));
@@ -279,40 +280,28 @@ class ServiceEnablementIntegrationTest {
     }
 
     /**
-     * {@code CodeArtifactMavenController} and {@code CodeArtifactPypiController} serve a real
+     * The controllers of CodeArtifact's Cargo, Maven, NuGet and PyPI endpoints serve a real
      * package-manager wire protocol, not a CodeArtifact JSON API action, so nothing about a
-     * request to either carries a SigV4 signature or an {@code X-Amz-Target} for
-     * {@code ServiceEnabledFilter} to resolve a service from the normal ways. Both must still be
+     * request to any of them carries a SigV4 signature or an {@code X-Amz-Target} for
+     * {@code ServiceEnabledFilter} to resolve a service from the normal ways. Each must be
      * registered in the {@code codeartifact} descriptor's own resource-class set, matched by JAX-RS
-     * routing alone: without that registration a disabled codeartifact service does not stop
-     * either from reaching its own token check and responding with a 401 instead of ever saying
-     * the service itself is unavailable. Caught after CodeArtifactPypiController needed the exact
-     * same registration CodeArtifactMavenController had been missing.
+     * routing alone: without that registration a disabled codeartifact service does not stop it
+     * from reaching its own token check and responding with a 401 instead of ever saying the
+     * service itself is unavailable. Every path is a routed one, since a request to an unrouted
+     * path 404s before the filter ever runs.
      */
-    @Test
-    void mavenWireProtocolRequestsAreRejectedWhenServiceDisabled() {
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "cargo/some-domain/some-repo/config.json",
+        "maven/some-domain/some-repo/some/path/1.0/file.jar",
+        "nuget/some-domain/some-repo/v3/index.json",
+        "pypi/some-domain/some-repo/simple/some-pkg/",
+    })
+    void packageManagerRequestsAreRejectedWhenServiceDisabled(String path) {
         given()
             .header("Authorization", "Bearer whatever")
         .when()
-            .get("/codeartifact/maven/some-domain/some-repo/some/path/1.0/file.jar")
-        .then()
-            .statusCode(400)
-            .contentType("application/json")
-            .header("X-Amzn-Errortype", "ServiceNotAvailableException")
-            .body("__type", equalTo("ServiceNotAvailableException"))
-            .body("message", equalTo("Service codeartifact is not enabled."));
-    }
-
-    @Test
-    void pypiWireProtocolRequestsAreRejectedWhenServiceDisabled() {
-        // Not the bare "/simple/" root: AWS doesn't support that path either (only
-        // /simple/<project>/ is), so Floci has no route for it at all, and a request to a
-        // genuinely unrouted path 404s before this filter ever runs. "/simple/<project>/" is a
-        // real, routed endpoint, so it still demonstrates the service-disabled rejection.
-        given()
-            .header("Authorization", "Bearer whatever")
-        .when()
-            .get("/codeartifact/pypi/some-domain/some-repo/simple/some-pkg/")
+            .get("/codeartifact/" + path)
         .then()
             .statusCode(400)
             .contentType("application/json")

@@ -727,6 +727,11 @@ public class RoleResourceAccessAuthorizer {
             if (partKeys != null) {
                 requestKeys.putAll(partKeys);
             }
+            // The keys that hold what the resources a whole request names have, which its members do not give.
+            if (check.part() == null && request.body() != null) {
+                requestKeys.putAll(conditionContext.conditionsOfNamed(check.action(), request.body(),
+                        List.of(check.resource()), region, accountId));
+            }
             requestKeys.putAll(check.context());
             for (String key : ownKeys) {
                 if (each.containsKey(key)) {
@@ -1211,6 +1216,15 @@ public class RoleResourceAccessAuthorizer {
                 .orElse(null));
     }
 
+    /**
+     * The {@code aws:userid} of the session of the role {@code roleArn} names that a service makes a request as
+     * ({@link #serviceSession(IamRole)}), for what such a request makes to say whose it is. Empty for no role.
+     */
+    public static Optional<String> serviceUserId(String roleArn, IamService iamService) {
+        return role(roleArn, iamService).map(role -> serviceSession(role,
+                (PrincipalOrganization.OrganizationContext) null).userId());
+    }
+
     /** {@link #serviceSession(IamRole)} in the organization {@code organization} names, or in none when it is null. */
     static IamService.CallerArns serviceSession(IamRole role, PrincipalOrganization.OrganizationContext organization) {
         String roleArn = role.getArn();
@@ -1259,13 +1273,24 @@ public class RoleResourceAccessAuthorizer {
      * nothing when it may: its policies and its account's service control policies together with the resource's own
      * policy, whose Deny has to apply to {@code deniedAs} too, and the grants on the resource that allow the call, read
      * from the JSON body {@code request} where they need it and it is known, with the global condition keys added to
-     * {@code serviceContext}.
+     * {@code serviceContext}. An object that is data another service keeps there is decided as that service's own
+     * resource ({@link IamConditionContextResolver#heldData}).
      */
     private Optional<String> principalRefusal(CallerContext principal, String principalArn,
                                               RequestPrincipal requestPrincipal, RequestPrincipal deniedAs,
                                               String callerArn, String action, String resourceArn,
                                               String requestedRegion,
                                               Map<String, List<String>> serviceContext, JsonNode request) {
+        Optional<IamConditionContextResolver.HeldData> held = conditionContext.heldData(action, resourceArn);
+        if (held.isPresent()) {
+            IamConditionContextResolver.HeldData data = held.get();
+            return data.action() == null
+                    ? Optional.of(AccessDeniedMessages.notAuthorized(callerArn, action, resourceArn,
+                            PolicyType.IDENTITY_BASED_POLICY.noAllow(action)))
+                    : principalRefusal(principal, principalArn, requestPrincipal, deniedAs, callerArn, data.action(),
+                            data.holder(), requestedRegion, conditionContext.withDataHolder(serviceContext, action,
+                                    data), request);
+        }
         AwsArnUtils.Arn resource = ANY_RESOURCE.equals(resourceArn) ? null : AwsArnUtils.parse(resourceArn);
         String principalAccount = AwsArnUtils.parse(principalArn).accountId();
         List<List<String>> scpLevels = scpLevels(principalAccount);

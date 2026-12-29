@@ -142,11 +142,24 @@ public class IdentityStoreJsonHandler {
     }
 
     private Response createGroup(JsonNode request) {
-        Group group = service.createGroup(request);
+        Group group = service.createGroup(withoutExternalIds(request));
         ObjectNode out = mapper.createObjectNode();
         out.put("GroupId", group.groupId());
         out.put("IdentityStoreId", group.identityStoreId());
         return Response.ok(out).build();
+    }
+
+    /**
+     * The request without a member {@code ExternalIds}, which CreateUser and CreateGroup do not have: an identity
+     * provider gives a user or a group its external identifiers by SCIM, and an update names their attribute.
+     */
+    private static JsonNode withoutExternalIds(JsonNode request) {
+        if (request == null || !request.has("ExternalIds")) {
+            return request;
+        }
+        ObjectNode modeled = (ObjectNode) request.deepCopy();
+        modeled.remove("ExternalIds");
+        return modeled;
     }
 
     private Response listGroups(JsonNode request) {
@@ -171,7 +184,7 @@ public class IdentityStoreJsonHandler {
     }
 
     private Response createUser(JsonNode request) {
-        User user = service.createUser(request);
+        User user = service.createUser(withoutExternalIds(request));
         ObjectNode out = mapper.createObjectNode();
         out.put("UserId", user.userId());
         out.put("IdentityStoreId", user.identityStoreId());

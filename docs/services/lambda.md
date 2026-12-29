@@ -923,6 +923,7 @@ used while hot-reload is disabled fails with Lambda's error as the resource stat
     exceed `region-concurrency-limit`.
 
 The local `/_api/{functionName}/{path}` proxy invokes a function with an API Gateway v1 proxy event.
+With IAM enforcement on, the request has to be signed by a caller allowed `lambda:InvokeFunction` on the function.
 It reads the response `Content-Type` header without regard to casing, including `content-type`;
 a response body without that header defaults to `application/json`.
 

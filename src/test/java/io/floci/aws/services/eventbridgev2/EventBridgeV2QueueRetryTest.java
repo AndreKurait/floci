@@ -271,6 +271,21 @@ class EventBridgeV2QueueRetryTest {
         assertEquals(3, record(0).path("failedMessages").size());
     }
 
+    /** Catches: a standard queue refusing every message of a subscriber that has a deduplication ID for it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"target", "target.fifo"})
+    void deduplicationId_reachesAFifoQueueAlone(String queue) {
+        targetName = queue;
+        subscribeWith("{\"MessageGroupId\":\"g\",\"MessageDeduplicationId\":\"d\"}", "{\"MaxRetryAttempts\":0}", null);
+
+        put(entry("one", ""));
+
+        assertEquals(1, delivered.size());
+        assertEquals("g", delivered.getFirst().groupId());
+        assertEquals(queue.endsWith(".fifo") ? "d" : null, delivered.getFirst().deduplicationId());
+        assertEquals(List.of(), deadLetters);
+    }
+
     @Test
     void parameterWithoutAValue_isLeftOutAndTheEntryIsDelivered() {
         subscribeWith("{\"DelaySeconds\":\"{% $events.Data.detail.d %}\"}", "{\"MaxRetryAttempts\":0}", null);
@@ -834,6 +849,7 @@ class EventBridgeV2QueueRetryTest {
 
     @Test
     void allParametersOfAnEventShareOneInstantAndTheTransformerHasItsOwn() {
+        targetName = "target.fifo";
         AtomicLong ticks = new AtomicLong(1_000);
         Clock ticking = new Clock() {
             @Override

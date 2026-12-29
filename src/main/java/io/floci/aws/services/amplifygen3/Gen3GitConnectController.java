@@ -15,7 +15,6 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
-import java.net.URI;
 import java.util.Optional;
 
 /** The page {@code StartAuthorizationFlow} leads to, in the place of the Git provider's own. */
@@ -50,10 +49,29 @@ public class Gen3GitConnectController {
         }
         try {
             return connections.connect(state, begun.get(), token.strip(), organization)
-                    ? Response.seeOther(URI.create(begun.get().redirectUrl())).build() : expired();
+                    .map(connection -> connected(connection, begun.get().redirectUrl()))
+                    .orElseGet(Gen3GitConnectController::expired);
         } catch (GitProviderException e) {
             return form(403, begun.get(), e.getMessage());
         }
+    }
+
+    /** The one place that shows the webhook's secret. */
+    private Response connected(Gen3GitConnection connection, String next) {
+        boolean github = Gen3GitConnection.GITHUB.equals(connection.provider());
+        String title = connection.owner() + " is connected";
+        String onward = "<p><a href=\"" + Html.escape(next) + "\">Continue</a></p>";
+        if (connection.webhook() == null) {
+            return Gen3SignIn.page(200, title, "<p>Pushes and pull requests are not deployed. To deploy them, connect"
+                    + " the organization again with a token of one of its owners. " + Gen3GitConnections.SHOWS_AN_OWNER
+                    + "</p>\n" + onward);
+        }
+        return Gen3SignIn.page(200, title,
+                "<p>To deploy pushes and " + (github ? "pull" : "merge") + " requests, add a webhook to the repository"
+                        + " for these events" + (github ? ", with the content type application/json" : "") + ".</p>\n"
+                        + "<p>URL: <code>" + Html.escape(connections.payloadUrl(connection)) + "</code></p>\n"
+                        + "<p>" + (github ? "Secret" : "Secret token") + ": <code>" + Html.escape(connection.secret())
+                        + "</code></p>\n" + onward);
     }
 
     private static Response expired() {

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.testing.AllowingAuthorizers;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -36,7 +37,8 @@ class EventBridgeHandlerBusKeyTest {
 
     private final EventBridgeService service = mock(EventBridgeService.class);
     private final EventBusKeyAuthorizer busKeys = mock(EventBusKeyAuthorizer.class);
-    private final EventBridgeHandler handler = new EventBridgeHandler(service, busKeys, MAPPER);
+    private final EventBridgeHandler handler = new EventBridgeHandler(service, busKeys,
+            AllowingAuthorizers.anyEventBridgeKey(), MAPPER);
 
     @ParameterizedTest
     @ValueSource(strings = {"DescribeRule", "DisableRule", "EnableRule", "ListRules", "ListTargetsByRule", "PutRule",
@@ -121,7 +123,9 @@ class EventBridgeHandlerBusKeyTest {
     }
 
     @Test
-    void theHandlerRefusesToBeBuiltWithoutTheAuthorizer() {
-        assertThrows(NullPointerException.class, () -> new EventBridgeHandler(service, null, MAPPER));
+    void theHandlerRefusesToBeBuiltWithoutEitherAuthorizer() {
+        assertThrows(NullPointerException.class, () -> new EventBridgeHandler(service, null,
+                AllowingAuthorizers.anyEventBridgeKey(), MAPPER));
+        assertThrows(NullPointerException.class, () -> new EventBridgeHandler(service, busKeys, null, MAPPER));
     }
 }

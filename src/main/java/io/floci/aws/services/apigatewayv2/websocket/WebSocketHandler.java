@@ -215,9 +215,13 @@ public class WebSocketHandler {
 
     /**
      * Register the WebSocket route handler on the Vert.x Router.
-     * This runs before JAX-RS routing and intercepts WebSocket upgrade requests.
+     * This runs before JAX-RS routing and intercepts WebSocket upgrade requests. With API Gateway V2 disabled none is
+     * registered, so no WebSocket API takes a connection.
      */
     void init(@Observes Router router) {
+        if (!config.services().apigatewayv2().enabled()) {
+            return;
+        }
         // Custom domain form: ws://{domain}:4566/{apiMappingKey}, for a domain mapped to a WebSocket API stage.
         // It goes first, so that a mapping key such as "ws" is not read as the path form below.
         router.route().handler(this::handleCustomDomainWebSocketUpgrade);

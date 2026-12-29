@@ -54,7 +54,7 @@ public class ReservedTagKeyFilter implements ContainerRequestFilter {
         if ("HEAD".equals(method) || "OPTIONS".equals(method)) {
             return;
         }
-        ResolvedOperation resolved = resolve(ctx);
+        ResolvedOperation resolved = served(ctx, operationResolver, catalog, resourceInfo);
         String operation = resolved == null ? null : resolved.operation();
         if (!ReservedTagKeys.reads(operation)) {
             return;
@@ -90,7 +90,8 @@ public class ReservedTagKeyFilter implements ContainerRequestFilter {
     }
 
     /** What the request is, or null where no service of it can be told. */
-    private ResolvedOperation resolve(ContainerRequestContext ctx) {
+    static ResolvedOperation served(ContainerRequestContext ctx, RequestOperationResolver operationResolver,
+                                    ResolvedServiceCatalog catalog, ResourceInfo resourceInfo) {
         if (ctx.getProperty(IamEnforcementFilter.RESOLVED_OPERATION_PROPERTY) instanceof String operation) {
             return new ResolvedOperation(null, null, operation);
         }
@@ -103,7 +104,7 @@ public class ReservedTagKeyFilter implements ContainerRequestFilter {
         try {
             return operationResolver.resolve(auth, claimedScope, ctx, resourceInfo);
         } catch (RuntimeException e) {
-            LOG.debugv(e, "No operation to read the tags of: {0}", e.getMessage());
+            LOG.debugv(e, "No operation to read: {0}", e.getMessage());
             return null;
         }
     }

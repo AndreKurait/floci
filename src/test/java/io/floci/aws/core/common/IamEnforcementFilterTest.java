@@ -2709,7 +2709,7 @@ class IamEnforcementFilterTest {
                 eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"),
                 eq(resource),
-                sameContext(ec2Context(conditions, resource, "222233334444"))))
+                sameContext(globalContext(conditions, resource, "222233334444", "ec2:TerminateInstances"))))
                 .thenReturn(IamPolicyEvaluator.Decision.DENY);
 
         newFilter().filter(containerRequest);
@@ -2720,7 +2720,7 @@ class IamEnforcementFilterTest {
                 eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"),
                 eq(resource),
-                sameContext(ec2Context(conditions, resource, "222233334444")));
+                sameContext(globalContext(conditions, resource, "222233334444", "ec2:TerminateInstances")));
         verify(conditionContextResolver).ec2TerminationContext(resource, conditions);
         verify(containerRequest).abortWith(any(Response.class));
     }
@@ -2888,7 +2888,7 @@ class IamEnforcementFilterTest {
                 eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"),
                 eq(resources.getFirst()),
-                sameContext(ec2Context(first, resources.getFirst(), "222233334444"))))
+                sameContext(globalContext(first, resources.getFirst(), "222233334444", "ec2:TerminateInstances"))))
                 .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
         when(evaluator.evaluateResolvedResourcePolicy(
                 any(),
@@ -2896,7 +2896,7 @@ class IamEnforcementFilterTest {
                 eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"),
                 eq(resources.getLast()),
-                sameContext(ec2Context(second, resources.getLast(), "222233334444"))))
+                sameContext(globalContext(second, resources.getLast(), "222233334444", "ec2:TerminateInstances"))))
                 .thenReturn(IamPolicyEvaluator.Decision.DENY);
 
         newFilter().filter(containerRequest);
@@ -2907,7 +2907,7 @@ class IamEnforcementFilterTest {
                 eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"),
                 eq(resources.getLast()),
-                sameContext(ec2Context(second, resources.getLast(), "222233334444")));
+                sameContext(globalContext(second, resources.getLast(), "222233334444", "ec2:TerminateInstances")));
         verify(conditionContextResolver).ec2TerminationContext(resources.getFirst(), first);
         verify(conditionContextResolver).ec2TerminationContext(resources.getLast(), first);
         verify(containerRequest).abortWith(any(Response.class));
@@ -2933,11 +2933,11 @@ class IamEnforcementFilterTest {
         verify(evaluator).evaluateResolvedResourcePolicy(
                 any(), eq(ResourcePolicyDecision.NEUTRAL), eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"), eq(resources.getFirst()),
-                sameContext(ec2Context(first, resources.getFirst(), "222233334444")));
+                sameContext(globalContext(first, resources.getFirst(), "222233334444", "ec2:TerminateInstances")));
         verify(evaluator).evaluateResolvedResourcePolicy(
                 any(), eq(ResourcePolicyDecision.NEUTRAL), eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"), eq(resources.getLast()),
-                sameContext(ec2Context(second, resources.getLast(), "222233334444")));
+                sameContext(globalContext(second, resources.getLast(), "222233334444", "ec2:TerminateInstances")));
         verify(conditionContextResolver).ec2TerminationContext(resources.getFirst(), first);
         verify(conditionContextResolver).ec2TerminationContext(resources.getLast(), first);
         verify(containerRequest, never()).abortWith(any());
@@ -2952,12 +2952,11 @@ class IamEnforcementFilterTest {
                 serviceContext, resourceArn, "us-east-1", accountId, null);
     }
 
-    /** The keys of a request to EC2, whose Region has EC2's own key too. */
-    private static Map<String, List<String>> ec2Context(Map<String, List<String>> serviceContext, String resourceArn,
-                                                        String accountId) {
-        Map<String, List<String>> context = new HashMap<>(globalContext(serviceContext, resourceArn, accountId));
-        context.put("ec2:Region", List.of("us-east-1"));
-        return context;
+    // The context of a request for an action taking a key the global context fills, as ec2:Region of every EC2 action.
+    private static Map<String, List<String>> globalContext(Map<String, List<String>> serviceContext,
+                                                            String resourceArn, String accountId, String action) {
+        return IamConditionContextResolver.withGlobalContext(
+                serviceContext, resourceArn, "us-east-1", accountId, null, action);
     }
 
     // aws:CurrentTime and aws:EpochTime are the time of the request, so an expected context built

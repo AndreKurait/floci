@@ -32,6 +32,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -1974,7 +1975,7 @@ public class VpcNetworkManager implements AccountPurgeable {
      */
     public void resetNetworks() {
         if (enabled()) {
-            for (Network network : listVpcNetworks()) {
+            for (Network network : networksToReset()) {
                 Map<String, String> labels = network.getLabels() == null ? Map.of() : network.getLabels();
                 if (!ALIASES.consistent(network.getName(), labels) || !ownedByThisDeployment(labels)) {
                     continue;
@@ -1991,6 +1992,30 @@ public class VpcNetworkManager implements AccountPurgeable {
         bindings.clear();
         subnetOwner.clear();
         networksFromPreviousRun.clear();
+    }
+
+    /** None when Docker can't be reached, unless this run knows of a network, which would lose its record. */
+    private List<Network> networksToReset() {
+        try {
+            return listVpcNetworks();
+        } catch (RuntimeException failure) {
+            if (!dockerUnreachable(failure) || !networksFromPreviousRun.isEmpty()
+                    || bindings.values().stream().anyMatch(vpc -> vpc.created)) {
+                throw failure;
+            }
+            LOG.warnv("Docker cannot be reached, so the reset removes no VPC network: {0}", failure.getMessage());
+            return List.of();
+        }
+    }
+
+    /** Whether a Docker call failed on its way, rather than with an answer of the daemon. */
+    private static boolean dockerUnreachable(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof IOException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void forgetSubnet(String accountId, String region, String subnetId) {

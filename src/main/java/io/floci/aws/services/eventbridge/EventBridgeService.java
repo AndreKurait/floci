@@ -24,6 +24,7 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.eventbridge.EventBridgeKeyAccess.KeyUse;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.ApiDestinationState;
 import io.floci.aws.services.eventbridge.model.Archive;
@@ -399,7 +400,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     public EventBus createEventBus(String name, String eventSourceName, String description,
                                    Map<String, String> tags, String region) {
-        return createEventBus(name, eventSourceName, description, null, null, null, tags, region);
+        return createEventBus(name, eventSourceName, description, null, KeyUse.UNASKED, null, null, tags, region);
     }
 
     /**
@@ -407,9 +408,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
      * gives, as {@code CreateEventBus} takes them; a null member leaves the bus without it. The
      * dead-letter and log configurations are stored as their JSON, as {@link #updateEventBus} does.
      * A non-null {@code eventSourceName} makes it a partner bus, which takes the source's name.
+     *
+     * @param keyUse asked for the key before the bus is made with it
      */
     public EventBus createEventBus(String name, String eventSourceName, String description,
-                                   String kmsKeyIdentifier, String deadLetterConfig, String logConfig,
+                                   String kmsKeyIdentifier, KeyUse keyUse, String deadLetterConfig, String logConfig,
                                    Map<String, String> tags, String region) {
         if (eventSourceName == null) {
             validateCustomEventBusName(name);
@@ -417,7 +420,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             validatePartnerEventBusName(name, eventSourceName);
         }
         validateEventBusDescription(description);
+        validateKeyIdentifier(kmsKeyIdentifier);
         String key = busKey(region, name);
+        String arn = regionResolver.buildArn("events", region, EventBridgeResourceType.EVENT_BUS.prefix() + name);
+        if (busStore.get(key).isPresent()) {
+            throw EventBridgeErrors.busAlreadyExists(name);
+        }
+        keyUse.requireNamed(arn, kmsKeyIdentifier);
         EventBus bus;
         synchronized (busLock(region, name)) {
             if (busStore.get(key).isPresent()) {
@@ -425,7 +434,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             }
             bus = new EventBus(
                     name,
-                    regionResolver.buildArn("events", region, EventBridgeResourceType.EVENT_BUS.prefix() + name),
+                    arn,
                     description,
                     clock.instant()
             );
@@ -491,18 +500,24 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 .orElseThrow(() -> EventBridgeErrors.busNotFound(effectiveName));
     }
 
+    /** @param keyUse asked for the key, when the request gives one, before anything of the bus changes */
     public EventBus updateEventBus(String name,
                                    String description,
                                    String kmsKeyIdentifier,
+                                   KeyUse keyUse,
                                    String deadLetterConfig,
                                    String logConfig,
                                    String region) {
         validateEventBusDescription(description);
+        validateKeyIdentifier(kmsKeyIdentifier);
         if (name != null) {
             validateEventBusNameForMutation(name);
         }
         // Name identifies the bus; never mutated (AWS does not support rename).
         String effectiveName = name == null ? "default" : name;
+        if (kmsKeyIdentifier != null) {
+            keyUse.requireNamed(describeEventBus(effectiveName, region).getArn(), kmsKeyIdentifier);
+        }
         synchronized (busLock(region, effectiveName)) {
             return updateEventBusLocked(effectiveName, description, kmsKeyIdentifier, deadLetterConfig, logConfig,
                     region);
@@ -2664,21 +2679,20 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     // ──────────────────────────── Archives ────────────────────────────
 
-    /** The KmsKeyIdentifier shape of CreateArchive and UpdateArchive: a key id, ARN, alias or alias ARN. */
-    private static final Pattern ARCHIVE_KMS_KEY_IDENTIFIER = Pattern.compile("^[a-zA-Z0-9_\\-/:]*$");
-    private static final int ARCHIVE_KMS_KEY_IDENTIFIER_MAX_LENGTH = 2048;
-
     public Archive createArchive(String archiveName, String eventSourceArn, String description,
                                  String eventPattern, int retentionDays, String region) {
-        return createArchive(archiveName, eventSourceArn, description, eventPattern, retentionDays, null, region);
+        return createArchive(archiveName, eventSourceArn, description, eventPattern, retentionDays, null,
+                KeyUse.UNASKED, region);
     }
 
     /**
-     * The customer managed key is stored and returned by DescribeArchive as given, and an empty one is no key. As
-     * CreateEventBus does, Floci neither looks the key up nor checks the caller's permissions on it.
+     * The customer managed key is stored and returned by DescribeArchive as given, and an empty one is no key.
+     *
+     * @param keyUse asked for the key, for the event bus the archive is of, before the archive is made with it
      */
     public Archive createArchive(String archiveName, String eventSourceArn, String description,
-                                 String eventPattern, int retentionDays, String kmsKeyIdentifier, String region) {
+                                 String eventPattern, int retentionDays, String kmsKeyIdentifier, KeyUse keyUse,
+                                 String region) {
         requireArchiveFields(description, eventPattern, kmsKeyIdentifier, retentionDays);
         if (archiveName == null || archiveName.isBlank()) {
             throw new AwsException("ValidationException", "ArchiveName is required.", 400);
@@ -2688,13 +2702,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         requireArchiveSource(eventSourceArn, region);
         String key = archiveKey(region, archiveName);
+        requireFreeArchiveName(archiveName, key);
+        keyUse.requireNamed(eventSourceArn, kmsKeyIdentifier);
         Archive archive;
         // The archive lock, which the archive's tag writes, the capture of events and the delete take: the check that the
         // name is free and the store are one step under it.
         synchronized (archiveLock(null, key)) {
-            if (archiveStore.get(key).isPresent()) {
-                throw EventBridgeErrors.archiveAlreadyExists(archiveName);
-            }
+            requireFreeArchiveName(archiveName, key);
             archive = new Archive();
             archive.setArchiveName(archiveName);
             archive.setArchiveArn(regionResolver.buildArn("events", region,
@@ -2712,6 +2726,15 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return archive;
     }
 
+    /** Refuses the name of an archive that exists, once a write to that archive in flight has ended. */
+    private void requireFreeArchiveName(String archiveName, String key) {
+        synchronized (archiveLock(null, key)) {
+            if (archiveStore.get(key).isPresent()) {
+                throw EventBridgeErrors.archiveAlreadyExists(archiveName);
+            }
+        }
+    }
+
     /**
      * The request constraints CreateArchive and UpdateArchive enforce before any other check, all
      * violations reported together in AWS's order. A null argument is absent and not checked.
@@ -2725,14 +2748,29 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         addLengthViolation(violations, "description", description, 0, 512);
         addLengthViolation(violations, "eventPattern", eventPattern, 0, 4096);
+        addKeyIdentifierViolations(violations, kmsKeyIdentifier);
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
+    }
+
+    /** The {@code KmsKeyIdentifier} of an event bus, an archive or a connection: a key ID, an alias or an ARN. */
+    private static final Pattern KMS_KEY_IDENTIFIER = Pattern.compile("^[a-zA-Z0-9_\\-/:]*$");
+    private static final int KMS_KEY_IDENTIFIER_MAX_LENGTH = 2048;
+
+    private static void addKeyIdentifierViolations(List<String> violations, String kmsKeyIdentifier) {
         if (kmsKeyIdentifier != null) {
-            addLengthViolation(violations, "kmsKeyIdentifier", kmsKeyIdentifier, 0,
-                    ARCHIVE_KMS_KEY_IDENTIFIER_MAX_LENGTH);
-            if (!ARCHIVE_KMS_KEY_IDENTIFIER.matcher(kmsKeyIdentifier).matches()) {
+            addLengthViolation(violations, "kmsKeyIdentifier", kmsKeyIdentifier, 0, KMS_KEY_IDENTIFIER_MAX_LENGTH);
+            if (!KMS_KEY_IDENTIFIER.matcher(kmsKeyIdentifier).matches()) {
                 violations.add(SmithyValidationErrors.pattern("kmsKeyIdentifier", kmsKeyIdentifier,
-                        ARCHIVE_KMS_KEY_IDENTIFIER.pattern()));
+                        KMS_KEY_IDENTIFIER.pattern()));
             }
         }
+    }
+
+    private static void validateKeyIdentifier(String kmsKeyIdentifier) {
+        List<String> violations = new ArrayList<>();
+        addKeyIdentifierViolations(violations, kmsKeyIdentifier);
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
         }
@@ -2772,17 +2810,20 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     public Archive updateArchive(String archiveName, String description,
                                  String eventPattern, Integer retentionDays, String region) {
-        return updateArchive(archiveName, description, eventPattern, null, retentionDays, region);
+        return updateArchive(archiveName, description, eventPattern, null, KeyUse.UNASKED, retentionDays, region);
     }
 
     /**
      * A partial update, as on AWS: a null argument leaves the stored value alone, and an empty
      * description, event pattern or key identifier clears it.
+     *
+     * @param keyUse asked for the key, when the request gives one, before anything of the archive changes
      */
     public Archive updateArchive(String archiveName, String description, String eventPattern,
-                                 String kmsKeyIdentifier, Integer retentionDays, String region) {
+                                 String kmsKeyIdentifier, KeyUse keyUse, Integer retentionDays, String region) {
         requireArchiveFields(description, eventPattern, kmsKeyIdentifier, retentionDays);
         String key = archiveKey(region, archiveName);
+        keyUse.requireNamed(describeArchive(archiveName, region).getEventSourceArn(), kmsKeyIdentifier);
         // The archive lock, with the archive read under it, so the update neither overwrites another update's change nor is
         // overwritten by it.
         synchronized (archiveLock(null, key)) {
@@ -2868,9 +2909,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private static final Pattern CONNECTION_NAME_PATTERN =
             Pattern.compile("[\\.\\-_A-Za-z0-9]+");
 
+    /** @param keyUse asked for the key, for the secret the connection's authorization is in, before that is made */
     public Connection createConnection(String name, String description, String authorizationType,
                                        String authParameters, String invocationConnectivityParameters,
-                                       String kmsKeyIdentifier, String region) {
+                                       String kmsKeyIdentifier, KeyUse keyUse, String region) {
+        validateKeyIdentifier(kmsKeyIdentifier);
         validateConnectionName(name);
         validateAuthorizationType(authorizationType);
         if (authParameters == null) {
@@ -2883,6 +2926,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                     "Connection " + name + " already exists.", 400);
         }
         String connectionId = UUID.randomUUID().toString();
+        String secretArn = regionResolver.buildArn("secretsmanager", region,
+                SecretsManagerResourceType.SECRET.resource("events!connection/" + name + "/" + connectionId));
+        keyUse.requireNamed(secretArn, kmsKeyIdentifier);
         Instant now = clock.instant();
         Connection connection = new Connection();
         connection.setName(name);
@@ -2893,8 +2939,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         connection.setAuthParameters(authParameters);
         connection.setInvocationConnectivityParameters(invocationConnectivityParameters);
         connection.setKmsKeyIdentifier(kmsKeyIdentifier);
-        connection.setSecretArn(regionResolver.buildArn("secretsmanager", region,
-                SecretsManagerResourceType.SECRET.resource("events!connection/" + name + "/" + connectionId)));
+        connection.setSecretArn(secretArn);
         connection.setConnectionState(ConnectionState.AUTHORIZED);
         connection.setCreationTime(now);
         connection.setLastModifiedTime(now);
@@ -3020,24 +3065,28 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 .orElseThrow(() -> EventBridgeErrors.connectionNotFound("describe", name));
     }
 
+    /** @param keyUse asked for the key, when the request gives one, before anything of the connection changes */
     public Connection updateConnection(String name, String description, String authorizationType,
                                        String authParameters, String invocationConnectivityParameters,
-                                       String kmsKeyIdentifier, String region) {
+                                       String kmsKeyIdentifier, KeyUse keyUse, String region) {
         return updateConnection(name, description, authorizationType, authParameters,
-                invocationConnectivityParameters, kmsKeyIdentifier, Set.of(), region);
+                invocationConnectivityParameters, kmsKeyIdentifier, keyUse, Set.of(), region);
     }
 
     /**
-     * As {@link #updateConnection(String, String, String, String, String, String, String)}, and the
+     * As {@link #updateConnection(String, String, String, String, String, String, KeyUse, String)}, and the
      * settings named in {@code cleared} ({@code InvocationConnectivityParameters} or
      * {@code KmsKeyIdentifier}) are removed, as a CloudFormation update that drops them does.
      */
     public Connection updateConnection(String name, String description, String authorizationType,
                                        String authParameters, String invocationConnectivityParameters,
-                                       String kmsKeyIdentifier, Set<String> cleared, String region) {
+                                       String kmsKeyIdentifier, KeyUse keyUse, Set<String> cleared,
+                                       String region) {
+        validateKeyIdentifier(kmsKeyIdentifier);
         String key = connectionKey(region, name);
         Connection connection = ownConnection(key)
                 .orElseThrow(() -> EventBridgeErrors.connectionNotFound("update", name));
+        keyUse.requireNamed(connection.getSecretArn(), kmsKeyIdentifier);
         if (authorizationType != null) {
             validateAuthorizationType(authorizationType);
             if (!authorizationType.equals(connection.getAuthorizationType()) && authParameters == null) {

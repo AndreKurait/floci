@@ -112,7 +112,8 @@ class SqsReceiveCountIntegrationTest {
             given().contentType("application/x-amz-json-1.0").header("Authorization", AUTH)
                     .header("X-Amz-Target", "AmazonSQS.ReceiveMessage")
                     .body("{\"QueueUrl\":\"" + queueUrl + "\",\"MaxNumberOfMessages\":" + count + "}")
-                    .post(path).then().statusCode(400).body("__type", equalTo("InvalidParameterValue"));
+                    .post(path).then().statusCode(400)
+                    .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"));
         }
         assertUnreceivedMessageRemains();
     }

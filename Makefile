@@ -1645,6 +1645,12 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/sources/cognito-kms-permissions.json \
 	tools/aws/fetch_cognito_kms_permissions.py \
 	tools/aws/test_fetch_cognito_kms_permissions.py \
+	tools/aws/sources/athena-s3tables-permissions.json \
+	tools/aws/fetch_athena_s3tables_permissions.py \
+	tools/aws/test_fetch_athena_s3tables_permissions.py \
+	tools/aws/sources/s3tables-data-actions.json \
+	tools/aws/fetch_s3tables_data_actions.py \
+	tools/aws/test_fetch_s3tables_data_actions.py \
 	tools/aws/sources/s3tables-kms-permissions.json \
 	tools/aws/fetch_s3tables_kms_permissions.py \
 	tools/aws/test_fetch_s3tables_kms_permissions.py \
@@ -1663,6 +1669,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_bedrock_kms_permissions.py \
 	tools/aws/sources/redshift-kms-permissions.json tools/aws/fetch_redshift_kms_permissions.py \
 	tools/aws/test_fetch_redshift_kms_permissions.py \
+	tools/aws/sources/sagemaker-kms-permissions.json tools/aws/fetch_sagemaker_kms_permissions.py \
+	tools/aws/test_fetch_sagemaker_kms_permissions.py \
 	tools/aws/sources/pipes-kms-permissions.json tools/aws/fetch_pipes_kms_permissions.py \
 	tools/aws/test_fetch_pipes_kms_permissions.py \
 	tools/aws/sources/emr-serverless-kms-permissions.json tools/aws/fetch_emr_serverless_kms_permissions.py \
@@ -1884,6 +1892,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_sts_conditions.py \
 	tools/aws/sources/ec2-attribute-condition-key.json tools/aws/fetch_ec2_attribute_key.py \
 	tools/aws/test_fetch_ec2_attribute_key.py \
+	tools/aws/sources/ec2-equated-condition-keys.json tools/aws/fetch_ec2_equated_condition_keys.py \
+	tools/aws/test_fetch_ec2_equated_condition_keys.py \
 	tools/aws/sources/lambda-condition-keys.json tools/aws/fetch_lambda_conditions.py \
 	tools/aws/test_fetch_lambda_conditions.py tools/aws/sources/lambda-vpc-condition-keys.json \
 	tools/aws/fetch_lambda_vpc_conditions.py tools/aws/test_fetch_lambda_vpc_conditions.py \
@@ -1939,7 +1949,9 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_emr_containers_conditions.py \
 	tools/aws/sources/ram-request-condition-keys.json tools/aws/fetch_ram_request_conditions.py tools/aws/test_fetch_ram_request_conditions.py \
 	tools/aws/sources/cloudwatch-insight-rule-condition-keys.json tools/aws/fetch_cloudwatch_insight_rule_conditions.py tools/aws/test_fetch_cloudwatch_insight_rule_conditions.py \
+	tools/aws/sources/identitystore-condition-keys.json tools/aws/fetch_identitystore_conditions.py tools/aws/test_fetch_identitystore_conditions.py \
 	tools/aws/sources/organizations-condition-keys.json tools/aws/fetch_organizations_conditions.py tools/aws/test_fetch_organizations_conditions.py \
+	tools/aws/sources/redshift-data-condition-keys.json tools/aws/fetch_redshift_data_conditions.py tools/aws/test_fetch_redshift_data_conditions.py \
 	tools/aws/sources/connect-condition-keys.json tools/aws/fetch_connect_conditions.py tools/aws/test_fetch_connect_conditions.py \
 	tools/aws/sources/codebuild-request-condition-keys.json tools/aws/fetch_codebuild_conditions.py tools/aws/test_fetch_codebuild_conditions.py \
 	tools/aws/sources/swf-request-condition-keys.json tools/aws/fetch_swf_conditions.py tools/aws/test_fetch_swf_conditions.py \

@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.eventbridge.EventBridgeKeyAccess.KeyUse;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.ApiDestinationState;
 import io.floci.aws.services.eventbridge.model.Archive;
@@ -307,7 +308,8 @@ class EventBridgeServiceTest {
         String existing = service.createArchive("guarded", bus.getArn(), null, null, 0, REGION).getArchiveArn();
         String missing = existing.replace("archive/guarded", "archive/missing");
         EventBridgeHandler handler = new EventBridgeHandler(
-                service, AllowingAuthorizers.allowBusKeys(), JacksonConfig.jsonMapper());
+                service, AllowingAuthorizers.allowBusKeys(),
+                AllowingAuthorizers.anyEventBridgeKey(), JacksonConfig.jsonMapper());
 
         for (String arn : List.of(existing, missing)) {
             for (Executable tagOperation : List.<Executable>of(
@@ -335,7 +337,8 @@ class EventBridgeServiceTest {
     void createArchiveRefusesATagListAndAcceptsAnEmptyOne() throws Exception {
         String source = service.createEventBus("archive-create-tags", null, null, REGION).getArn();
         EventBridgeHandler handler = new EventBridgeHandler(
-                service, AllowingAuthorizers.allowBusKeys(), JacksonConfig.jsonMapper());
+                service, AllowingAuthorizers.allowBusKeys(),
+                AllowingAuthorizers.anyEventBridgeKey(), JacksonConfig.jsonMapper());
 
         try (Response response = handler.handle("CreateArchive", JacksonConfig.jsonMapper().readTree(
                 "{\"ArchiveName\":\"tagged\",\"EventSourceArn\":\"" + source
@@ -531,14 +534,14 @@ class EventBridgeServiceTest {
         service.createEventBus("my-bus", null, null, REGION);
         assertThrows(AwsException.class, () ->
                 service.updateEventBus(
-                        "my-bus", "d".repeat(513), null, null, null, REGION));
+                        "my-bus", "d".repeat(513), null, KeyUse.UNASKED, null, null, REGION));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"", "contains space", "contains*star"})
     void updateEventBusRejectsInvalidExplicitNames(String name) {
         AwsException error = assertThrows(AwsException.class, () ->
-                service.updateEventBus(name, "description", null, null, null, REGION));
+                service.updateEventBus(name, "description", null, KeyUse.UNASKED, null, null, REGION));
         assertEquals("ValidationException", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
     }
@@ -547,16 +550,18 @@ class EventBridgeServiceTest {
     void updateEventBusRejectsLongExplicitName() {
         AwsException error = assertThrows(AwsException.class, () ->
                 service.updateEventBus(
-                        "n".repeat(257), "description", null, null, null, REGION));
+                        "n".repeat(257), "description", null, KeyUse.UNASKED, null, null, REGION));
         assertEquals("ValidationException", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
     }
 
     @Test
     void restoreEventBusConfigurationPutsTheGivenValuesBackAndClearsTheRest() {
-        service.createEventBus("my-bus", null, null, "alias/old", "{\"Arn\":\"old\"}", "{\"Level\":\"ERROR\"}",
+        service.createEventBus("my-bus", null, null, "alias/old", KeyUse.UNASKED,
+                "{\"Arn\":\"old\"}", "{\"Level\":\"ERROR\"}",
                 null, REGION);
-        service.updateEventBus("my-bus", null, "alias/new", "{\"Arn\":\"new\"}", "{\"Level\":\"INFO\"}", REGION);
+        service.updateEventBus("my-bus", null, "alias/new", KeyUse.UNASKED,
+                "{\"Arn\":\"new\"}", "{\"Level\":\"INFO\"}", REGION);
 
         service.restoreEventBusConfiguration("my-bus", "alias/old", "{\"Arn\":\"old\"}", "{\"Level\":\"ERROR\"}",
                 REGION);
@@ -860,23 +865,23 @@ class EventBridgeServiceTest {
     @Test
     void archiveKmsKeyIdentifierIsStoredReplacedClearedAndLeftAloneWhenOmitted() {
         String keyArn = "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
-        service.createArchive("orders-archive", DEFAULT_BUS, null, null, 0, "alias/orders", REGION);
+        service.createArchive("orders-archive", DEFAULT_BUS, null, null, 0, "alias/orders", KeyUse.UNASKED, REGION);
         assertEquals("alias/orders", service.describeArchive("orders-archive", REGION).getKmsKeyIdentifier());
 
-        service.updateArchive("orders-archive", "described", null, null, null, REGION);
+        service.updateArchive("orders-archive", "described", null, null, KeyUse.UNASKED, null, REGION);
         assertEquals("alias/orders", service.describeArchive("orders-archive", REGION).getKmsKeyIdentifier());
 
-        service.updateArchive("orders-archive", null, null, keyArn, null, REGION);
+        service.updateArchive("orders-archive", null, null, keyArn, KeyUse.UNASKED, null, REGION);
         assertEquals(keyArn, service.describeArchive("orders-archive", REGION).getKmsKeyIdentifier());
 
-        service.updateArchive("orders-archive", null, null, "", null, REGION);
+        service.updateArchive("orders-archive", null, null, "", KeyUse.UNASKED, null, REGION);
         assertNull(service.describeArchive("orders-archive", REGION).getKmsKeyIdentifier());
         assertEquals("described", service.describeArchive("orders-archive", REGION).getDescription());
     }
 
     @Test
     void createArchiveWithAnEmptyOrNoKmsKeyIdentifierStoresNoKey() {
-        service.createArchive("empty-key", DEFAULT_BUS, null, null, 0, "", REGION);
+        service.createArchive("empty-key", DEFAULT_BUS, null, null, 0, "", KeyUse.UNASKED, REGION);
         service.createArchive("no-key", DEFAULT_BUS, null, null, 0, REGION);
 
         assertNull(service.describeArchive("empty-key", REGION).getKmsKeyIdentifier());
@@ -885,19 +890,19 @@ class EventBridgeServiceTest {
 
     @Test
     void archiveKmsKeyIdentifierOutsideItsShapeIsRejectedOnCreateAndUpdate() {
-        service.createArchive("orders-archive", DEFAULT_BUS, null, null, 0, "alias/orders", REGION);
+        service.createArchive("orders-archive", DEFAULT_BUS, null, null, 0, "alias/orders", KeyUse.UNASKED, REGION);
         String tooLong = "k".repeat(2049);
         String expectedPattern = "1 validation error detected: Value 'bad key!' at 'kmsKeyIdentifier' failed to "
                 + "satisfy constraint: Member must satisfy regular expression pattern: ^[a-zA-Z0-9_\\-/:]*$";
 
         AwsException badOnCreate = assertThrows(AwsException.class, () -> service.createArchive(
-                "bad-archive", DEFAULT_BUS, null, null, 0, "bad key!", REGION));
+                "bad-archive", DEFAULT_BUS, null, null, 0, "bad key!", KeyUse.UNASKED, REGION));
         AwsException badOnUpdate = assertThrows(AwsException.class, () -> service.updateArchive(
-                "orders-archive", null, null, "bad key!", null, REGION));
+                "orders-archive", null, null, "bad key!", KeyUse.UNASKED, null, REGION));
         AwsException longOnCreate = assertThrows(AwsException.class, () -> service.createArchive(
-                "long-archive", DEFAULT_BUS, null, null, 0, tooLong, REGION));
+                "long-archive", DEFAULT_BUS, null, null, 0, tooLong, KeyUse.UNASKED, REGION));
         AwsException longOnUpdate = assertThrows(AwsException.class, () -> service.updateArchive(
-                "orders-archive", null, null, tooLong, null, REGION));
+                "orders-archive", null, null, tooLong, KeyUse.UNASKED, null, REGION));
 
         assertEquals("ValidationException", badOnCreate.getErrorCode());
         assertEquals(expectedPattern, badOnCreate.getMessage());
@@ -2657,7 +2662,8 @@ class EventBridgeServiceTest {
 
         if (request) {
             EventBridgeHandler handler = new EventBridgeHandler(
-                    service, AllowingAuthorizers.allowBusKeys(), OBJECT_MAPPER);
+                    service, AllowingAuthorizers.allowBusKeys(),
+                    AllowingAuthorizers.anyEventBridgeKey(), OBJECT_MAPPER);
             try (Response response = handler.handle("PutEvents",
                     OBJECT_MAPPER.valueToTree(Map.of("Entries", List.of(entry))), REGION)) {
                 assertEquals(200, response.getStatus());
@@ -2689,7 +2695,8 @@ class EventBridgeServiceTest {
     @ParameterizedTest
     @ValueSource(strings = {"\"not-a-timestamp\"", "\"2026-01-02T03:04:05Z\"", "{}", "true", "1e100"})
     void putEventsRejectsInvalidExplicitTimeInsteadOfReplacingItWithNow(String supplied) throws Exception {
-        EventBridgeHandler handler = new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(), OBJECT_MAPPER);
+        EventBridgeHandler handler = new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(),
+                AllowingAuthorizers.anyEventBridgeKey(), OBJECT_MAPPER);
         JsonNode request = OBJECT_MAPPER.readTree("{\"Entries\":[{\"Source\":\"example.app\","
                 + "\"DetailType\":\"Example\",\"Detail\":\"{}\",\"Time\":" + supplied + "}]}");
         try (Response response = handler.handle("PutEvents", request, REGION)) {
@@ -2824,7 +2831,7 @@ class EventBridgeServiceTest {
     void createAndDescribeApiDestination() {
         Connection conn = service.createConnection("my-conn", "test conn", "API_KEY",
                 "{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"x-api-key\",\"ApiKeyValue\":\"secret\"}}",
-                null, null, REGION);
+                null, null, KeyUse.UNASKED, REGION);
 
         ApiDestination dest = service.createApiDestination(
                 "my-dest", "description", conn.getConnectionArn(),
@@ -2848,7 +2855,7 @@ class EventBridgeServiceTest {
     void createApiDestination_validations() {
         Connection conn = service.createConnection("conn-val", null, "API_KEY",
                 "{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"x-key\",\"ApiKeyValue\":\"val\"}}",
-                null, null, REGION);
+                null, null, KeyUse.UNASKED, REGION);
 
         // Name missing
         assertThrows(AwsException.class, () -> service.createApiDestination(
@@ -2873,7 +2880,7 @@ class EventBridgeServiceTest {
     void createApiDestination_rejectsNonHttpEndpoint() {
         Connection conn = service.createConnection("conn-endpoint", null, "API_KEY",
                 "{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"x-key\",\"ApiKeyValue\":\"val\"}}",
-                null, null, REGION);
+                null, null, KeyUse.UNASKED, REGION);
 
         for (String endpoint : List.of("ftp://example.com/x", "file:///etc/passwd", "https:///no-host",
                 "https://:8080/path", "https://*.example.com/hook", "not a url")) {
@@ -2892,7 +2899,7 @@ class EventBridgeServiceTest {
     void updateApiDestination_leavesDestinationUntouchedWhenAnyFieldIsInvalid() {
         Connection conn = service.createConnection("conn-atomic", null, "API_KEY",
                 "{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"x-key\",\"ApiKeyValue\":\"val\"}}",
-                null, null, REGION);
+                null, null, KeyUse.UNASKED, REGION);
         service.createApiDestination("atomic-upd", "original", conn.getConnectionArn(),
                 "https://api.com/v1", "POST", null, REGION);
 
@@ -2908,7 +2915,7 @@ class EventBridgeServiceTest {
     void updateApiDestination_rejectsNonHttpEndpoint() {
         Connection conn = service.createConnection("conn-endpoint-upd", null, "API_KEY",
                 "{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"x-key\",\"ApiKeyValue\":\"val\"}}",
-                null, null, REGION);
+                null, null, KeyUse.UNASKED, REGION);
         service.createApiDestination("endpoint-upd", null, conn.getConnectionArn(),
                 "https://api.com/v1", "POST", null, REGION);
 
@@ -2923,7 +2930,7 @@ class EventBridgeServiceTest {
     void findApiDestinationByArn_ignoresAnArnFromBeforeTheDestinationWasRecreated() {
         Connection conn = service.createConnection("conn-recreate", null, "API_KEY",
                 "{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"x-key\",\"ApiKeyValue\":\"val\"}}",
-                null, null, REGION);
+                null, null, KeyUse.UNASKED, REGION);
         ApiDestination first = service.createApiDestination("recreated", null, conn.getConnectionArn(),
                 "https://api.com/v1", "POST", null, REGION);
         service.deleteApiDestination("recreated", REGION);
@@ -2939,7 +2946,7 @@ class EventBridgeServiceTest {
     void restoreApiDestination_putsBackUnsetFieldsToo() {
         Connection conn = service.createConnection("conn-restore", null, "API_KEY",
                 "{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"x-key\",\"ApiKeyValue\":\"val\"}}",
-                null, null, REGION);
+                null, null, KeyUse.UNASKED, REGION);
         service.createApiDestination("restored", "changed", conn.getConnectionArn(),
                 "https://api.com/v2", "PUT", 5, REGION);
 
@@ -2957,7 +2964,7 @@ class EventBridgeServiceTest {
     void listApiDestinations_isSortedByName() {
         Connection conn = service.createConnection("conn-sorted", null, "API_KEY",
                 "{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"x-key\",\"ApiKeyValue\":\"val\"}}",
-                null, null, REGION);
+                null, null, KeyUse.UNASKED, REGION);
         for (String name : List.of("sorted-c", "sorted-a", "sorted-b")) {
             service.createApiDestination(name, null, conn.getConnectionArn(), "https://api.com", "GET", null, REGION);
         }
@@ -2970,9 +2977,11 @@ class EventBridgeServiceTest {
     @Test
     void updateAndDeleteApiDestination() {
         Connection conn1 = service.createConnection("conn-upd1", null, "API_KEY",
-                "{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"k\",\"ApiKeyValue\":\"v\"}}", null, null, REGION);
+                "{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"k\",\"ApiKeyValue\":\"v\"}}", null, null, KeyUse.UNASKED,
+                REGION);
         Connection conn2 = service.createConnection("conn-upd2", null, "API_KEY",
-                "{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"k\",\"ApiKeyValue\":\"v\"}}", null, null, REGION);
+                "{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"k\",\"ApiKeyValue\":\"v\"}}", null, null, KeyUse.UNASKED,
+                REGION);
 
         service.createApiDestination("upd-dest", "initial", conn1.getConnectionArn(), "https://api.com/v1", "POST", 5, REGION);
 
@@ -2992,7 +3001,8 @@ class EventBridgeServiceTest {
     @Test
     void listApiDestinations() {
         Connection conn = service.createConnection("conn-list", null, "API_KEY",
-                "{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"k\",\"ApiKeyValue\":\"v\"}}", null, null, REGION);
+                "{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"k\",\"ApiKeyValue\":\"v\"}}", null, null, KeyUse.UNASKED,
+                REGION);
 
         service.createApiDestination("prefix-dest-1", null, conn.getConnectionArn(), "https://api.com", "GET", null, REGION);
         service.createApiDestination("prefix-dest-2", null, conn.getConnectionArn(), "https://api.com", "GET", null, REGION);

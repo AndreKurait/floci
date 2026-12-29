@@ -170,6 +170,30 @@ public interface StoredResourceArns {
     }
 
     /**
+     * A resource whose data is an object of another service: its ARN, the values of the condition keys its own service
+     * gives a request on that data, by key, since a request naming the object names none of them, and the ARN of the
+     * KMS key its data is encrypted with, null for one without.
+     */
+    record DataHolder(String arn, Map<String, String> keys, String kmsKey) {
+    }
+
+    /**
+     * The resource whose data the object {@code arn} of another service is, whichever account asks: the S3 Tables
+     * table of an object in a table's warehouse. Empty when the service keeps none there.
+     */
+    default Optional<DataHolder> dataHolder(String arn) {
+        return Optional.empty();
+    }
+
+    /**
+     * The canned ACL the object {@code arn} has whatever a request names, so that a request naming it sets no ACL: that
+     * of a file of an S3 Tables table. Empty for an object whose ACL a request sets.
+     */
+    default Optional<String> fixedAcl(String arn) {
+        return Optional.empty();
+    }
+
+    /**
      * The ARN with the name in it spelled as the service stores it, for a service that finds a resource by any
      * spelling of its name (Glue's databases, tables and functions, in lower case); empty when the ARN is as given.
      * Unlike {@link #resolveStoredArn}, it says nothing about whose resource the ARN names, so one of another account
@@ -262,6 +286,19 @@ public interface StoredResourceArns {
      */
     default Optional<String> recorded(String arn, String member) {
         return Optional.empty();
+    }
+
+    /**
+     * What the resource of {@code type} that {@code request} names by {@code name} records in {@code member}, for a
+     * condition key of a request the service refuses where there is no such resource: each value of a member that
+     * holds a list, and none for no such resource, or one that records nothing there. Empty where the key's value is
+     * not known, as the request changes what the member holds and no page says which of the two the key has. By
+     * default what {@link #recorded} gives of the one {@link #find} finds.
+     */
+    default Optional<List<String>> recordedOf(String type, String name, String member, JsonNode request,
+                                              String region) {
+        return Optional.of(find(type, List.of(name), region).flatMap(found -> recorded(found, member)).stream()
+                .toList());
     }
 
     /**

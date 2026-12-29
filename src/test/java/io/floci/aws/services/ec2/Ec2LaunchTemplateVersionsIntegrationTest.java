@@ -15,9 +15,12 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.DeleteLaunchTemplateVersionsResponse;
+import software.amazon.awssdk.services.ec2.model.DeleteLaunchTemplateVersionsResponseSuccessItem;
 import software.amazon.awssdk.services.ec2.model.DescribeLaunchTemplateVersionsRequest;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplateVersion;
+import software.amazon.awssdk.services.ec2.model.ResponseError;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
@@ -41,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.LongStream;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
@@ -117,6 +121,42 @@ class Ec2LaunchTemplateVersionsIntegrationTest {
                 client.deleteLaunchTemplate(request -> request.launchTemplateId(id));
             }
         }
+    }
+
+    /**
+     * AWS's recorded answers: the default version refuses the request, alone or beside others, and a version that
+     * isn't there is an item of its own.
+     */
+    @Test
+    void theDefaultVersionRefusesTheWholeDeletion() {
+        try (Ec2Client client = client()) {
+            String id = createVersions(client, "versions-default-" + UUID.randomUUID());
+            try {
+                for (List<String> versions : List.of(List.of("1"), List.of("2", "1"), List.of("1", "3"))) {
+                    assertAwsError("InvalidParameterValue", 400, "The default version cannot be deleted. Either specify "
+                            + "another version as default or delete the launch template.", () ->
+                            client.deleteLaunchTemplateVersions(request -> request.launchTemplateId(id)
+                                    .versions(versions)));
+                    assertEquals(List.of(1L, 2L, 3L), versionsOf(client, id));
+                }
+
+                DeleteLaunchTemplateVersionsResponse deleted = client.deleteLaunchTemplateVersions(
+                        request -> request.launchTemplateId(id).versions("2", "99"));
+                assertEquals(List.of(2L), deleted.successfullyDeletedLaunchTemplateVersions().stream()
+                        .map(DeleteLaunchTemplateVersionsResponseSuccessItem::versionNumber).toList());
+                ResponseError absent = deleted.unsuccessfullyDeletedLaunchTemplateVersions().getFirst().responseError();
+                assertEquals("launchTemplateVersionDoesNotExist", absent.codeAsString());
+                assertEquals("The launch template version does not exist.", absent.message());
+                assertEquals(List.of(1L, 3L), versionsOf(client, id));
+            } finally {
+                client.deleteLaunchTemplate(request -> request.launchTemplateId(id));
+            }
+        }
+    }
+
+    private static List<Long> versionsOf(Ec2Client client, String id) {
+        return client.describeLaunchTemplateVersions(request -> request.launchTemplateId(id)).launchTemplateVersions()
+                .stream().map(LaunchTemplateVersion::versionNumber).toList();
     }
 
     @ParameterizedTest

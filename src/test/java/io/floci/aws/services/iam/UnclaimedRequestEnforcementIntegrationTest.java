@@ -133,9 +133,9 @@ class UnclaimedRequestEnforcementIntegrationTest {
 
         listQueues(lister).then().statusCode(200);
         listQueues(other).then()
-                .statusCode(400)
-                .body("__type", equalTo("AccessDeniedException"))
-                .body("message", containsString("sqs:ListQueues"));
+                .statusCode(403)
+                .body("__type", equalTo("com.amazon.coral.service#AccessDeniedException"))
+                .body("Message", containsString("sqs:ListQueues"));
     }
 
     @Test

@@ -4,8 +4,10 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
 import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -51,6 +53,12 @@ class CloudFormationEventBusIntegrationTest {
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    /** Makes a KMS key under {@code alias}, which an event bus is given only when it names one. */
+    private static String keyNamed(String alias) {
+        EnforcementFixtures.createKmsKeyNamed(RestAssured.port, EnforcementFixtures.auth("test", "kms"), alias);
+        return alias;
     }
 
     private void createStack(String stackName, String template) {
@@ -792,23 +800,25 @@ class CloudFormationEventBusIntegrationTest {
         String stackName = "eventbus-settings-" + suffix;
         String queueA = "arn:aws:sqs:us-east-1:000000000000:orders-dlq-a";
         String queueB = "arn:aws:sqs:us-east-1:000000000000:orders-dlq-b";
+        String keyA = keyNamed("alias/orders-a-" + suffix);
+        String keyB = keyNamed("alias/orders-b-" + suffix);
 
-        createStack(stackName, eventBusWithSettingsTemplate(busName, "\"KmsKeyIdentifier\":\"alias/orders-a\","
+        createStack(stackName, eventBusWithSettingsTemplate(busName, "\"KmsKeyIdentifier\":\"" + keyA + "\","
                 + "\"DeadLetterConfig\":{\"Arn\":\"" + queueA + "\"},"
                 + "\"LogConfig\":{\"IncludeDetail\":\"FULL\",\"Level\":\"INFO\"}", ""));
         assertStackStatus(stackName, "CREATE_COMPLETE");
         Map<String, Object> created = describeBus(busName);
-        assertEquals("alias/orders-a", created.get("KmsKeyIdentifier"));
+        assertEquals(keyA, created.get("KmsKeyIdentifier"));
         assertEquals(Map.of("Arn", queueA), created.get("DeadLetterConfig"));
         assertEquals(Map.of("IncludeDetail", "FULL", "Level", "INFO"), created.get("LogConfig"));
 
-        updateStack(stackName, eventBusWithSettingsTemplate(busName, "\"KmsKeyIdentifier\":\"alias/orders-b\","
+        updateStack(stackName, eventBusWithSettingsTemplate(busName, "\"KmsKeyIdentifier\":\"" + keyB + "\","
                 + "\"DeadLetterConfig\":{\"Arn\":\"" + queueB + "\"},"
                 + "\"LogConfig\":{\"IncludeDetail\":\"NONE\",\"Level\":\"ERROR\"}", ""));
         assertStackStatus(stackName, "UPDATE_COMPLETE");
         Map<String, Object> updated = describeBus(busName);
         assertEquals(created.get("Arn"), updated.get("Arn"));
-        assertEquals("alias/orders-b", updated.get("KmsKeyIdentifier"));
+        assertEquals(keyB, updated.get("KmsKeyIdentifier"));
         assertEquals(Map.of("Arn", queueB), updated.get("DeadLetterConfig"));
         assertEquals(Map.of("IncludeDetail", "NONE", "Level", "ERROR"), updated.get("LogConfig"));
 
@@ -829,12 +839,14 @@ class CloudFormationEventBusIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String busName = "rollback-settings-bus-" + suffix;
         String stackName = "eventbus-settings-rollback-" + suffix;
+        String keyA = keyNamed("alias/orders-a-" + suffix);
+        String keyB = keyNamed("alias/orders-b-" + suffix);
 
-        createStack(stackName, eventBusWithSettingsTemplate(busName, "\"KmsKeyIdentifier\":\"alias/orders-a\"", ""));
+        createStack(stackName, eventBusWithSettingsTemplate(busName, "\"KmsKeyIdentifier\":\"" + keyA + "\"", ""));
         assertStackStatus(stackName, "CREATE_COMPLETE");
         Map<String, Object> before = describeBus(busName);
 
-        updateStack(stackName, eventBusWithSettingsTemplate(busName, "\"KmsKeyIdentifier\":\"alias/orders-b\","
+        updateStack(stackName, eventBusWithSettingsTemplate(busName, "\"KmsKeyIdentifier\":\"" + keyB + "\","
                 + "\"DeadLetterConfig\":{\"Arn\":\"arn:aws:sqs:us-east-1:000000000000:orders-dlq\"},"
                 + "\"LogConfig\":{\"IncludeDetail\":\"FULL\",\"Level\":\"TRACE\"}", """
                 ,"Bad": {"Type": "AWS::Events::EventBus", "DependsOn": "Bus",
@@ -843,7 +855,7 @@ class CloudFormationEventBusIntegrationTest {
         assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
 
         assertEquals(before, describeBus(busName));
-        assertEquals("alias/orders-a", describeBus(busName).get("KmsKeyIdentifier"));
+        assertEquals(keyA, describeBus(busName).get("KmsKeyIdentifier"));
 
         deleteStack(stackName);
         CfnStackWaits.awaitStackDeleted(stackName);

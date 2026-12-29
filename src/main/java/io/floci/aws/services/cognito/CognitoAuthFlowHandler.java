@@ -220,9 +220,8 @@ final class CognitoAuthFlowHandler {
                 yield authenticateWithPassword(pool, client, authParameters, clientMetadata, true);
             }
             case "REFRESH_TOKEN_AUTH", "REFRESH_TOKEN" -> {
-                if (refreshGated(client)) {
-                    requireFlowEnabled(client, authFlow, "ALLOW_REFRESH_TOKEN_AUTH");
-                }
+                // AWS answers this flow without ALLOW_REFRESH_TOKEN_AUTH too.
+                CognitoRefreshTokenRotation.requireOff(client);
                 yield handleRefreshToken(pool, client, authParameters, clientMetadata);
             }
             case "USER_SRP_AUTH" -> {
@@ -251,9 +250,7 @@ final class CognitoAuthFlowHandler {
         if (username != null && (session == null || !"USER_AUTH".equals(authFlow))) {
             try {
                 CognitoUser user = service.adminGetUser(userPoolId, username);
-                if ("RESET_REQUIRED".equals(user.getUserStatus())) {
-                    throw new AwsException("PasswordResetRequiredException", "Password reset required", 400);
-                }
+                requireNoPasswordReset(user);
             } catch (AwsException ae) {
                 if (!"UserNotFoundException".equals(ae.getErrorCode())) throw ae;
                 // Allow flow to proceed; UserMigration may handle it inside the flow handler.
@@ -275,9 +272,7 @@ final class CognitoAuthFlowHandler {
                 yield authenticateWithPassword(pool, client, authParameters, clientMetadata, true);
             }
             case "REFRESH_TOKEN_AUTH", "REFRESH_TOKEN" -> {
-                if (refreshGated(client)) {
-                    requireAdminFlowEnabled(client, "ALLOW_REFRESH_TOKEN_AUTH");
-                }
+                CognitoRefreshTokenRotation.requireOff(client);
                 yield handleRefreshToken(pool, client, authParameters, clientMetadata);
             }
             case "ADMIN_USER_SRP_AUTH", "USER_SRP_AUTH" -> {
@@ -331,14 +326,6 @@ final class CognitoAuthFlowHandler {
     private static List<String> enabledAuthFlows(UserPoolClient client) {
         List<String> enabled = client.getExplicitAuthFlows();
         return enabled == null || enabled.isEmpty() ? CognitoService.DEFAULT_EXPLICIT_AUTH_FLOWS : enabled;
-    }
-
-    /**
-     * True when refresh has to be listed explicitly via {@code ALLOW_REFRESH_TOKEN_AUTH}: the client
-     * uses any {@code ALLOW_} value. Clients with only legacy values were never gated for refresh.
-     */
-    private static boolean refreshGated(UserPoolClient client) {
-        return enabledAuthFlows(client).stream().anyMatch(flow -> flow.startsWith("ALLOW_"));
     }
 
     private static AwsException unsupportedAuthFlow(String authFlow) {
@@ -569,7 +556,7 @@ final class CognitoAuthFlowHandler {
                 synchronized (state) {
                     requireCustomSession(pool, client, session, challengeName);
                     validateCustomUsername(pool, client, state, responses);
-                    requireEnabled(service.adminGetUser(pool.getId(), state.username));
+                    requirePasswordlessEligible(service.adminGetUser(pool.getId(), state.username));
                     changePassword(pool, client, responses);
                     consumeCustomSession(session, state);
                     state.history.get(state.history.size() - 1).put("challengeResult", true);
@@ -592,7 +579,7 @@ final class CognitoAuthFlowHandler {
                 }
                 CognitoUser pendingUser = service.userNamed(pool.getId(), pending.username());
                 if (pendingUser != null) {
-                    requireEnabled(pendingUser);
+                    requirePasswordlessEligible(pendingUser);
                 }
                 changePassword(pool, client, responses);
                 passwordChangeSessions.remove(session, pending);
@@ -842,6 +829,7 @@ final class CognitoAuthFlowHandler {
             }
             throw CognitoErrors.incorrectCredentials();
         }
+        service.requireTemporaryPasswordNotExpired(pool, user);
         return user;
     }
 
@@ -880,9 +868,11 @@ final class CognitoAuthFlowHandler {
         }
 
         service.requireNotDisabled(pool.getId(), username);
+        service.requireNoPasswordReset(pool.getId(), username, CognitoErrors::passwordResetRequired);
         // Check revocation before issuing new tokens
         service.validateRefreshTokenNotRevoked(refreshTokenUuid, pool.getId(), username, iat);
         service.requireNotIssuedBeforeDelete(pool.getId(), username, iat);
+        service.requireNotRotatedOut(parts);
 
         CognitoUser user;
         try {
@@ -1223,6 +1213,7 @@ final class CognitoAuthFlowHandler {
             }
             throw CognitoErrors.incorrectCredentials();
         }
+        service.requireTemporaryPasswordNotExpired(pool, user);
         return user;
     }
 
@@ -1781,15 +1772,19 @@ final class CognitoAuthFlowHandler {
 
     private void requirePasswordlessEligible(CognitoUser user) {
         requireEnabled(user);
-        if ("RESET_REQUIRED".equals(user.getUserStatus())) {
-            throw new AwsException("PasswordResetRequiredException", "Password reset required", 400);
-        }
+        requireNoPasswordReset(user);
     }
 
     private void requireSignInEligible(CognitoUser user) {
         requirePasswordlessEligible(user);
         if ("UNCONFIRMED".equals(user.getUserStatus())) {
             throw new AwsException("UserNotConfirmedException", "User is not confirmed", 400);
+        }
+    }
+
+    private static void requireNoPasswordReset(CognitoUser user) {
+        if (CognitoService.isPasswordReset(user)) {
+            throw CognitoErrors.passwordResetRequired();
         }
     }
 
@@ -1811,9 +1806,7 @@ final class CognitoAuthFlowHandler {
         CognitoUser user = service.adminGetUser(pool.getId(), username);
         firePreAuthentication(pool, client, user, null, clientMetadata, false);
         requireEnabled(user);
-        if ("RESET_REQUIRED".equals(user.getUserStatus())) {
-            throw new AwsException("PasswordResetRequiredException", "Password reset required", 400);
-        }
+        requireNoPasswordReset(user);
 
         CustomAuthSession state =
                 new CustomAuthSession(pool.getId(), user.getUsername(), client.getClientId());
@@ -1886,7 +1879,7 @@ final class CognitoAuthFlowHandler {
         if (!isSessionUser(pool, suppliedUsername, user.getUsername())) {
             throw new AwsException("NotAuthorizedException", "Invalid session for the user.", 400);
         }
-        requireEnabled(user);
+        requirePasswordlessEligible(user);
 
         consumeCustomSession(session, state);
         if (clientMetadata != null && !clientMetadata.isEmpty()) {
@@ -1967,6 +1960,7 @@ final class CognitoAuthFlowHandler {
             customAuthSessions.remove(session);
             throw CognitoErrors.incorrectCredentials();
         }
+        service.requireTemporaryPasswordNotExpired(pool, user);
 
         Map<String, Object> defineResp = defineAuthChallenge(pool, client, user, state);
         if (Boolean.TRUE.equals(defineResp.get("failAuthentication"))) {
@@ -3007,8 +3001,8 @@ final class CognitoAuthFlowHandler {
     private Map<String, Object> authenticationResult(UserPool pool, UserPoolClient client, CognitoUser user,
                                                       String triggerSource, Map<String, String> clientMetadata,
                                                       String authEventId, boolean mfaVerified) {
-        // Every challenge ends here: a user disabled while a challenge was open gets no tokens.
-        requireEnabled(user);
+        // Every challenge ends here: a user disabled or reset while a challenge was open gets no tokens.
+        requirePasswordlessEligible(user);
         if (MANAGED_LOGIN.equals(triggerSource)) {
             firePostAuthentication(pool, client, user, clientMetadata, false);
             return Map.of("User", user);

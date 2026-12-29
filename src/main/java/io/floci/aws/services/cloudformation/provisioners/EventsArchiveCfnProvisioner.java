@@ -4,8 +4,11 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnKnownProperties;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
+import io.floci.aws.services.eventbridge.EventBridgeKeyAccess;
+import io.floci.aws.services.eventbridge.EventBridgeKeyAccess.KeyUse;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.Archive;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -33,8 +36,8 @@ import java.util.regex.Pattern;
  * sending only the properties the template declares, so a property dropped from the template keeps its
  * stored value, and keeps the description, pattern, key and retention it replaces on the resource so a
  * failed stack update can put them back. {@code KmsKeyIdentifier} is stored and returned by
- * DescribeArchive as the template gives it; as for CreateArchive, the key is not looked up and the
- * caller's permissions on it are not checked. An update that changes either, or drops an explicit name
+ * DescribeArchive as the template gives it, and whoever the stack acts as is asked for one the template
+ * changes. An update that changes either, or drops an explicit name
  * for a generated one, creates the new archive and leaves the displaced one to the
  * {@link ReplacementCleanup} record; a replacement that would keep an explicit name is refused, as
  * CloudFormation refuses it for any custom-named resource, and so is declaring a generated name
@@ -50,10 +53,15 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
     private static final Pattern ARCHIVE_NAME = Pattern.compile("[.\\-_A-Za-z0-9]{1,48}");
 
     private final EventBridgeService eventBridgeService;
+    private final EventBridgeKeyAccess keys;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public EventsArchiveCfnProvisioner(EventBridgeService eventBridgeService) {
+    public EventsArchiveCfnProvisioner(EventBridgeService eventBridgeService, EventBridgeKeyAccess keys,
+                                       CfnOperationCaller operationCaller) {
         this.eventBridgeService = eventBridgeService;
+        this.keys = keys;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -103,16 +111,24 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
         if (inPlace) {
             Archive prior = eventBridgeService.describeArchive(name, ctx.region());
             snapshotBeforeUpdate(r, prior, ctx.region());
-            archive = eventBridgeService.updateArchive(name, description, eventPattern, kmsKeyIdentifier,
-                    retentionDays, ctx.region());
+            archive = eventBridgeService.updateArchive(name, description, eventPattern,
+                    ctx.leaves(TYPE, props, "KmsKeyIdentifier") ? null : kmsKeyIdentifier,
+                    keyUse("UpdateArchive", ctx), retentionDays, ctx.region());
         } else {
             ctx.requireCreate(r, props);
             archive = eventBridgeService.createArchive(name, sourceArn, description, eventPattern,
-                    retentionDays == null ? 0 : retentionDays, kmsKeyIdentifier, ctx.region());
+                    retentionDays == null ? 0 : retentionDays, kmsKeyIdentifier, keyUse("CreateArchive", ctx),
+                    ctx.region());
         }
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", archive.getArchiveArn());
         ReplacementCleanup.record(r, ctx, attributesBefore, change.replaces());
+    }
+
+    /** Whoever the stack acts as is asked for the archive's key, but where a rollback puts one back. */
+    private KeyUse keyUse(String operation, ProvisionContext ctx) {
+        return ctx.restoresPrevious() ? KeyUse.UNASKED
+                : keys.ofArchive(operationCaller.caller(ctx.region()), operation);
     }
 
     /**
@@ -213,6 +229,7 @@ public class EventsArchiveCfnProvisioner implements CfnResourceProvisioner {
                 textOrEmpty(snapshot.path("description")),
                 textOrEmpty(snapshot.path("eventPattern")),
                 textOrEmpty(snapshot.path("kmsKeyIdentifier")),
+                KeyUse.UNASKED,
                 JsonNodes.asInt(snapshot.path("retentionDays"), 0),
                 JsonNodes.asText(snapshot.path("region")));
         resource.getAttributes().remove(CfnRollback.ARCHIVE_UPDATE_SNAPSHOT_ATTR);

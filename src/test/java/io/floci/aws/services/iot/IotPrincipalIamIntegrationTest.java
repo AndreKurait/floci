@@ -21,6 +21,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.net.URI;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
@@ -252,10 +253,11 @@ class IotPrincipalIamIntegrationTest {
 
         for (String first : new String[] {one, other}) {
             RequestSpecification both = caller().header(PRINCIPAL, first, first.equals(one) ? other : one);
-            invalid(both.when().put(principals).then(), "Only one principal can be given");
-            invalid(both.when().delete(principals).then(), "Only one principal can be given");
-            invalid(both.when().get("/principals/things").then(), "Only one principal can be given");
-            invalid(both.when().get("/principals/things-v2").then(), "Only one principal can be given");
+            for (ValidatableResponse refused : List.of(both.when().put(principals).then(),
+                    both.when().delete(principals).then(), both.when().get("/principals/things").then(),
+                    both.when().get("/principals/things-v2").then())) {
+                refused.statusCode(400).body("message", equalTo("The header " + PRINCIPAL + " must be sent once."));
+            }
         }
         assertPrincipals(thing, one, false);
         assertPrincipals(thing, other, false);

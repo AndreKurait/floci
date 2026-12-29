@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3.S3Service;
@@ -33,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -106,6 +108,112 @@ class S3TablesServiceTest {
         assertEquals(Map.of(), service.storedTags(bucket.getArn().replace(":" + ACCOUNT_ID + ":", ":111122223333:")));
         assertEquals(Map.of(), service.storedTags(bucket.getArn().replace(REGION, "eu-west-1")));
         assertEquals(Map.of(), service.storedTags("arn:aws:s3:::" + BUCKET));
+    }
+
+    /** The table an object is the data of, by the name it has now, and none for a bucket that only looks like one. */
+    @Test
+    void tableOfWarehouseFindsTheTableWhoseDataABucketHolds() {
+        TableBucket bucket = service.createTableBucket(BUCKET, null, null, Map.of(), REGION);
+        service.createNamespace(bucket.getArn(), List.of("analytics"), REGION);
+        S3Table table = service.createTable(bucket.getArn(), "analytics", "events", "ICEBERG", null, null, null,
+                Map.of(), REGION);
+        String warehouse = table.getWarehouseLocation().substring("s3://".length());
+
+        assertEquals(Optional.of(new StoredResourceArns.DataHolder(table.getArn(),
+                Map.of("s3tables:namespace", "analytics", "s3tables:tableName", "events"), null)),
+                service.tableOfWarehouse(warehouse));
+        assertEquals(Optional.empty(), service.tableOfWarehouse("mine--table-s3"));
+        assertEquals(Optional.empty(), service.tableOfWarehouse(BUCKET));
+
+        S3TablesStoredResourceArns arns = new S3TablesStoredResourceArns(service);
+        assertEquals(service.tableOfWarehouse(warehouse),
+                arns.dataHolder("arn:aws:s3:::" + warehouse + "/data/part-0"));
+        assertEquals(Optional.empty(), arns.dataHolder("arn:aws:s3:::" + warehouse));
+        assertEquals(Optional.empty(), arns.dataHolder(table.getArn()));
+
+        service.renameTable(bucket.getArn(), "analytics", "events", null, "clicks", null, REGION);
+        assertEquals("clicks", service.tableOfWarehouse(warehouse).orElseThrow().keys().get("s3tables:tableName"));
+        service.deleteTable(bucket.getArn(), "analytics", "clicks", REGION);
+        assertEquals(Optional.empty(), service.tableOfWarehouse(warehouse));
+    }
+
+    /** A table's files have the key of the table, or of its bucket when it was made, by whatever name it has now. */
+    @Test
+    void tableOfWarehouseHasTheKeyOfTheTable() {
+        String key = "arn:aws:kms:" + REGION + ":" + ACCOUNT_ID + ":key/";
+        StorageBackend<String, TableBucket> backend = new InMemoryStorage<>();
+        S3TablesService stored = persistentService(backend);
+        String arn = stored.createTableBucket(BUCKET, managed(key + "default"), null, Map.of(), REGION).getArn();
+        stored.createNamespace(arn, List.of("analytics"), REGION);
+        String inherited = warehouse(stored, arn, "inherited", null);
+        String own = warehouse(stored, arn, "own", managed(key + "own"));
+        String plain = warehouse(stored, arn, "plain", Map.of("sseAlgorithm", "AES256"));
+
+        stored.putTableBucketEncryption(arn, managed(key + "later"), REGION);
+        stored.renameTable(arn, "analytics", "inherited", null, "renamed", null, REGION);
+        for (S3TablesService service : List.of(stored, persistentService(backend))) {
+            assertEquals(key + "default", service.tableOfWarehouse(inherited).orElseThrow().kmsKey());
+            assertEquals(key + "own", service.tableOfWarehouse(own).orElseThrow().kmsKey());
+            assertNull(service.tableOfWarehouse(plain).orElseThrow().kmsKey());
+        }
+    }
+
+    private static Map<String, String> managed(String key) {
+        return Map.of("sseAlgorithm", "aws:kms", "kmsKeyArn", key);
+    }
+
+    private static String warehouse(S3TablesService service, String bucket, String name, Object encryption) {
+        return service.createTable(bucket, "analytics", name, "ICEBERG", null, encryption, null, Map.of(), REGION)
+                .getWarehouseLocation().substring("s3://".length());
+    }
+
+    /** A bucket is known as a table's before S3 has it, and no longer where S3 does not make it. */
+    @Test
+    void aWarehouseIsItsTablesFromBeforeItIsThere() {
+        String arn = createBucketWithNamespace("analytics");
+        List<Optional<StoredResourceArns.DataHolder>> found = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        Mockito.when(s3Service.createBucket(Mockito.anyString(), Mockito.anyString())).thenAnswer(call -> {
+            names.add(call.getArgument(0));
+            found.add(service.tableOfWarehouse(call.getArgument(0)));
+            throw new IllegalStateException("no bucket");
+        });
+
+        assertThrows(IllegalStateException.class, () -> createTable(arn, "analytics", "events"));
+        assertTrue(found.getFirst().isPresent());
+        assertEquals(Optional.empty(), service.tableOfWarehouse(names.getFirst()));
+    }
+
+    /** The table of a warehouse is found while another request holds the service, as a DeleteTable does. */
+    @Test
+    void theTableOfAWarehouseIsFoundWhileTheServiceIsHeld() {
+        String warehouse = createTable(createBucketWithNamespace("analytics"), "analytics", "events")
+                .getWarehouseLocation().substring("s3://".length());
+        synchronized (service) {
+            assertTrue(CompletableFuture.supplyAsync(() -> service.tableOfWarehouse(warehouse))
+                    .orTimeout(10, TimeUnit.SECONDS).join().isPresent());
+        }
+    }
+
+    /** The warehouses of stored tables are known after a restart, and none after a reset or their account's purge. */
+    @Test
+    void theWarehousesOfStoredTablesAreKnownAfterARestart() {
+        StorageBackend<String, TableBucket> backend = new InMemoryStorage<>();
+        S3TablesService first = persistentService(backend);
+        String arn = first.createTableBucket(BUCKET, null, null, Map.of(), REGION).getArn();
+        first.createNamespace(arn, List.of("analytics"), REGION);
+        String warehouse = first.createTable(arn, "analytics", "events", "ICEBERG", null, null, null, Map.of(), REGION)
+                .getWarehouseLocation().substring("s3://".length());
+
+        S3TablesService restarted = persistentService(backend);
+        assertEquals(first.tableOfWarehouse(warehouse), restarted.tableOfWarehouse(warehouse));
+        assertTrue(restarted.tableOfWarehouse(warehouse).isPresent());
+        restarted.purgeAccount("111122223333");
+        assertTrue(restarted.tableOfWarehouse(warehouse).isPresent());
+        restarted.purgeAccount(ACCOUNT_ID);
+        assertEquals(Optional.empty(), restarted.tableOfWarehouse(warehouse));
+        first.clear();
+        assertEquals(Optional.empty(), first.tableOfWarehouse(warehouse));
     }
 
     /**

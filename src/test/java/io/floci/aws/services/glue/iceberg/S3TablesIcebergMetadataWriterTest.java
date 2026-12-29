@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
+import io.floci.aws.services.s3.model.ServiceWriter;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
@@ -29,6 +31,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
 class S3TablesIcebergMetadataWriterTest {
 
     private static final String WAREHOUSE = "s3://0f8e--table-s3";
+    private static final ServiceWriter MAINTENANCE = new ServiceWriter("maintenance.s3tables",
+            "arn:aws:s3tables:us-east-1:000000000000:bucket/lake/table/0f8e", "000000000000");
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final S3Service s3 = mock(S3Service.class);
@@ -38,14 +42,17 @@ class S3TablesIcebergMetadataWriterTest {
     private JsonNode written(String metadataLocation) throws Exception {
         ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
-        verify(s3).putObject(eq("0f8e--table-s3"), key.capture(), body.capture(), eq("application/json"), isNull());
+        ArgumentCaptor<PutObjectOptions> options = ArgumentCaptor.forClass(PutObjectOptions.class);
+        verify(s3).putObject(eq("0f8e--table-s3"), key.capture(), body.capture(), eq("application/json"), isNull(),
+                options.capture());
+        assertEquals(MAINTENANCE, options.getValue().getServiceWriter());
         assertEquals(WAREHOUSE + "/" + key.getValue(), metadataLocation);
         return mapper.readTree(body.getValue());
     }
 
     @Test
     void theFirstFileIsVersionZeroInTheWarehousesMetadataFolder() throws Exception {
-        String location = writer.writeInitialMetadata(WAREHOUSE + "/", Map.of("schema", Map.of("fields",
+        String location = writer.writeInitialMetadata(MAINTENANCE, WAREHOUSE + "/", Map.of("schema", Map.of("fields",
                 List.of(Map.of("name", "id", "type", "long")))));
 
         assertTrue(location.matches("s3://0f8e--table-s3/metadata/00000-[0-9a-f-]{36}\\.metadata\\.json"), location);
@@ -56,7 +63,7 @@ class S3TablesIcebergMetadataWriterTest {
 
     @Test
     void fieldsTakeTheirPositionAsIdAndAreOptionalUnlessRequired() throws Exception {
-        String location = writer.writeInitialMetadata(WAREHOUSE, Map.of("schema", Map.of("fields", List.of(
+        String location = writer.writeInitialMetadata(MAINTENANCE, WAREHOUSE, Map.of("schema", Map.of("fields", List.of(
                 Map.of("name", "id", "type", "long", "required", true),
                 Map.of("name", "name", "type", "string")))));
 
@@ -78,7 +85,8 @@ class S3TablesIcebergMetadataWriterTest {
 
     @Test
     void aSchemaWithNoFieldsIsAnEmptyTable() throws Exception {
-        String location = writer.writeInitialMetadata(WAREHOUSE, Map.of("schema", Map.of("fields", List.of())));
+        String location = writer.writeInitialMetadata(MAINTENANCE, WAREHOUSE,
+                Map.of("schema", Map.of("fields", List.of())));
 
         JsonNode metadata = written(location);
         assertEquals(0, metadata.path("schemas").get(0).path("fields").size());
@@ -87,7 +95,7 @@ class S3TablesIcebergMetadataWriterTest {
 
     @Test
     void fieldIdsGivenForEveryFieldAreRenumberedInOrder() throws Exception {
-        String location = writer.writeInitialMetadata(WAREHOUSE, Map.of("schema", Map.of("fields", List.of(
+        String location = writer.writeInitialMetadata(MAINTENANCE, WAREHOUSE, Map.of("schema", Map.of("fields", List.of(
                 Map.of("id", 10, "name", "id", "type", "long"), Map.of("id", 20, "name", "name", "type", "string")))));
 
         JsonNode fields = written(location).path("schemas").get(0).path("fields");
@@ -97,7 +105,7 @@ class S3TablesIcebergMetadataWriterTest {
 
     @Test
     void primitiveTypesAreAcceptedInAnyCaseAndWrittenAsIcebergWritesThem() throws Exception {
-        String location = writer.writeInitialMetadata(WAREHOUSE, Map.of("schema", Map.of("fields", List.of(
+        String location = writer.writeInitialMetadata(MAINTENANCE, WAREHOUSE, Map.of("schema", Map.of("fields", List.of(
                 Map.of("name", "price", "type", "Decimal(10,2)"), Map.of("name", "hash", "type", "fixed[ 16 ]"),
                 Map.of("name", "at", "type", "timestamptz"), Map.of("name", "max", "type", "decimal(38, 0)"),
                 Map.of("name", "whole", "type", "decimal(4, 4)")))));
@@ -112,7 +120,7 @@ class S3TablesIcebergMetadataWriterTest {
 
     @Test
     void formatVersionThreeWritesAVersionThreeTableWithItsTypes() throws Exception {
-        String location = writer.writeInitialMetadata(WAREHOUSE, Map.of(
+        String location = writer.writeInitialMetadata(MAINTENANCE, WAREHOUSE, Map.of(
                 "schema", Map.of("fields", List.of(Map.of("name", "at", "type", "timestamp_ns"),
                         Map.of("name", "atz", "type", "TIMESTAMPTZ_NS"), Map.of("name", "doc", "type", "variant"),
                         Map.of("name", "u", "type", "unknown", "required", false), Map.of("name", "g", "type", "geometry"))),
@@ -127,7 +135,7 @@ class S3TablesIcebergMetadataWriterTest {
 
     @Test
     void formatVersionTwoGivenIsTheDefault() throws Exception {
-        String location = writer.writeInitialMetadata(WAREHOUSE, Map.of(
+        String location = writer.writeInitialMetadata(MAINTENANCE, WAREHOUSE, Map.of(
                 "schema", Map.of("fields", List.of(Map.of("name", "id", "type", "long"))),
                 "properties", Map.of("format-version", "2")));
 
@@ -138,7 +146,7 @@ class S3TablesIcebergMetadataWriterTest {
 
     @Test
     void formatVersionOneIsAcceptedWithoutAFile() {
-        String location = writer.writeInitialMetadata(WAREHOUSE, Map.of(
+        String location = writer.writeInitialMetadata(MAINTENANCE, WAREHOUSE, Map.of(
                 "schema", Map.of("fields", List.of(Map.of("name", "id", "type", "long"))),
                 "properties", Map.of("format-version", "1")));
 
@@ -148,7 +156,7 @@ class S3TablesIcebergMetadataWriterTest {
 
     @Test
     void propertiesAreKeptAndAGivenCodecReplacesTheDefault() throws Exception {
-        String location = writer.writeInitialMetadata(WAREHOUSE, Map.of(
+        String location = writer.writeInitialMetadata(MAINTENANCE, WAREHOUSE, Map.of(
                 "schema", Map.of("fields", List.of(Map.of("name", "id", "type", "long"))),
                 "properties", Map.of("custom.key", "v", "write.parquet.compression-codec", "snappy")));
 
@@ -158,7 +166,7 @@ class S3TablesIcebergMetadataWriterTest {
 
     @Test
     void customPropertiesSitBesideTheDefaultCodec() throws Exception {
-        String location = writer.writeInitialMetadata(WAREHOUSE, Map.of(
+        String location = writer.writeInitialMetadata(MAINTENANCE, WAREHOUSE, Map.of(
                 "schema", Map.of("fields", List.of(Map.of("name", "id", "type", "long"))),
                 "properties", Map.of("custom.key", "v")));
 
@@ -202,7 +210,8 @@ class S3TablesIcebergMetadataWriterTest {
                 Map.of("schema", Map.of("fields", List.of(id)), "properties", Map.of("format-version", 3)),
                 Map.of("schema", Map.of("fields", List.of(id)), "properties", List.of()));
         for (Map<String, ?> iceberg : refused) {
-            AwsException error = assertThrows(AwsException.class, () -> writer.writeInitialMetadata(WAREHOUSE, iceberg));
+            AwsException error = assertThrows(AwsException.class,
+                    () -> writer.writeInitialMetadata(MAINTENANCE, WAREHOUSE, iceberg));
 
             assertEquals("BadRequestException", error.getErrorCode(), iceberg.toString());
             assertEquals("The specified metadata is not valid", error.getMessage(), iceberg.toString());

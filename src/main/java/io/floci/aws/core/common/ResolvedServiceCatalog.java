@@ -12,6 +12,7 @@ import io.floci.aws.services.amplify.AmplifyWebhookController;
 import io.floci.aws.services.amplifybackend.AmplifyBackendController;
 import io.floci.aws.services.amplifygen3.AmplifyGen3Controller;
 import io.floci.aws.services.amplifygen3.Gen3GitConnectController;
+import io.floci.aws.services.amplifygen3.Gen3GitWebhookController;
 import io.floci.aws.services.amplifygen3.Gen3SignInController;
 import io.floci.aws.services.amplifygen3.Gen3SiteController;
 import io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderController;
@@ -53,12 +54,16 @@ import io.floci.aws.services.cloudfront.CloudFrontVpcOriginController;
 import io.floci.aws.services.cloudwatch.logs.LogsHttpController;
 import io.floci.aws.services.cloudwatch.metrics.OtlpMetricsController;
 import io.floci.aws.services.cloudwatch.metrics.PromQlController;
+import io.floci.aws.services.codeartifact.CodeArtifactCargoController;
 import io.floci.aws.services.codeartifact.CodeArtifactController;
 import io.floci.aws.services.codeartifact.CodeArtifactMavenController;
+import io.floci.aws.services.codeartifact.CodeArtifactNuGetController;
 import io.floci.aws.services.codeartifact.CodeArtifactPypiController;
 import io.floci.aws.services.codebuild.CodeBuildWebhookController;
 import io.floci.aws.services.codegurureviewer.CodeGuruReviewerController;
+import io.floci.aws.services.cognito.CognitoConfirmUserController;
 import io.floci.aws.services.cognito.CognitoOAuthController;
+import io.floci.aws.services.cognito.CognitoUserInfoController;
 import io.floci.aws.services.cognito.CognitoWellKnownController;
 import io.floci.aws.services.cognitoidentity.CognitoIdentityWellKnownController;
 import io.floci.aws.services.connect.ConnectController;
@@ -78,6 +83,7 @@ import io.floci.aws.services.glue.iceberg.S3TablesIcebergController;
 import io.floci.aws.services.guardduty.GuardDutyController;
 import io.floci.aws.services.guardduty.GuardDutyListController;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.identitystore.ScimController;
 import io.floci.aws.services.inspector2.Inspector2Controller;
 import io.floci.aws.services.inspectorscan.InspectorScanController;
 import io.floci.aws.services.iot.IotAuthorizerController;
@@ -435,7 +441,10 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "cognito", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON, ServiceProtocol.JSON, ServiceProtocol.QUERY),
                         Set.of("AWSCognitoIdentityProviderService."), Set.of("cognito-idp"), Set.of(),
-                        Set.of(CognitoOAuthController.class, CognitoWellKnownController.class)),
+                        Set.of(CognitoConfirmUserController.class,
+                                CognitoOAuthController.class,
+                                CognitoUserInfoController.class,
+                                CognitoWellKnownController.class)),
                 descriptor("states", "stepfunctions", config.services().stepfunctions().enabled(), true,
                         "stepfunctions", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
@@ -713,7 +722,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         .withRequiredRestAuthentication(),
                 descriptor("identitystore", "identitystore", config.services().identitystore().enabled(), true,
                         "identitystore", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON), Set.of("AWSIdentityStore."), Set.of("identitystore"), Set.of(), Set.of()),
+                        protocols(ServiceProtocol.JSON), Set.of("AWSIdentityStore."), Set.of("identitystore"), Set.of(),
+                        Set.of(ScimController.class)),
                 descriptor("budgets", "budgets", config.services().budgets().enabled(), true,
                         "budgets", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON), Set.of("AWSBudgetServiceGateway."), Set.of("budgets"), Set.of(), Set.of()),
@@ -981,9 +991,10 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("amplifygen3"), Set.of(),
                         Set.of(AmplifyGen3Controller.class, Gen3SiteController.class, Gen3SignInController.class,
-                                Gen3GitConnectController.class))
+                                Gen3GitConnectController.class, Gen3GitWebhookController.class))
                         // A site is served to anyone, as Amplify serves it, or to who signed in for it, unsigned too.
-                        // The page that connects a Git account is opened by the state StartAuthorizationFlow returned.
+                        // The page that connects a Git account is opened by the state StartAuthorizationFlow returned,
+                        // and a delivery to the webhook is taken with the secret that page showed.
                         .withRequiredRestAuthentication(Set.of(AmplifyGen3Controller.class)),
                 descriptor("amplifyuibuilder", "amplifyuibuilder", config.services().amplifyuibuilder().enabled(), true,
                         "amplifyuibuilder", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
@@ -1059,7 +1070,9 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("codeartifact"), Set.of(),
                         Set.of(CodeArtifactController.class,
+                                CodeArtifactCargoController.class,
                                 CodeArtifactMavenController.class,
+                                CodeArtifactNuGetController.class,
                                 CodeArtifactPypiController.class))
                         .withRequiredRestAuthentication(Set.of(CodeArtifactController.class)),
                 descriptor("verifiedpermissions", "verifiedpermissions", config.services().verifiedpermissions().enabled(), true,

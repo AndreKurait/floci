@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.RequestTransport;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.services.iam.IamService;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.ext.web.RoutingContext;
@@ -16,6 +17,7 @@ import jakarta.ws.rs.core.UriInfo;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /**
  * Carries routing information established by pre-matching execute-api filters to the
@@ -28,23 +30,36 @@ public class ApiGatewayExecuteRouteContext {
     private final ProxyPeerAddresses proxyPeers;
     private final IamService iam;
     private final RequestContext requestContext;
+    private final Predicate<String> enabled;
     private boolean servicesOwn;
 
     public ApiGatewayExecuteRouteContext() {
-        this(null, null, null, null);
+        this(null, null, null, null, service -> true);
     }
 
     public ApiGatewayExecuteRouteContext(CurrentVertxRequest currentVertxRequest) {
-        this(currentVertxRequest, null, null, null);
+        this(currentVertxRequest, null, null, null, service -> true);
     }
 
     @Inject
     public ApiGatewayExecuteRouteContext(CurrentVertxRequest currentVertxRequest, ProxyPeerAddresses proxyPeers,
-                                         IamService iam, RequestContext requestContext) {
+                                         IamService iam, RequestContext requestContext,
+                                         ServiceConfigAccess services) {
+        this(currentVertxRequest, proxyPeers, iam, requestContext, services::isEnabled);
+    }
+
+    private ApiGatewayExecuteRouteContext(CurrentVertxRequest currentVertxRequest, ProxyPeerAddresses proxyPeers,
+                                          IamService iam, RequestContext requestContext, Predicate<String> enabled) {
         this.currentVertxRequest = currentVertxRequest;
         this.proxyPeers = proxyPeers;
         this.iam = iam;
         this.requestContext = requestContext;
+        this.enabled = enabled;
+    }
+
+    /** Whether the service, by its key in the catalog, is on. */
+    boolean isEnabled(String service) {
+        return enabled.test(service);
     }
 
     /**

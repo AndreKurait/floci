@@ -169,6 +169,6 @@ class SqsResourceTagsIntegrationTest {
 
     private static void denied(Runnable call) {
         SqsException error = assertThrows(SqsException.class, call::run);
-        assertEquals("AccessDeniedException", error.awsErrorDetails().errorCode());
+        assertEquals("AccessDenied", error.awsErrorDetails().errorCode());
     }
 }

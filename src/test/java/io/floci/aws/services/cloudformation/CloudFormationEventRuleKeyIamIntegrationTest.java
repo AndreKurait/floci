@@ -4,6 +4,7 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
+import io.floci.aws.testing.KmsKeyFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -17,6 +18,8 @@ import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.eventbridge.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.kms.KmsClient;
+
+import java.util.List;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
@@ -52,7 +55,8 @@ class CloudFormationEventRuleKeyIamIntegrationTest {
         root = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
         events = AwsTestClients.create(EventBridgeClient.builder(), ACCOUNT, Region.US_EAST_1);
         try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
-            key = kms.createKey(request -> request.description(name)).keyMetadata().arn();
+            key = kms.createKey(request -> request.description(name).policy(KmsKeyFixtures.allowing(ACCOUNT,
+                    "events.amazonaws.com", List.of("kms:*")))).keyMetadata().arn();
         }
         events.createEventBus(request -> request.name(name).kmsKeyIdentifier(key));
         user = uniqueName("cfn-");

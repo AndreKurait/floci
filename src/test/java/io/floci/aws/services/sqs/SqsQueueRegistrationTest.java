@@ -48,7 +48,7 @@ class SqsQueueRegistrationTest {
                     Duration.ofSeconds(2), "lazy queue long poll"));
             publication.release();
             assertEquals(url, create.get(2, TimeUnit.SECONDS).getQueueUrl());
-            service.sendMessage(url, "after registration", null, "group", "message", REGION);
+            service.sendMessage(url, "after registration", null, "group", fifo ? "message" : null, REGION);
             List<Message> messages = assertDoesNotThrow(() -> receive.get(2, TimeUnit.SECONDS),
                     "Registration must retain and wake the receiver's queue");
             assertEquals(1, messages.size());
@@ -78,7 +78,8 @@ class SqsQueueRegistrationTest {
             Future<Queue> create = executor.submit(() -> service.createQueue(name(fifo), attributes(fifo), REGION));
             assertTrue(publication.awaitParked());
             String url = storage.scan(key -> true).getFirst().getQueueUrl();
-            Message sent = service.sendMessage(url, "before registration", null, "group", "message", REGION);
+            Message sent = service.sendMessage(url, "before registration", null,
+                    "group", fifo ? "message" : null, REGION);
             publication.release();
             assertEquals(url, create.get(2, TimeUnit.SECONDS).getQueueUrl());
             List<Message> messages = service.receiveMessage(url, 1, 30, 0, REGION);
@@ -99,7 +100,8 @@ class SqsQueueRegistrationTest {
         SqsService service = new SqsService(new InMemoryStorage<>(), 30, 1048576, "http://localhost:4566");
         try {
             Queue queue = service.createQueue(name(fifo), attributes(fifo), REGION);
-            Message sent = service.sendMessage(queue.getQueueUrl(), "retained", null, "group", "message", REGION);
+            Message sent = service.sendMessage(queue.getQueueUrl(), "retained", null,
+                    "group", fifo ? "message" : null, REGION);
             Queue repeated = service.createQueue(name(fifo), attributes(fifo), REGION);
             assertEquals(queue.getQueueUrl(), repeated.getQueueUrl());
             List<Message> messages = service.receiveMessage(repeated.getQueueUrl(), 1, 30, 0, REGION);

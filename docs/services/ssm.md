@@ -42,7 +42,8 @@ association and the `document/<name>` its `Name` gives.
 
 `CreateAssociation` also runs a document another account shared with the caller through
 `ModifyDocumentPermission`, given in `Name` by its ARN. With IAM enforcement on, the caller's policy must allow
-that ARN. A document the owner did not share is `InvalidDocument`.
+that ARN. A document the owner did not share is `InvalidDocument`. `SharedDocumentVersion`, `$DEFAULT`, `$LATEST`
+or `$ALL`, is kept with the share and returned by `DescribeDocumentPermission`, `$DEFAULT` where the owner names none.
 
 `DescribeParameters` includes the stored parameter's `ARN` in each metadata entry, matching
 `GetParameter`. This applies to filtered and paginated results as well.

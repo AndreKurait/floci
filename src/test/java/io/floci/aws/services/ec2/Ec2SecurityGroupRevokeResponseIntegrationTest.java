@@ -18,11 +18,13 @@ import software.amazon.awssdk.services.ec2.model.RevokedSecurityGroupRule;
 import software.amazon.awssdk.services.ec2.model.SecurityGroupRule;
 import software.amazon.awssdk.services.ec2.model.UserIdGroupPair;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -33,8 +35,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * What a security group revoke answers, and the wording of two refusals, as measured on real AWS in us-east-1:
  * a revoke returns the rules it removed
  * ({@code RevokedSecurityGroupRules}, a referenced group by id alone, no owner or ARN), a revoke naming no existing
- * rule is still a 200 whose {@code UnknownIpPermissions} echoes the request with nothing revoked, a duplicate
- * authorize names its rule, and a group another still references is "resource sg-... has a dependent object".
+ * rule of a group in the default VPC is still a 200 whose {@code UnknownIpPermissions} echoes the request with nothing
+ * revoked, a duplicate authorize names its rule, and a group another still references is "resource sg-... has a
+ * dependent object". In any other VPC a revoke naming a rule the group lacks is refused whole, as the API Reference
+ * says and AWS's evaluation suite records.
  */
 @QuarkusTest
 class Ec2SecurityGroupRevokeResponseIntegrationTest {
@@ -44,6 +48,7 @@ class Ec2SecurityGroupRevokeResponseIntegrationTest {
     private String vpc;
     private String group;
     private String peerGroup;
+    private final List<String> defaultVpcGroups = new ArrayList<>();
 
     @BeforeEach
     void createGroups() {
@@ -60,6 +65,7 @@ class Ec2SecurityGroupRevokeResponseIntegrationTest {
     @AfterEach
     void cleanup() {
         try {
+            defaultVpcGroups.forEach(created -> ec2.deleteSecurityGroup(request -> request.groupId(created)));
             ec2.deleteSecurityGroup(request -> request.groupId(group));
             ec2.deleteSecurityGroup(request -> request.groupId(peerGroup));
             ec2.deleteVpc(request -> request.vpcId(vpc));
@@ -111,8 +117,9 @@ class Ec2SecurityGroupRevokeResponseIntegrationTest {
     }
 
     @Test
-    void revokingARuleTheGroupDoesNotHoldIsAnUnknownPermissionNotAnError() {
-        RevokeSecurityGroupEgressResponse response = ec2.revokeSecurityGroupEgress(request -> request.groupId(group)
+    void inTheDefaultVpcRevokingARuleTheGroupDoesNotHoldIsAnUnknownPermissionNotAnError() {
+        String target = groupInTheDefaultVpc("target");
+        RevokeSecurityGroupEgressResponse response = ec2.revokeSecurityGroupEgress(request -> request.groupId(target)
                 .ipPermissions(IpPermission.builder().ipProtocol("tcp").fromPort(9999).toPort(9999)
                         .ipRanges(IpRange.builder().cidrIp("172.31.0.99/32").build()).build()));
 
@@ -125,16 +132,17 @@ class Ec2SecurityGroupRevokeResponseIntegrationTest {
         assertEquals(9999, unknown.toPort());
         assertEquals("172.31.0.99/32", unknown.ipRanges().getFirst().cidrIp());
         assertEquals(1, ec2.describeSecurityGroupRules(request -> request.filters(f -> f.name("group-id")
-                .values(group))).securityGroupRules().stream().filter(SecurityGroupRule::isEgress).count());
+                .values(target))).securityGroupRules().stream().filter(SecurityGroupRule::isEgress).count());
     }
 
     @Test
-    void aRevokeOfAKnownAndAnUnknownPermissionRemovesTheOneAndReportsTheOther() {
-        ec2.authorizeSecurityGroupIngress(request -> request.groupId(group)
+    void inTheDefaultVpcARevokeOfAKnownAndAnUnknownPermissionRemovesTheOneAndReportsTheOther() {
+        String target = groupInTheDefaultVpc("target");
+        ec2.authorizeSecurityGroupIngress(request -> request.groupId(target)
                 .ipPermissions(cidr("172.31.0.10/32", null)));
 
         RevokeSecurityGroupIngressResponse response = ec2.revokeSecurityGroupIngress(request -> request
-                .groupId(group).ipPermissions(cidr("172.31.0.10/32", null),
+                .groupId(target).ipPermissions(cidr("172.31.0.10/32", null),
                         IpPermission.builder().ipProtocol("udp").fromPort(53).toPort(53)
                                 .ipRanges(IpRange.builder().cidrIp("172.31.0.11/32").build()).build()));
 
@@ -142,6 +150,68 @@ class Ec2SecurityGroupRevokeResponseIntegrationTest {
         assertEquals("172.31.0.10/32", response.revokedSecurityGroupRules().getFirst().cidrIpv4());
         assertEquals(1, response.unknownIpPermissions().size());
         assertEquals("udp", response.unknownIpPermissions().getFirst().ipProtocol());
+    }
+
+    /**
+     * "For a non-default VPC, if the values you specify do not match the existing rule's values, an
+     * InvalidPermission.NotFound client error is returned, and no rules are revoked." (RevokeSecurityGroupIngress and
+     * RevokeSecurityGroupEgress, EC2 API Reference)
+     */
+    @Test
+    void outsideTheDefaultVpcARevokeNamingARuleTheGroupLacksRevokesNothing() {
+        ec2.authorizeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(
+                cidr("172.31.0.10/32", null), reference(peerGroup)));
+        ec2.authorizeSecurityGroupEgress(request -> request.groupId(group).ipPermissions(
+                cidr("172.31.0.10/32", null)));
+        List<SecurityGroupRule> before = rules(group);
+        assertEquals(4, before.size());
+
+        for (List<IpPermission> named : List.of(
+                List.of(cidr("172.31.0.99/32", null)),
+                List.of(cidr("172.31.0.10/32", null), cidr("172.31.0.99/32", null)),
+                List.of(cidr("172.31.0.10/32", null).toBuilder().ipRanges(
+                        IpRange.builder().cidrIp("172.31.0.10/32").build(),
+                        IpRange.builder().cidrIp("172.31.0.99/32").build()).build()),
+                List.of(IpPermission.builder().ipProtocol("-1")
+                        .ipv6Ranges(Ipv6Range.builder().cidrIpv6("::/0").build()).build()),
+                List.of(cidr("172.31.0.10/32", null), reference(group)))) {
+            noSuchRule(() -> ec2.revokeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(named)));
+            noSuchRule(() -> ec2.revokeSecurityGroupEgress(request -> request.groupId(group).ipPermissions(named)));
+            assertEquals(before, rules(group));
+        }
+        noSuchRule(() -> ec2.revokeSecurityGroupIngress(request -> request.groupId(group)
+                .ipProtocol("tcp").fromPort(22).toPort(22).cidrIp("172.31.0.10/32")));
+        assertEquals(before, rules(group));
+
+        ec2.revokeSecurityGroupIngress(request -> request.groupId(group)
+                .ipPermissions(cidr("172.31.0.10/32", null), reference(peerGroup)));
+        noSuchRule(() -> ec2.revokeSecurityGroupIngress(request -> request.groupId(group)
+                .ipPermissions(cidr("172.31.0.10/32", null))));
+        assertTrue(rules(group).stream().allMatch(SecurityGroupRule::isEgress));
+    }
+
+    /** A request naming rules by id and by permission is one request: a permission the group lacks keeps them all. */
+    @Test
+    void outsideTheDefaultVpcAMissingPermissionAlsoKeepsTheRulesNamedById() {
+        String rule = ec2.authorizeSecurityGroupIngress(request -> request.groupId(group)
+                .ipPermissions(cidr("172.31.0.10/32", null))).securityGroupRules().getFirst().securityGroupRuleId();
+
+        noSuchRule(() -> ec2.revokeSecurityGroupIngress(request -> request.groupId(group).securityGroupRuleIds(rule)
+                .ipPermissions(cidr("172.31.0.99/32", null))));
+        assertEquals(List.of("172.31.0.10/32"), ingressBlocks());
+
+        RevokeSecurityGroupIngressResponse both = ec2.revokeSecurityGroupIngress(request -> request.groupId(group)
+                .securityGroupRuleIds(rule).ipPermissions(cidr("172.31.0.10/32", null)));
+        assertEquals(List.of(rule), both.revokedSecurityGroupRules().stream()
+                .map(RevokedSecurityGroupRule::securityGroupRuleId).toList());
+        assertEquals(List.of(), ingressBlocks());
+    }
+
+    /** A description change of a rule the group lacks is refused in the same words. */
+    @Test
+    void aDescriptionOfARuleTheGroupLacksIsRefusedInTheSameWords() {
+        noSuchRule(() -> ec2.updateSecurityGroupRuleDescriptionsEgress(request -> request.groupId(group)
+                .ipPermissions(cidr("172.31.0.99/32", "no such rule"))));
     }
 
     @Test
@@ -218,18 +288,21 @@ class Ec2SecurityGroupRevokeResponseIntegrationTest {
     }
 
     /**
-     * One permission naming a held block and an unknown one revokes the held rule and lists only the unknown block,
-     * with the permission's protocol and ports; a held group plus an unknown block splits the same way.
+     * In the default VPC, one permission naming a held block and an unknown one revokes the held rule and lists only
+     * the unknown block, with the permission's protocol and ports; a held group plus an unknown block splits the same
+     * way.
      */
     @Test
-    void aPermissionWithAKnownAndAnUnknownSourceIsSplitPerSource() {
-        ec2.authorizeSecurityGroupEgress(request -> request.groupId(group).ipPermissions(
+    void inTheDefaultVpcAPermissionWithAKnownAndAnUnknownSourceIsSplitPerSource() {
+        String target = groupInTheDefaultVpc("target");
+        String peer = groupInTheDefaultVpc("peer");
+        ec2.authorizeSecurityGroupEgress(request -> request.groupId(target).ipPermissions(
                 IpPermission.builder().ipProtocol("tcp").fromPort(9000).toPort(9000)
                         .ipRanges(IpRange.builder().cidrIp("172.31.0.30/32").build()).build(),
                 IpPermission.builder().ipProtocol("tcp").fromPort(9001).toPort(9001)
-                        .userIdGroupPairs(UserIdGroupPair.builder().groupId(peerGroup).build()).build()));
+                        .userIdGroupPairs(UserIdGroupPair.builder().groupId(peer).build()).build()));
 
-        RevokeSecurityGroupEgressResponse cidrs = ec2.revokeSecurityGroupEgress(request -> request.groupId(group)
+        RevokeSecurityGroupEgressResponse cidrs = ec2.revokeSecurityGroupEgress(request -> request.groupId(target)
                 .ipPermissions(IpPermission.builder().ipProtocol("tcp").fromPort(9000).toPort(9000)
                         .ipRanges(IpRange.builder().cidrIp("172.31.0.30/32").build(),
                                 IpRange.builder().cidrIp("172.31.0.31/32").build()).build()));
@@ -244,12 +317,12 @@ class Ec2SecurityGroupRevokeResponseIntegrationTest {
         assertEquals(List.of("172.31.0.31/32"), unknown.ipRanges().stream().map(IpRange::cidrIp).toList());
         assertTrue(unknown.userIdGroupPairs().isEmpty());
 
-        RevokeSecurityGroupEgressResponse mixed = ec2.revokeSecurityGroupEgress(request -> request.groupId(group)
+        RevokeSecurityGroupEgressResponse mixed = ec2.revokeSecurityGroupEgress(request -> request.groupId(target)
                 .ipPermissions(IpPermission.builder().ipProtocol("tcp").fromPort(9001).toPort(9001)
-                        .userIdGroupPairs(UserIdGroupPair.builder().groupId(peerGroup).build())
+                        .userIdGroupPairs(UserIdGroupPair.builder().groupId(peer).build())
                         .ipRanges(IpRange.builder().cidrIp("172.31.0.32/32").build()).build()));
 
-        assertEquals(List.of(peerGroup), mixed.revokedSecurityGroupRules().stream()
+        assertEquals(List.of(peer), mixed.revokedSecurityGroupRules().stream()
                 .map(RevokedSecurityGroupRule::referencedGroupId).toList());
         assertEquals(List.of("172.31.0.32/32"), mixed.unknownIpPermissions().getFirst().ipRanges().stream()
                 .map(IpRange::cidrIp).toList());
@@ -451,7 +524,8 @@ class Ec2SecurityGroupRevokeResponseIntegrationTest {
         assertTrue(noBlock.revokedSecurityGroupRules().isEmpty());
         assertEquals(List.of(), ingressBlocks());
 
-        RevokeSecurityGroupIngressResponse unknown = ec2.revokeSecurityGroupIngress(request -> request.groupId(group)
+        String target = groupInTheDefaultVpc("target");
+        RevokeSecurityGroupIngressResponse unknown = ec2.revokeSecurityGroupIngress(request -> request.groupId(target)
                 .ipProtocol("tcp").fromPort(22).toPort(22).cidrIp("172.31.0.51/32"));
         assertEquals(1, unknown.unknownIpPermissions().size());
         assertEquals("172.31.0.51/32", unknown.unknownIpPermissions().getFirst().ipRanges().getFirst().cidrIp());
@@ -498,6 +572,29 @@ class Ec2SecurityGroupRevokeResponseIntegrationTest {
         assertEquals("InvalidGroup.NotFound", missing.awsErrorDetails().errorCode());
         assertTrue(ec2.describeSecurityGroupRules(request -> request.filters(f -> f.name("group-id").values(group)))
                 .securityGroupRules().stream().noneMatch(rule -> !rule.isEgress()));
+    }
+
+    /** A group in the account's default VPC, taken away with the others. */
+    private String groupInTheDefaultVpc(String purpose) {
+        String created = ec2.createSecurityGroup(request -> request.groupName(name + "-default-" + purpose)
+                .description("Revoke response in the default VPC")).groupId();
+        defaultVpcGroups.add(created);
+        return created;
+    }
+
+    private static void noSuchRule(Executable operation) {
+        assertAwsError("InvalidPermission.NotFound", 400, "The specified rule does not exist in this security group.",
+                operation);
+    }
+
+    private static IpPermission reference(String peer) {
+        return IpPermission.builder().ipProtocol("tcp").fromPort(443).toPort(443)
+                .userIdGroupPairs(UserIdGroupPair.builder().groupId(peer).build()).build();
+    }
+
+    private List<SecurityGroupRule> rules(String of) {
+        return ec2.describeSecurityGroupRules(request -> request.filters(f -> f.name("group-id").values(of)))
+                .securityGroupRules();
     }
 
     private List<String> ingressBlocks() {

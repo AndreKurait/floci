@@ -931,6 +931,8 @@ public class SsmJsonHandler {
     /** {@code AccountIds} members are twelve digits or the case-insensitive wildcard {@code all}. */
     private static final Pattern ACCOUNT_ID = Pattern.compile("(?i)all|[0-9]{12}");
 
+    private static final Pattern SHARED_DOCUMENT_VERSION = Pattern.compile("([$]LATEST|[$]DEFAULT|[$]ALL)");
+
     /** {@code AccountIdsToAdd} and {@code AccountIdsToRemove} are both capped at 20 members. */
     private static final int MAX_ACCOUNT_IDS = 20;
 
@@ -1077,26 +1079,32 @@ public class SsmJsonHandler {
                             + "'accountIdsToRemove'");
         }
 
-        ssmService.modifyDocumentPermission(name, accountIdsToAdd, accountIdsToRemove, region);
+        String sharedVersion = JsonNodes.asText(request.path("SharedDocumentVersion"), "$DEFAULT");
+        if (!SHARED_DOCUMENT_VERSION.matcher(sharedVersion).matches()) {
+            throw SmithyValidationErrors.validationException("Value at 'sharedDocumentVersion' failed to satisfy "
+                    + "constraint: Member must satisfy regular expression pattern: " + SHARED_DOCUMENT_VERSION);
+        }
+
+        ssmService.modifyDocumentPermission(name, accountIdsToAdd, accountIdsToRemove, sharedVersion, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDescribeDocumentPermission(JsonNode request, String region) {
         String name = requireDocumentName(request);
         requireSharePermissionType(request);
-        List<String> accountIds = ssmService.describeDocumentPermission(name, region);
+        Map<String, String> shared = ssmService.documentSharedVersions(name, region);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode ids = objectMapper.createArrayNode();
-        accountIds.forEach(ids::add);
+        shared.keySet().forEach(ids::add);
         response.set("AccountIds", ids);
         ArrayNode sharingInfo = objectMapper.createArrayNode();
-        for (String accountId : accountIds) {
+        shared.forEach((accountId, version) -> {
             ObjectNode info = objectMapper.createObjectNode();
             info.put("AccountId", accountId);
-            info.put("SharedDocumentVersion", "$DEFAULT");
+            info.put("SharedDocumentVersion", version);
             sharingInfo.add(info);
-        }
+        });
         response.set("AccountSharingInfoList", sharingInfo);
         return Response.ok(response).build();
     }

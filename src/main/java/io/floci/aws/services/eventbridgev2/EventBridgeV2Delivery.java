@@ -1157,6 +1157,7 @@ public class EventBridgeV2Delivery {
             }
             return new Failure("CUSTOMER_VALIDATION", e.getMessage(), UUID.randomUUID().toString());
         }
+        boolean fifo = queue.resource().endsWith(".fifo");
         Set<String> refused = new LinkedHashSet<>();
         for (Entry entry : entries) {
             if (entry.body().isEmpty()) {
@@ -1170,8 +1171,10 @@ public class EventBridgeV2Delivery {
                             attribute.dataType(), attribute.stringValue(), attribute.binaryValue()));
                 }
                 MessageParameters parameters = entry.parameters();
+                // A standard queue refuses the ID. AWS's answer to a subscriber that has one for it is not recorded.
                 sqsService.sendMessage(queueUrl, entry.body(), parameters.delaySeconds(), parameters.groupId(),
-                        parameters.deduplicationId(), attributes.isEmpty() ? null : attributes, queue.region());
+                        fifo ? parameters.deduplicationId() : null, attributes.isEmpty() ? null : attributes,
+                        queue.region());
             } catch (AwsException e) {
                 refused.add(e.getErrorCode());
             } catch (RuntimeException e) {

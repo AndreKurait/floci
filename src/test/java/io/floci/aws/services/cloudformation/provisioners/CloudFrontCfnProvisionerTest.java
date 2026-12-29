@@ -46,6 +46,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -663,6 +664,53 @@ class CloudFrontCfnProvisionerTest {
         verify(cloudFront).updateDistribution(eq("E1DIST"), eq(ETAG), any());
         verify(cloudFront, never()).createDistribution(any(), any());
         assertEquals("E1DIST", r.getPhysicalId());
+    }
+
+    /** The stack made the distribution when nothing read what checks its viewers' certificates. */
+    @Test
+    void anUpdateLeavesTheViewerChecksTheDistributionWasMadeWithAndRefusesOthers() throws Exception {
+        when(cloudFront.getDistribution("E1DIST")).thenReturn(distribution("E1DIST", "d111.cloudfront.net"));
+        when(cloudFront.updateDistribution(eq("E1DIST"), eq(ETAG), any()))
+                .thenReturn(distribution("E1DIST", "d111.cloudfront.net"));
+        JsonNode former = viewerChecks("orders", "ts_former", "cf_former");
+        ProvisionContext update = distributionCtx("E1DIST").withPriorProperties(former);
+
+        provisioner.provision(resource(DISTRIBUTION, "E1DIST", Map.of()),
+                viewerChecks("changed", "ts_former", "cf_former"), update);
+
+        verify(cloudFront).updateDistribution(eq("E1DIST"), eq(ETAG), any());
+        assertRefused("EntityNotFound", 404, "The specified trust store does not exist.",
+                () -> provisioner.provision(resource(DISTRIBUTION, "E1DIST", Map.of()),
+                        viewerChecks("orders", "ts_other", "cf_former"), update));
+        assertRefused("EntityNotFound", 404, "The specified connection function does not exist.",
+                () -> provisioner.provision(resource(DISTRIBUTION, "E1DIST", Map.of()),
+                        viewerChecks("orders", "ts_former", "cf_other"), update));
+        verify(cloudFront).updateDistribution(any(), any(), any());
+    }
+
+    @Test
+    void aRollbackPutsBackTheViewerChecksTheDistributionWasMadeWith() throws Exception {
+        when(cloudFront.getDistribution("E1DIST")).thenReturn(distribution("E1DIST", "d111.cloudfront.net"));
+        when(cloudFront.updateDistribution(eq("E1DIST"), eq(ETAG), any()))
+                .thenReturn(distribution("E1DIST", "d111.cloudfront.net"));
+        ProvisionContext update = distributionCtx("E1DIST");
+        ProvisionContext rollback = new ProvisionContext(update.engine(), REGION, "000000000000", "my-stack",
+                "E1DIST", event -> { }, json("""
+                {"DistributionConfig": {"Comment": "without"}}
+                """), null, null, null, null, null, new CfnPassedRoles(null, true), null);
+
+        provisioner.provision(resource(DISTRIBUTION, "E1DIST", Map.of()),
+                viewerChecks("orders", "ts_former", "cf_former"), rollback);
+
+        verify(cloudFront).updateDistribution(eq("E1DIST"), eq(ETAG), any());
+    }
+
+    private JsonNode viewerChecks(String comment, String trustStoreId, String functionId) throws Exception {
+        return json("""
+                {"DistributionConfig": {"Comment": "%s",
+                   "ViewerMtlsConfig": {"TrustStoreConfig": {"TrustStoreId": "%s"}},
+                   "ConnectionFunctionAssociation": {"Id": "%s"}}}
+                """.formatted(comment, trustStoreId, functionId));
     }
 
     @Test

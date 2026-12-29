@@ -17,6 +17,7 @@ final class CognitoErrors {
 
     /** A token that is no access token Cognito issued, malformed or from another pool. */
     static final String INVALID_ACCESS_TOKEN = "Invalid Access Token";
+    static final String PASSWORD_RESET_REQUIRED = "Password reset required for the user";
 
     /** A token that is no refresh token Cognito issued to this client. */
     static final String INVALID_REFRESH_TOKEN = "Invalid Refresh Token";
@@ -39,6 +40,11 @@ final class CognitoErrors {
     static AwsException threatProtectionNotEnabled() {
         return new AwsException("UserPoolAddOnNotEnabledException", "This is an add on feature. Please update "
                 + "AdvancedSecurityMode for your user pool to access this API.", 400);
+    }
+
+    /** What a user gets whose password an administrator has reset, until there is a password again. */
+    static AwsException passwordResetRequired() {
+        return new AwsException("PasswordResetRequiredException", PASSWORD_RESET_REQUIRED, 400);
     }
 
     /** An unknown user: the same sentence whichever pool and username were asked for. */

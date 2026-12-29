@@ -182,7 +182,8 @@ public final class IamAuthorizedActions {
                  Map<String, List<Forwarded>> forwarded, Map<String, List<String>> forwardedKeys,
                  Map<String, List<Forwarded>> volumeKeys, Map<String, List<Forwarded>> jobRunKeys,
                  Map<String, List<Forwarded>> roleKeys, Map<String, List<Forwarded>> atRestKeys,
-                 Map<String, List<Forwarded>> principalKeys,
+                 Map<String, List<Forwarded>> principalKeys, Map<String, Map<String, String>> heldDataActions,
+                 Map<String, Map<String, List<CatalogAction>>> catalogActions,
                  Map<String, List<HeldUse>> heldForwarded, Map<String, List<CreatedRole>> createdRoles,
                  Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
@@ -718,6 +719,25 @@ public final class IamAuthorizedActions {
                 default -> Optional.ofNullable(values.get(part.group())).filter(value -> !value.isBlank()).orElseThrow(
                         () -> new IllegalStateException("The request gives no " + part.group() + " of " + text));
             }));
+        }
+
+        /**
+         * This request, its encryption context also holding a pair under each of {@code keys} whose value the service
+         * gives ({@link #given}). A key the service sends itself, in whichever case, stays the service's. A request
+         * without a context of its own, or with one its caller provides, is left as it is.
+         */
+        Forwarded adding(Set<String> keys) {
+            if (keys.isEmpty() || context == null || context.provided()) {
+                return this;
+            }
+            Map<String, String> pairs = new HashMap<>(
+                    context.pairs().isEmpty() ? Map.of(context.key(), CONTEXT_ARN) : context.pairs());
+            Set<String> own = Set.copyOf(pairs.keySet());
+            keys.stream().filter(key -> own.stream().noneMatch(key::equalsIgnoreCase))
+                    .forEach(key -> pairs.put(key, CONTEXT_GIVEN));
+            return new Forwarded(action, type, viaService, endpoint, source, unless, when,
+                    new ForwardedContext(context.member(), null, null, null, false, Map.copyOf(pairs)), calledVia,
+                    members, lists, unknown);
         }
 
         /** This request, the pairs of its context that the operation's caller provides being those of {@code keys}. */
@@ -2498,6 +2518,33 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * For each service that keeps its data in objects of another, the action of its own that a request on such an
+     * object needs in place of each action of that other service: {@code s3tables:GetTableData} in place of
+     * {@code s3:GetObject}, for S3 Tables. An action it gives none for is one no action of the service permits.
+     */
+    public static Map<String, Map<String, String>> heldDataActions() {
+        return Holder.TABLE.heldDataActions();
+    }
+
+    /** Whether {@code action} is one that permits requests on data its service keeps with another. */
+    public static boolean permitsHeldData(String action) {
+        return heldDataActions().values().stream().anyMatch(actions -> actions.containsValue(action));
+    }
+
+    /** An action a request to a catalog needs, on a resource of the one {@code type} it is on. */
+    public record CatalogAction(String action, String type) {
+    }
+
+    /**
+     * What the caller of {@code service} ({@code athena}) has to be allowed for the service to ask {@code operation} of
+     * S3 Tables' Iceberg REST catalog for it, the operation named as S3 Tables does: s3tables:GetTable and
+     * s3tables:GetTableData on the table to load one. None for an operation the service does not ask.
+     */
+    public static List<CatalogAction> catalogActions(String service, String operation) {
+        return Holder.TABLE.catalogActions().getOrDefault(service, Map.of()).getOrDefault(operation, List.of());
+    }
+
+    /**
      * The requests {@code operation}, as {@code <namespace>:<Operation>}, has its service make to another as the
      * caller, on what the records of the resources it acts on hold; none for an operation the file gives none.
      */
@@ -3151,7 +3198,8 @@ public final class IamAuthorizedActions {
                 forwarded(document.path("forwarded")), forwardedKeys(document.path("forwardedKeys")),
                 forwarded(document.path("volumeKeys")), forwarded(document.path("jobRunKeys")),
                 forwarded(document.path("roleKeys")), forwarded(document.path("atRestKeys")),
-                forwarded(document.path("principalKeys")),
+                forwarded(document.path("principalKeys")), heldDataActions(document.path("heldDataActions")),
+                catalogActions(document.path("catalogActions")),
                 heldUses(document.path("heldForwarded")), createdRoles(document.path("createdRoles")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
@@ -4600,6 +4648,43 @@ public final class IamAuthorizedActions {
                     new OwnerAccount(operation.getKey(), outside.path("status").asInt(),
                             outside.path("code").asString(), rule.path("rootPastPolicy").asBoolean()));
         }));
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, Map<String, String>> heldDataActions(JsonNode namespaces) {
+        Map<String, Map<String, String>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            Map<String, String> actions = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(action -> actions.put(action.getKey(),
+                    actionOf(namespace.getKey(), action.getKey(), action.getValue())));
+            found.put(namespace.getKey(), Map.copyOf(actions));
+        });
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, Map<String, List<CatalogAction>>> catalogActions(JsonNode services) {
+        Map<String, Map<String, List<CatalogAction>>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            Map<String, List<CatalogAction>> operations = new LinkedHashMap<>();
+            service.getValue().properties().forEach(operation -> {
+                List<CatalogAction> needed = new ArrayList<>();
+                for (JsonNode each : operation.getValue()) {
+                    CatalogAction use = new CatalogAction(JsonNodes.asText(each.path("action"), ""),
+                            JsonNodes.asText(each.path("type"), ""));
+                    if (use.action().indexOf(':') <= 0 || use.type().isEmpty()) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + service.getKey() + "'s "
+                                + operation.getKey() + " " + each + ", which is not an action on a type");
+                    }
+                    needed.add(use);
+                }
+                if (needed.isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + service.getKey() + "'s "
+                            + operation.getKey() + " no action");
+                }
+                operations.put(operation.getKey(), List.copyOf(needed));
+            });
+            found.put(service.getKey(), Map.copyOf(operations));
+        });
         return Map.copyOf(found);
     }
 

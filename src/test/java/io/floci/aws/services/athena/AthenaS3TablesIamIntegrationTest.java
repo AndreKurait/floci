@@ -1,0 +1,391 @@
+package io.floci.aws.services.athena;
+
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.glue.GlueCatalogService;
+import io.floci.aws.services.glue.iceberg.GlueIcebergTokens;
+import io.floci.aws.services.glue.iceberg.IcebergRestException;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
+import io.restassured.http.ContentType;
+import io.restassured.path.json.JsonPath;
+import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3tables.S3TablesClient;
+import software.amazon.awssdk.services.s3tables.model.GetTableResponse;
+import software.amazon.awssdk.services.s3tables.model.NamespaceSummary;
+import software.amazon.awssdk.services.s3tables.model.OpenTableFormat;
+import software.amazon.awssdk.services.s3tables.model.TableSummary;
+
+import java.net.URI;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.unique;
+import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+/**
+ * Athena runs a statement in an S3 Tables catalog with the caller's identity: "your principal needs permissions on both
+ * AWS Glue Data Catalog resources and Amazon S3 Tables resources", of which the Athena user guide lists those of S3
+ * Tables
+ * (<a href="https://docs.aws.amazon.com/athena/latest/ug/gdc-register-s3-table-bucket-cat.html">user guide</a>). The S3
+ * user guide says which of them each operation of the catalog needs
+ * (<a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-open-source.html">user
+ * guide</a>). What the query engine asks of the catalog and of the tables' files is asked here as the engine does.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class AthenaS3TablesIamIntegrationTest {
+
+    private static final String REGION = "us-east-1";
+    private static final String FILE = "data/part-0.parquet";
+    private static final String SET_PROPERTY =
+            "{\"requirements\":[],\"updates\":[{\"action\":\"set-properties\",\"updates\":{\"owner\":\"me\"}}]}";
+    private static final String CREATE = """
+            {"requirements":[{"type":"assert-create"}],"updates":[
+             {"action":"assign-uuid","uuid":"11111111-2222-3333-4444-555555555555"},
+             {"action":"upgrade-format-version","format-version":2},
+             {"action":"add-schema","last-column-id":1,"schema":{"type":"struct","schema-id":0,
+              "fields":[{"id":1,"name":"id","required":false,"type":"long"}]}},
+             {"action":"set-current-schema","schema-id":0},
+             {"action":"add-spec","spec":{"spec-id":0,"fields":[]}},{"action":"set-default-spec","spec-id":0},
+             {"action":"add-sort-order","sort-order":{"order-id":0,"fields":[]}},
+             {"action":"set-default-sort-order","sort-order-id":0}]}""";
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @TestHTTPResource("/")
+    URI baseUri;
+
+    @Inject
+    GlueCatalogService catalogs;
+
+    @Inject
+    AthenaIcebergStatements statements;
+
+    @Inject
+    GlueIcebergTokens tokens;
+
+    @Inject
+    IamEnforcementFilter enforcement;
+
+    private final String account = Long.toString(ThreadLocalRandom.current().nextLong(730000000000L, 739999999999L));
+    private final String user = unique("analyst-");
+    private final String bucket = unique("lake-");
+    private final S3TablesClient root = AwsTestClients.create(S3TablesClient.builder(), account, Region.US_EAST_1);
+    private String bucketArn;
+    private String accessKey;
+
+    @BeforeEach
+    void createATableBucketItsCatalogAndAUser() {
+        bucketArn = root.createTableBucket(create -> create.name(bucket)).arn();
+        root.createNamespace(create -> create.tableBucketARN(bucketArn).namespace("sales"));
+        RequestScopes.runAs(account, REGION, () -> catalogs.createCatalog("s3tablescatalog",
+                JacksonConfig.jsonMapper().readTree("{\"FederatedCatalog\":{\"Identifier\":\"" + bucketArn
+                        + "\",\"ConnectionName\":\"aws:s3tables\"}}"), Map.of(), REGION));
+        cleanup.register(() -> RequestScopes.runAs(account, REGION,
+                () -> catalogs.deleteCatalog("s3tablescatalog", REGION)));
+        accessKey = EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user)
+                .accessKeyId();
+    }
+
+    // Catches: a namespace made by whoever may start a query, or a refusal IF NOT EXISTS hides.
+    @Test
+    void createDatabaseNeedsTheRightToCreateANamespace() {
+        userMayOnly("s3tables:GetNamespace", bucketArn);
+        assertRefused("s3tables:CreateNamespace", bucketArn, run("CREATE DATABASE ops"));
+        assertRefused("s3tables:CreateNamespace", bucketArn, run("CREATE DATABASE IF NOT EXISTS sales"));
+        assertEquals(List.of("sales"), namespaces());
+
+        userMayOnly("s3tables:CreateNamespace", bucketArn);
+        assertSucceeded(run("CREATE DATABASE ops"));
+        assertSucceeded(run("CREATE DATABASE IF NOT EXISTS sales"));
+        assertEquals(List.of("ops", "sales"), namespaces());
+    }
+
+    // Catches: a table made with one of the two rights the S3 guide gives createTable, or under a Deny on its name.
+    @Test
+    void createTableNeedsTheRightToCreateItAndToWriteItsData() {
+        String create = "CREATE TABLE orders (id bigint) TBLPROPERTIES ('table_type'='ICEBERG')";
+        String write = statement("Allow", "s3tables:PutTableData", bucketArn + "/table/*");
+        userMay(write);
+        assertRefused("s3tables:CreateTable", bucketArn, run(create));
+        userMayOnly("s3tables:CreateTable", bucketArn);
+        assertRefused("s3tables:PutTableData", bucketArn + "/table/", run(create));
+        String allowed = statement("Allow", "s3tables:CreateTable", bucketArn) + "," + write;
+        userMay(allowed, denied("s3tables:CreateTable", "s3tables:namespace", "sales"));
+        assertRefused("s3tables:CreateTable", bucketArn, run(create));
+        // The Service Authorization Reference gives the name of the table to PutTableData, not to CreateTable.
+        userMay(allowed, denied("s3tables:PutTableData", "s3tables:tableName", "orders"));
+        assertRefused("s3tables:PutTableData", bucketArn + "/table/", run(create));
+        assertEquals(List.of(), tables());
+
+        userMay(allowed, denied("s3tables:CreateTable", "s3tables:namespace", "ops"),
+                denied("s3tables:PutTableData", "s3tables:tableName", "returns"));
+        assertSucceeded(run(create));
+        assertEquals(List.of("orders"), tables());
+    }
+
+    // Catches: a table and its data deleted by whoever may start a query, or a refusal IF EXISTS hides.
+    @Test
+    void dropTableNeedsTheRightToDeleteIt() {
+        GetTableResponse table = table("orders");
+        S3Client files = AwsTestClients.create(S3Client.builder().forcePathStyle(true), account, Region.US_EAST_1);
+        files.putObject(put -> put.bucket(warehouse(table)).key(FILE), RequestBody.fromString("rows"));
+
+        userMayOnly("s3tables:GetTable", "*");
+        assertRefused("s3tables:DeleteTable", table.tableARN(), run("DROP TABLE orders"));
+        assertRefused("s3tables:DeleteTable", table.tableARN(), run("DROP TABLE IF EXISTS orders"));
+        assertRefused("s3tables:DeleteTable", bucketArn + "/table/*", run("DROP TABLE IF EXISTS missing"));
+        userMay(statement("Allow", "s3tables:*", "*"), denied("s3tables:DeleteTable", "s3tables:namespace", "sales"));
+        assertRefused("s3tables:DeleteTable", table.tableARN(), run("DROP TABLE orders"));
+        assertEquals(List.of("orders"), tables());
+        assertEquals("rows", files.getObjectAsBytes(get -> get.bucket(warehouse(table)).key(FILE)).asUtf8String());
+
+        userMayOnly("s3tables:DeleteTable", bucketArn + "/table/*");
+        assertSucceeded(run("DROP TABLE IF EXISTS missing"));
+        userMayOnly("s3tables:DeleteTable", table.tableARN());
+        assertSucceeded(run("DROP TABLE orders"));
+        assertEquals(List.of(), tables());
+    }
+
+    // Catches: a query whose caller may not see the namespace it runs in given to the engine, or a session of the
+    // caller's that doesn't reach the tables a query names.
+    @Test
+    void aQueryNeedsTheRightToSeeTheNamespaceItRunsIn() {
+        String orders = table("orders").warehouseLocation();
+        String returns = table("returns").warehouseLocation();
+        String insert = "INSERT INTO orders SELECT * FROM returns";
+        userMayOnly("s3tables:GetTableBucket", bucketArn);
+        assertThat(assertThrows(IcebergRestException.class, () -> attachment(insert)).getMessage(),
+                containsString("is not authorized to perform: s3tables:GetNamespace on resource: \"" + bucketArn));
+
+        userMayOnly("s3tables:GetNamespace", bucketArn);
+        AthenaIcebergStatements.S3TablesAttachment attachment = attachment(insert);
+        statements.finished(attachment);
+        assertThat(attachment.searchPathSql(), containsString("\"sales\""));
+        assertEquals(Set.of(orders, returns), Set.copyOf(attachment.locations()));
+        assertEquals(orders, attachment.written());
+    }
+
+    private AthenaIcebergStatements.S3TablesAttachment attachment(String query) {
+        return RequestScopes.callAs(account, REGION,
+                () -> statements.s3TablesAttachment(query, "s3tablescatalog/" + bucket, "sales", accessKey));
+    }
+
+    // Catches: the engine told of a table bucket, its namespaces and its tables by a right to something else there.
+    @Test
+    void theEngineIsToldOnlyWhatTheCallerMaySee() {
+        GetTableResponse table = table("orders");
+        String warehouse = "config?warehouse=" + account + "%3As3tablescatalog%2F" + bucket;
+        String tables = prefix() + "/namespaces/sales/tables";
+        userMayOnly("s3tables:CreateNamespace", "*");
+        assertForbidden("s3tables:GetTableBucket", get(warehouse));
+        assertForbidden("s3tables:ListNamespaces", get(prefix() + "/namespaces"));
+        assertForbidden("s3tables:GetNamespace", get(prefix() + "/namespaces/sales"));
+        assertForbidden("s3tables:ListTables", get(tables));
+        assertForbidden("s3tables:GetTable", get(tables + "/orders"));
+        assertForbidden("s3tables:GetTable", get(tables + "/missing"));
+        userMayOnly("s3tables:GetTable", "*");
+        assertForbidden("s3tables:GetTableData", get(tables + "/orders"));
+        userMayOnly("s3tables:GetTableData", "*");
+        assertForbidden("s3tables:GetTable", get(tables + "/orders"));
+
+        userMay(statement("Allow", List.of("s3tables:GetTableBucket", "s3tables:ListNamespaces",
+                "s3tables:GetNamespace", "s3tables:ListTables"), bucketArn), statement("Allow",
+                List.of("s3tables:GetTable", "s3tables:GetTableData"), table.tableARN()));
+        get(warehouse).statusCode(200);
+        get(prefix() + "/namespaces").statusCode(200).body("namespaces[0][0]", equalTo("sales"));
+        get(prefix() + "/namespaces/sales").statusCode(200);
+        get(tables).statusCode(200).body("identifiers[0].name", equalTo("orders"));
+        get(tables + "/orders").statusCode(200).body("metadata-location", equalTo(table.metadataLocation()));
+    }
+
+    // Catches: a table changed or made by the engine for a caller with a part of the rights the S3 guide gives it.
+    @Test
+    void theEngineCommitsOnlyWhatTheCallerMayWrite() {
+        GetTableResponse table = table("orders");
+        String tables = prefix() + "/namespaces/sales/tables/";
+        List<String> needed = List.of("s3tables:UpdateTableMetadataLocation", "s3tables:PutTableData",
+                "s3tables:GetTableData");
+        for (String missing : needed) {
+            userMay(statement("Allow", needed.stream().filter(action -> !action.equals(missing)).toList(), "*"));
+            assertForbidden(missing, post(tables + "orders", SET_PROPERTY));
+        }
+        userMay(statement("Allow", needed, "*"));
+        assertForbidden("s3tables:CreateTable", post(tables + "returns", CREATE));
+        assertEquals(List.of("orders"), tables());
+        assertEquals(table.metadataLocation(), root.getTable(get -> get.tableBucketARN(bucketArn).namespace("sales")
+                .name("orders")).metadataLocation());
+
+        userMay(statement("Allow", needed, table.tableARN()));
+        post(tables + "orders", SET_PROPERTY).statusCode(200).body("metadata.properties.owner", equalTo("me"));
+        userMay(statement("Allow", needed, "*"), statement("Allow", "s3tables:CreateTable", bucketArn));
+        post(tables + "returns", CREATE).statusCode(200);
+        assertEquals(List.of("orders", "returns"), tables());
+    }
+
+    // Catches: a table's files read or written by the engine with a session of a caller who may not.
+    @Test
+    void theEngineReadsAndWritesATablesFilesAsTheCallerMay() {
+        String warehouse = warehouse(table("orders"));
+        IamService.ForwardAccessCredentials session = RequestScopes.callAs(account, REGION,
+                () -> enforcement.forwardAccessSession(account, accessKey, AthenaService.ATHENA_PRINCIPAL,
+                        List.of(warehouse + "/"), List.of(warehouse + "/"), Duration.ofMinutes(5)));
+        cleanup.register(() -> enforcement.endForwardAccessSession(account, session.accessKeyId()));
+        S3Client engine = AwsTestClients.create(S3Client.builder().forcePathStyle(true),
+                AwsSessionCredentials.create(session.accessKeyId(), session.secretAccessKey(), session.sessionToken()),
+                Region.US_EAST_1, baseUri);
+
+        userMay(statement("Allow", "s3:*", "*"));
+        assertEquals(403, assertThrows(S3Exception.class, () -> write(engine, warehouse)).statusCode());
+        userMay(through("s3tables:PutTableData"));
+        write(engine, warehouse);
+        assertEquals(403, assertThrows(S3Exception.class, () -> read(engine, warehouse)).statusCode());
+        userMay(through("s3tables:GetTableData"));
+        assertEquals("rows", read(engine, warehouse));
+    }
+
+    private static void write(S3Client client, String warehouse) {
+        client.putObject(put -> put.bucket(warehouse).key(FILE), RequestBody.fromString("rows"));
+    }
+
+    private static String read(S3Client client, String warehouse) {
+        return client.getObjectAsBytes(get -> get.bucket(warehouse).key(FILE)).asUtf8String();
+    }
+
+    /** A table of the namespace {@code sales}, made with a schema. */
+    private GetTableResponse table(String name) {
+        root.createTable(create -> create.tableBucketARN(bucketArn).namespace("sales").name(name)
+                .format(OpenTableFormat.ICEBERG).metadata(with -> with.iceberg(iceberg -> iceberg.schema(schema ->
+                        schema.fields(field -> field.name("id").type("long"))))));
+        return root.getTable(get -> get.tableBucketARN(bucketArn).namespace("sales").name(name));
+    }
+
+    private static String warehouse(GetTableResponse table) {
+        return table.warehouseLocation().substring("s3://".length());
+    }
+
+    private List<String> namespaces() {
+        return root.listNamespaces(list -> list.tableBucketARN(bucketArn)).namespaces().stream()
+                .map(NamespaceSummary::namespace).map(List::getFirst).sorted().toList();
+    }
+
+    private List<String> tables() {
+        return root.listTables(list -> list.tableBucketARN(bucketArn)).tables().stream().map(TableSummary::name)
+                .sorted().toList();
+    }
+
+    /** Lets the user query with Athena and take {@code action} on {@code resource}, and nothing else. */
+    private void userMayOnly(String action, String resource) {
+        userMay(statement("Allow", action, resource));
+    }
+
+    private void userMay(String... statements) {
+        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "tables",
+                policyOf(statement("Allow", "athena:*", "*") + "," + String.join(",", statements)));
+    }
+
+    private static String denied(String action, String key, String value) {
+        return conditional("Deny", action, "StringEquals", key, value);
+    }
+
+    /** {@code action} for what Athena asks for the user alone. */
+    private static String through(String action) {
+        return conditional("Allow", action, "ForAnyValue:StringEquals", "aws:CalledVia",
+                AthenaService.ATHENA_PRINCIPAL);
+    }
+
+    private static String conditional(String effect, String action, String operator, String key, String value) {
+        return "{\"Effect\":\"" + effect + "\",\"Action\":\"" + action + "\",\"Resource\":\"*\",\"Condition\":{\""
+                + operator + "\":{\"" + key + "\":\"" + value + "\"}}}";
+    }
+
+    /** The user's {@code query} in the namespace {@code sales} of the S3 Tables catalog, once it has ended. */
+    private JsonPath run(String query) {
+        String id = athena("StartQueryExecution", "{\"QueryString\":\"" + query + "\",\"QueryExecutionContext\":{"
+                + "\"Catalog\":\"s3tablescatalog/" + bucket + "\",\"Database\":\"sales\"}}").statusCode(200)
+                .extract().path("QueryExecutionId");
+        return await().atMost(30, TimeUnit.SECONDS).until(() -> athena("GetQueryExecution",
+                "{\"QueryExecutionId\":\"" + id + "\"}").statusCode(200).extract().jsonPath(),
+                execution -> List.of("SUCCEEDED", "FAILED").contains(state(execution)));
+    }
+
+    private ValidatableResponse athena(String operation, String body) {
+        return AthenaRequests.json(auth(accessKey, "athena"), operation, body);
+    }
+
+    private static String state(JsonPath execution) {
+        return execution.getString("QueryExecution.Status.State");
+    }
+
+    private static String reason(JsonPath execution) {
+        return execution.getString("QueryExecution.Status.StateChangeReason");
+    }
+
+    private static void assertSucceeded(JsonPath execution) {
+        assertEquals("SUCCEEDED", state(execution), reason(execution));
+    }
+
+    private void assertRefused(String action, String resource, JsonPath execution) {
+        assertEquals("FAILED", state(execution));
+        assertThat(reason(execution), containsString("arn:aws:iam::" + account + ":user/" + user
+                + " is not authorized to perform: " + action + " on resource: "));
+        assertThat(reason(execution), containsString(resource));
+    }
+
+    private String prefix() {
+        return "catalogs/" + account + ":s3tablescatalog:" + bucket;
+    }
+
+    /** A request of the engine's, with a token Athena gives it for the user's query. */
+    private RequestSpecification engine() {
+        String token = tokens.mint(account, REGION, Duration.ofMinutes(5), accessKey);
+        cleanup.register(() -> tokens.revoke(token));
+        return given().urlEncodingEnabled(false).header("Authorization", "Bearer " + token);
+    }
+
+    private ValidatableResponse get(String path) {
+        return engine().when().get("/iceberg/v1/" + path).then();
+    }
+
+    private ValidatableResponse post(String path, String body) {
+        return engine().contentType(ContentType.JSON).body(body).when().post("/iceberg/v1/" + path).then();
+    }
+
+    private static void assertForbidden(String action, ValidatableResponse response) {
+        response.statusCode(403).body("error.type", equalTo("AccessDeniedException"))
+                .body("error.message", containsString("is not authorized to perform: " + action));
+    }
+}

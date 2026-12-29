@@ -49,6 +49,11 @@ public class S3StoredResourceArns implements StoredResourceArns {
         return StoredResourceArns.withEmptyValues(s3.storedTags(arn));
     }
 
+    @Override
+    public Optional<String> fixedAcl(String arn) {
+        return s3.fixedAcl(arn);
+    }
+
     /**
      * What the record of the access point {@code arn} names holds in each of {@code members}, as GetAccessPoint
      * answers them ({@link S3AccessPointService#record}); none for an ARN naming no stored access point.

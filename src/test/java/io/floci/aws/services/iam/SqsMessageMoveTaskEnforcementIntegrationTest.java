@@ -56,7 +56,7 @@ class SqsMessageMoveTaskEnforcementIntegrationTest {
         String caller = userWithPolicy(allow("sqs:StartMessageMoveTask", queues.deadLetter()));
 
         startMessageMoveTask(caller, queues)
-                .statusCode(400)
+                .statusCode(403)
                 .body(containsString("AccessDenied"))
                 .body(containsString("not authorized to perform: sqs:ReceiveMessage"));
     }
@@ -85,7 +85,7 @@ class SqsMessageMoveTaskEnforcementIntegrationTest {
                 + allow("sqs:StartMessageMoveTask", queues.destination()));
 
         startMessageMoveTask(caller, queues)
-                .statusCode(400)
+                .statusCode(403)
                 .body(containsString("not authorized to perform: sqs:SendMessage"));
     }
 
@@ -98,7 +98,7 @@ class SqsMessageMoveTaskEnforcementIntegrationTest {
 
         sqs(listing, "ListMessageMoveTasks", """
                 {"SourceArn": "%s"}""".formatted(queues.deadLetter()))
-                .statusCode(400)
+                .statusCode(403)
                 .body(containsString("not authorized to perform: sqs:GetQueueAttributes"));
         sqs(reading, "ListMessageMoveTasks", """
                 {"SourceArn": "%s"}""".formatted(queues.deadLetter()))
@@ -112,7 +112,7 @@ class SqsMessageMoveTaskEnforcementIntegrationTest {
         String caller = userWithPolicy(allow("sqs:CancelMessageMoveTask", queues.deadLetter()));
 
         cancel(caller, handle)
-                .statusCode(400)
+                .statusCode(403)
                 .body(containsString("not authorized to perform: sqs:ReceiveMessage"));
     }
 
@@ -132,7 +132,7 @@ class SqsMessageMoveTaskEnforcementIntegrationTest {
         String caller = userWithPolicy(redriveGrant(queues.destination()));
 
         cancel(caller, handle)
-                .statusCode(400)
+                .statusCode(403)
                 .body(containsString("not authorized to perform: sqs:CancelMessageMoveTask"));
     }
 
@@ -141,7 +141,7 @@ class SqsMessageMoveTaskEnforcementIntegrationTest {
         String caller = userWithPolicy(allow("sqs:ListQueues", "*"));
 
         cancel(caller, "bm8tc3VjaC10YXNr")
-                .statusCode(400)
+                .statusCode(403)
                 .body(containsString("not authorized to perform: sqs:CancelMessageMoveTask"));
     }
 

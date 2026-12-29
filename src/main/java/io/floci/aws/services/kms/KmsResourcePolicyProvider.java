@@ -2,6 +2,8 @@ package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
@@ -28,6 +30,7 @@ public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
     private static final String KEY_PREFIX = KmsResourceType.KEY.prefix();
     private final ObjectMapper mapper;
     private final KmsService service;
+    private final KmsListedGranteeServicePrincipals listed;
 
     private static final String NAMESPACE = "kms:";
     private static final Set<String> GRANT_DECIDED_OPERATIONS = Set.of("creategrant", "retiregrant");
@@ -38,10 +41,16 @@ public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
         this(service, JacksonConfig.jsonMapper());
     }
 
-    @Inject
     public KmsResourcePolicyProvider(KmsService service, ObjectMapper mapper) {
+        this(service, mapper, new KmsListedGranteeServicePrincipals(List.of()));
+    }
+
+    @Inject
+    public KmsResourcePolicyProvider(KmsService service, ObjectMapper mapper,
+                                     KmsListedGranteeServicePrincipals listed) {
         this.mapper = mapper;
         this.service = service;
+        this.listed = listed;
     }
 
     public KmsResourcePolicyProvider(KmsService service, RequestContext request, ObjectMapper mapper) {
@@ -186,7 +195,8 @@ public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
     /**
      * The grantees of the grants on the key {@code resourceArn} names that allow the request. A {@code RetireGrant} is
      * decided by the grant it names, on the key it is on or on none when the request names it by its token alone: the
-     * principals that grant lets retire it.
+     * principals that grant lets retire it. A request an AWS service makes on its own behalf is also allowed by a grant
+     * to a principal that KMS lists as that service ({@link KmsListedGranteeServicePrincipals}).
      */
     @Override
     public List<String> grantees(String resourceArn, String action, Map<String, List<String>> context,
@@ -202,7 +212,18 @@ public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
         return service.findKeyGrants(resourceArn).stream()
                 .filter(grant -> KmsGrantAuthorization.allows(grant, action, context, body))
                 .map(KmsGrant::getGranteePrincipal)
+                .map(grantee -> madeByItself(context, listed.listed(grantee)) ? listed.listed(grantee) : grantee)
                 .toList();
+    }
+
+    /** Whether the request is one {@code principal}, an AWS service, makes itself, and no IAM principal. */
+    private static boolean madeByItself(Map<String, List<String>> context, String principal) {
+        return values(context, ValueSource.PRINCIPAL_ARN).isEmpty()
+                && values(context, ValueSource.SERVICE_PRINCIPAL_NAME).contains(principal);
+    }
+
+    private static List<String> values(Map<String, List<String>> context, ValueSource source) {
+        return IamConditionContextResolver.conditionValues(context, IamGlobalConditionKeys.key(source));
     }
 
     /**

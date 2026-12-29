@@ -531,7 +531,7 @@ class RequestChecksTest {
 
     /**
      * An explicit {@code private} ACL beside no grant sets no ACL, as the filter reads a direct request's
-     * {@code x-amz-acl: private} ({@code S3ObjectActions.isDefaultPrivateAcl}): it calls for no
+     * {@code x-amz-acl: private} ({@code S3ObjectActions.isDefaultAcl}): it calls for no
      * {@code s3:PutObjectAcl}, and calls for it once a grant is given beside it.
      */
     @Test
@@ -540,6 +540,39 @@ class RequestChecksTest {
                 "{\"Bucket\":\"b\",\"Key\":\"k\",\"ACL\":\"private\"}")));
         assertEquals(List.of("s3:PutObject", "s3:PutObjectAcl"), actions(checks("s3:PutObject",
                 "{\"Bucket\":\"b\",\"Key\":\"k\",\"ACL\":\"private\",\"GrantRead\":\"id=reader\"}")));
+    }
+
+    /** The ACL an object has whatever a request names calls for no {@code s3:PutObjectAcl}, unless beside a grant. */
+    @Test
+    void theAclAnObjectAlwaysHasCallsForNoAclAction() throws Exception {
+        StoredResourceArns s3 = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "s3";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> fixedAcl(String arn) {
+                return "arn:aws:s3:::b/k".equals(arn) ? Optional.of("bucket-owner-full-control") : Optional.empty();
+            }
+        };
+        Map<String, List<String>> needed = Map.of(
+                "{\"Bucket\":\"b\",\"Key\":\"k\",\"ACL\":\"bucket-owner-full-control\"}", List.of("s3:PutObject"),
+                "{\"Bucket\":\"b\",\"Key\":\"k\",\"ACL\":\"public-read\"}",
+                List.of("s3:PutObject", "s3:PutObjectAcl"),
+                "{\"Bucket\":\"b\",\"Key\":\"k\",\"ACL\":\"bucket-owner-full-control\",\"GrantRead\":\"id=reader\"}",
+                List.of("s3:PutObject", "s3:PutObjectAcl"),
+                "{\"Bucket\":\"b\",\"Key\":\"other\",\"ACL\":\"bucket-owner-full-control\"}",
+                List.of("s3:PutObject", "s3:PutObjectAcl"));
+        for (Map.Entry<String, List<String>> each : needed.entrySet()) {
+            assertEquals(each.getValue(), actions(RequestChecks.of("s3:PutObject", MAPPER.readTree(each.getKey()),
+                    "aws", "us-east-1", "000000000000", s3, new PassedRoleLookups(null, List.of()))), each.getKey());
+        }
     }
 
     /**

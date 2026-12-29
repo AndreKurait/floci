@@ -36,6 +36,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
 import io.floci.aws.core.common.docker.DockerNetworkSubnets;
+import io.floci.aws.core.common.docker.DockerUnavailableException;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.StateDirectories;
@@ -284,6 +285,31 @@ class VpcNetworkManagerTest {
         assertEquals(failure, assertThrows(IllegalStateException.class, manager::resetNetworks));
         assertEquals("10.0.0.0/16", manager.effectiveVpcCidr(ACCOUNT, REGION, "vpc-1").orElseThrow());
         assertEquals("10.0.1.0/24", manager.effectiveSubnetCidr(ACCOUNT, REGION, "subnet-a").orElseThrow());
+    }
+
+    /** Floci runs without Docker, too, and has then made no network a reset could leave behind. */
+    @Test
+    void resetWithoutADockerDaemonClearsThePlansUnlessItWouldForgetANetwork() {
+        manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-1", "subnet-a", "10.0.1.0/24");
+        String address = manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-a").orElseThrow();
+        ListNetworksCmd list = docker.listNetworksCmd();
+        RuntimeException unreachable = new RuntimeException(new DockerUnavailableException("no daemon"));
+        doThrow(unreachable).when(list).exec();
+
+        manager.resetNetworks();
+
+        assertTrue(manager.effectiveVpcCidr(ACCOUNT, REGION, "vpc-1").isEmpty());
+
+        doAnswer(invocation -> List.copyOf(existingNetworks)).when(list).exec();
+        manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-1", "subnet-a", "10.0.1.0/24");
+        assertEquals(address, manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-a").orElseThrow());
+        assertTrue(manager.attach(ACCOUNT, REGION, "vpc-1", "subnet-a", "container-1", address).isPresent());
+        doThrow(unreachable).when(list).exec();
+
+        assertSame(unreachable, assertThrows(RuntimeException.class, manager::resetNetworks));
+        assertTrue(manager.effectiveVpcCidr(ACCOUNT, REGION, "vpc-1").isPresent());
     }
 
     @Test

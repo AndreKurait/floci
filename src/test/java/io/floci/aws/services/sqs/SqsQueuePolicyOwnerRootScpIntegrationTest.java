@@ -80,7 +80,7 @@ class SqsQueuePolicyOwnerRootScpIntegrationTest {
 
         // The policy refuses the root what it names besides the three, and the root past it reads the policy.
         sqs(account, "SendMessage", "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"hello\"}")
-                .statusCode(400).body("__type", equalTo("AccessDeniedException"));
+                .statusCode(403).body("__type", equalTo("com.amazon.coral.service#AccessDeniedException"));
         sqs(account, "GetQueueUrl", byName).statusCode(200);
         sqs(account, "GetQueueAttributes", itself).statusCode(200).body(containsString("Deny"));
         sqs(account, "SetQueueAttributes", denyAll).statusCode(200);
@@ -102,7 +102,7 @@ class SqsQueuePolicyOwnerRootScpIntegrationTest {
     private void sqsRoot(String account, String operation, String body, boolean refused) {
         ValidatableResponse response = sqs(account, operation, body);
         if (refused) {
-            response.statusCode(400).body("__type", equalTo("AccessDeniedException"));
+            response.statusCode(403).body("__type", equalTo("com.amazon.coral.service#AccessDeniedException"));
         } else {
             response.statusCode(200);
         }

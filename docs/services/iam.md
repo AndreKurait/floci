@@ -2904,7 +2904,8 @@ format, so only a body that may still be read as JSON is refused there. IAM read
 CloudWatch's OTLP endpoint, which is OpenTelemetry's, and refuses none for its body.
 
 IAM authorization denials return HTTP 400 `AccessDeniedException` for AWS JSON 1.0/1.1
-requests, SSM's and KMS's included. REST-JSON requests return HTTP 403 `AccessDeniedException`; AWS Query and S3
+requests, SSM's and KMS's included. SQS answers them with HTTP 403, and SDKs read the code `AccessDenied` from its
+`x-amzn-query-error` header. REST-JSON requests return HTTP 403 `AccessDeniedException`; AWS Query and S3
 requests retain HTTP 403 XML `AccessDenied` responses, except SNS's, which return HTTP 403
 `AuthorizationError`, the error every SNS operation lists for a caller denied access, whichever
 action is denied, and EC2's, which return HTTP 403 `UnauthorizedOperation` in EC2's own
@@ -3935,6 +3936,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   among: see [Log groups encrypted with a KMS key](cloudwatch.md#kms-keys).
   DynamoDB's come from its developer guide's page on the keys of encrypted tables: see
   [Tables encrypted with a KMS key](dynamodb.md#kms-keys).
+  EventBridge's for the key an event bus is given come from its user guide, and those for an archive's or a connection's
+  from the create and update handlers of `AWS::Events::Archive` and `AWS::Events::Connection`, with the encryption
+  context the guide gives each: see [KMS keys](eventbridge.md#kms-keys).
   EventBridge Scheduler's come from its user guide's page on encryption at rest, with the encryption context its example
   event of a decryption shows: see [Customer managed keys](scheduler.md#kms-keys).
   AppConfig's come from its user guide's page on security, whose AWS CloudTrail events show the encryption contexts. No
@@ -3991,6 +3995,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   cluster's: see [KMS keys](redshift.md#kms-keys). A Redshift Serverless namespace takes a cluster's, as its own handlers
   list every action on a key; nothing says which encryption context those requests have: see
   [KMS keys](redshift-serverless.md#kms-keys).
+  Amazon SageMaker's come from its API permissions reference, for a domain, an endpoint, a training job and a notebook
+  instance: see [KMS keys](sagemaker.md#kms-keys).
   Amazon Bedrock's for a guardrail come from its user guide, which lists them for whoever creates and manages one and
   for whoever uses it. The handlers of `AWS::Bedrock::Guardrail` and `AWS::Bedrock::GuardrailVersion` say which of them
   a create, an update, a version and a read need: see [Guardrail KMS keys](bedrock.md#guardrail-kms-keys).
@@ -4006,6 +4012,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   What the service principal that maintains S3 Tables' tables needs on the key of a new one is under `principalKeys`,
   by the principal and the operation, from the S3 user guide, with the encryption context its example key policy gives:
   the key's policy alone gives it, and no caller. See [KMS keys](s3tables.md#kms-keys).
+  So is what EventBridge needs on the key of an event bus or an archive, from the example key policies of its user
+  guide: see [KMS keys](eventbridge.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).
@@ -5520,11 +5528,9 @@ floci populates:
   Region it is signed for: "IAM calls are always made to the us-east-1 Region"
   ([IAM user guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html)). So a
   policy that denies everything outside `eu-west-1` refuses each IAM request, as on AWS. A request to EC2 has the
-  same Region as `ec2:Region`, which "is specific to Amazon EC2 and is supported by all Amazon EC2 API actions"
-  ([EC2 user guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ExamplePolicies_EC2.html)), made directly, by
-  a role or by a stack. An ARN that names a Region, as a Data Exports export's does, is in that Region too.
-  `iam:PassRole` is checked with the Region of the operation that is given the role, and a request on a bucket has the
-  bucket's Region.
+  same Region as `ec2:Region`, made directly, by a role or by a stack. An ARN that names a Region, as a Data Exports
+  export's does, is in that Region too. `iam:PassRole` is checked with the Region of the operation that is given the
+  role, and a request on a bucket has the bucket's Region.
 - The `iam:` keys an IAM request carries in its own parameters, from
   `src/main/resources/aws/iam-condition-keys.json`. `tools/aws/regen_iam_condition_keys.py`
   generates it: for each action and `iam:` key the AWS Service Reference lists, the key is read
@@ -6652,6 +6658,18 @@ floci populates:
   guide's section is vendored by `tools/aws/fetch_ec2_attribute_key.py` to
   `tools/aws/sources/ec2-attribute-condition-key.json`; the actions, members and protocol come from the same
   `request-condition-keys.json`.
+- `ec2:Region`: the Region the request is made in, the value `aws:RequestedRegion` holds, on every EC2 action. The
+  Service Reference lists the key on each action it has ("Filters access by the name of the AWS Region"), and a newer
+  one it does not have yet takes it too. The [EC2 User
+  Guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/iam-policies-for-amazon-ec2.html) says which Region:
+  "All Amazon EC2 actions support the aws:RequestedRegion and ec2:Region condition keys". Its
+  [Region example](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ExamplePolicies_EC2.html#iam-example-region)
+  follows a policy using `aws:RequestedRegion` with "Alternatively, you can use the condition key ec2:Region, which is
+  specific to Amazon EC2 and is supported by all Amazon EC2 API actions."
+  `tools/aws/fetch_ec2_equated_condition_keys.py` reads every page the guide's table of contents lists and vendors
+  each such sentence, these two being the guide's only ones, to `tools/aws/sources/ec2-equated-condition-keys.json`;
+  the actions taking the key, and the global key whose value it holds (`equatedKeys`), come from the same
+  `request-condition-keys.json`.
 - `cloudwatch:ResourceArn`: the `ResourceArn` a `CreateResourceMetricsConfiguration`,
   `GetResourceMetricsConfiguration`, `UpdateResourceMetricsConfiguration` or
   `DeleteResourceMetricsConfiguration` request names, as given, over Query, JSON and CBOR alike, so a
@@ -7029,6 +7047,17 @@ floci populates:
   `tools/aws/fetch_organizations_conditions.py` vendors the
   [Organizations guide's](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_permissions_overview.html)
   words on it into `tools/aws/sources/organizations-condition-keys.json`.
+- `identitystore:PrimaryRegion`, the primary Region of the identity store a request names, and
+  `identitystore:UserExternalIdIssuers` and `identitystore:GroupExternalIdIssuers`, the issuers of the external
+  identifiers of the user or the group it names ([Identity Store](identitystore.md)).
+  `tools/aws/fetch_identitystore_conditions.py` vendors the rows of the Service Authorization Reference and the form of
+  an issuer in AWS's managed policy into `tools/aws/sources/identitystore-condition-keys.json`.
+- `redshift-data:statement-owner-iam-userid` and `redshift-data:session-owner-iam-userid`, the `aws:userid` of whoever
+  submitted the statement or opened the session a request to the Amazon Redshift Data API names, and the caller's own on
+  a request for what is the caller's ([Redshift Data](redshift-data.md#whose-a-statement-is)).
+  `tools/aws/fetch_redshift_data_conditions.py` vendors the
+  [Redshift management guide's](https://docs.aws.amazon.com/redshift/latest/mgmt/data-api-iam.html) words on them into
+  `tools/aws/sources/redshift-data-condition-keys.json`.
 - The AWS Glue keys on the properties of a connection, from the same reference and by the same script:
   `glue:InstanceUrl`, "the URL and INSTANCE_URL connection property specified in the request", and
   `glue:CredentialVendingMode`, the `CREDENTIAL_VENDING_MODE` one, of a `CreateConnection` or `UpdateConnection`, made

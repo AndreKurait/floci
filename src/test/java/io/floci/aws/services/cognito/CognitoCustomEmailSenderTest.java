@@ -117,7 +117,7 @@ class CognitoCustomEmailSenderTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(),
                 "http://localhost:4566", "cloudfront.net", regionResolver,
                 new CognitoTriggerInvoker(lambda, allowServiceCalls()),
                 mock(AcmService.class),

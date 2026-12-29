@@ -52,7 +52,9 @@ final class KmsGrantAuthorization {
         }
         // A pair without a value meets no constraint naming it, and an EncryptionContextEquals is not met with it there.
         Map<String, String> encryptionContext = IamConditionContextResolver.requestPairs(action, context);
-        return encryptionContext == null || encryptionContextMet(constraints, encryptionContext);
+        return encryptionContext == null
+                || KmsGrantConditions.met(pairs(constraints.get(EQUALS)), pairs(constraints.get(SUBSET)),
+                        encryptionContext);
     }
 
     /**
@@ -77,23 +79,6 @@ final class KmsGrantAuthorization {
 
     private static boolean includes(KmsGrant grant, String operation) {
         return grant.getOperations() != null && grant.getOperations().stream().anyMatch(operation::equalsIgnoreCase);
-    }
-
-    /**
-     * "EncryptionContextEquals requires that the encryption context pairs in the request are an exact, case-sensitive
-     * match for the encryption context pairs in the grant constraint", while "EncryptionContextSubset requires that the
-     * request include all encryption context pairs in the grant constraint (an exact, case-sensitive match), but the
-     * request can also have additional encryption context pairs" ("Using grant constraints"). The API reference's
-     * GrantConstraints adds that "in a grant constraint, the key in each key-value pair is not case sensitive", so a
-     * pair the request adds under a constrained key spelled another way must hold the constrained value too
-     * ({@link KmsGrantConditions#everySpellingHolds}).
-     */
-    static boolean encryptionContextMet(Map<String, Object> constraints, Map<String, String> requested) {
-        Map<String, String> equals = pairs(constraints.get(EQUALS));
-        Map<String, String> subset = pairs(constraints.get(SUBSET));
-        return (equals == null || equals.equals(requested) && KmsGrantConditions.everySpellingHolds(equals, requested))
-                && (subset == null || requested.entrySet().containsAll(subset.entrySet())
-                        && KmsGrantConditions.everySpellingHolds(subset, requested));
     }
 
     /**

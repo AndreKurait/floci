@@ -141,8 +141,6 @@ AWS::MemoryDB::Cluster	KmsKeyId	ignored
 AWS::MemoryDB::Cluster	MultiRegionClusterName	ignored: Floci has no multi-Region clusters
 AWS::MemoryDB::Cluster	NetworkType	ignored
 AWS::MemoryDB::Cluster	Port	ignored: the endpoint has the port of the proxy
-AWS::MemoryDB::Cluster	SnapshotArns	ignored: Floci takes no MemoryDB snapshots
-AWS::MemoryDB::Cluster	SnapshotName	ignored: Floci takes no MemoryDB snapshots
 AWS::Neptune::DBCluster	GlobalClusterIdentifier	accepted and ignored: Floci has no Neptune global clusters
 AWS::Neptune::DBCluster	RestoreToTime	accepted and ignored: Floci does not restore Neptune clusters to a point in time
 AWS::Neptune::DBCluster	RestoreType	accepted and ignored: Floci does not restore Neptune clusters to a point in time

@@ -35,6 +35,16 @@ final class EventBridgeErrors {
         return notFound("Archive " + archive + " does not exist.");
     }
 
+    /** A key AWS KMS has nothing under, for the {@code reason} AWS KMS gives, which AWS puts where a name would be. */
+    static AwsException invalidKey(String reason) {
+        return validation("Parameter " + reason + " is not valid.");
+    }
+
+    /** A key that is there and that nothing can be encrypted with. */
+    static AwsException unusableKey(String key, String reason) {
+        return validation("Parameter " + key + " is not valid. Reason: " + reason);
+    }
+
     static AwsException replayNotFound(String replay) {
         return notFound("Replay " + replay + " does not exist.");
     }

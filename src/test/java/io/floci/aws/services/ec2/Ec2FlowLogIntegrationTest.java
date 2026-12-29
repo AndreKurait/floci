@@ -106,8 +106,8 @@ class Ec2FlowLogIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200)
-            .contentType("application/xml");
+            .statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidFlowLogId.NotFound"));
 
         given()
             .formParam("Action", "DescribeFlowLogs")
@@ -168,8 +168,38 @@ class Ec2FlowLogIntegrationTest {
             .contentType("application/xml");
     }
 
+    /** AWS's recorded answers: one id that names no flow log refuses the request, and the other is kept. */
     @Test
     @Order(14)
+    void anAbsentOrMalformedFlowLogIdDeletesNothing() {
+        delete(flowLogId, "fl-00000000000000000").statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidFlowLogId.NotFound"))
+            .body("Response.Errors.Error.Message", equalTo("These flow log ids in the input list are not found: "
+                    + "[TotalCount: 1] fl-00000000000000000"));
+        delete("fl-00000000000000000", flowLogId, "fl-11111111111111111").statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidFlowLogId.NotFound"))
+            .body("Response.Errors.Error.Message", equalTo("These flow log ids in the input list are not found: "
+                    + "[TotalCount: 2] fl-00000000000000000 fl-11111111111111111"));
+        delete(flowLogId, "fl-bogus").statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"));
+        delete("fl-bogus").statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"))
+            .body("Response.Errors.Error.Message", equalTo("1 validation error detected: Value '[fl-bogus]' at "
+                    + "'flowLogId' has an invalid format"));
+
+        given()
+            .formParam("Action", "DescribeFlowLogs")
+            .formParam("FlowLogId.1", flowLogId)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("DescribeFlowLogsResponse.flowLogSet.item[0].flowLogId", equalTo(flowLogId));
+    }
+
+    @Test
+    @Order(15)
     void deleteFlowLogs() {
         given()
             .formParam("Action", "DeleteFlowLogs")
@@ -191,6 +221,19 @@ class Ec2FlowLogIntegrationTest {
             .statusCode(200)
             .body("DescribeFlowLogsResponse.flowLogSet.findAll { it.flowLogId == '" + flowLogId + "' }.size()",
                     equalTo(0));
+
+        delete(flowLogId).statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidFlowLogId.NotFound"));
+    }
+
+    private static ValidatableResponse delete(String... flowLogIds) {
+        RequestSpecification request = given()
+            .formParam("Action", "DeleteFlowLogs")
+            .header("Authorization", AUTH_HEADER);
+        for (int i = 0; i < flowLogIds.length; i++) {
+            request = request.formParam("FlowLogId." + (i + 1), flowLogIds[i]);
+        }
+        return request.when().post("/").then();
     }
 
     private static String createFlowLogWith(String... extraParams) {
@@ -219,7 +262,7 @@ class Ec2FlowLogIntegrationTest {
     }
 
     @Test
-    @Order(15)
+    @Order(16)
     void cloudWatchFlowLogKeepsItsLogGroupName() {
         String id = createFlowLogWith(
                 "LogDestinationType", "cloud-watch-logs",
@@ -232,7 +275,7 @@ class Ec2FlowLogIntegrationTest {
     }
 
     @Test
-    @Order(16)
+    @Order(17)
     void logGroupNameWithoutADestinationTypeDefaultsToCloudWatchLogs() {
         String id = createFlowLogWith("LogGroupName", "/rep/fl-default");
 
@@ -242,7 +285,7 @@ class Ec2FlowLogIntegrationTest {
     }
 
     @Test
-    @Order(17)
+    @Order(18)
     void s3FlowLogHasNoLogGroupName() {
         String id = createFlowLogWith(
                 "LogDestinationType", "s3",

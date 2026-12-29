@@ -3,7 +3,9 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.services.cloudformation.model.StackInstance;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
+import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
@@ -41,6 +43,8 @@ class StackSetAutoDeploymentOperationTest {
     private static final String MANAGEMENT = "111111111111";
     private static final String ACCOUNT = "222222222222";
     private static final String REGION = "us-east-1";
+    private static final String OTHER_ACCOUNT = "333333333333";
+    private static final String OTHER_REGION = "us-west-2";
     private static final String TARGET = "ou-abcd-abcdefgh";
     private static final String SET = "auto-operations";
 
@@ -120,6 +124,33 @@ class StackSetAutoDeploymentOperationTest {
 
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
                 assertAutomaticOperation("CREATE", "FAILED", 2));
+    }
+
+    @Test
+    void anAutomaticDeploymentFollowsTheInstanceDeleteThatIsRunning() throws Exception {
+        OrganizationAccount other = new OrganizationAccount();
+        other.setId(OTHER_ACCOUNT);
+        other.setStatus("ACTIVE");
+        when(organizations.listAccountsForParent(MANAGEMENT, TARGET)).thenReturn(List.of(other));
+        service.createStackInstances(SET, List.of(), List.of(REGION, OTHER_REGION), List.of(TARGET), null);
+        CompletableFuture<Void> stackDelete = new CompletableFuture<>();
+        when(cloudFormation.deleteStack(anyString(), anyString(), anyString(), anyBoolean())).thenAnswer(ignored -> {
+            service.accountPlacementChanged(MANAGEMENT, ACCOUNT);
+            return stackDelete;
+        });
+        CompletableFuture<StackSetOperation> delete = CompletableFuture.supplyAsync(() ->
+                service.deleteStackInstances(SET, List.of(), List.of(OTHER_REGION), List.of(TARGET), false));
+        await().atMost(Duration.ofSeconds(5)).until(() ->
+                "RUNNING".equals(service.listStackSetOperations(SET).getFirst().getStatus()));
+        await().during(Duration.ofMillis(200)).atMost(Duration.ofSeconds(5)).until(() ->
+                service.listStackInstances(SET, ACCOUNT, null).isEmpty());
+
+        stackDelete.complete(null);
+
+        assertEquals("SUCCEEDED", delete.get(5, TimeUnit.SECONDS).getStatus());
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertEquals(List.of(REGION), service.listStackInstances(SET, ACCOUNT, null).stream()
+                        .map(StackInstance::getRegion).toList()));
     }
 
     @Test
@@ -267,8 +298,13 @@ class StackSetAutoDeploymentOperationTest {
         when(cloudFormation.deleteStack(anyString(), eq(REGION), eq(protectedAccount), anyBoolean()))
                 .thenThrow(new AwsException("ValidationError", "Termination protection is enabled", 400));
 
+        // The three are begun with at once, so that the one that fails ends none of the others.
+        StackSetOperationPreferences atOnce = new StackSetOperationPreferences();
+        atOnce.setConcurrencyMode("SOFT_FAILURE_TOLERANCE");
+        atOnce.setMaxConcurrentCount(3);
+
         StackSetOperation operation = assertDoesNotThrow(() ->
-                service.deleteStackInstances(SET, List.of(), List.of(REGION), List.of(TARGET), false));
+                service.deleteStackInstances(SET, List.of(), List.of(REGION), List.of(TARGET), false, atOnce));
 
         assertEquals("FAILED", operation.getStatus());
         assertEquals("FAILED",

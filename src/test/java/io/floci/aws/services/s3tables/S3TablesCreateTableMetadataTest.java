@@ -58,12 +58,12 @@ class S3TablesCreateTableMetadataTest {
     @Test
     void aSchemaWritesTheFirstMetadataFileInTheTablesWarehouse() {
         Map<String, Object> iceberg = Map.of("schema", SCHEMA);
-        when(writer.writeInitialMetadata(anyString(), any())).thenAnswer(call -> call.getArgument(0)
+        when(writer.writeInitialMetadata(any(), anyString(), any())).thenAnswer(call -> call.getArgument(1)
                 + "/metadata/00000-a.metadata.json");
 
         S3Table table = create(Map.of("iceberg", iceberg));
 
-        verify(writer).writeInitialMetadata(table.getWarehouseLocation(), iceberg);
+        verify(writer).writeInitialMetadata(any(), eq(table.getWarehouseLocation()), eq(iceberg));
         assertEquals(table.getWarehouseLocation() + "/metadata/00000-a.metadata.json", table.getMetadataLocation());
         assertEquals(table.getMetadataLocation(),
                 service.getTable(bucket, "sales", "orders", REGION).getMetadataLocation());
@@ -78,7 +78,7 @@ class S3TablesCreateTableMetadataTest {
             assertNull(table.getMetadataLocation(), String.valueOf(metadata));
             service.deleteTable(bucket, "sales", "orders", REGION);
         }
-        verify(writer, never()).writeInitialMetadata(anyString(), any());
+        verify(writer, never()).writeInitialMetadata(any(), anyString(), any());
     }
 
     @Test
@@ -87,7 +87,7 @@ class S3TablesCreateTableMetadataTest {
 
         S3Table table = create(Map.of("iceberg", iceberg));
 
-        verify(writer).writeInitialMetadata(table.getWarehouseLocation(), iceberg);
+        verify(writer).writeInitialMetadata(any(), eq(table.getWarehouseLocation()), eq(iceberg));
         assertNull(table.getMetadataLocation());
         assertEquals(List.of("orders"), service.listTables(bucket, "sales", null, REGION).stream()
                 .map(S3Table::getName).toList());
@@ -96,18 +96,18 @@ class S3TablesCreateTableMetadataTest {
     @Test
     void propertiesWithoutASchemaGoToTheWriterToBeRefused() {
         Map<String, Object> iceberg = Map.of("properties", Map.of("format-version", "3"));
-        when(writer.writeInitialMetadata(anyString(), any()))
+        when(writer.writeInitialMetadata(any(), anyString(), any()))
                 .thenThrow(new AwsException("BadRequestException", "The specified metadata is not valid", 400));
 
         assertThrows(AwsException.class, () -> create(Map.of("iceberg", iceberg)));
 
-        verify(writer).writeInitialMetadata(anyString(), eq(iceberg));
+        verify(writer).writeInitialMetadata(any(), anyString(), eq(iceberg));
         assertTrue(service.listTables(bucket, "sales", null, REGION).isEmpty());
     }
 
     @Test
     void aFailedWriteLeavesNoTableAndNoWarehouse() {
-        when(writer.writeInitialMetadata(anyString(), any())).thenThrow(new IllegalStateException("disk full"));
+        when(writer.writeInitialMetadata(any(), anyString(), any())).thenThrow(new IllegalStateException("disk full"));
 
         assertThrows(IllegalStateException.class, () -> create(Map.of("iceberg", Map.of("schema", SCHEMA))));
 

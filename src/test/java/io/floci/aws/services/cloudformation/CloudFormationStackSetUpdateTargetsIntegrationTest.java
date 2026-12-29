@@ -132,9 +132,9 @@ class CloudFormationStackSetUpdateTargetsIntegrationTest {
     void targetsThatDoNotBelongTogetherAreRefusedAndNothingChanges() {
         assertUpdateRefused("ValidationError", request -> request.accounts(ACCOUNT_A));
         assertUpdateRefused("ValidationError", request -> request.regions(EAST));
-        assertUpdateRefused("InvalidOperationException", request -> request.regions(EAST)
+        assertUpdateRefused("ValidationError", request -> request.regions(EAST)
                 .deploymentTargets(targets -> targets.organizationalUnitIds("ou-abcd-12345678")));
-        assertUpdateRefused("InvalidOperationException", request -> request.regions(EAST).accounts(ACCOUNT_A)
+        assertUpdateRefused("ValidationError", request -> request.regions(EAST).accounts(ACCOUNT_A)
                 .deploymentTargets(targets -> targets.organizationalUnitIds("ou-abcd-12345678")));
 
         assertTimeouts("11", "11", "11", "11");

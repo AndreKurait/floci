@@ -4,7 +4,9 @@ Run with: pytest tools/aws -q  (or: make iam-authorized-actions-test)
 """
 from __future__ import annotations
 
+import ast
 import copy
+import inspect
 import json
 import shlex
 import subprocess
@@ -596,6 +598,16 @@ def test_generating_from_saved_files_writes_a_file_check_accepts(tmp_path):
     assert r.main(["--source-dir", str(sources), "--output", str(output), "--routes", routes]) == 0
     assert r.main(["--check", "--output", str(output), "--routes", routes]) == 0
     assert r.main(["--verify", "--source-dir", str(sources), "--output", str(output)]) == 0
+
+
+def test_the_online_verification_imports_each_fetcher_before_it_compares_its_source():
+    # The other verifications here read saved documents, so none of them gets to the pages the fetchers read.
+    main = ast.parse(inspect.getsource(r.main))
+    imported = {alias.name: node.lineno for node in ast.walk(main) if isinstance(node, ast.Import)
+                for alias in node.names}
+    late = {node.id for node in ast.walk(main) if isinstance(node, ast.Name) and node.id.startswith("fetch_")
+            and node.lineno < imported.get(node.id, sys.maxsize)}
+    assert late <= set(vars(r)), "used before main imports it"
 
 
 def test_verification_fails_where_the_reference_no_longer_lists_the_operation_a_post_is_served_as(tmp_path, monkeypatch,
@@ -8678,6 +8690,143 @@ def test_an_eventbridge_action_without_a_key_or_a_page_whose_condition_key_chang
         r.events_forwarded(events_documents(), moved, via)
 
 
+EVENTS_KEYED = ("CreateEventBus", "UpdateEventBus", "CreateArchive", "UpdateArchive", "CreateConnection",
+                "UpdateConnection")
+EVENTS_KEY_ACTIONS = ("DescribeKey", "GenerateDataKey", "GenerateDataKeyWithoutPlaintext", "Encrypt", "Decrypt",
+                      "ReEncryptFrom", "ReEncryptTo")
+# A re-encryption's request holds two contexts, whose members the generator tells apart by the action.
+EVENTS_KMS_MODEL = {
+    "operations": {**{name: {"input": {"shape": name}} for name in EVENTS_KEY_ACTIONS if "ReEncrypt" not in name},
+                   "ReEncrypt": {"input": {"shape": "ReEncrypt"}}},
+    "shapes": {"DescribeKey": {"type": "structure", "members": {"KeyId": {"shape": "KeyId"}}},
+               **{name: {"type": "structure", "members": {"EncryptionContext": {"shape": "Context"}}}
+                  for name in ("GenerateDataKey", "GenerateDataKeyWithoutPlaintext", "Encrypt", "Decrypt")},
+               "ReEncrypt": {"type": "structure", "members": {"SourceEncryptionContext": {"shape": "Context"},
+                                                              "DestinationEncryptionContext": {"shape": "Context"}}},
+               "Context": {"type": "map"}, "KeyId": {"type": "string"}}}
+
+
+def events_key_documents(*without: str) -> list[dict]:
+    """The Service Reference's EventBridge and the AWS KMS actions on the key it encrypts with, but for `without`."""
+    return [{"Name": "events", "Operations": [{"Name": name} for name in (*EVENTS_KEYED, "DescribeEventBus")]},
+            {"Name": "kms", "Actions": [
+                {"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": [
+                    "kms:RequestAlias", "kms:ViaService", *([] if name == "DescribeKey" else [
+                        "kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys"])]}
+                for name in EVENTS_KEY_ACTIONS if name not in without]}]
+
+
+def events_key_model(member: str = "KmsKeyIdentifier") -> dict:
+    return {"metadata": {"endpointPrefix": "events"},
+            "operations": {**{name: {"input": {"shape": "Encrypted"}} for name in EVENTS_KEYED},
+                           # An answer that holds the member names no key.
+                           "DescribeEventBus": {"input": {"shape": "Named"}, "output": {"shape": "Encrypted"}}},
+            "shapes": {"Named": {"type": "structure", "members": {"Name": {"shape": "Text"}}},
+                       "Encrypted": {"type": "structure", "members": {member: {"shape": "Text"}}},
+                       "Text": {"type": "string"}}}
+
+
+def events_key_handlers(**changed: list[str]) -> dict:
+    """What the handlers of the three types need, each kind's create and update alike but for a connection's."""
+    bus = [f"kms:{name}" for name in EVENTS_KEY_ACTIONS]
+    needed = {"EventBus": (bus, bus), "Archive": (["kms:DescribeKey", "kms:Decrypt"],) * 2,
+              "Connection": (["kms:DescribeKey", "kms:GenerateDataKey", "kms:Decrypt"],
+                             ["kms:DescribeKey", "kms:GenerateDataKey", "kms:Decrypt", "kms:Encrypt"]),
+              **{kind: (actions, actions) for kind, actions in changed.items()}}
+    return {f"AWS::Events::{kind}": {"handlers": {
+        "create": [f"events:Create{kind}", "events:DescribeEventBus", *create],
+        "update": [f"events:Update{kind}", *update]}} for kind, (create, update) in needed.items()}
+
+
+def events_keys(read, documents=None, source=None, model=None, handlers=None):
+    return read(documents or events_key_documents(), source or r.load_eventbridge_kms_permissions(),
+                model or events_key_model(), EVENTS_KMS_MODEL, handlers or events_key_handlers())
+
+
+def the_actions(found: dict) -> dict[str, list[str]]:
+    return {name: [use["action"].removeprefix("kms:") for use in uses] for name, uses in found["events"].items()}
+
+
+def test_whoever_gives_an_event_bus_an_archive_or_a_connection_a_key_is_asked_what_aws_lists() -> None:
+    found = events_keys(r.events_key_requests)
+    # For an event bus the guide's own list, in its order, and not what else its handlers need.
+    bus = ["GenerateDataKeyWithoutPlaintext", "Decrypt", "Encrypt", "ReEncryptFrom", "ReEncryptTo", "DescribeKey"]
+    assert the_actions(found) == {
+        "CreateEventBus": bus, "UpdateEventBus": bus, "CreateArchive": ["DescribeKey", "Decrypt"],
+        "UpdateArchive": ["DescribeKey", "Decrypt"], "CreateConnection": ["DescribeKey", "GenerateDataKey", "Decrypt"],
+        "UpdateConnection": ["DescribeKey", "GenerateDataKey", "Decrypt", "Encrypt"]}
+    of_an_archive = {"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService", "endpoint": "events",
+                     "context": {"member": "EncryptionContext", "pairs": {"aws:events:event-bus:arn": "arn"}},
+                     "undocumented": ["kms:RequestAlias"]}
+    assert found["events"]["CreateArchive"][1] == of_an_archive
+    # A connection's requests come through AWS Secrets Manager, for the secret that holds its authorization.
+    assert found["events"]["CreateConnection"][2] == {
+        **of_an_archive, "endpoint": "secretsmanager",
+        "context": {"member": "EncryptionContext", "pairs": {"SecretARN": "arn"}}}
+    assert "context" not in found["events"]["CreateArchive"][0]
+    assert [each for each in r._section_problems({"forwarded": found}, {}) if each.startswith("forwarded ")] == []
+    for missing in (0, 1):
+        assert events_keys(r.events_key_requests, documents=[events_key_documents()[missing]]) == {}
+        assert events_keys(r.events_principal_keys, documents=[events_key_documents()[missing]]) == {}
+
+
+def test_eventbridge_itself_is_asked_what_the_guides_key_policies_allow_it() -> None:
+    found = events_keys(r.events_principal_keys)
+    archive = ["GenerateDataKey", "Decrypt", "ReEncryptFrom", "ReEncryptTo", "DescribeKey"]
+    assert the_actions(found) == {
+        "CreateEventBus": ["GenerateDataKey", "Decrypt", "DescribeKey"],
+        "UpdateEventBus": ["GenerateDataKey", "Decrypt", "DescribeKey"],
+        "CreateArchive": archive, "UpdateArchive": archive}
+    assert {tuple(use["undocumented"]) for uses in found["events"].values() for use in uses} == {("kms:RequestAlias",)}
+    assert [each for each in r._section_problems({"principalKeys": found}, {})
+            if each.startswith("principalKeys")] == []
+
+
+def test_the_vendored_sources_of_eventbridges_keys_give_the_vendored_requests() -> None:
+    vendored, source = json.loads(r.OUTPUT.read_text()), r.load_eventbridge_kms_permissions()
+    handlers = json.loads(r.CFN_HANDLER_PERMISSIONS.read_text())["types"]
+    asked = {name: [use["action"] for use in uses] for name, uses in vendored["forwarded"]["events"].items()}
+    assert asked["CreateEventBus"] == asked["UpdateEventBus"] == source["busKey"]["needed"]
+    for kind in ("Archive", "Connection"):
+        for name in ("create", "update"):
+            assert asked[name.capitalize() + kind] == [
+                action for action in handlers["AWS::Events::" + kind]["handlers"][name] if action.startswith("kms:")]
+    own = vendored["principalKeys"]["events"]
+    assert set(own) == {"CreateEventBus", "UpdateEventBus", "CreateArchive", "UpdateArchive"}
+    assert {use["action"] for use in own["CreateEventBus"]} == set(source["busKeyPolicy"]["needed"])
+    assert own["CreateEventBus"][0]["action"] == own["CreateArchive"][0]["action"] == "kms:GenerateDataKey"
+
+
+def changed_source(section: str, **changed) -> dict:
+    source = r.load_eventbridge_kms_permissions()
+    return {**source, section: {**source[section], **changed}}
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"handlers": events_key_handlers(Archive=[])}, "not what the Amazon EventBridge user guide lists"),
+    ({"handlers": events_key_handlers(EventBus=["kms:Decrypt"])}, "not what the Amazon EventBridge user guide lists"),
+    ({"handlers": events_key_handlers(Connection=["kms:Decrypt"])}, "not what the Amazon EventBridge user guide lists"),
+    ({"model": events_key_model("KmsKey")}, "with a KmsKeyIdentifier, not one operation"),
+    ({"source": changed_source("connectionKey", viaService="events.*.amazonaws.com")}, "not AWS Secrets Manager"),
+    ({"documents": events_key_documents("Decrypt")}, "kms:Decrypt"),
+])
+def test_what_the_caller_who_names_a_key_needs_fails_when_unread_rather_than_dropping_a_check(changed, message) -> None:
+    with pytest.raises(ValueError, match=message):
+        events_keys(r.events_key_requests, **changed)
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": changed_source("busKeyPolicy", principal="pipes.amazonaws.com")}, "not EventBridge"),
+    ({"source": changed_source("archiveKeyPolicy", conditions=["aws:SourceArn"])}, "not EventBridge"),
+    ({"source": changed_source("sourceConditions", conditions=["aws:SourceArn"])}, "not to the event bus and the account"),
+    ({"model": events_key_model("KmsKey")}, "with a KmsKeyIdentifier, not one operation"),
+    ({"documents": events_key_documents("ReEncryptFrom", "ReEncryptTo")}, "ReEncrypt"),
+])
+def test_what_eventbridge_itself_needs_fails_when_unread_rather_than_dropping_a_check(changed, message) -> None:
+    with pytest.raises(ValueError, match=message):
+        events_keys(r.events_principal_keys, **changed)
+
+
 # --------------------------------------------------------------------------- #
 # companions: the action a delivery source needs of the service sending its logs
 # --------------------------------------------------------------------------- #
@@ -10661,13 +10810,128 @@ def test_the_vendored_sources_of_s3_tables_give_the_vendored_requests():
     assert {name: [each["action"] for each in uses] for name, uses in vendored["forwarded"]["s3tables"].items()} == {
         "CreateTableBucket": ["kms:DescribeKey"], "PutTableBucketEncryption": ["kms:DescribeKey"]}
     assert {principal: {name: [each["action"] for each in uses] for name, uses in operations.items()}
-            for principal, operations in vendored["principalKeys"].items()} == {
+            for principal, operations in vendored["principalKeys"].items() if principal != "events"} == {
         "maintenance.s3tables": {"CreateTable": r.load_s3tables_kms_permissions()["maintenance"]["actions"]}}
 
 
-def test_the_vendored_s3_tables_key_source_is_required(tmp_path):
+def test_the_vendored_s3_tables_sources_are_required(tmp_path):
     with pytest.raises(FileNotFoundError):
         r.load_s3tables_kms_permissions(tmp_path / "s3tables-kms-permissions.json")
+    with pytest.raises(FileNotFoundError):
+        r.load_s3tables_data_actions(tmp_path / "s3tables-data-actions.json")
+    with pytest.raises(FileNotFoundError):
+        r.load_athena_s3tables_permissions(tmp_path / "athena-s3tables-permissions.json")
+
+
+TABLES_DATA = {"s3tables:GetTableData": ["GetObject", "ListParts"],
+               "s3tables:PutTableData": ["PutObject", "UploadPart"]}
+TABLES_DATA_REFERENCE = [
+    {"Name": "s3tables", "Actions": [{"Name": name} for name in ("GetTableData", "PutTableData")]},
+    {"Name": "s3", "Actions": [{"Name": name} for name in ("GetObject", "GetObjectVersion", "PutObject",
+                                                          "ListMultipartUploadParts", "DeleteObject")]}]
+
+
+def held_data_actions(actions=None, documents=TABLES_DATA_REFERENCE, authorized=None):
+    return r.held_data_actions(
+        documents, {"actions": actions or TABLES_DATA},
+        {"s3": authorized or {"ListParts": "s3:ListMultipartUploadParts", "UploadPart": "s3:PutObject"}},
+        {"s3": {"GetObject": {"parameter": "versionId", "without": "s3:GetObject", "with": "s3:GetObjectVersion"}}})
+
+
+def test_a_tables_data_needs_the_action_of_s3_tables_the_guide_gives_the_s3_api():
+    found = held_data_actions()
+    assert found == {"s3tables": {
+        "s3:GetObject": "s3tables:GetTableData", "s3:GetObjectVersion": "s3tables:GetTableData",
+        "s3:ListMultipartUploadParts": "s3tables:GetTableData", "s3:PutObject": "s3tables:PutTableData"}}
+    assert r._section_problems({"heldDataActions": found}, {}) == r._section_problems({}, {})
+    assert held_data_actions(documents=TABLES_DATA_REFERENCE[:1]) == {}
+    assert held_data_actions(documents=TABLES_DATA_REFERENCE[1:]) == {}
+    vendored = json.loads(r.OUTPUT.read_text())["heldDataActions"]
+    assert list(vendored) == ["s3tables"]
+    assert set(vendored["s3tables"].values()) == set(r.load_s3tables_data_actions()["actions"])
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"actions": {"s3tables:GetTableRows": ["GetObject"]}}, "does not list them all"),
+    ({"actions": {"s3tables:GetTableData": ["ReadObject"]}}, "does not list them all"),
+    ({"actions": {"s3tables:GetTableData": ["UploadPart"], "s3tables:PutTableData": ["PutObject"]}},
+     "need both s3tables:GetTableData and s3tables:PutTableData"),
+])
+def test_an_api_of_a_tables_data_the_generator_cannot_place_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        held_data_actions(**changed)
+
+
+@pytest.mark.parametrize("held", [{"s3tables:GetObject": "s3tables:GetTableData"}, {"s3:GetObject": "s3:GetObject"},
+                                  {"GetObject": "s3tables:GetTableData"}])
+def test_a_held_data_action_of_the_wrong_service_is_a_problem(held):
+    assert [each for each in r._section_problems({"heldDataActions": {"s3tables": held}}, {})
+            if each.startswith("heldDataActions")] != []
+
+
+TABLES_CATALOG_TYPES = {"CreateTable": "TableBucket", "GetTable": "Table", "GetTableData": "Table",
+                        "GetTableMetadataLocation": "Table", "ListTables": "TableBucket", "PutTableData": "Table",
+                        "RenameTable": "Table", "RevealTable": "Table"}
+TABLES_CATALOG_LIST = ("CreateTable", "GetTable", "GetTableData", "ListTables", "PutTableData")
+
+
+def catalog_actions(listed=TABLES_CATALOG_LIST, namespace="s3tables", types=None, routes=True, model=None,
+                    companions=("s3tables:GetTableData",)):
+    """`r.catalog_actions` on a list of the Athena guide and the S3 guide's operations of the Iceberg REST endpoint."""
+    documents = [{"Name": "s3tables", "Actions": [
+        {"Name": name, "Resources": [{"Name": each} for each in ([kind] if isinstance(kind, str) else kind)]}
+        for name, kind in {**TABLES_CATALOG_TYPES, **(types or {})}.items()]}]
+    operations = {"GetTableMetadataLocation": {"companions": [{"action": action} for action in companions]},
+                  "CreateTable": {"companions": [{"action": "s3tables:PutTableData"}]}, "ListTables": {},
+                  "RenameTable": {}}
+    answers = {"GetTable": ("metadataLocation", "versionToken", "name"), "ListTables": ("tables",),
+               "GetTableMetadataLocation": ("metadataLocation", "versionToken"),
+               "RevealTable": ("metadataLocation", "versionToken"), "CreateTable": ("versionToken",)}
+    return r.catalog_actions(
+        documents, {"s3tables-iceberg-rest": {"operations": operations}} if routes else {},
+        {"namespace": namespace, "actions": [f"s3tables:{name}" for name in listed]},
+        model or {"operations": {**{name: {"output": {"shape": name}} for name in answers}, "RenameTable": {}},
+                  "shapes": {name: {"members": dict.fromkeys(members)} for name, members in answers.items()}})
+
+
+def test_what_athena_asks_of_an_s3_tables_catalog_needs_the_actions_of_both_guides():
+    found = catalog_actions()
+    # The Athena guide lists no action for a table's metadata location, which GetTable answers too, and no rename.
+    assert found == {"athena": {
+        "CreateTable": [{"action": "s3tables:CreateTable", "type": "TableBucket"},
+                        {"action": "s3tables:PutTableData", "type": "Table"}],
+        "GetTableMetadataLocation": [{"action": "s3tables:GetTable", "type": "Table"},
+                                     {"action": "s3tables:GetTableData", "type": "Table"}],
+        "ListTables": [{"action": "s3tables:ListTables", "type": "TableBucket"}]}}
+    assert r._section_problems({"catalogActions": found}, {}) == r._section_problems({}, {})
+    assert catalog_actions((*TABLES_CATALOG_LIST, "GetTableMetadataLocation"))["athena"]["GetTableMetadataLocation"][0] \
+        == {"action": "s3tables:GetTableMetadataLocation", "type": "Table"}
+    assert catalog_actions(routes=False) == {}
+    assert r.catalog_actions([], {"s3tables-iceberg-rest": {"operations": {}}}, {}) == {}
+    vendored = json.loads(r.OUTPUT.read_text())["catalogActions"]
+    assert list(vendored) == ["athena"]
+    assert {each["action"] for needed in vendored["athena"].values() for each in needed} == set(
+        r.load_athena_s3tables_permissions()["actions"])
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"namespace": "glue"}, "lists permissions of glue, not of s3tables"),
+    ({"types": {"CreateTable": ["TableBucket", "Table"]}}, "not one"),
+    ({"types": {"CreateTable": []}}, "not one"),
+    ({"listed": (*TABLES_CATALOG_LIST, "RevealTable")}, "lacks s3tables:GetTableMetadataLocation, and"),
+    ({"companions": ("s3tables:GetTableData", "s3tables:RenameTable")}, "list doesn't hold them all"),
+])
+def test_a_permission_of_athenas_the_generator_cannot_place_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        catalog_actions(**changed)
+
+
+@pytest.mark.parametrize("needed", [[], {}, [{"action": "s3tables:DeleteTable"}],
+                                    [{"action": "DeleteTable", "type": "Table"}],
+                                    [{"action": "s3tables:DeleteTable", "type": ""}]])
+def test_a_catalog_action_without_an_action_on_a_type_is_a_problem(needed):
+    assert [each for each in r._section_problems({"catalogActions": {"athena": {"DeleteTable": needed}}}, {})
+            if each.startswith("catalogActions")] != []
 
 
 @pytest.mark.parametrize("changed, message", [
@@ -11260,6 +11524,122 @@ def test_the_vendored_redshift_key_source_is_required(tmp_path):
 def test_a_redshift_source_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
     with pytest.raises(ValueError, match=message):
         redshift_forwarded(**changed)
+
+
+SAGEMAKER_KEY_REFERENCE = [
+    {"Name": "sagemaker", "Operations": [], "Actions": [
+        {"Name": "CreateTrainingJob", "Resources": [{"Name": "training-job"}, {"Name": "training-plan"}]}]},
+    {"Name": "kms", "Actions": [key_action("CreateGrant", "kms:GrantOperations"),
+                                key_action("GenerateDataKeyWithoutPlaintext", "kms:EncryptionContextKeys")]}]
+SAGEMAKER_KEY_NEEDS = {"CreateDomain": ["kms:CreateGrant", "kms:GenerateDataKeyWithoutPlainText"],
+                       "CreateEndpoint": ["kms:CreateGrant"], "CreateTrainingJob": ["kms:CreateGrant"]}
+SAGEMAKER_VOLUME_GRANT = {"operation": "CreateTrainingJob", "action": "kms:CreateGrant",
+                          "allows": ["Encrypt", "CreateGrant"]}
+SAGEMAKER_KEY_POLICY = ("<p>The key.</p> <p>The KMS key policy must grant permission to the IAM role that you specify "
+                        "in your <code>CreateEndpoint</code>, <code>UpdateEndpoint</code> requests. More.</p>")
+
+
+def sagemaker_model(signing="sagemaker", documentation=SAGEMAKER_KEY_POLICY,
+                    operations=("CreateDomain", "CreateEndpoint", "CreateTrainingJob", "UpdateEndpoint")):
+    return {"sagemaker": {"metadata": {"endpointPrefix": "api.sagemaker", "signingName": signing},
+                          "operations": {"CreateEndpointConfig": {"input": {"shape": "Config"}},
+                                         **{name: {} for name in operations}},
+                          "shapes": {"Config": {"members": {"KmsKeyId": {"documentation": documentation}}}}},
+            "kms": {"shapes": {"GrantOperation": {"enum": ["Decrypt", "Encrypt", "CreateGrant"]}}}}.__getitem__
+
+
+def sagemaker_source(needs=None, grant=None, roles=("CreateTrainingJob",)):
+    return {"operations": {name: {"actions": actions, "orRole": name in roles}
+                           for name, actions in (SAGEMAKER_KEY_NEEDS if needs is None else needs).items()},
+            "volumeGrant": {**SAGEMAKER_VOLUME_GRANT, **(grant or {})}}
+
+
+def sagemaker_forwarded(documents=SAGEMAKER_KEY_REFERENCE, needs=None, via=None, models=None):
+    return r.sagemaker_forwarded(
+        documents, sagemaker_source(needs),
+        {"Amazon SageMaker AI": "sagemaker.AWS_region.amazonaws.com"} if via is None else via,
+        models or sagemaker_model())
+
+
+def sagemaker_role_keys(documents=SAGEMAKER_KEY_REFERENCE, **source):
+    return r.sagemaker_role_keys(documents, sagemaker_source(**source), sagemaker_model())
+
+
+def test_what_sagemaker_encrypts_needs_what_its_reference_lists_on_the_key():
+    found = sagemaker_forwarded()
+    grant = {"action": "kms:CreateGrant", "type": "key", "viaService": "kms:ViaService", "endpoint": "sagemaker",
+             "request": dict.fromkeys([*r.UNDOCUMENTED_GRANT, "Operations"])}
+    # The Service Reference's spelling, and the update of an endpoint as botocore's words on the key name it.
+    assert found == {"sagemaker": {"CreateDomain": [grant, {
+        "action": "kms:GenerateDataKeyWithoutPlaintext", "type": "key", "viaService": "kms:ViaService",
+        "endpoint": "sagemaker", "undocumented": ["kms:EncryptionContextKeys"]}],
+        "CreateEndpoint": [grant], "UpdateEndpoint": [grant],
+        "CreateTrainingJob": [{**grant, "request": {**grant["request"], "Operations": ["Encrypt", "CreateGrant"]}}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert sagemaker_forwarded(SAGEMAKER_KEY_REFERENCE[:1]) == sagemaker_forwarded(SAGEMAKER_KEY_REFERENCE[1:]) == {}
+
+
+def test_the_vendored_table_holds_what_a_sagemaker_key_needs():
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["forwarded"]["sagemaker"]
+    source = r.load_sagemaker_kms_permissions()["operations"]
+    assert set(vendored) == {*source, "UpdateEndpoint"}
+    assert {name: [use["action"].lower() for use in vendored[name]] for name in source} == {
+        name: [action.lower() for action in row["actions"]] for name, row in source.items()}
+
+
+def test_the_role_of_a_training_job_makes_the_grant_for_its_volume_through_no_service():
+    found = sagemaker_role_keys()
+    assert found == {"sagemaker": {"training-job": [{
+        "action": "kms:CreateGrant", "type": "key", "endpoint": "sagemaker",
+        "request": {**dict.fromkeys(r.UNDOCUMENTED_GRANT), "Operations": ["Encrypt", "CreateGrant"]}}]}}
+    document = anchored()
+    document["roleKeys"] = found
+    assert r.validate(document, []) == []
+    assert sagemaker_role_keys(SAGEMAKER_KEY_REFERENCE[:1]) == sagemaker_role_keys(SAGEMAKER_KEY_REFERENCE[1:]) == {}
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    use, = vendored["roleKeys"]["sagemaker"]["training-job"]
+    caller, = vendored["forwarded"]["sagemaker"]["CreateTrainingJob"]
+    assert use["request"]["Operations"] == r.load_sagemaker_kms_permissions()["volumeGrant"]["allows"]
+    assert caller == {**use, "viaService": "kms:ViaService"}
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"roles": ()}, "not a grant its operation needs"),
+    ({"grant": {"action": "kms:RetireGrant"}}, "not a grant its operation needs"),
+    ({"grant": {"allows": ["Encrypt", "Undo"]}}, "not a grant its operation needs"),
+    ({"grant": {"operation": "CreateStudio"}}, "not a grant its operation needs"),
+    ({"needs": {**SAGEMAKER_KEY_NEEDS, "CreateTrainingJob": ["kms:CreateGrant", "kms:Decrypt"]}},
+     "not a grant its operation needs"),
+    ({"documents": [{"Name": "sagemaker", "Operations": []}, SAGEMAKER_KEY_REFERENCE[1]]}, "the resource types"),
+])
+def test_a_grant_for_a_volume_that_its_operation_does_not_need_fails(changed, message):
+    with pytest.raises(ValueError, match=message):
+        sagemaker_role_keys(**changed)
+
+
+def test_the_vendored_sagemaker_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_sagemaker_kms_permissions(tmp_path / "sagemaker-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not one of sagemaker"),
+    ({"models": sagemaker_model(signing="studio")}, "not one of studio"),
+    ({"needs": {}}, "not each an operation"),
+    ({"needs": {**SAGEMAKER_KEY_NEEDS, "CreateStudio": ["kms:CreateGrant"]}}, "not each an operation"),
+    ({"needs": {"CreateDomain": ["kms:CreateGrant"]}}, "not one of the operations the guide lists"),
+    ({"models": sagemaker_model(documentation="<p>The key.</p>")}, "not one of the operations the guide lists"),
+    ({"models": sagemaker_model(operations=("CreateDomain", "CreateEndpoint", "CreateTrainingJob"))},
+     "not one of the operations the guide lists"),
+    ({"needs": {**SAGEMAKER_KEY_NEEDS, "CreateTrainingJob": ["kms:GenerateDataKeyWithoutPlainText"]}},
+     "not a grant its operation needs"),
+    ({"needs": {**SAGEMAKER_KEY_NEEDS, "CreateDomain": ["kms:Sign"]}}, "kms:Sign"),
+])
+def test_a_sagemaker_source_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        sagemaker_forwarded(**changed)
 
 
 BEDROCK_KEY_REFERENCE = [

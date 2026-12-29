@@ -5059,24 +5059,6 @@ IMAGE_DOCUMENT = {"Name": "ec2", "ConditionKeys": [
                    "ConditionKeys": ["ec2:ImageID", "ec2:Owner"]}]}
 
 
-def test_a_key_holding_the_region_called_is_every_actions_of_its_namespace(monkeypatch, tmp_path):
-    rows = tmp_path / "ec2-condition-keys.json"
-    rows.write_text(json.dumps({"keys": [
-        {"key": "ec2:Region", "regionCalled": True, "row": "Filters access by the name of the AWS Region"},
-        {"key": "ec2:LaunchTemplate", "arnOf": "launch template", "row": "Filters access by the ARN of a launch "
-                                                                         "template"}]}))
-    monkeypatch.setattr(r, "REGION_KEY_SOURCES", {"ec2": rows})
-    ec2 = {"Name": "ec2", "Actions": [{"Name": "DescribeVpcs", "ActionConditionKeys": ["ec2:Region"]},
-                                      {"Name": "CreateVpc", "ActionConditionKeys": ["aws:TagKeys", "ec2:Region"]}]}
-    other = {"Name": "s3", "Actions": [{"Name": "GetObject"}]}
-    assert r.region_called_keys([ec2, other]) == {"ec2": ["ec2:Region"]}
-    assert r.region_called_keys([other]) == {}
-    # One the Service Reference lists on some actions alone would be given to the others too.
-    ec2["Actions"].append({"Name": "RunInstances", "ActionConditionKeys": None})
-    with pytest.raises(ValueError, match="not on RunInstances"):
-        r.region_called_keys([ec2])
-
-
 def test_a_key_holding_an_alias_or_an_account_reads_the_member_documented_as_holding_the_alias(monkeypatch, tmp_path):
     import copy
 

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -154,7 +155,8 @@ class Ec2SecurityGroupRevokeRulesIntegrationTest {
                 .formParam("IpPermissions.1.IpProtocol", "tcp")
                 .formParam("IpPermissions.1.FromPort", "443").formParam("IpPermissions.1.ToPort", "443")
                 .formParam("IpPermissions.1.IpRanges.1.CidrIp", "192.168.0.0/16")
-                .header("Authorization", AUTH_HEADER).when().post("/").then().statusCode(200);
+                .header("Authorization", AUTH_HEADER).when().post("/").then().statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidPermission.NotFound"));
 
         assertEquals(before, ruleIds(groupId));
     }

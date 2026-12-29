@@ -640,7 +640,7 @@ class CloudFrontServiceTest {
         primary.getConfig().setCallerReference("the-primary");
         String id = service.createDistribution(primary, Map.of()).getId();
 
-        try (Response refused = new CloudFrontController(service).copyDistribution(id,
+        try (Response refused = new CloudFrontController(service).copyDistribution(id, null,
                 "<CopyDistributionRequest><CallerReference>the-copy</CallerReference></CopyDistributionRequest>")) {
             assertEquals(409, refused.getStatus());
         }

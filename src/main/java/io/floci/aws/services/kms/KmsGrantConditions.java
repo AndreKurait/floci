@@ -56,6 +56,28 @@ public final class KmsGrantConditions {
     }
 
     /**
+     * Whether the encryption context {@code requested} meets the constraints {@code equals} and {@code subset}, either
+     * null when the grant has none: it gives every constrained key, letter case aside, with the constrained value
+     * ({@link #everySpellingHolds}), and for {@code equals} no other pair. "In a grant constraint, the key in each
+     * key-value pair is not case sensitive, but the value is case sensitive" (the KMS API reference's
+     * GrantConstraints), where the developer guide's "Using grant constraints" calls both an "exact, case-sensitive
+     * match". The API reference is followed, as it sets the constraint apart from the case-sensitive match a decryption
+     * needs.
+     */
+    static boolean met(Map<String, String> equals, Map<String, String> subset, Map<String, String> requested) {
+        Set<String> given = foldedKeys(requested);
+        return (subset == null || given.containsAll(foldedKeys(subset)) && everySpellingHolds(subset, requested))
+                && (equals == null || equals.size() == requested.size() && given.equals(foldedKeys(equals))
+                        && everySpellingHolds(equals, requested));
+    }
+
+    private static Set<String> foldedKeys(Map<String, String> pairs) {
+        Set<String> keys = new HashSet<>();
+        pairs.keySet().forEach(key -> keys.add(key.toLowerCase(Locale.ROOT)));
+        return keys;
+    }
+
+    /**
      * Whether each pair of {@code requested} whose key is one of {@code constraint}'s, letter case aside, holds that
      * key's value: a constraint's keys match without regard to case, so a request spelling a constrained key a second
      * way with another value does not meet it, whichever spelling the constraint uses and in whatever order the pairs

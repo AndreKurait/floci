@@ -5,6 +5,8 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
 import io.floci.aws.services.secretsmanager.ManagedSecretCallerAccess;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -66,7 +68,7 @@ public class SageMakerNotebookAccess {
         }
         if (kmsKeyId != null) {
             asSageMaker(() -> callerAccess.requireMayUseKey(caller, SAGEMAKER,
-                    List.of("kms:DescribeKey", "kms:CreateGrant"), kmsKeyId, region));
+                    keyActions(again ? "StartNotebookInstance" : "CreateNotebookInstance"), kmsKeyId, region));
         }
         secretArns.forEach(secret -> asSageMaker(() -> callerAccess.requireMay(caller, SAGEMAKER,
                 "secretsmanager:GetSecretValue", secret)));
@@ -82,9 +84,18 @@ public class SageMakerNotebookAccess {
                     new MultivaluedHashMap<>(Map.of("NetworkInterfaceId", networkInterfaceId)), region);
         }
         if (kmsKeyId != null) {
-            asSageMaker(() -> callerAccess.requireMayUseKey(caller, SAGEMAKER, List.of("kms:DescribeKey"), kmsKeyId,
-                    region));
+            asSageMaker(() -> callerAccess.requireMayUseKey(caller, SAGEMAKER, keyActions("DeleteNotebookInstance"),
+                    kmsKeyId, region));
         }
+    }
+
+    /** What the reference lists of AWS KMS for {@code operation}; listing nothing would leave the key unchecked. */
+    private static List<String> keyActions(String operation) {
+        List<Forwarded> uses = IamAuthorizedActions.forwarded(SAGEMAKER + ":" + operation);
+        if (uses.isEmpty()) {
+            throw new IllegalStateException("The generated IAM table gives " + operation + " no request to AWS KMS");
+        }
+        return uses.stream().map(Forwarded::action).toList();
     }
 
     private void requireMaySend(Caller caller, String operation, MultivaluedMap<String, String> request,

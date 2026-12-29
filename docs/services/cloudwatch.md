@@ -709,7 +709,7 @@ Once a minute Floci publishes two of the
 under `AWS/Logs`: `IncomingLogEvents` (no unit) and `IncomingBytes` (`Bytes`). Each is there for every log group, with the
 dimension `LogGroupName`, and for all log groups of the account in the Region, without a dimension.
 
-- An event counts in the minute in which it was sent, whatever its own timestamp is, and whether a client or a service
+- An event counts in the minute of its `ingestionTime`, whatever its own timestamp is, and whether a client or a service
   such as Lambda wrote it. A log group that is deleted within the minute still has it counted.
 - A minute without events has no datapoint. An alarm that is to notice when an application stops writing needs
   `TreatMissingData` set to `breaching`.

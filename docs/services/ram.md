@@ -157,4 +157,5 @@ A stack makes [`AWS::RAM::ResourceShare`](https://docs.aws.amazon.com/AWSCloudFo
   `AssociateResourceSharePermission`, `ListPermissions`, and the permission-version
   family are not, and `nextToken`/`maxResults` are accepted but ignored. Shares created here
   always use RAM's default managed permission implicitly: there is no explicit permission model
-  to associate or version.
+  to associate or version. `CreateResourceShare` with a permission of an account in `permissionArns`
+  answers `UnknownResourceException`, as Floci has none.

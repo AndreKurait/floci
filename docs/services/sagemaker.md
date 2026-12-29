@@ -193,6 +193,50 @@ and the repository policy are evaluated for the pull. A job or endpoint without 
 `AccessDeniedException` naming what is missing, and its image is not taken from the local image cache. Images outside
 ECR are unaffected.
 
+## KMS keys {#kms-keys}
+
+A request can name the key that encrypts a volume: `CreateDomain` as `KmsKeyId`, `CreateTrainingJob` as
+`ResourceConfig.VolumeKmsKeyId`, and `CreateEndpointConfig` as `KmsKeyId` for the endpoints it configures. Floci stores
+the key and encrypts nothing with it. With [IAM enforcement](iam.md) on, whoever makes a domain, an endpoint or a
+training job also needs what the [API permissions
+reference](https://docs.aws.amazon.com/sagemaker/latest/dg/api-permissions-reference.html) lists on the key:
+
+| Request | On the key |
+| --- | --- |
+| `CreateDomain` | `kms:CreateGrant`, `kms:Decrypt`, `kms:DescribeKey` and `kms:GenerateDataKeyWithoutPlaintext` |
+| `CreateEndpoint`, `UpdateEndpoint` with a configuration that has a key | `kms:CreateGrant` |
+| `CreateTrainingJob` | `kms:CreateGrant`, of the job's `RoleArn` or else of the caller |
+
+- The reference lists nothing for `UpdateEndpoint`. The key's policy ["must grant permission to the IAM role that you
+  specify in your `CreateEndpoint`, `UpdateEndpoint`
+  requests"](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_CreateEndpointConfig.html), so both need the
+  same. `CreateEndpointConfig` needs nothing on the key, as the reference lists nothing for it.
+- A domain's `HomeEfsFileSystemKmsKeyId`, the former name of `KmsKeyId`, needs the same where it is given alone.
+- A domain or an endpoint of a stack needs them of whoever the stack acts as, an endpoint also when an update gives it
+  another configuration.
+- The caller's requests carry `kms:ViaService` as `sagemaker.<region>.amazonaws.com`. AWS doesn't say whom a grant is
+  for or which encryption context they carry, so a policy that limits them by either refuses the request.
+- A caller of a domain or an endpoint without a permission gets `AccessDeniedException` with the message of AWS KMS, and
+  a key that is asymmetric, disabled, pending deletion or not in the Region is refused with `ValidationException`. AWS
+  documents neither answer. With enforcement off any key is taken for these.
+
+A training job's key is [checked as AWS describes
+it](https://docs.aws.amazon.com/sagemaker/latest/dg/encryption-at-rest-training.html), with IAM enforcement on or off:
+
+- `CreateTrainingJob` refuses an alias (`VolumeKmsKeyId can not be Key Alias`) and the ARN of a key in another Region
+  (`Cross-region keys are not supported`) with `ValidationException`.
+- Any other key is taken, and a job that can't use it is `Failed` at once with the `FailureReason` AWS lists: `KMS Key
+  not found`, `Unable to use KMS key ... please check KMS key state` for one that is disabled or pending deletion, and
+  with enforcement on `Access denied to KMS Key`. AWS gives no reason for an asymmetric key; the job fails with the one
+  AWS KMS gives.
+- With enforcement on, the job's `RoleArn` is asked for `kms:CreateGrant` first, a role that doesn't trust
+  `sagemaker.amazonaws.com` left out, and then the caller. The role's request comes [through no other
+  service](https://docs.aws.amazon.com/sagemaker/latest/dg/encryption-at-rest-training-permissions.html), so it has no
+  `kms:ViaService`, `kms:GrantIsForAWSResource` or `aws:CalledVia`, which the caller's has; the grant is for the
+  operations AWS lists there (`kms:GrantOperations`).
+
+What a notebook instance needs is [under notebook instances](#notebook-instances). Floci makes no grant.
+
 ## S3 access under IAM enforcement
 
 With IAM enforcement on, SageMaker uses S3 as the same role: an endpoint reads its model's `ModelDataUrl` as the model's

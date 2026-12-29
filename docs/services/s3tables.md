@@ -34,9 +34,11 @@ format version 1 table. The
 without a schema, with only a `schemaV2`, or in format version 1 has no metadata location until a
 client commits one. Deleting the table deletes its warehouse
 and everything in it, every object version included. A warehouse bucket is the
-table's storage, not a general purpose bucket, so `ListBuckets` leaves it out. Floci does not run an Iceberg engine itself: compaction,
-snapshot expiry, replication, data encryption, and publishing metrics to CloudWatch are outside
-this implementation.
+table's storage, not a general purpose bucket, so `ListBuckets` leaves it out. As on AWS, it refuses `ListObjectsV2`
+with `MethodNotAllowed` (405) and `DeleteObject` with `AccessDenied` (403), whether or not IAM is enforced: a table's
+files go with the table. Floci still answers `ListObjects`, the first version, there, and `DeleteObjects` while IAM is
+not enforced. It does not run an Iceberg engine itself: compaction, snapshot expiry, replication, and publishing metrics
+to CloudWatch are outside this implementation.
 
 A table's ARN ends in an id Floci mints when it creates the table
 (`arn:aws:s3tables:<region>:<account>:bucket/<bucket>/table/<id>`), as AWS's
@@ -97,8 +99,8 @@ returns everything it holds.
 `GetTableBucketEncryption` returns the encryption configuration stored by
 `CreateTableBucket`, including a configured KMS key ARN. Buckets created
 without an explicit configuration, including those loaded from older
-snapshots, report `AES256`. The KMS key a configuration names is checked
-([KMS keys](#kms-keys)); Floci does not encrypt table data with it.
+snapshots, report `AES256`. The KMS key a configuration names is checked, and
+encrypts the files of the tables that take it ([KMS keys](#kms-keys)).
 `PutTableBucketEncryption` replaces the bucket's configuration, and
 `DeleteTableBucketEncryption` removes it so the bucket reports `AES256` again.
 `CreateTableBucket`, `PutTableBucketEncryption` and `CreateTable` accept
@@ -111,6 +113,41 @@ keeps the encryption it was created with.
 `CreateTable`. A table created without one reports its table bucket's
 configuration, as AWS applies the bucket's default encryption to new tables.
 A missing table or namespace returns `NotFoundException`.
+
+### Permissions on table data {#table-data-permissions}
+
+With IAM enforcement on, S3's operations on the objects of a warehouse are checked as actions of S3 Tables on the
+table, the ones the S3 user guide lists under
+[Access management for S3 Tables](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-setting-up.html):
+
+| Action on the table | S3 operations |
+|---|---|
+| `s3tables:GetTableData` | `GetObject`, `HeadObject`, `ListParts` |
+| `s3tables:PutTableData` | `PutObject`, `CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, `AbortMultipartUpload` |
+
+An action of S3, `s3:*` included, permits nothing there, and neither does the policy or a tag of the warehouse bucket:
+the policies of the table and of its table bucket decide, `s3tables:namespace`, `s3tables:tableName` and
+`aws:ResourceTag` hold the table's own values, and a refusal names the action of S3 Tables and the table. The same goes
+for a copy's source and destination, for a request through an access point, and for a role or a caller a service reads or
+writes the objects as, Redshift's `COPY` and `UNLOAD` among them. A request made through a gateway endpoint of S3 needs
+that endpoint's policy to allow the action of S3 Tables too, as in the guide's
+[example](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-VPC.html).
+
+An operation on an object that the guide lists for neither action, such as `DeleteObject`, `PutObjectTagging` or
+`PutObjectAcl`, is refused for every caller with `Access Denied` alone; the S3 API reference does not list them either
+among the [operations S3 Tables supports](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/developing-s3-tables-APIs.html).
+That page gives every file of a table the ACL `bucket-owner-full-control`, which can't be changed: a write that
+names it needs no other permission, and one that names another ACL or a grant is refused as `PutObjectAcl` is. Floci lets
+a write name `private` too, as for any object.
+
+An unsigned request on a warehouse is refused, whatever a policy or an ACL says: the S3 user guide says that
+[public access policies are not supported](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-restrictions.html)
+for S3 Tables. Floci still takes such a policy for a table or a table bucket.
+
+Requests on the warehouse bucket itself, `HeadBucket` among them, are still checked as S3's own actions on the bucket.
+So a read of an object that does not exist answers 404 to a caller with `s3:ListBucket` on the warehouse, and 403 to any
+other. With only S3's own access checks on (`FLOCI_SERVICES_S3_ENFORCE_AUTH`), the warehouse
+bucket's policy decides, as for any bucket, and the role of a Redshift `COPY` or `UNLOAD` needs the actions above.
 
 ### KMS keys {#kms-keys}
 
@@ -134,8 +171,25 @@ key policy: `<table-or-table-bucket-arn>/*` allows them. The guide gives neither
 for them, so a statement that needs one allows nothing here. The default policy of a new key does not name the
 principal, so it needs the guide's statement first.
 
-The caller's own permissions on the key of a table are not checked, neither for `CreateTable` nor for the objects in the
-table's warehouse, and neither is that the key is a customer managed one.
+The files in the warehouse of a table with a key are encrypted with it, and those of any other table with `AES256`. The
+S3 API reference says that a file's encryption
+[can't be changed](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/developing-s3-tables-APIs.html), so
+`x-amz-server-side-encryption`, `aws:kms:dsse` too, and the key ID, the encryption context and the S3 Bucket Key choice
+beside it change nothing on a write there; the answer names what the file is encrypted with. Nor does the warehouse
+bucket's own encryption: `PutBucketEncryption` and `DeleteBucketEncryption` are answered on it, and `GetBucketEncryption`
+reads back what was set, but the table's files keep the table's encryption. The API reference neither lists a
+customer-provided key (SSE-C) for a table's files nor says that S3 refuses one: Floci takes a write that brings one, and
+a part and a read too, and it changes nothing either.
+
+As for any bucket, S3 asks AWS KMS for the caller: a write to a table with a key needs
+`kms:GenerateDataKey` on the key and a read `kms:Decrypt`, the two permissions the guide asks for to access such a table.
+The Iceberg REST endpoint reads and writes the metadata file as its caller too. The requests carry the encryption context
+`aws:s3:arn` `<table-arn>/<object key>`, so a policy can name the table or its table bucket. Whether or not IAM is
+enforced, a file can't be read or written while its key is disabled or pending deletion.
+
+`CreateTable` does not ask for the caller's own permissions on the key: the first metadata file is written as the
+maintenance principal. That the key is a customer managed one is not checked. A table with a key that was created by a
+version of Floci that did not encrypt its files has new files encrypted with the key; the files it has stay as they are.
 
 Storage classes support `STANDARD` (the default) and `INTELLIGENT_TIERING`.
 `PutTableBucketStorageClass` changes the default for new tables. Each table

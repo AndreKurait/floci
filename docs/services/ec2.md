@@ -52,6 +52,7 @@ and deleting the interface removes its indexed tags.
 A batch containing an unauthorized instance is denied in full, including when another instance in that batch is allowed.
 These checks also apply in EC2 mock mode.
 Target members and resource-tag condition keys come from generated AWS model and Service Reference data.
+Every EC2 action carries `ec2:Region`, the Region the request is made in, as `aws:RequestedRegion` does, so a policy can restrict EC2 to a Region with either key, as the [EC2 User Guide's example](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ExamplePolicies_EC2.html#iam-example-region) does.
 Malformed percent escapes in a form body are rejected with a client error before authorization uses any partially decoded parameters.
 See the [AWS EC2 authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ec2.html) for supported resource types and condition keys.
 
@@ -187,6 +188,10 @@ user data trusted for that host. Security-group enforcement disables privileged 
 A guest that shuts itself down (`shutdown -h now` or `poweroff` under the `systemd` guest runtime) exits its container. Floci then applies the instance's `InstanceInitiatedShutdownBehavior`, from `RunInstances`, its launch template or `ModifyInstanceAttribute`: `stop` (the default) moves it to `stopped`, and `terminate` to `terminated`, deleting its `DeleteOnTermination` volumes as `TerminateInstances` does. Either way `DescribeInstances` reports the state reason `Client.InstanceInitiatedShutdown`, until the instance is started again. An instance launched through CloudFormation, Auto Scaling or `CreateFleet` always stops, whatever shutdown behavior it was given. A reboot, or Floci stopping its containers when it shuts down, is not a guest shutdown. An instance whose container kept running across a Floci restart is watched again once it is next started.
 
 A guest that reboots itself exits its container, too, with code 129: Linux ends the first process of a PID namespace as `SIGHUP` would when the guest calls `reboot`. Floci then starts the same container again, and the instance stays `running` with its addresses and volumes. A guest whose first process is no init can ask for the same by exiting with 129. As on AWS, the guest's role needs no permission for it.
+
+Linux lets only a process with the capability `CAP_SYS_BOOT` call `reboot`. A guest of the `systemd-v1` runtime and a privileged one have it, any other gets it with `floci.services.ec2.cap-add: [SYS_BOOT]`; without it the call fails, and only the exit with 129 is left.
+
+A guest that reboots again before it has run for 10 seconds, or that Docker can't start again, is started again after a pause of 1 second, which doubles each time. After five starts in a row Floci gives up and the instance stops, with the state reason of a guest shutdown. It never terminates for this, whatever its `InstanceInitiatedShutdownBehavior`, so its volumes stay. Until then the instance is `running`, and an Auto Scaling group keeps it.
 
 Terminated instances normally remain queryable for 1 hour before being pruned.
 Instances retained by a successful `RunInstances` client token remain available for replay until storage is reset.
@@ -1464,6 +1469,66 @@ reference describes. A name given twice counts as two filters, so `tag-key` with
 `tag-key` with `Team` find only the resources that carry both tag keys, and two `vpc-id` filters
 naming different VPCs find nothing.
 
+### Paging
+
+These actions answer in pages of `MaxResults`, in the order of the IDs, and go on with `NextToken`, which the last page
+doesn't have. Without either, or with `NextToken` alone, everything that is left comes in one answer;
+DescribeInstanceTypes goes on in pages of 100, as AWS does. The versions of a launch template come newest first in
+pages.
+
+| Action | `MaxResults` | A list of IDs with `MaxResults` |
+|---|---|---|
+| DescribeVpcs, DescribeSubnets | 5 to 1000 | `InvalidParameterCombination` |
+| DescribeRouteTables | 5 to 100 | `InvalidParameterCombination` |
+| DescribeSecurityGroups | 5 to 1000 | `InvalidParameterCombination`; group names are answered |
+| DescribeInstanceStatus | 5 or more, a page has at most 1000 | `InvalidParameterCombination` |
+| DescribeSnapshots | 5 or more, a page has at most 1000 | answered |
+| DescribeSecurityGroupRules, DescribeInternetGateways, DescribeNetworkAcls, DescribeVpcPeeringConnections, DescribeClientVpnEndpoints, DescribeClientVpnTargetNetworks, DescribeSpotInstanceRequests | 5 to 1000 | answered |
+| DescribeHosts | 5 to 500 | answered |
+| DescribeCapacityReservations | 1 to 1000 | answered |
+| DescribeNatGateways | 5 to 1000, otherwise `InvalidParameter` | answered |
+| DescribeVpcEndpoints, DescribeImages, DescribeFlowLogs, DescribePrefixLists, DescribeIamInstanceProfileAssociations | a page has at most 1000 | answered |
+| DescribeVolumesModifications | 5 or more, a page has at most 500 | answered |
+| DescribeTransitGateways, DescribeTransitGatewayAttachments, DescribeTransitGatewayVpcAttachments, DescribeTransitGatewayPeeringAttachments, DescribeTransitGatewayConnects, DescribeTransitGatewayRouteTables | up to 1000 | answered |
+| DescribeIpams, DescribeIpamScopes, DescribeIpamPools | 1 to 1000, otherwise `InvalidMaxResults` | answered |
+| DescribeManagedPrefixLists, DescribeAddressesAttribute | 1 to 100, otherwise `InvalidMaxResults` | answered |
+| DescribeLaunchTemplates | 1 to 200 | answered |
+| DescribeLaunchTemplateVersions | 1 to 200 | |
+| DescribeInstanceTypes | 5 to 100, otherwise `InvalidMaxResults` | |
+| GetManagedPrefixListEntries | 1 to 1000, otherwise `InvalidMaxResults` | |
+| GetSecurityGroupsForVpc, DescribeClientVpnAuthorizationRules, DescribeClientVpnRoutes | 5 to 1000 | |
+| GetIpamPoolAllocations | 1000 to 100000, otherwise `InvalidMaxResults` | |
+| GetIpamPoolCidrs | 1 to 1000, otherwise `InvalidMaxResults` | |
+| DescribeIpamByoasn | 1 to 100, otherwise `InvalidMaxResults` | |
+| DescribeVpcEndpointServices | a page has at most 1000 | |
+| DescribeVpcEndpointConnections | 5 or more, a page has at most 1000 | |
+| GetTransitGatewayRouteTableAssociations, GetTransitGatewayRouteTablePropagations, SearchTransitGatewayRoutes | up to 1000 | |
+
+The actions with an empty last column have no list of IDs, or answer names and version numbers with `MaxResults`.
+A page size outside the range is `InvalidParameterValue` where the table names no other code. So is a token the action
+didn't issue, which DescribeLaunchTemplates and DescribeLaunchTemplateVersions refuse with `InvalidPaginationToken` and
+DescribeFlowLogs with `InvalidParameter`. A `MaxResults` that isn't an integer is refused before `DryRun` is answered,
+one outside the range after it. `SearchTransitGatewayRoutes` reports `additionalRoutesAvailable` while there is a next
+page.
+
+Where the limits of the actions with an empty last column come from:
+
+- AWS's own answers, recorded in its [evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/tree/f50b34c641b6bf6672ece25e44e6ac269475d276):
+  DescribeInstanceTypes, DescribeLaunchTemplateVersions, GetSecurityGroupsForVpc, GetIpamPoolAllocations and
+  GetManagedPrefixListEntries, which takes up to 1000 although its reference page says 100.
+- The EC2 API Reference alone: DescribeClientVpnAuthorizationRules, DescribeClientVpnRoutes, DescribeIpamByoasn,
+  GetIpamPoolCidrs, DescribeVpcEndpointConnections and DescribeVpcEndpointServices. The message of a refusal is worded
+  as that of a related action.
+- GetTransitGatewayRouteTableAssociations, GetTransitGatewayRouteTablePropagations and SearchTransitGatewayRoutes are
+  documented as 5 to 1000. A size below 5 is answered here, as AWS answers it for DescribeTransitGatewayAttachments,
+  which is documented the same way.
+
+The [EC2 API Reference](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/Query-Requests.html) says that a list of
+IDs with `MaxResults` fails for every describe action. AWS answers some of them all the same, DescribeLaunchTemplates,
+DescribeFlowLogs, DescribeHosts and DescribeAddressesAttribute among them, so the actions listed as answered are those
+not known to refuse it. Of the other actions that answer in pages, DescribeInstances, DescribeNetworkInterfaces and
+DescribeFleets refuse it too, and DescribeVolumes answers it.
+
 ### Instances
 
 | Action | Description |
@@ -1474,7 +1539,7 @@ naming different VPCs find nothing.
 | StartInstances | Starts stopped instances and their local runtime when applicable. |
 | StopInstances | Stops running instances and updates their stored lifecycle state. An instance that is still `pending` after `RunInstances` is `stopping` at once, stops as soon as its guest has booted, and runs its UserData at its next start. A terminated instance answers `IncorrectInstanceState`, and an unknown one `InvalidInstanceID.NotFound`; none of the request's instances is stopped then. An instance whose `DisableApiStop` attribute is set answers `OperationNotPermitted` and none of the request's instances is stopped; a shutdown from within the instance still stops it, as on AWS. |
 | RebootInstances | Reboots instances through the local EC2 service model. |
-| CreateReplaceRootVolumeTask | Replaces a running instance's root file system: the guest container is recreated from the image `ImageId` maps to, or from the instance's current image when only `SnapshotId` or the launch state is restored, inside the same network helper. The instance id, interfaces, private and public addresses, SSH port, tags and attached data volumes stay as they are, and the instance reports `running` throughout. A data-volume mount the old guest holds moves to the new guest on the same Docker volume and loop device; a data-volume mount the new image declares is prepared as `RunInstances` prepares it, on the volume attached at that device, and skipped when none is. The task moves `pending`, `in-progress`, then `succeeded`, after which `DescribeInstances` reports the new `ImageId`; a failure is `failed` and leaves the old guest running. `ClientToken` makes the call idempotent and `TagSpecification.N` accepts `replace-root-volume-task`. Not modelled: `VolumeId` (`UnsupportedOperation`), a new root volume id, a snapshot's own file system, a declared data-volume mount at the root device, on a snapshot-backed volume or overlapping another kept mount (the task fails), and a change between the `systemd-v1` runtime and another. |
+| CreateReplaceRootVolumeTask | Replaces a running instance's root file system: the guest container is recreated from the image `ImageId` maps to, or from the instance's current image when only `SnapshotId` or the launch state is restored, inside the same network helper. The instance id, interfaces, private and public addresses, SSH port, tags and attached data volumes stay as they are, and the instance reports `running` throughout. A data-volume mount the old guest holds moves to the new guest on the same Docker volume and loop device; a data-volume mount the new image declares is prepared as `RunInstances` prepares it, on the volume attached at that device, and skipped when none is. The task moves `pending`, `in-progress`, then `succeeded`, after which `DescribeInstances` reports the new `ImageId`; a failure is `failed` and leaves the old guest running, or the instance `stopped` when Docker can't start that guest again. `ClientToken` makes the call idempotent and `TagSpecification.N` accepts `replace-root-volume-task`. Not modelled: `VolumeId` (`UnsupportedOperation`), a new root volume id, a snapshot's own file system, a declared data-volume mount at the root device, on a snapshot-backed volume or overlapping another kept mount (the task fails), and a change between the `systemd-v1` runtime and another. |
 | DescribeReplaceRootVolumeTasks | Returns root volume replacement tasks by `ReplaceRootVolumeTaskId.N` and the `instance-id` filter, in task id order, with `MaxResults` 1 through 50 and `NextToken`. An unknown id is `InvalidReplaceRootVolumeTaskId.NotFound`. |
 | DescribeInstanceStatus | Returns status records for running instances. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. A filter name the API reference does not list, a tag filter included, is refused with `InvalidParameterValue`. `availability-zone`, `availability-zone-id`, `instance-state-code`, `instance-state-name`, `operator.managed` and `operator.principal` are read from the instance, `instance-status.status` and `instance-status.reachability` from its [status check](#instance-status-checks), and `system-status.status` and `system-status.reachability` are always `ok` and `passed`. `application-status.status`, `attached-ebs-status.status` and the `event.*` names are documented but Floci reports no value for them, so they match nothing, and so does a filter without values. |
 | GetConsoleOutput | Returns the last 64 KiB of what the instance's container has written to its standard output and error. While the instance runs, the guest's SSH host keys come first, between the `-----BEGIN SSH HOST KEY KEYS-----` and `-----END SSH HOST KEY KEYS-----` markers cloud-init prints. A [guest VM](#guest-vm-images) returns its real serial console instead. A stopped instance has its console, too, and a terminated one keeps it for as long as `DescribeInstances` lists the instance, until Floci restarts. An instance without a container, or whose container cannot be read, returns an empty log, as a just-launched one does on AWS. An instance in another region is `InvalidInstanceID.NotFound`. `DryRun=true` returns `DryRunOperation` before the instance is looked up, as on AWS. |
@@ -1746,8 +1811,8 @@ associated; it is not found by this call (see
 | DeleteSecurityGroup | Deletes a group and its rules by ID, or by name within the account and region's default VPC. Name lookup reports `VPCIdNotSpecified` when no default VPC exists. Default groups cannot be deleted. Existing network-interface, active-instance and other same-VPC group references report `DependencyViolation`, and so does an association with another VPC; self-references do not prevent deletion. `DryRun` reports `DryRunOperation` without deleting the group or rules. Blank or malformed boolean values are rejected before deletion. |
 | AuthorizeSecurityGroupIngress | Adds inbound permissions for IPv4/IPv6 ranges, referenced groups or prefix lists. Stores one rule per source and canonicalizes CIDRs. An equivalent existing rule returns `InvalidPermission.Duplicate`, and a rule named twice within the request `InvalidParameterValue`, before any rule is written. The legacy top-level form reads as AWS does: `IpProtocol`, `FromPort`, `ToPort` and `CidrIp` name one permission; a protocol without a block changes nothing and succeeds; a block without a protocol is `InvalidParameterValue`; `SourceSecurityGroupName` alone, with or without `SourceSecurityGroupOwnerId`, is TCP and UDP 1-65535 and all ICMP from that group; and `IpProtocol` together with `IpPermissions` is `InvalidParameterCombination`. The target is `GroupId`, or `GroupName` for a group in the default VPC (a `GroupId` wins); an unknown name is `InvalidGroup.NotFound`, and a DryRun naming a group only is answered with `DryRunOperation` before the name is looked up. Descriptions do not distinguish permissions. |
 | AuthorizeSecurityGroupEgress | Adds outbound permissions, with the same source types as the inbound call. The legacy top-level `CidrIp` is refused with `UnknownParameter`, as AWS refuses it, and so is `GroupName`: only `GroupId` names the target of an egress rule. |
-| RevokeSecurityGroupIngress | Removes only the named sources at the selected protocol and ports. Equivalent CIDRs and protocol numbers/names match (`6` is `tcp`); all-traffic (`-1`) ignores ports. A permission that names a held source and an unknown one revokes the held source and lists only the unknown one in `UnknownIpPermissions`. A permission without a source removes nothing and answers 200 with no `UnknownIpPermissions`; a request with neither `IpPermissions` nor `SecurityGroupRuleId` is `MissingParameter`. The legacy top-level form reads as AWS does: `IpProtocol`, `FromPort`, `ToPort` and `CidrIp` name one permission; a protocol without a block changes nothing and succeeds; a block without a protocol is `InvalidParameterValue`; `SourceSecurityGroupName` alone, with or without `SourceSecurityGroupOwnerId`, is TCP and UDP 1-65535 and all ICMP from that group; and `IpProtocol` together with `IpPermissions` is `InvalidParameterCombination`. |
-| RevokeSecurityGroupEgress | Removes outbound permissions, matched the same way as the inbound call. The legacy top-level `CidrIp` is refused with `UnknownParameter`. |
+| RevokeSecurityGroupIngress | Removes only the named sources at the selected protocol and ports. Equivalent CIDRs and protocol numbers/names match (`6` is `tcp`); all-traffic (`-1`) ignores ports. For a group in the default VPC, a permission that names a held source and an unknown one revokes the held source and lists only the unknown one in `UnknownIpPermissions`. For a group in another VPC, a request naming a source the group lacks is refused with `InvalidPermission.NotFound` and revokes nothing, the rules it names by ID included. A permission without a source removes nothing and answers 200 with no `UnknownIpPermissions`; a request with neither `IpPermissions` nor `SecurityGroupRuleId` is `MissingParameter`. The legacy top-level form reads as AWS does: `IpProtocol`, `FromPort`, `ToPort` and `CidrIp` name one permission; a protocol without a block changes nothing and succeeds; a block without a protocol is `InvalidParameterValue`; `SourceSecurityGroupName` alone, with or without `SourceSecurityGroupOwnerId`, is TCP and UDP 1-65535 and all ICMP from that group; and `IpProtocol` together with `IpPermissions` is `InvalidParameterCombination`. |
+| RevokeSecurityGroupEgress | Removes outbound permissions, matched and refused the same way as in the inbound call. The legacy top-level `CidrIp` is refused with `UnknownParameter`. |
 | AssociateSecurityGroupVpc | Lets a security group be used in another VPC. The call answers `associating`, and the association is in effect at once. Refused for a `default` group and for the default VPC (`InvalidParameterValue`), and for a VPC the group is in or associated with already (`Resource.AlreadyAssociated`). |
 | DisassociateSecurityGroupVpc | Ends an association; the call answers `disassociating`, and the association is gone at once. Refused with `DependencyViolation` while a network interface, an active instance or an endpoint in that VPC has the group, and with `InvalidAssociationID.NotFound` when there is no such association. |
 | DescribeSecurityGroupVpcAssociations | Lists the associations, each `associated`, by the `group-id`, `group-owner-id`, `state`, `vpc-id` and `vpc-owner-id` filters and in pages of 5 to 1000. |
@@ -2829,7 +2894,7 @@ regions, for which AWS publishes no zone id, keep the whole region as the prefix
 | DescribeLaunchTemplateVersions | Lists versions stored for a launch template. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. Filters are answered from what each version stores (`create-time`, `ebs-optimized`, `http-endpoint`, `http-tokens`, `host-resource-group-arn`, `iam-instance-profile` as the stored ARN, `image-id`, `instance-type`, `is-default-version`, `kernel-id`, `network-card-index`, `ram-disk-id`), with `*` wildcards. `http-protocol-ipv4` and `license-configuration-arn`, which Floci does not store, and a filter without values match no version. Any other name is refused with `InvalidParameterValue` instead of matching every version. |
 | ModifyLaunchTemplate | Updates launch template metadata such as the default version. |
 | DeleteLaunchTemplate | Deletes a launch template and its versions. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
-| DeleteLaunchTemplateVersions | Deletes up to 200 numbered versions by template ID or name, with separate success and error items. The default version is retained, and `DryRun` leaves all versions unchanged. |
+| DeleteLaunchTemplateVersions | Deletes up to 200 numbered versions by template ID or name, with separate success and error items. A request that names the default version is refused with `InvalidParameterValue` and deletes nothing, and `DryRun` leaves all versions unchanged. |
 
 Launch templates store versioned launch data. New template versions can be created from an existing source version, and `ModifyLaunchTemplate` updates the default version used by later launches.
 Deleting versions updates `$Latest` to the highest surviving version. New versions receive numbers
@@ -3007,7 +3072,7 @@ For a specified template, `DescribeLaunchTemplateVersions` returns all stored ve
 ascending numeric order by default. `LaunchTemplateVersion.N` selects explicit version numbers,
 `$Latest`, or `$Default`; the legacy `Versions.N` spelling is also accepted. Without an explicit
 version list, `MinVersion` is exclusive and `MaxVersion` inclusive. Explicit versions take
-precedence over the range. Filtering, pagination, and listing across all templates are unchanged.
+precedence over the range. In [pages](#paging) the newest version comes first.
 
 `CreateLaunchTemplateVersion` accepts two members outside `LaunchTemplateData` itself:
 
@@ -3302,7 +3367,7 @@ With volume block devices on (see [Volumes](#volumes)), a snapshot keeps a copy 
 |--------|-------------|
 | CreateFlowLogs | Creates flow logs for the given resources; returns one flow log id per resource. A `vpc-flow-log` `TagSpecification` tags each one, and `DescribeFlowLogs` returns the tags. `DestinationOptions` (`FileFormat`, `HiveCompatiblePartitions`, `PerHourPartition`) are stored and returned by `DescribeFlowLogs`; an `s3` flow log created without them reports `plain-text`, `false`, `false`, and a `cloud-watch-logs` flow log omits the element. A partition flag that is not a boolean is refused. The partition flags give the files' prefix, as AWS's [Flow log files](https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-s3-path.html) page lists it: `AWSLogs/<account>/vpcflowlogs/<region>/<year>/<month>/<day>/`, a folder for the hour below it with `PerHourPartition`, and `<name>=<value>` folders with `HiveCompatiblePartitions`; the files are plain text whatever `FileFormat` says. `DeliverCrossAccountRole` and `TagFieldSpecification` (one to three entries, each a resource type of `network-interface`, `instance` or `auto-scaling-group` with one or two tag keys of 1 to 128 characters) are stored and returned by `DescribeFlowLogs`; no role is looked up and records do not carry the tag values. A request naming a VPC, subnet, network interface, transit gateway or transit gateway attachment that does not exist is refused whole (`InvalidVpcId.NotFound`, `InvalidSubnetId.NotFound`, `InvalidNetworkInterfaceId.NotFound`, `InvalidTransitGatewayID.NotFound`, `InvalidTransitGatewayAttachmentID.NotFound`), dry run or not, and nothing is created, as AWS answers it. `DryRun=true` is answered with `DryRunOperation` once the request is one Floci would carry out, and nothing is created. |
 | DescribeFlowLogs | Lists stored flow logs, optionally filtered by id. `deliver-log-status`, `flow-log-id`, `log-destination-type`, `log-group-name`, `resource-id`, `traffic-type`, `tag-key` and `tag:<key>` filters are answered from the flow log, and a filter with no values matches nothing. A name AWS does not document is refused with `InvalidParameterValue` instead of listing every flow log. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
-| DeleteFlowLogs | Deletes the named flow logs. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
+| DeleteFlowLogs | Deletes the named flow logs. One ID that names no flow log of the account and region refuses the request with `InvalidFlowLogId.NotFound`, a malformed one with `InvalidParameterValue`, and none is deleted. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
 
 With IAM enforcement on, a flow log's files go to its S3 bucket only where the bucket's
 policy lets `delivery.logs.amazonaws.com` read the bucket's ACL (`s3:GetBucketAcl`) and

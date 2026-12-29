@@ -217,7 +217,8 @@ class AwsJsonVirtualThreadIntegrationTest {
                     if (protocol.startsWith("query")) {
                         assertEquals("InvalidParameterValue", xml(invalid).getString("ErrorResponse.Error.Code"));
                     } else {
-                        assertEquals("InvalidParameterValue",
+                        assertEquals(protocol.startsWith("cbor") ? "InvalidParameterValue"
+                                        : "com.amazon.coral.service#InvalidParameterValueException",
                                 responseTree(invalid, protocol, cbor).path("__type").asString());
                     }
                     HttpResponse<String> regions = response(post(client, SCOPES.getFirst(), "ec2",

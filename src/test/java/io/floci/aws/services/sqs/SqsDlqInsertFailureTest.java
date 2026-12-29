@@ -59,7 +59,8 @@ class SqsDlqInsertFailureTest {
             gate.parkNextWrite();
             Future<?> receive = executor.submit(fixture::redrive);
             assertTrue(gate.awaitParked());
-            fixture.service.sendMessage(fixture.source.getQueueUrl(), "third", null, "group", "third", REGION);
+            fixture.service.sendMessage(fixture.source.getQueueUrl(), "third", null,
+                    "group", fifo ? "third" : null, REGION);
             fixture.service.deleteQueue(fixture.destination.getQueueUrl(), REGION);
             gate.release();
             ExecutionException completion = assertThrows(ExecutionException.class,
@@ -192,12 +193,16 @@ class SqsDlqInsertFailureTest {
                     : Map.of("RedrivePolicy", redrive), REGION);
             sourceKey = REGION + "::" + URI.create(source.getQueueUrl()).getPath();
             destinationKey = REGION + "::" + URI.create(destination.getQueueUrl()).getPath();
-            first = service.sendMessage(source.getQueueUrl(), "first", null, "group", "first", REGION);
+            first = service.sendMessage(source.getQueueUrl(), "first", null, "group", fifo ? "first" : null, REGION);
             first.setRetentionStartTimestamp(retention);
+            if (!fifo) {
+                // As a message has it that was stored before a standard queue refused the ID.
+                first.setMessageDeduplicationId("first");
+            }
             first.setDeadLetterQueueSourceArn(ARN_PREFIX + "previous-source");
             first.setReceiveCount(2);
             first.setReceiveCountOnArrival(2);
-            service.sendMessage(source.getQueueUrl(), "second", null, "group", "second", REGION);
+            service.sendMessage(source.getQueueUrl(), "second", null, "group", fifo ? "second" : null, REGION);
             List<Message> received = service.receiveMessage(source.getQueueUrl(), 10, 0, 0, REGION);
             assertEquals(2, received.size());
             receipt = first.getReceiptHandle();

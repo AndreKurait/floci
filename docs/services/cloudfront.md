@@ -367,7 +367,7 @@ the path:
 
 These operations store what they are given and return it, so code that manages these resources works, but Floci does not act on them: a continuous deployment policy never diverts a primary distribution's requests to its staging distribution, no real-time log or monitoring-subscription metric is delivered, no field is encrypted, and a streaming distribution serves no RTMP. A staging distribution made by `CopyDistribution` still answers on its own domain name, as any enabled distribution does.
 
-`CopyDistribution` gives the copy a configuration of its own: the primary's, with the request's `CallerReference` and `Enabled` (`true` when left out) and `Staging` set. The primary stays as it is, and a later change of the copy stays with the copy. `Staging` and `ContinuousDeploymentPolicyId` are returned with a distribution's configuration.
+`CopyDistribution` gives the copy a configuration of its own: the primary's, with the request's `CallerReference` and `Enabled` (`true` when left out) and `Staging` set. The primary stays as it is, and a later change of the copy stays with the copy. An `If-Match` that is not the primary's current `ETag` is refused with `InvalidIfMatchVersion` 400, and nothing is copied; without one the primary is copied as it is now. `Staging` and `ContinuousDeploymentPolicyId` are returned with a distribution's configuration.
 
 #### Staging distributions and continuous deployment
 
@@ -1171,6 +1171,12 @@ signatures must still return 403. Verify those cases through the proxy after con
   from a function with `cf.kvs()`
 - Running Lambda@Edge functions: a `LambdaFunctionAssociations` entry is validated and stored, and a
   request is served without invoking it
+- Viewer mutual TLS: a viewer is not asked for a certificate, and there are no trust stores and no connection
+  functions. A distribution whose `ViewerMtlsConfig` names a trust store, or whose
+  `ConnectionFunctionAssociation` names a function, is `EntityNotFound` 404 on create and on update, and fails
+  in a stack. A stored distribution goes on as it was made, and a stack update that leaves the two as they were
+  is not refused for them. A `ViewerMtlsConfig` that names no trust store is accepted and not applied, whatever
+  its `Mode`
 - Publishing the additional metrics a monitoring subscription turns on
 - CloudFormation provisioning of custom `AWS::CloudFront::ResponseHeadersPolicy` resources
   (literal custom or managed policy IDs are supported on distributions)

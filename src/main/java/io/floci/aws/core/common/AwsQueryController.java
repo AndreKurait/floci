@@ -166,14 +166,16 @@ public class AwsQueryController {
     public Response dispatch(
             @HeaderParam("Authorization") String authorization,
             @Context UriInfo uriInfo,
-            MultivaluedMap<String, String> formParams) {
+            @Context ContainerRequestContext request,
+            byte[] form) {
         // Reading the query parameters builds a map, so only a request without the header does it.
         String auth = authorization != null
                 ? authorization : IamEnforcementFilter.requestAuthorization(null, uriInfo.getQueryParameters());
-        return dispatch(auth, formParams);
+        // Read as the authorization of the request read it, never by the server library's own form reader.
+        return dispatch(auth, QueryForm.parameters(form, request));
     }
 
-    private Response dispatch(String authorization, MultivaluedMap<String, String> formParams) {
+    Response dispatch(String authorization, MultivaluedMap<String, String> formParams) {
         if (InstanceIdentityController.isIdentity(authorization)) {
             // Only that controller takes it. Here the request would be served as one without a caller.
             AwsException refusal = InstanceIdentityController.notSigned();

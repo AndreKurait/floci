@@ -86,8 +86,8 @@ class StackSetRegionScopingIntegrationTest {
 
     /**
      * A stack set of {@code eu-west-1} with an instance in {@code eu-central-1} is neither listed nor reached from
-     * {@code eu-central-1}, where its instance's stack is: not described, changed, deployed or deleted there, nor are
-     * its instances and operations.
+     * {@code eu-central-1}, where its instance's stack is: not described, changed or deployed there, nor are its
+     * instances and operations. Deleting it there succeeds, as for any name without a stack set, and leaves it as is.
      */
     @Test
     void aStackSetIsListedAndReachedOnlyInTheRegionItWasCreatedIn() {
@@ -116,7 +116,7 @@ class StackSetRegionScopingIntegrationTest {
         assertNotFound(cfn(OTHER, "DeleteStackInstances").formParam("StackSetName", stackSet)
                 .formParam("Accounts.member.1", account).formParam("Regions.member.1", OTHER)
                 .formParam("RetainStacks", "false"), stackSet);
-        assertNotFound(cfn(OTHER, "DeleteStackSet").formParam("StackSetName", stackSet), stackSet);
+        cfn(OTHER, "DeleteStackSet").formParam("StackSetName", stackSet).post("/").then().statusCode(200);
 
         assertEquals(List.of(stackSet), stackSetNames(HOME));
         cfn(HOME, "DescribeStackSet").formParam("StackSetName", stackSet).post("/").then().statusCode(200)

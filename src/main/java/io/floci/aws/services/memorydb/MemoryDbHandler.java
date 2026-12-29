@@ -170,6 +170,8 @@ public class MemoryDbHandler {
         spec.setTlsEnabled(!request.hasNonNull("TLSEnabled")
                 || JsonBooleanCoercion.checked(request.path("TLSEnabled")));
         spec.setTags(parseTags(request.path("Tags")));
+        MemoryDbService.refuseSnapshotSource(text(request, "SnapshotName"),
+                parseStringList(request.path("SnapshotArns")));
         Cluster created = service.createCluster(spec, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Cluster", clusterNode(created));

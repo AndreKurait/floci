@@ -8,8 +8,10 @@ import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
 import software.amazon.awssdk.services.cloudfront.model.DistributionConfig;
 import software.amazon.awssdk.services.cloudfront.model.GetDistributionConfigResponse;
 
+import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -40,6 +42,32 @@ class CloudFrontCopyDistributionSdkIntegrationTest {
             assertEquals("of the copy", read(client, copy).distributionConfig().comment());
             assertEquals(before.distributionConfig(), read(client, primary).distributionConfig());
             assertEquals(before.eTag(), read(client, primary).eTag());
+        }
+    }
+
+    @Test
+    void onlyTheVersionTheRequestNamesIsCopied() {
+        try (CloudFrontClient client = client()) {
+            String primary = primary(client, false);
+            GetDistributionConfigResponse read = read(client, primary);
+            client.updateDistribution(request -> request.id(primary).ifMatch(read.eTag()).distributionConfig(
+                    read.distributionConfig().toBuilder().comment("changed since").build()));
+            String reference = "copy-" + UUID.randomUUID();
+
+            for (String version : List.of(read.eTag(), "not-a-version")) {
+                assertAwsError("InvalidIfMatchVersion", 400,
+                        "The If-Match version is missing or not valid for the resource.",
+                        () -> client.copyDistribution(request -> request.primaryDistributionId(primary)
+                                .ifMatch(version).staging(true).callerReference(reference)));
+            }
+            assertTrue(client.listDistributionsPaginator().stream()
+                    .flatMap(page -> page.distributionList().items().stream())
+                    .map(summary -> read(client, summary.id()).distributionConfig().callerReference())
+                    .noneMatch(reference::equals));
+
+            String copy = client.copyDistribution(request -> request.primaryDistributionId(primary).staging(true)
+                    .callerReference(reference)).distribution().id();
+            assertEquals("changed since", read(client, copy).distributionConfig().comment());
         }
     }
 
