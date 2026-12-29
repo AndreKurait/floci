@@ -340,7 +340,7 @@ class SAMLProviderLifecycleIntegrationTest {
         iam("GetSAMLProvider").formParam("SAMLProviderArn", arn)
         .when().post("/").then()
             .statusCode(200)
-            .body(not(containsString("<Tags>")));
+            .body(containsString("<Tags></Tags>"));
     }
 
     @Test

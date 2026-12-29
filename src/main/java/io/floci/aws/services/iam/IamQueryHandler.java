@@ -775,7 +775,12 @@ public class IamQueryHandler {
     private Response handleListSAMLProviders() {
         XmlBuilder xml = new XmlBuilder().start("SAMLProviderList");
         for (SAMLProvider provider : samlProviderService.list(regionResolver.getAccountId())) {
-            xml.start("member").elem("Arn", provider.getArn()).end("member");
+            xml.start("member").elem("Arn", provider.getArn())
+                    .elem("ValidUntil", isoDate(samlValidUntil(provider)))
+                    .elem("CreateDate", isoDate(provider.getCreateDate()))
+                    .elem("IsTrustedIdentityPropagationEnabled", propagates(provider.getContextProvider(),
+                            provider.getIdentityCenterInstanceArn()))
+                    .end("member");
         }
         xml.end("SAMLProviderList");
         return Response.ok(AwsQueryResponse.envelope("ListSAMLProviders", AwsNamespaces.IAM, xml.build())).build();
@@ -803,13 +808,17 @@ public class IamQueryHandler {
                 + provider.getCertificate() + "</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor></md:EntityDescriptor>";
         XmlBuilder xml = new XmlBuilder().elem("SAMLProviderArn", provider.getArn())
                         .elem("SAMLProviderUUID", provider.getUuid()).elem("CreateDate", isoDate(provider.getCreateDate()))
-                        .elem("ValidUntil", isoDate(provider.getCreateDate().plusSeconds(31536000))).elem("SAMLMetadataDocument", metadata)
+                        .elem("ValidUntil", isoDate(samlValidUntil(provider))).elem("SAMLMetadataDocument", metadata)
                         .raw(samlKeyHashes(provider))
                         .elem("AssertionEncryptionMode", provider.requiresEncryption() ? "Required" : "Allowed")
                         .raw(samlPrivateKeys(provider))
-                        .raw(tagsElement(new TreeMap<>(provider.getTags())));
+                        .raw(tagList(new TreeMap<>(provider.getTags())));
         putPropagation(xml, provider.getContextProvider(), provider.getIdentityCenterInstanceArn(), accountId);
         return Response.ok(AwsQueryResponse.envelope("GetSAMLProvider", AwsNamespaces.IAM, xml.build())).build();
+    }
+
+    private static Instant samlValidUntil(SAMLProvider provider) {
+        return provider.getCreateDate().plusSeconds(31536000);
     }
 
     /** What a policy names the provider's issuer by: "check the SAMLKeyHashes response element". */
@@ -872,7 +881,10 @@ public class IamQueryHandler {
     private Response handleListOpenIDConnectProviders(MultivaluedMap<String, String> params) {
         XmlBuilder xml = new XmlBuilder().start("OpenIDConnectProviderList");
         for (OpenIDConnectProvider provider : iamService.listOpenIDConnectProviders()) {
-            xml.start("member").elem("Arn", provider.getArn()).end("member");
+            xml.start("member").elem("Arn", provider.getArn())
+                    .elem("IsTrustedIdentityPropagationEnabled", propagates(provider.getContextProvider(),
+                            provider.getIdentityCenterInstanceArn()))
+                    .end("member");
         }
         xml.end("OpenIDConnectProviderList");
         return Response.ok(AwsQueryResponse.envelope("ListOpenIDConnectProviders", AwsNamespaces.IAM, xml.build())).build();
@@ -908,14 +920,21 @@ public class IamQueryHandler {
             xml.elem("member", thumbprint);
         }
         xml.end("ThumbprintList")
-                .elem("CreateDate", isoDate(provider.getCreateDate()));
-        if (!provider.getTags().isEmpty()) {
-            xml.start("Tags").raw(tagsXml(provider.getTags())).end("Tags");
-        }
+                .elem("CreateDate", isoDate(provider.getCreateDate()))
+                .raw(tagList(provider.getTags()));
         putPropagation(xml, provider.getContextProvider(), provider.getIdentityCenterInstanceArn(),
                 regionResolver.getAccountId());
         return Response.ok(AwsQueryResponse.envelope("GetOpenIDConnectProvider", AwsNamespaces.IAM, xml.build()))
                 .build();
+    }
+
+    /**
+     * Whether a provider's entry in its list says that trusted identity propagation is on. The model has it true
+     * "when an IAM Identity Center instance is associated with the provider", and AWS's evaluation suite records it
+     * true for a provider with a context provider alone.
+     */
+    private static boolean propagates(ContextProvider contextProvider, String identityCenterInstanceArn) {
+        return contextProvider != null || identityCenterInstanceArn != null;
     }
 
     /** The trusted identity propagation of an OIDC or SAML provider of {@code accountId}, where it has any. */
@@ -1043,7 +1062,7 @@ public class IamQueryHandler {
         if (certificate.getCertificateChain() != null) {
             xml.elem("CertificateChain", certificate.getCertificateChain());
         }
-        xml.raw(tagsElement(new TreeMap<>(certificate.getTags()))).end("ServerCertificate");
+        xml.raw(tagList(new TreeMap<>(certificate.getTags()))).end("ServerCertificate");
         return Response.ok(AwsQueryResponse.envelope("GetServerCertificate", AwsNamespaces.IAM, xml.build())).build();
     }
 
@@ -1564,7 +1583,9 @@ public class IamQueryHandler {
 
     private Response handleGetRole(MultivaluedMap<String, String> params) {
         IamRole role = iamService.getValidatedRole(getParam(params, "RoleName"));
-        String result = new XmlBuilder().start("Role").raw(roleXml(role, true)).end("Role").build();
+        // The use of a role is not recorded. AWS answers a role that was never used with the empty element.
+        String result = new XmlBuilder().start("Role").raw(roleXml(role, true))
+                .start("RoleLastUsed").end("RoleLastUsed").end("Role").build();
         return Response.ok(AwsQueryResponse.envelope("GetRole", AwsNamespaces.IAM, result)).build();
     }
 
@@ -1718,14 +1739,16 @@ public class IamQueryHandler {
         Map<String, String> tags = extractTags(params, false);
         IamPolicy policy = iamService.createPolicy(policyName, path, description, document, tags);
         String result = new XmlBuilder().start("Policy")
-                .raw(policyXml(policy, true, iamService.permissionsBoundaryUsageCounts())).end("Policy").build();
+                .raw(policyXml(policy, true, iamService.permissionsBoundaryUsageCounts()))
+                .raw(tagsElement(policy.getTags())).end("Policy").build();
         return Response.ok(AwsQueryResponse.envelope("CreatePolicy", AwsNamespaces.IAM, result)).build();
     }
 
     private Response handleGetPolicy(MultivaluedMap<String, String> params) {
         IamPolicy policy = iamService.getPolicy(getParam(params, "PolicyArn"));
         String result = new XmlBuilder().start("Policy")
-                .raw(policyXml(policy, true, iamService.permissionsBoundaryUsageCounts())).end("Policy").build();
+                .raw(policyXml(policy, true, iamService.permissionsBoundaryUsageCounts()))
+                .raw(tagList(policy.getTags())).end("Policy").build();
         return Response.ok(AwsQueryResponse.envelope("GetPolicy", AwsNamespaces.IAM, result)).build();
     }
 
@@ -1963,7 +1986,7 @@ public class IamQueryHandler {
                 .raw(tagsElement(r.getTags()))
                 .start("InstanceProfileList");
         for (InstanceProfile profile : iamService.listInstanceProfilesForRole(r.getRoleName())) {
-            xml.start("member").raw(instanceProfileXml(profile, true)).end("member");
+            xml.start("member").raw(instanceProfileXml(profile)).raw(tagsElement(profile.getTags())).end("member");
         }
         return xml.end("InstanceProfileList")
                 .raw(policyDetailListXml("RolePolicyList", r.getInlinePolicies()))
@@ -2343,13 +2366,15 @@ public class IamQueryHandler {
             iamService.tagInstanceProfile(profile.getInstanceProfileName(), tags);
             profile = iamService.getInstanceProfile(profile.getInstanceProfileName());
         }
-        String result = new XmlBuilder().start("InstanceProfile").raw(instanceProfileXml(profile, true)).end("InstanceProfile").build();
+        String result = new XmlBuilder().start("InstanceProfile").raw(instanceProfileXml(profile))
+                .raw(tagsElement(profile.getTags())).end("InstanceProfile").build();
         return Response.ok(AwsQueryResponse.envelope("CreateInstanceProfile", AwsNamespaces.IAM, result)).build();
     }
 
     private Response handleGetInstanceProfile(MultivaluedMap<String, String> params) {
         InstanceProfile profile = iamService.getInstanceProfile(getParam(params, "InstanceProfileName"));
-        String result = new XmlBuilder().start("InstanceProfile").raw(instanceProfileXml(profile, true)).end("InstanceProfile").build();
+        String result = new XmlBuilder().start("InstanceProfile").raw(instanceProfileXml(profile))
+                .raw(tagList(profile.getTags())).end("InstanceProfile").build();
         return Response.ok(AwsQueryResponse.envelope("GetInstanceProfile", AwsNamespaces.IAM, result)).build();
     }
 
@@ -2362,7 +2387,7 @@ public class IamQueryHandler {
         // Documented listing subset: tags are omitted here, unlike GetInstanceProfile.
         return pagedList("ListInstanceProfiles", byProfileName(iamService.listInstanceProfiles(getParam(params, "PathPrefix"))),
                 InstanceProfile::getInstanceProfileName, params,
-                (xml, p) -> xml.start("member").raw(instanceProfileXml(p, false)).end("member"));
+                (xml, p) -> xml.start("member").raw(instanceProfileXml(p)).end("member"));
     }
 
     private Response handleAddRoleToInstanceProfile(MultivaluedMap<String, String> params) {
@@ -2378,7 +2403,7 @@ public class IamQueryHandler {
     private Response handleListInstanceProfilesForRole(MultivaluedMap<String, String> params) {
         return pagedList("ListInstanceProfilesForRole", byProfileName(iamService.listInstanceProfilesForRole(getParam(params, "RoleName"))),
                 InstanceProfile::getInstanceProfileName, params,
-                (xml, p) -> xml.start("member").raw(instanceProfileXml(p, true)).end("member"));
+                (xml, p) -> xml.start("member").raw(instanceProfileXml(p)).raw(tagsElement(p.getTags())).end("member"));
     }
 
     private static List<InstanceProfile> byProfileName(List<InstanceProfile> profiles) {
@@ -4071,9 +4096,8 @@ public class IamQueryHandler {
      * {@code detailed} is per-operation, not per-policy: AWS's own {@code Policy} model documents
      * that {@code Description} "is included in the response to the GetPolicy operation. It is not
      * included in the response to the ListPolicies operation" — CreatePolicy documents neither
-     * inclusion nor exclusion, so it's treated the same as GetPolicy. ListPolicies excludes
-     * {@code Tags} on the same grounds ("this operation does not return tags"), so one flag
-     * governs both.
+     * inclusion nor exclusion, so it's treated the same as GetPolicy. The tags are the caller's
+     * to add, ListPolicies documenting that "this operation does not return tags".
      */
     private String policyXml(IamPolicy p, boolean detailed, Map<String, Integer> boundaryUsageCounts) {
         return new XmlBuilder()
@@ -4088,7 +4112,6 @@ public class IamQueryHandler {
                 .elem("CreateDate", isoDate(p.getCreateDate()))
                 .elem("UpdateDate", isoDate(p.getUpdateDate()))
                 .elem("Description", detailed ? p.getDescription() : null)
-                .raw(detailed ? tagsElement(p.getTags()) : "")
                 .build();
     }
 
@@ -4127,13 +4150,12 @@ public class IamQueryHandler {
         return xml.elem("CreateDate", isoDate(k.getCreateDate())).build();
     }
 
-    // detailed is per-operation, not per-profile, mirroring roleXml/userXml/policyXml:
-    // ListInstanceProfiles documents itself as a listing subset ("this operation does not
-    // return tags, even though they are an attribute of the returned object"), the same note
-    // ListRoles carries. GetInstanceProfile, CreateInstanceProfile, ListInstanceProfilesForRole
-    // and the InstanceProfileList embedded in GetAccountAuthorizationDetails's RoleDetail carry
-    // no such note, so they stay detailed.
-    private String instanceProfileXml(InstanceProfile p, boolean detailed) {
+    // Without the profile's tags, which are the caller's to add: ListInstanceProfiles documents
+    // itself as a listing subset ("this operation does not return tags, even though they are an
+    // attribute of the returned object"), the same note ListRoles carries. GetInstanceProfile,
+    // CreateInstanceProfile, ListInstanceProfilesForRole and the InstanceProfileList embedded in
+    // GetAccountAuthorizationDetails's RoleDetail carry no such note, so they give them.
+    private String instanceProfileXml(InstanceProfile p) {
         XmlBuilder xml = new XmlBuilder()
                 .elem("InstanceProfileName", p.getInstanceProfileName())
                 .elem("InstanceProfileId", p.getInstanceProfileId())
@@ -4147,8 +4169,7 @@ public class IamQueryHandler {
                 xml.start("member").raw(roleXml(role, false)).end("member");
             } catch (AwsException ignored) {}
         }
-        xml.end("Roles");
-        return xml.raw(detailed ? tagsElement(p.getTags()) : "").build();
+        return xml.end("Roles").build();
     }
 
     /**
@@ -4170,19 +4191,22 @@ public class IamQueryHandler {
     }
 
     /**
-     * Renders the {@code <Tags>} wrapper for a resource, or nothing when it has no tags.
+     * The tags of an entity whose answer leaves the element out where there are none, as AWS's do for a role.
      *
      * <p>The AWS SDKs and the Terraform provider read a role's, policy's or user's tags off the
-     * Get/Create response rather than by calling List*Tags, so omitting this element makes every
-     * tagged resource read back untagged and diff on every plan. Emitting nothing rather than an
-     * empty {@code <Tags/>} keeps an untagged resource from reading back as having an empty tag
-     * set, which would be a diff of its own.
+     * Get/Create response rather than by calling List*Tags, so omitting the element of a tagged
+     * resource would make it read back untagged and diff on every plan.
      */
     private String tagsElement(Map<String, String> tags) {
-        if (tags == null || tags.isEmpty()) {
-            return "";
-        }
-        return new XmlBuilder().start("Tags").raw(tagsXml(tags)).end("Tags").build();
+        return tags == null || tags.isEmpty() ? "" : tagList(tags);
+    }
+
+    /**
+     * The tags of an entity whose answer always has the element. AWS's recordings give it empty where there are
+     * none for GetPolicy, GetInstanceProfile, GetOpenIDConnectProvider, GetSAMLProvider and GetServerCertificate.
+     */
+    private String tagList(Map<String, String> tags) {
+        return new XmlBuilder().start("Tags").raw(tagsXml(tags == null ? Map.of() : tags)).end("Tags").build();
     }
 
     private String tagsXml(Map<String, String> tags) {

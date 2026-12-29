@@ -308,6 +308,10 @@ Java the caller does, for example with `java.net.URLDecoder`. The document of a 
 answers of `GetPolicyVersion` and `GetAccountAuthorizationDetails` alone, not in those of `CreatePolicyVersion` and
 `ListPolicyVersions`.
 
+`GetPolicy`, `GetInstanceProfile`, `GetOpenIDConnectProvider`, `GetSAMLProvider` and `GetServerCertificate` give an
+empty `Tags` for an entity without tags, as AWS does. A role or a user without tags has no such element. `GetRole`
+gives an empty `RoleLastUsed`, AWS's answer for a role that was not used: Floci does not record the use of a role.
+
 An embedded policy and a managed policy's version read back as they were sent. A role's trust policy does so in the
 answer of `CreateRole` alone. `GetRole`, `ListRoles`, `UpdateRoleDescription`, `GetAccountAuthorizationDetails` and
 the instance profile operations give it without blanks, with `Version` before `Statement`, each statement in the order
@@ -1241,7 +1245,7 @@ reused password and nothing records one. A recording moves that one sentence and
 |--------|-------------|
 | CreateOpenIDConnectProvider | Creates an OIDC identity provider from an https URL, with optional trusted identity propagation configuration. |
 | GetOpenIDConnectProvider | Returns a provider's URL, client IDs, thumbprints, tags, context provider, Identity Center instance ARN and resolved identity store ARN. |
-| ListOpenIDConnectProviders | Lists the ARNs of stored OIDC providers. |
+| ListOpenIDConnectProviders | Lists the ARNs of stored OIDC providers and whether trusted identity propagation is on, for a provider with a context provider or an Identity Center instance. |
 | DeleteOpenIDConnectProvider | Deletes an OIDC identity provider. |
 | AddClientIDToOpenIDConnectProvider | Adds a client ID (audience) to a provider. |
 | RemoveClientIDFromOpenIDConnectProvider | Removes a client ID from a provider. |
@@ -1289,7 +1293,7 @@ Admin for the calling account, `GetOpenIDConnectProvider` also returns its resol
 |--------|-------------|
 | CreateSAMLProvider | Creates a SAML identity provider from a metadata document, with optional trusted identity propagation configuration and tags, which are echoed back in the response. |
 | GetSAMLProvider | Returns a provider's metadata document, the hashes of its signing keys, unique ID, creation date and tags. |
-| ListSAMLProviders | Lists the stored SAML providers of the calling account. |
+| ListSAMLProviders | Lists the stored SAML providers of the calling account, with when each was created and expires and whether trusted identity propagation is on. |
 | UpdateSAMLProvider | Replaces a provider's metadata document, or sets or removes its context provider or IAM Identity Center instance. |
 | DeleteSAMLProvider | Deletes a SAML identity provider. |
 | TagSAMLProvider | Adds tags to a SAML identity provider. |

@@ -37,6 +37,7 @@ import software.amazon.awssdk.services.iam.model.ListRolesResponse;
 import software.amazon.awssdk.services.iam.model.ListUserPoliciesResponse;
 import software.amazon.awssdk.services.iam.model.Role;
 import software.amazon.awssdk.services.iam.model.RoleDetail;
+import software.amazon.awssdk.services.iam.model.RoleLastUsed;
 import software.amazon.awssdk.services.iam.model.Tag;
 import software.amazon.awssdk.services.iam.model.User;
 import software.amazon.awssdk.services.sts.StsClient;
@@ -67,6 +68,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -624,7 +626,7 @@ class IamTrustPrincipalBindingSdkTest {
                     .assumeRolePolicyDocument(policy)).role();
             ids.put("role:" + name, created.roleId());
             assertEquals(json(policy), json(created.assumeRolePolicyDocument()));
-            assertRoleState(created.toBuilder().assumeRolePolicyDocument(readBack).build(), role(name));
+            assertRoleState(neverUsed(created).toBuilder().assumeRolePolicyDocument(readBack).build(), role(name));
             return created;
         }
 
@@ -636,7 +638,7 @@ class IamTrustPrincipalBindingSdkTest {
                         .description("owned trust principal fixture").maxSessionDuration(3600)
                         .assumeRolePolicyDocument(policy)).role();
                 ids.put("role:" + name, created.roleId());
-                assertRoleState(created, role(name));
+                assertRoleState(neverUsed(created), role(name));
                 return created;
             }
         }
@@ -832,6 +834,12 @@ class IamTrustPrincipalBindingSdkTest {
         } catch (JacksonException failure) {
             throw new UncheckedIOException(new IOException(failure));
         }
+    }
+
+    /** The role as GetRole answers it, with the RoleLastUsed that CreateRole leaves out. */
+    private static Role neverUsed(Role created) {
+        assertNull(created.roleLastUsed());
+        return created.toBuilder().roleLastUsed(RoleLastUsed.builder().build()).build();
     }
 
     private static void assertRoleState(Role expected, Role actual) {
