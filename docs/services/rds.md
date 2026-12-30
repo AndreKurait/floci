@@ -8,6 +8,11 @@ Set `floci.services.rds.proxy-bind-address` (`FLOCI_SERVICES_RDS_PROXY_BIND_ADDR
 
 `CreateDBInstance` returns `creating`. Use the SDK instance-available waiter before modifying the instance, taking a snapshot or connecting to the database. A standalone instance starts its database and proxy in the background. Its record is visible to `DescribeDBInstances` while startup runs. Modify and reboot requests during startup return `InvalidDBInstanceState`. If you delete the instance while its container or proxy is starting, it stays `deleting` until Floci can remove those resources.
 
+A database that gets its data from another one is `creating` until it has all of it: a restored snapshot or point in
+time, a read replica, a secondary cluster of a global database, the green side of a blue/green deployment. If Floci stops
+before that, the database is `failed` from the next start on. It then has only a part of its data, so it can only be
+deleted, and the log names what it was filled from.
+
 A state reset waits up to 15 seconds for instance startup. If startup is still running, reset returns
 HTTP 503 before stopping any managed containers or clearing stored data. A create refused during
 reset leaves its identifier free. Retry the create with the same name once the reset finishes or is refused.
@@ -2070,6 +2075,12 @@ PostgreSQL runs the script of a trusted extension as its superuser. These event 
 a user's `CREATE EXTENSION` or `ALTER EXTENSION`, but neither for the commands in the script nor at the end of that
 command. In a database that has such triggers, a second session that creates or alters an extension waits until the
 first one's transaction ends, at most 30 seconds.
+
+A restore of a PostgreSQL snapshot runs no function of a user as `rdsadmin`: a table gets its rows, indexes and foreign
+keys, and a materialized view its rows, with the rights of its owner. No role can sign in until the restore has ended. A
+role that was a superuser in the snapshot is a member of `rds_superuser` afterwards, like the master, and one with
+`REPLICATION` a member of `rds_replication`, each with a warning in the instance's log. A materialized view whose owner
+can no longer read what it selects stays empty, with a warning too, until `REFRESH MATERIALIZED VIEW` fills it.
 
 ## Authentication
 
