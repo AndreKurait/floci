@@ -270,6 +270,16 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
+    public void deleteCreated(Scope scope, TableDefinition created) {
+        RequestScopes.runAs(scope.accountId(), () -> dynamoDbService.deleteCreated(created, scope.region()));
+    }
+
+    @Override
+    public boolean hasGone(Scope scope, TableDefinition created) {
+        return RequestScopes.callAs(scope.accountId(), () -> dynamoDbService.hasGone(created, scope.region()));
+    }
+
+    @Override
     public TableDefinition enableStream(Scope scope, String tableName, String viewType) {
         return RequestScopes.callAs(scope.accountId(),
                 () -> dynamoDbService.enableStream(tableName, viewType, scope.region()));

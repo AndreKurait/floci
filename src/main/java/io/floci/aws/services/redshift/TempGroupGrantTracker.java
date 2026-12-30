@@ -55,11 +55,50 @@ public class TempGroupGrantTracker implements Resettable, AccountPurgeable {
         }
     }
 
+    /** The memberships that leases gave on one backend at any time since it opened. */
+    static final class Watch implements AutoCloseable {
+        private final TempGroupGrantTracker tracker;
+        private final String backendKey;
+        private final Set<Key> seen = ConcurrentHashMap.newKeySet();
+
+        private Watch(TempGroupGrantTracker tracker, String backendKey) {
+            this.tracker = tracker;
+            this.backendKey = backendKey;
+        }
+
+        boolean sawMember(String roleName, String groupName) {
+            return seen.contains(new Key(backendKey, roleName, groupName));
+        }
+
+        @Override
+        public void close() {
+            tracker.watches.remove(this);
+        }
+    }
+
     private record Key(String backendKey, String roleName, String groupName) { }
 
     private final ConcurrentHashMap<Key, Integer> activeCounts = new ConcurrentHashMap<>();
     private final Set<Key> pendingRevokes = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<Key, Object> keyLocks = new ConcurrentHashMap<>();
+    private final Set<Watch> watches = ConcurrentHashMap.newKeySet();
+
+    /** Watches a backend. What a lease holds already counts, and what is still to be revoked. */
+    Watch watch(String backendKey) {
+        Watch watch = new Watch(this, backendKey);
+        // First, so a grant whose lock is not among those below sees it.
+        watches.add(watch);
+        for (Key key : keyLocks.keySet()) {
+            if (key.backendKey().equals(backendKey)) {
+                synchronized (lockFor(key)) {
+                    if (activeCounts.containsKey(key) || pendingRevokes.contains(key)) {
+                        watch.seen.add(key);
+                    }
+                }
+            }
+        }
+        return watch;
+    }
 
     public Lease acquire(String backendKey, String roleName, List<String> groupsToGrant,
                          GroupAction grantAction) throws SQLException {
@@ -89,6 +128,8 @@ public class TempGroupGrantTracker implements Resettable, AccountPurgeable {
                         if (alreadyMemberCheck != null && alreadyMemberCheck.isMember(group)) {
                             continue;
                         }
+                        watches.stream().filter(watch -> watch.backendKey.equals(backendKey))
+                                .forEach(watch -> watch.seen.add(key));
                         grantAction.execute(group);
                     } else if (hasPendingRevoke) {
                         pendingRevokes.remove(key);

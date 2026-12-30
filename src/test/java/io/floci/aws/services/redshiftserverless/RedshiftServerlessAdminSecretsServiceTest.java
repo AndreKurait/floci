@@ -24,6 +24,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -399,11 +400,15 @@ class RedshiftServerlessAdminSecretsServiceTest {
         doAnswer(invocation -> {
             contents.set("");
             return null;
-        }).when(containers).resetUserSchemas(any(), any(), any(), any());
+        }).when(containers).resetUserSchemas(any(), any(), any(), any(), any());
+        doAnswer(invocation -> new RedshiftContainerManager.Contents(
+                Files.readAllBytes(invocation.getArgument(4, Path.class))))
+                .when(containers).readContents(any(), any(), any(), any(), any(), any());
         doAnswer(invocation -> {
-            contents.set(Files.readString(invocation.getArgument(4, Path.class)));
-            return null;
-        }).when(containers).restoreSnapshot(any(), any(), any(), any(), any(), eq(true));
+            contents.set(new String(invocation.getArgument(4, RedshiftContainerManager.Contents.class).script(),
+                    StandardCharsets.UTF_8));
+            return List.of();
+        }).when(containers).replaceData(any(), any(), any(), any(), any());
         RedshiftServerlessRuntime realRuntime = new RedshiftServerlessRuntime(containers,
                 mock(RedshiftProxyManager.class), mock(RedshiftCredentialBroker.class));
         service = new RedshiftServerlessService(storageFactory, regions, endpoints, realRuntime, config,

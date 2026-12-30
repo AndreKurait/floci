@@ -294,7 +294,7 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
         assertEquals("NotStabilized", e.getErrorCode());
         assertEquals("Resource of type 'AWS::DynamoDB::Table' with identifier 'orders' did not stabilize.",
                 e.getMessage());
-        verify(dynamoDb).deleteTable(TABLE_NAME, REGION);
+        verify(dynamoDb).deleteCreated(any(), eq(REGION));
         verifyNoInteractions(createdRoles);
     }
 
@@ -312,7 +312,7 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
 
         assertEquals("NotStabilized", e.getErrorCode());
         verifyNoInteractions(tableService);
-        verify(dynamoDb).deleteTable(TABLE_NAME, REGION);
+        verify(dynamoDb).deleteCreated(any(), eq(REGION));
     }
 
     /**
@@ -336,7 +336,7 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
         assertEquals("1 validation error detected: Value '" + streamArn + "' at 'streamArn' failed to satisfy"
                 + " constraint: Member must have length greater than or equal to 37", e.getMessage());
         verifyNoInteractions(tableService);
-        verify(dynamoDb).deleteTable(TABLE_NAME, REGION);
+        verify(dynamoDb).deleteCreated(any(), eq(REGION));
     }
 
     @Test

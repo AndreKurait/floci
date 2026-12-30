@@ -2936,6 +2936,25 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     }
 
     /**
+     * Deletes a cluster that whoever created it can't finish, unless it has gone by now. It goes by the time of its
+     * create: someone may have deleted it meanwhile and made another one of its name.
+     */
+    public void deleteCreated(Cluster created) {
+        String name = created.getName();
+        synchronized (capacityLock(regionResolver.getAccountId(), requestClusterKey(name))) {
+            if (!hasGone(created)) {
+                deleteCluster(name);
+            }
+        }
+    }
+
+    /** Whether {@code created} has gone since its create, whether or not another one has its name. */
+    public boolean hasGone(Cluster created) {
+        return storage.get(requestClusterKey(created.getName()))
+                .filter(stored -> created.getCreatedAt().equals(stored.getCreatedAt())).isEmpty();
+    }
+
+    /**
      * Deletes the cluster {@code name} only when it is in the request's Region, as the DeleteCluster
      * API does. The Region is checked on the cluster the delete reads under its lock, so a cluster
      * deleted and created again under the same name in another Region meanwhile is not removed.

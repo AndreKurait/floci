@@ -1333,6 +1333,25 @@ public class DynamoDbService implements AccountPurgeable {
         }
     }
 
+    /**
+     * Deletes a table that whoever created it can't finish, unless it has gone by now. It goes by its ID: someone may
+     * have deleted it meanwhile and made another one of its name.
+     */
+    public void deleteCreated(TableDefinition created, String region) {
+        String tableName = created.getTableName();
+        synchronized (tableControlLock(tableName, region)) {
+            if (!hasGone(created, region)) {
+                deleteTableLocked(tableName, region, false);
+            }
+        }
+    }
+
+    /** Whether {@code created} has gone since its create, whether or not another one has its name. */
+    public boolean hasGone(TableDefinition created, String region) {
+        return tableStore.get(regionKey(region, created.getTableName()))
+                .filter(stored -> created.getTableId().equals(stored.getTableId())).isEmpty();
+    }
+
     /** DeleteTable of the API, which keeps the table DELETING for the configured window. */
     public void deleteTableFromApi(String tableName, String region) {
         synchronized (tableControlLock(tableName, region)) {

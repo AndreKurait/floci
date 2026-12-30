@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -19,21 +20,24 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.Role;
+import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.AssumeRoleResponse;
+import software.amazon.awssdk.services.sts.model.AssumeRoleWithSamlResponse;
 import software.amazon.awssdk.services.sts.model.Credentials;
 import software.amazon.awssdk.services.sts.model.PolicyDescriptorType;
 
 import java.time.Instant;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mockingDetails;
 
-/** The source identity and the session policies of a session that a SAML assertion opens. */
+/** The source identity, the assertion's keys and the session policies of a session that a SAML assertion opens. */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
 class SamlSourceIdentityWireIntegrationTest {
@@ -99,6 +103,54 @@ class SamlSourceIdentityWireIntegrationTest {
         AwsSdkErrors.assertAwsError("ValidationError", 400, () -> caller.assumeRole(request -> request
                 .roleArn(child.arn()).roleSessionName("changed").sourceIdentity("Other")));
         assertNoSessionIssued();
+    }
+
+    /**
+     * The IAM User Guide's keys of an assertion that "can be used in subsequent requests to authorize AWS operations in
+     * other services and AssumeRole calls", in the role's own policy, in a bucket's and in another role's trust policy.
+     */
+    @ParameterizedTest
+    @CsvSource({"saml:sub, saml-subject", "saml:sub_type, persistent", "saml:namequalifier, -"})
+    void aSessionsRequestsCarryTheKeysOfItsAssertion(String key, String value) {
+        AssumeRoleWithSamlResponse opened = open("absent", null, null);
+        Credentials session = opened.credentials();
+        String given = "-".equals(value) ? opened.nameQualifier() : value;
+        String bucket = "saml-keys-" + account.id();
+        Role child = account.role(IamTestPolicies.trust(role.arn(), "\"sts:AssumeRole\""),
+                IamTestPolicies.allow("\"s3:*\"", "*"));
+        S3Client owner = account.client(S3Client.builder().forcePathStyle(true));
+        owner.createBucket(request -> request.bucket(bucket));
+        try {
+            S3Client reader = account.client(S3Client.builder().forcePathStyle(true), session);
+            StsClient caller = account.client(StsClient.builder(), session);
+            for (String named : List.of(given, "other")) {
+                boolean holds = named.equals(given);
+                account.setPolicy(role, IamTestPolicies.allowIf(IamTestPolicies.equal(key, named),
+                        "\"iam:ListRoles\""));
+                assertReads(session, holds);
+
+                account.setPolicy(role, IamTestPolicies.allow("\"*\"", "*"));
+                String policy = IamTestPolicies.deny(IamTestPolicies.trustIf(IamTestPolicies.equal(key, named),
+                        role.arn(), "\"s3:ListBucket\",\"Resource\":\"arn:aws:s3:::" + bucket + "\""));
+                owner.putBucketPolicy(request -> request.bucket(bucket).policy(policy));
+                assertAllowed(!holds, () -> reader.listObjectsV2(request -> request.bucket(bucket)));
+
+                account.setTrust(child, IamTestPolicies.trustIf(IamTestPolicies.equal(key, named), role.arn(),
+                        "\"sts:AssumeRole\""));
+                assertAllowed(holds, () -> caller.assumeRole(request -> request.roleArn(child.arn())
+                        .roleSessionName("chain")));
+            }
+        } finally {
+            owner.deleteBucket(request -> request.bucket(bucket));
+        }
+    }
+
+    private static void assertAllowed(boolean allowed, Executable call) {
+        if (allowed) {
+            assertDoesNotThrow(call);
+        } else {
+            AwsSdkErrors.assertAwsError("AccessDenied", 403, call);
+        }
     }
 
     @ParameterizedTest
@@ -172,6 +224,10 @@ class SamlSourceIdentityWireIntegrationTest {
     }
 
     private Credentials assume(String scenario, String policy, List<PolicyDescriptorType> policies) {
+        return open(scenario, policy, policies).credentials();
+    }
+
+    private AssumeRoleWithSamlResponse open(String scenario, String policy, List<PolicyDescriptorType> policies) {
         String assertion = AssumeRoleWithSamlValidationIntegrationTest.assertion(role.arn(), provider,
                 Instant.now().plusSeconds(1800), "urn:amazon:webservices", ISSUER, true, false,
                 factory -> List.of(AssumeRoleWithSamlValidationIntegrationTest.enveloped(factory)),
@@ -179,7 +235,7 @@ class SamlSourceIdentityWireIntegrationTest {
         // The SDK doesn't sign this operation.
         return account.client(StsClient.builder()).assumeRoleWithSAML(request -> request.roleArn(role.arn())
                 .principalArn(provider).samlAssertion(assertion).durationSeconds(900).policy(policy)
-                .policyArns(policies)).credentials();
+                .policyArns(policies));
     }
 
     private static void addSource(Document document, String scenario) {

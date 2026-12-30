@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
 import io.floci.aws.services.applicationautoscaling.model.ScalableTarget;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackEvent;
@@ -13,6 +14,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.CapacityUnits;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.ThroughputChange;
@@ -26,6 +28,7 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -48,6 +51,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
@@ -1154,7 +1158,7 @@ class DynamoDbCfnProvisionerTest {
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
 
         assertEquals("LimitExceededException", e.getErrorCode());
-        verify(dynamoDb).deleteTable(TABLE_NAME, "us-east-1");
+        verify(dynamoDb).deleteCreated(any(), eq("us-east-1"));
         assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
     }
 
@@ -1169,7 +1173,7 @@ class DynamoDbCfnProvisionerTest {
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
 
         assertEquals("LimitExceededException", e.getErrorCode());
-        verify(dynamoDb).deleteTable(TABLE_NAME, "us-east-1");
+        verify(dynamoDb).deleteCreated(any(), eq("us-east-1"));
     }
 
     @Test
@@ -1182,8 +1186,54 @@ class DynamoDbCfnProvisionerTest {
 
         assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
 
-        verify(dynamoDb).deleteTable(TABLE_NAME, "us-east-1");
+        verify(dynamoDb).deleteCreated(any(), eq("us-east-1"));
         verify(dynamoDb, never()).deleteTable("orders-v1", "us-east-1");
+        assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+    }
+
+    /** The create of an imported table and of one with vector indexes is waited for, and the wait looks by name. */
+    @ParameterizedTest
+    @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+    void aTableThatIsWaitedForIsTheOneThatItsCreateMade(boolean imported, boolean replaced) throws Exception {
+        TableDefinition found = keyedTable(false);
+        found.setTableId(replaced ? "another" : "made");
+        found.setTableStatus(replaced ? "ACTIVE" : "CREATING");
+        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenAnswer(call -> {
+            if (!replaced) {
+                Thread.currentThread().interrupt();
+            }
+            return found;
+        });
+        when(dynamoDb.hasGone(any(), eq("us-east-1"))).thenAnswer(call ->
+                !found.getTableId().equals(call.<TableDefinition>getArgument(0).getTableId()));
+        DynamoDbOperations operations = call -> new Reply(200, props(switch (call.action()) {
+            case "CreateTable" -> "{\"TableDescription\": {\"TableId\": \"made\"}}";
+            case "ImportTable" -> "{\"ImportTableDescription\": {\"ImportArn\": \"import\", \"TableId\": \"made\"}}";
+            default -> "{\"ImportTableDescription\": {\"ImportStatus\": \"%s\"}}"
+                    .formatted(replaced ? "COMPLETED" : "FAILED");
+        }), Map.of());
+        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(
+                new DynamoDbFacade(backend, backend, new RegionResolver("us-east-1", "000000000000")), operations,
+                scaling, new DynamoDbCfnTableImport(operations, CfnResourceAccesses.unchecked(),
+                        mock(CfnOperationCaller.class)), CfnResourceAccesses.unchecked(),
+                mock(CreatedServiceLinkedRoles.class));
+        JsonNode props = props("""
+                {"TableName": "orders", "BillingMode": "PAY_PER_REQUEST",
+                 "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                 "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}], %s}
+                """.formatted(imported ? """
+                "ImportSourceSpecification": {"InputFormat": "CSV", "S3BucketSource": {"S3Bucket": "items"}}"""
+                : """
+                "VectorIndexes": [{"IndexName": "near", "VectorAttribute": {"AttributeName": "embedding"},
+                  "Dimensions": 3, "DistanceFunction": "COSINE", "Projection": {"ProjectionType": "KEYS_ONLY"}}]"""));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+
+        Thread.interrupted();
+        assertEquals(replaced ? "NotFound" : imported ? "GeneralServiceException" : "NotStabilized", e.getErrorCode());
+        verify(dynamoDb).deleteCreated(argThat(made -> "made".equals(made.getTableId())), eq("us-east-1"));
+        verify(dynamoDb, never()).deleteTable(anyString(), anyString());
         assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
     }
 
@@ -1230,7 +1280,7 @@ class DynamoDbCfnProvisionerTest {
     void createWhoseCleanupFailsLeavesTheTableOwnedForTheStackRollback() throws Exception {
         createdTableWhoseTimeToLiveCallFails();
         doThrow(new AwsException("InternalServerError", "delete failed", 500))
-                .when(dynamoDb).deleteTable(TABLE_NAME, "us-east-1");
+                .when(dynamoDb).deleteCreated(any(), eq("us-east-1"));
         StackResource r = resource("AWS::DynamoDB::Table", "Orders");
         JsonNode props = props(TTL_PROPS);
         ProvisionContext ctx = ctx();
@@ -1250,7 +1300,7 @@ class DynamoDbCfnProvisionerTest {
     void aReplacementThatCannotBeDeletedEitherIsLeftToTheCleanup() throws Exception {
         createdTableWhoseTimeToLiveCallFails();
         doThrow(new AwsException("InternalServerError", "delete failed", 500))
-                .when(dynamoDb).deleteTable(TABLE_NAME, "us-east-1");
+                .when(dynamoDb).deleteCreated(any(), eq("us-east-1"));
         StackResource r = resource("AWS::DynamoDB::Table", "Orders");
         r.setPhysicalId("orders-v1");
         JsonNode props = props(TTL_PROPS);
@@ -1279,7 +1329,7 @@ class DynamoDbCfnProvisionerTest {
 
         assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
 
-        verify(dynamoDb).deleteTable(TABLE_NAME, "us-east-1");
+        verify(dynamoDb).deleteCreated(any(), eq("us-east-1"));
         assertFalse(provisioner.retainsFailedUpdateState(r));
     }
 

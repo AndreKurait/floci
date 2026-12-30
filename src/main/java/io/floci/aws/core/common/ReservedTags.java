@@ -36,7 +36,8 @@ public final class ReservedTags {
     }
 
     public static String extractOverrideUserPoolId(Map<String, String> tags) {
-        return getOverride(tags, OVERRIDE_ID_KEY, ReservedTags::validateOverrideId, "Resource ID", INVALID_PARAMETER_EXCEPTION);
+        return getOverride(tags, OVERRIDE_ID_KEY, ReservedTags::validateParentId, "Resource ID",
+                INVALID_PARAMETER_EXCEPTION);
     }
 
     /**
@@ -45,12 +46,12 @@ public final class ReservedTags {
      * Uses {@code BadRequestException}, which is what CreateRestApi and CreateApi declare.
      */
     public static String extractOverrideApiId(Map<String, String> tags) {
-        String override = getOverride(tags, OVERRIDE_ID_KEY, ReservedTags::validateOverrideId,
+        String override = getOverride(tags, OVERRIDE_ID_KEY, ReservedTags::validateParentId,
                 "Resource ID", BAD_REQUEST_EXCEPTION);
         if (override != null) {
             return override;
         }
-        return getOverride(tags, DEPRECATED_API_GATEWAY_CUSTOM_ID_KEY, ReservedTags::validateOverrideId,
+        return getOverride(tags, DEPRECATED_API_GATEWAY_CUSTOM_ID_KEY, ReservedTags::validateParentId,
                 "Resource ID", BAD_REQUEST_EXCEPTION);
     }
 
@@ -169,6 +170,19 @@ public final class ReservedTags {
         }
         if (normalized.chars().anyMatch(Character::isISOControl)) {
             throw new AwsException(errorCode, CONTROL_CHARACTER_ERROR_MESSAGE.formatted(name), 400);
+        }
+        return normalized;
+    }
+
+    /**
+     * The id of a resource whose children are stored under it, {@code ::} and their own name, as a user pool's users
+     * and an API's routes are. With the separator in it, another resource's children would be taken for its own.
+     */
+    private static String validateParentId(String overrideId, String name, String errorCode) {
+        String normalized = validateOverrideId(overrideId, name, errorCode);
+        if (normalized.contains("::") || normalized.endsWith(":")) {
+            throw new AwsException(errorCode,
+                    "Override %s must not contain '::' or end with ':'.".formatted(name), 400);
         }
         return normalized;
     }

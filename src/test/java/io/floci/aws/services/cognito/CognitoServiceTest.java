@@ -2992,16 +2992,14 @@ class CognitoServiceTest {
     }
 
     private void storeAttribute(UserPool pool, String username, String name, String value) {
-        CognitoUser user = service.adminGetUser(pool.getId(), username);
-        user.getAttributes().put(name, value);
-        userStore.put(pool.getId() + "::" + user.getUsername(), user);
+        CognitoUserFixtures.changeStoredUser(service, userStore, pool.getId(), username,
+                user -> user.getAttributes().put(name, value));
     }
 
     /** A user stored without an attribute, as one created before the attribute became required would be. */
     private void removeStoredAttribute(UserPool pool, String username, String name) {
-        CognitoUser user = service.adminGetUser(pool.getId(), username);
-        user.getAttributes().remove(name);
-        userStore.put(pool.getId() + "::" + user.getUsername(), user);
+        CognitoUserFixtures.changeStoredUser(service, userStore, pool.getId(), username,
+                user -> user.getAttributes().remove(name));
     }
 
     private JsonNode idTokenIdentities(UserPool pool, String username) throws Exception {
@@ -3124,12 +3122,26 @@ class CognitoServiceTest {
     void theSubOfAUserOfAPoolWhoseIdStartsTheSameIsUnused() {
         UserPool foo = service.createUserPool(Map.of("PoolName", "Foo",
                 "UserPoolTags", new HashMap<>(Map.of("floci:override-id", "foo"))), "us-east-1");
-        UserPool fooBar = service.createUserPool(Map.of("PoolName", "FooBar",
-                "UserPoolTags", new HashMap<>(Map.of("floci:override-id", "foo::bar"))), "us-east-1");
+        // Stored before such an ID was refused.
+        UserPool fooBar = service.createUserPool(Map.of("PoolName", "FooBar"), "us-east-1");
+        fooBar.setId("foo::bar");
+        poolStore.put(fooBar.getId(), fooBar);
         service.adminCreateUser(foo.getId(), "bar::alice", Map.of("sub", "shared"), "TempPass1!");
 
         assertEquals("shared", CognitoService.subjectOf(
                 service.adminCreateUser(fooBar.getId(), "bob", Map.of("sub", "shared"), "TempPass1!")));
+    }
+
+    /** A user of the pool foo::bar would be one of the pool foo too. */
+    @Test
+    void aPoolsOwnIdCannotReadAsAUserOfAnotherPool() {
+        Map<String, Object> request = Map.of("PoolName", "FooBar",
+                "UserPoolTags", new HashMap<>(Map.of("floci:override-id", "foo::bar")));
+
+        AwsRefusals.assertRefused("InvalidParameterException",
+                "Override Resource ID must not contain '::' or end with ':'.",
+                () -> service.createUserPool(request, "us-east-1"));
+        assertEquals(Set.of(), poolStore.keys());
     }
 
     /** A migration trigger that answers for a user the pool has does not change the user's sub. */
@@ -3857,9 +3869,8 @@ class CognitoServiceTest {
                 Map.of("USERNAME", "bob", "SRP_A", "ABCDEF1234567890"));
         String session = (String) initResult.get("Session");
         // Simulate the user becoming unconfirmed after the SRP session is created.
-        CognitoUser user = service.adminGetUser(pool.getId(), "bob");
-        user.setUserStatus("UNCONFIRMED");
-        userStore.put(pool.getId() + "::" + user.getUsername(), user);
+        CognitoUserFixtures.changeStoredUser(service, userStore, pool.getId(), "bob",
+                user -> user.setUserStatus("UNCONFIRMED"));
 
         AwsException ex = assertThrows(AwsException.class, () ->
                 service.respondToAuthChallenge(client.getClientId(), "PASSWORD_VERIFIER", session,

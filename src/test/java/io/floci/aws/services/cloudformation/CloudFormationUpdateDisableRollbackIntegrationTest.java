@@ -222,6 +222,42 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
         }
     }
 
+    /**
+     * The failed update moved what the file system's Availability Zone is read from, and did not reach the file
+     * system. Both ways back give the zone the value the file system still has.
+     */
+    @ParameterizedTest
+    @CsvSource({"parameter, false", "parameter, true", "nested stack, false", "nested stack, true",
+            "parameter of a nested stack, false", "parameter of a nested stack, true"})
+    void aResourceTheFailedUpdateDidNotReachIsKeptWhenWhatItReadsReturns(String source, boolean rollbackStack) {
+        String stableBucket = stackName + "-stable";
+        String movedBucket = stackName + "-moved";
+        String stableUrl = NestedTemplates.host(stableBucket, zoneTemplate("us-east-1a"));
+        String movedUrl = NestedTemplates.host(movedBucket, zoneTemplate("us-east-1b"));
+        String stable = fileSystemTemplate(source, "us-east-1a", stableUrl, false);
+        try {
+            createStack(stable);
+            String fileSystem = CfnRequests.physicalIdUnauthenticated(stackName, "Last");
+            update(fileSystemTemplate(source, "us-east-1b", movedUrl, true), "true").statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
+            assertEquals(fileSystem, CfnRequests.physicalIdUnauthenticated(stackName, "Last"));
+
+            if (rollbackStack) {
+                rollbackStack().statusCode(200);
+            } else {
+                update(stable, "true").statusCode(200);
+            }
+            CfnStackWaits.awaitStatus(stackName, rollbackStack ? "UPDATE_ROLLBACK_COMPLETE" : "UPDATE_COMPLETE");
+
+            assertEquals(fileSystem, CfnRequests.physicalIdUnauthenticated(stackName, "Last"));
+        } finally {
+            CfnStackWaits.deleteStack(stackName);
+            deleteLogGroup();
+            NestedTemplates.delete(stableBucket);
+            NestedTemplates.delete(movedBucket);
+        }
+    }
+
     @Test
     void executeChangeSetTakesDisableRollback() {
         try {
@@ -368,6 +404,40 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
                 }}
                 """.formatted(firstQueueName, firstTimeout, taken, withTaken ? "Taken" : "First", lastQueue,
                 lastTimeout);
+    }
+
+    /** @param source what the zone of the file system is read from; its value is {@code zone} in each */
+    private String fileSystemTemplate(String source, String zone, String childUrl, boolean withTaken) {
+        boolean nested = source.endsWith("nested stack");
+        boolean read = source.startsWith("parameter");
+        String taken = withTaken ? """
+                "Name":{"Type":"AWS::SSM::Parameter","Properties":{"Type":"String","Value":"%s"}},
+                "Taken":{"Type":"AWS::Logs::LogGroup","DependsOn":"Zone",
+                  "Properties":{"LogGroupName":{"Fn::GetAtt":["Name","Value"]}}},
+                """.formatted(logGroup) : "";
+        String value = nested ? "{\"Fn::GetAtt\":[\"Child\",\"Outputs.Zone\"]}" : "\"" + zone + "\"";
+        String child = """
+                "%s":{"Type":"AWS::CloudFormation::Stack","Properties":{"TemplateURL":"%s"}},
+                """.formatted(read ? "Child" : "Zone", childUrl);
+        return """
+                {"Resources":{
+                  %s %s %s
+                  "Last":{"Type":"AWS::EFS::FileSystem","DependsOn":"%s",
+                    "Properties":{"AvailabilityZoneName":{"Fn::GetAtt":["Zone","%s"]}}}
+                }}
+                """.formatted(nested ? child : "",
+                read ? parameter(value) + "," : "", taken, withTaken ? "Taken" : "Zone", read ? "Value" : "Outputs.Zone");
+    }
+
+    private static String parameter(String value) {
+        return """
+                "Zone":{"Type":"AWS::SSM::Parameter","Properties":{"Type":"String","Value":%s}}""".formatted(value);
+    }
+
+    private static String zoneTemplate(String zone) {
+        return """
+                {"Resources":{%s},"Outputs":{"Zone":{"Value":{"Fn::GetAtt":["Zone","Value"]}}}}
+                """.formatted(parameter("\"" + zone + "\""));
     }
 
     private static String withKey(String template, String keyProperties) {

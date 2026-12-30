@@ -93,6 +93,127 @@ final class PostgresRestoreSql {
             """;
 
     /**
+     * For a backend whose roles stay. Nobody but a superuser may connect to the database until {@link #LET_IN_SQL},
+     * and {@code created} has the roles of the dump that the backend has not, which come after it.
+     */
+    static final String KEEP_OUT_SQL = """
+            CREATE SCHEMA @FLOCI@_roles;
+            CREATE TABLE @FLOCI@_roles.access AS SELECT datacl FROM pg_catalog.pg_database
+                WHERE datname = pg_catalog.current_database();
+            UPDATE pg_catalog.pg_database SET datacl = ARRAY[pg_catalog.makeaclitem(10, 10, 'CONNECT', false)]
+                WHERE datname = pg_catalog.current_database();
+            CREATE TABLE @FLOCI@_roles.created AS SELECT DISTINCT name
+                FROM pg_catalog.unnest(@NAMES@::pg_catalog.name[]) AS name
+                WHERE name NOT IN ('public', 'none') AND NOT pg_catalog.starts_with(name::pg_catalog.text, 'pg_')
+                    AND NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = name);
+            """;
+
+    /**
+     * The roles that the dump names without making them. Until the end each role has what its groups have without
+     * asking, or an owner would not have what {@code prepare()} gives him.
+     */
+    static final String NAMED_ROLES_SQL = """
+            DO $floci$
+            DECLARE
+                missing name;
+                role name;
+            BEGIN
+                FOR missing IN SELECT name FROM @FLOCI@_roles.created
+                        WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = name) LOOP
+                    EXECUTE pg_catalog.format('CREATE ROLE %I LOGIN', missing);
+                    RAISE WARNING 'user "%" has no password: the snapshot names it and does not have it', missing;
+                END LOOP;
+                CREATE TABLE @FLOCI@_roles.asking AS SELECT rolname AS name FROM pg_catalog.pg_roles
+                    WHERE NOT rolinherit AND oid >= 16384;
+                FOR role IN SELECT name FROM @FLOCI@_roles.asking LOOP
+                    EXECUTE pg_catalog.format('ALTER ROLE %I INHERIT', role);
+                END LOOP;
+            END
+            $floci$;
+            """;
+
+    static final String NO_SESSIONS_SQL = """
+            DO $floci$
+            BEGIN
+                FOR i IN 1..600 LOOP
+                    PERFORM pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity
+                        WHERE datname = pg_catalog.current_database() AND pid <> pg_catalog.pg_backend_pid()
+                            AND backend_type = 'client backend';
+                    EXIT WHEN NOT FOUND;
+                    IF i = 600 THEN
+                        RAISE EXCEPTION 'a session of a user does not end';
+                    END IF;
+                    PERFORM pg_catalog.pg_sleep(0.05);
+                    PERFORM pg_catalog.pg_stat_clear_snapshot();
+                END LOOP;
+            END
+            $floci$;
+            """;
+
+    static final String LET_IN_SQL = """
+            DO $floci$
+            DECLARE
+                role name;
+            BEGIN
+                FOR role IN SELECT name FROM @FLOCI@_roles.asking JOIN pg_catalog.pg_roles ON rolname = name LOOP
+                    EXECUTE pg_catalog.format('ALTER ROLE %I NOINHERIT', role);
+                END LOOP;
+            END
+            $floci$;
+            UPDATE pg_catalog.pg_database SET datacl = (SELECT datacl FROM @FLOCI@_roles.access)
+                WHERE datname = pg_catalog.current_database();
+            DROP SCHEMA @FLOCI@_roles CASCADE;
+            """;
+
+    /**
+     * The roles with the given OIDs, and what {@link #KEEP_OUT_SQL} and all after it have made, where
+     * {@link #LET_IN_SQL} did not come.
+     */
+    static final String CLEAN_UP_SQL = """
+            DO $floci$
+            DECLARE
+                unfinished name;
+                prefix text;
+                role name;
+                made name[];
+                gone oid[] := '{@ROLES@}';
+            BEGIN
+                PERFORM pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true);
+                FOR unfinished IN SELECT nspname FROM pg_namespace
+                        WHERE nspname ~ '^floci_[0-9a-f]{16}_roles$' AND nspowner = 10 LOOP
+                    prefix := left(unfinished, -length('roles'));
+                    PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE starts_with(usename, prefix);
+                    FOR role IN EXECUTE format('SELECT name FROM %I.asking JOIN pg_roles ON rolname = name',
+                            unfinished) LOOP
+                        EXECUTE format('ALTER ROLE %I NOINHERIT', role);
+                    END LOOP;
+                    EXECUTE format('SELECT array_agg(name) FROM %I.created', unfinished) INTO made;
+                    gone := gone || ARRAY(SELECT oid FROM pg_roles
+                        WHERE rolname = ANY (made) OR starts_with(rolname, prefix));
+                END LOOP;
+                FOR role IN SELECT rolname FROM pg_roles WHERE oid = ANY (gone) LOOP
+                    EXECUTE format('DROP OWNED BY %I', role);
+                    BEGIN
+                        EXECUTE format('DROP ROLE %I', role);
+                    EXCEPTION WHEN dependent_objects_still_exist THEN
+                        RAISE WARNING 'user "%" of the snapshot stays, for another database needs him: %', role,
+                            SQLERRM;
+                    END;
+                END LOOP;
+                -- Behind the roles: what they may do in the database is in it until DROP OWNED has taken it away.
+                FOR unfinished IN SELECT nspname FROM pg_namespace
+                        WHERE nspname ~ '^floci_[0-9a-f]{16}_roles$' AND nspowner = 10 LOOP
+                    EXECUTE format('UPDATE pg_database SET datacl = (SELECT datacl FROM %I.access)'
+                        || ' WHERE datname = current_database()', unfinished);
+                    EXECUTE format('DROP SCHEMA %I CASCADE', unfinished);
+                END LOOP;
+                -- Those of what stays, which quiet() has hidden.
+                UPDATE pg_constraint SET contype = 'c' WHERE contype = '~';
+            END
+            $floci$;
+            """;
+
+    /**
      * {@code quiet()} takes the body of every function that is neither PostgreSQL's nor the superuser's as part of an
      * extension, {@code loud()} gives it back. While it is quiet an event trigger does the same with what comes new,
      * and refuses an index that would hold what functions without a body return. What they return is no null where that
@@ -100,6 +221,10 @@ final class PostgresRestoreSql {
      * whoever owns an extension may add a function to it. The checks of domains are away from the start, those of
      * tables once a partition's have met its parent's, and both until {@code show_checks()}: each row has met them, and
      * the role that loads it may not read what the function of a check asks for.
+     *
+     * <p>Where the master user is the superuser, what was there before the dump stays as it is, and
+     * {@code loud_superuser()} gives back what superusers wrote, for their own tables. What others wrote ends such a
+     * statement then with {@code insufficient_privilege}.
      *
      * <p>{@code prepare()} makes the roles for the owners and writes down what there is. An owner may have lost what
      * its index calls or its foreign key names, and the dump has the grants last, so it may do both until the end. The
@@ -112,6 +237,8 @@ final class PostgresRestoreSql {
     static final String RESTORE_SQL = """
             CREATE SCHEMA @FLOCI@;
             CREATE TABLE @FLOCI@.functions (oid oid PRIMARY KEY, former pg_catalog.pg_proc);
+            CREATE TABLE @FLOCI@.before AS SELECT oid FROM pg_catalog.pg_proc
+                WHERE @MASTER_IS_SUPERUSER@ AND oid >= 16384 AND proowner = 10;
             CREATE TABLE @FLOCI@.domains (oid oid PRIMARY KEY);
             CREATE TABLE @FLOCI@.indexes (oid oid PRIMARY KEY);
             CREATE TABLE @FLOCI@.tables (number int PRIMARY KEY, name text, referenced text, oid oid,
@@ -137,10 +264,13 @@ final class PostgresRestoreSql {
                         WHERE p.oid = ANY (functions) AND p.prokind IN ('f', 'p')
                             AND p.prolang NOT IN (SELECT oid FROM pg_language WHERE lanname IN ('internal', 'c'))
                             AND p.pronamespace <> '@FLOCI@'::regnamespace AND NOT starts_with(p.prosrc, '/* @FLOCI@ */')
+                            AND p.oid NOT IN (SELECT oid FROM @FLOCI@.before)
                             AND (p.proowner <> 10 OR p.oid >= 16384 AND NOT EXISTS (SELECT FROM pg_depend d
                                 WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e'))
                         ON CONFLICT (oid) DO UPDATE SET former = excluded.former RETURNING f.oid)
                 SELECT array_agg(oid) INTO emptied FROM saved;
+                emptied := emptied || ARRAY(SELECT oid FROM pg_proc
+                    WHERE starts_with(prosrc, '/* @FLOCI@ */ BEGIN RAISE EXCEPTION '));
                 UPDATE pg_proc SET prolang = plpgsql, probin = NULL, proconfig = NULL, prosecdef = false,
                     prosrc = '/* @FLOCI@ */ BEGIN ' || CASE WHEN prokind = 'p' OR proretset OR prorettype IN
                         ('void'::regtype, 'event_trigger'::regtype) OR proargmodes && '{o,b,t}'::"char"[] THEN ''
@@ -173,18 +303,34 @@ final class PostgresRestoreSql {
                     ARRAY(SELECT oid FROM pg_type WHERE typtype = 'd'));
             END
             $quiet$;
-            CREATE FUNCTION @FLOCI@.loud() RETURNS void LANGUAGE plpgsql
+            CREATE FUNCTION @FLOCI@.loud(owners oid[]) RETURNS void LANGUAGE plpgsql
             SET search_path = pg_catalog, pg_temp AS $loud$
+            DECLARE
+                given oid[] := ARRAY(SELECT f.oid FROM @FLOCI@.functions f JOIN pg_proc p ON p.oid = f.oid
+                    WHERE owners IS NULL OR p.proowner = ANY (owners));
             BEGIN
                 ALTER EVENT TRIGGER @FLOCI@ DISABLE;
                 UPDATE pg_proc p SET prolang = (f.former).prolang, prosrc = (f.former).prosrc,
                     probin = (f.former).probin, proconfig = (f.former).proconfig, prosecdef = (f.former).prosecdef
-                    FROM @FLOCI@.functions f WHERE p.oid = f.oid;
+                    FROM @FLOCI@.functions f WHERE p.oid = f.oid AND p.oid = ANY (given);
                 IF current_setting('server_version_num')::int >= 140000 THEN
                     UPDATE pg_proc p SET prosqlbody = (f.former).prosqlbody FROM @FLOCI@.functions f
-                        WHERE p.oid = f.oid AND (f.former).prosqlbody IS NOT NULL;
+                        WHERE p.oid = f.oid AND p.oid = ANY (given) AND (f.former).prosqlbody IS NOT NULL;
                 END IF;
-                DELETE FROM @FLOCI@.functions;
+                DELETE FROM @FLOCI@.functions WHERE oid = ANY (given);
+            END
+            $loud$;
+            CREATE FUNCTION @FLOCI@.loud() RETURNS void LANGUAGE sql
+            SET search_path = pg_catalog, pg_temp AS 'SELECT @FLOCI@.loud(NULL)';
+            CREATE FUNCTION @FLOCI@.loud_superuser() RETURNS void LANGUAGE plpgsql
+            SET search_path = pg_catalog, pg_temp AS $loud$
+            BEGIN
+                PERFORM @FLOCI@.loud(ARRAY(SELECT oid FROM pg_roles WHERE rolsuper));
+                UPDATE pg_proc SET prosrc = '/* @FLOCI@ */ BEGIN RAISE EXCEPTION USING ERRCODE = '
+                    || quote_literal('insufficient_privilege') || ', MESSAGE = '
+                    || quote_literal('a restore does not run a function of a user as the superuser: '
+                    || oid::regprocedure)
+                    || '; END' WHERE oid IN (SELECT oid FROM @FLOCI@.functions);
             END
             $loud$;
             CREATE FUNCTION @FLOCI@.created() RETURNS event_trigger LANGUAGE plpgsql
@@ -245,8 +391,10 @@ final class PostgresRestoreSql {
             BEGIN
                 -- What belongs to pg_database_owner is for the owner of the database.
                 UPDATE @FLOCI@.tables t SET oid = to_regclass(name), referenced_oid = to_regclass(referenced),
-                    owner = (SELECT CASE c.relowner WHEN 6171 THEN d.datdba ELSE c.relowner END FROM pg_class c,
-                        pg_database d WHERE c.oid = to_regclass(name) AND d.datname = current_database());
+                    owner = (SELECT CASE WHEN r.rolsuper THEN 10 ELSE r.oid END FROM pg_class c
+                        JOIN pg_database d ON d.datname = current_database()
+                        JOIN pg_roles r ON r.oid = CASE c.relowner WHEN 6171 THEN d.datdba ELSE c.relowner END
+                        WHERE c.oid = to_regclass(name));
                 SELECT t.name, f.oid::regprocedure AS function INTO computed FROM @FLOCI@.tables t
                     JOIN pg_attrdef a ON a.adrelid = t.oid
                     JOIN pg_depend d ON d.classid = 'pg_attrdef'::regclass AND d.objid = a.oid

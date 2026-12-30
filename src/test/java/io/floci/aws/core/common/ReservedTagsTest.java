@@ -1,8 +1,12 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.testing.AwsRefusals;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -136,6 +140,26 @@ class ReservedTagsTest {
             );
             assertEquals("BadRequestException", exception.getErrorCode());
         }
+    }
+
+    /** Users of a pool and routes of an API are stored under its ID and "::", so the ID ends before the first one. */
+    @ParameterizedTest
+    @ValueSource(strings = {"foo::bar", "foo:", "::foo"})
+    void anIdThatReadsAsAnotherOnesChildIsRefused(String id) {
+        String message = "Override Resource ID must not contain '::' or end with ':'.";
+        AwsRefusals.assertRefused("InvalidParameterException", message,
+                () -> ReservedTags.extractOverrideUserPoolId(Map.of(ReservedTags.OVERRIDE_ID_KEY, id)));
+        for (String key : List.of(ReservedTags.OVERRIDE_ID_KEY, ReservedTags.DEPRECATED_API_GATEWAY_CUSTOM_ID_KEY)) {
+            AwsRefusals.assertRefused("BadRequestException", message,
+                    () -> ReservedTags.extractOverrideApiId(Map.of(key, id)));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"foo:bar", ":foo", "a:b:c"})
+    void anIdWithSingleColonsIsTaken(String id) {
+        assertEquals(id, ReservedTags.extractOverrideUserPoolId(Map.of(ReservedTags.OVERRIDE_ID_KEY, id)));
+        assertEquals(id, ReservedTags.extractOverrideApiId(Map.of(ReservedTags.OVERRIDE_ID_KEY, id)));
     }
 
     @Test

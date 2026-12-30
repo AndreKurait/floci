@@ -1784,6 +1784,11 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/fetch_sts_session_tags.py tools/aws/test_fetch_sts_session_tags.py \
 	tools/aws/sources/sts-oidc-claim-keys.json tools/aws/fetch_sts_oidc_claim_keys.py \
 	tools/aws/test_fetch_sts_oidc_claim_keys.py \
+	tools/aws/sources/sts-saml-claim-keys.json tools/aws/fetch_sts_saml_claim_keys.py \
+	tools/aws/test_fetch_sts_saml_claim_keys.py \
+	tools/aws/sources/cloudformation-stack-policy-permissions.json \
+	tools/aws/fetch_cloudformation_stack_policy_permissions.py \
+	tools/aws/test_fetch_cloudformation_stack_policy_permissions.py \
 	tools/aws/sources/sts-web-identity-session-claims.json tools/aws/fetch_sts_web_identity_session_claims.py \
 	tools/aws/test_fetch_sts_web_identity_session_claims.py \
 	tools/aws/sources/secretsmanager-required-permissions.json tools/aws/fetch_secretsmanager_required_permissions.py \
@@ -2733,10 +2738,10 @@ cfn-schema-surface-test: ## Run the CloudFormation schema surface generator's un
 cfn-property-gaps-sync: ## Regenerate the rows of writable-property-gaps.tsv from the schema surface and the provisioners (commit the result)
 	./mvnw test -Dtest=CfnSchemaCoverageTest#syncPropertyGaps -Dcfn.property-gaps.sync=true -Dsurefire.failIfNoSpecifiedTests=false
 
-cfn-create-only-sync: ## Regenerate CloudFormation create-only properties and primary identifiers from AWS's resource schemas
+cfn-create-only-sync: ## Regenerate CloudFormation create-only properties, primary identifiers and update rules from AWS's resource schemas
 	$(PYTHON) tools/aws/regen_cfn_create_only.py
 
-cfn-create-only-verify: ## CI gate (online): CloudFormation create-only properties and primary identifiers must match AWS's schemas
+cfn-create-only-verify: ## CI gate (online): CloudFormation create-only properties, primary identifiers and update rules must match AWS's schemas
 	@$(PYTHON) tools/aws/regen_cfn_create_only.py --verify; status=$$?; \
 	if [ $$status -eq 2 ]; then \
 		echo ""; \
@@ -2744,7 +2749,7 @@ cfn-create-only-verify: ## CI gate (online): CloudFormation create-only properti
 		exit 1; \
 	elif [ $$status -ne 0 ]; then \
 		echo ""; \
-		echo "error: Vendored CloudFormation create-only properties or primary identifiers differ from AWS's schemas."; \
+		echo "error: Vendored CloudFormation create-only properties, primary identifiers or update rules differ from AWS's schemas."; \
 		echo "       Run 'make cfn-create-only-sync' and commit the result."; \
 		exit 1; \
 	fi

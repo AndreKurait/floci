@@ -118,7 +118,7 @@ public final class ProvisionContexts {
         return asking(InlineMocks.inlineMock(CfnHandlerWork.class), ctx);
     }
 
-    private static ProvisionContext asking(CfnHandlerWork work, ProvisionContext ctx) {
+    static ProvisionContext asking(CfnHandlerWork work, ProvisionContext ctx) {
         return new ProvisionContext(ctx.engine(), ctx.region(), ctx.accountId(), ctx.stackName(),
                 ctx.priorPhysicalId(), ctx.progress(), ctx.priorProperties(), ctx.changes(),
                 ctx.delegatedRoleBoundaryArn(), ctx.priorEngine(), ctx.updatePolicy(), ctx.priorUpdatePolicy(),

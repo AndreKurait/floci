@@ -1501,29 +1501,30 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
      * create gave it: someone may have deleted it meanwhile and made another one of its name.
      */
     public void deleteCreated(Cluster created) {
-        if (!isStored(created)) {
+        if (hasGone(created)) {
             return;
         }
         String identifier = created.getClusterIdentifier();
         withResourceLock(RedshiftResourceType.CLUSTER.stem(), identifier, () -> {
-            if (isStored(created)) {
+            if (!hasGone(created)) {
                 deleteCluster(identifier);
             }
             return null;
         });
     }
 
-    /** Refuses to go on with a cluster that has gone since its create, whether or not another one has its name. */
+    /** Refuses to go on with a cluster that has gone since its create. */
     public void requireCreated(Cluster created) {
-        if (!isStored(created)) {
+        if (hasGone(created)) {
             throw new AwsException("ClusterNotFound", "Cluster " + created.getClusterIdentifier() + " not found", 404);
         }
     }
 
-    private boolean isStored(Cluster created) {
+    /** Whether {@code created} has gone since its create, whether or not another one has its name. */
+    public boolean hasGone(Cluster created) {
         return clusters.get(created.getClusterIdentifier())
                 .filter(stored -> Objects.equals(stored.getSnapshotGeneration(), created.getSnapshotGeneration()))
-                .isPresent();
+                .isEmpty();
     }
 
     public Cluster deleteCluster(String identifier, Boolean skipFinalClusterSnapshot,
