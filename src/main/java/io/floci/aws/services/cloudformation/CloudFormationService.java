@@ -8334,7 +8334,7 @@ public class CloudFormationService implements ResourceProvider {
             for (Map.Entry<String, JsonNode> entry : unconditional.properties()) {
                 if (entry.getValue() instanceof ObjectNode definition) {
                     definition.remove("Condition");
-                    // It holds up no deletion, and an older stack may have a cycle through it.
+                    // Older stacks may have a metadata cycle. Keep their other dependencies in deletion order.
                     definition.remove("Metadata");
                 }
             }
