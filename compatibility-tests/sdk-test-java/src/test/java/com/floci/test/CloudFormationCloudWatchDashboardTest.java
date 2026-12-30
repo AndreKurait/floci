@@ -72,7 +72,7 @@ class CloudFormationCloudWatchDashboardTest {
         assertThat(created.dashboardBody())
                 .isEqualTo("{\"widgets\":[{\"type\":\"text\",\"properties\":{\"markdown\":\"Requests\"}}]}");
         assertThat(created.dashboardArn()).endsWith(":dashboard/" + dashboardName);
-        assertThat(tags(created.dashboardArn())).containsExactlyEntriesOf(Map.of("team", "platform"));
+        assertThat(tags(created.dashboardArn())).containsExactlyInAnyOrderEntriesOf(withStackTags("platform"));
 
         cloudFormation.updateStack(r -> r
                 .stackName(stackName)
@@ -81,7 +81,7 @@ class CloudFormationCloudWatchDashboardTest {
         assertThat(waitForTerminal(stackName, 60)).isEqualTo("UPDATE_COMPLETE");
         assertThat(output("DashboardRef")).as("a body or tag change updates in place").isEqualTo(dashboardName);
         assertThat(get(dashboardName).dashboardBody()).contains("\"Errors\"");
-        assertThat(tags(created.dashboardArn())).containsExactlyEntriesOf(Map.of("team", "data"));
+        assertThat(tags(created.dashboardArn())).containsExactlyInAnyOrderEntriesOf(withStackTags("data"));
 
         String renamed = dashboardName + "-v2";
         cloudFormation.updateStack(r -> r
@@ -119,6 +119,15 @@ class CloudFormationCloudWatchDashboardTest {
     private static Map<String, String> tags(String arn) {
         return cloudWatch.listTagsForResource(r -> r.resourceARN(arn)).tags().stream()
                 .collect(Collectors.toMap(Tag::key, Tag::value));
+    }
+
+    /** The template's tag and the three CloudFormation puts on a resource of a stack. */
+    private static Map<String, String> withStackTags(String team) {
+        return Map.of("team", team,
+                "aws:cloudformation:stack-name", stackName,
+                "aws:cloudformation:logical-id", "Dashboard",
+                "aws:cloudformation:stack-id", cloudFormation.describeStacks(r -> r.stackName(stackName))
+                        .stacks().get(0).stackId());
     }
 
     private static String template() {

@@ -17,7 +17,7 @@ import java.util.Optional;
 /**
  * A file read out of a container, running or not, through Docker's archive API, which needs no shell in it: Docker
  * sends a path as a tar whose first entry is the path itself. It is read into memory, or copied into another
- * container without being held there.
+ * container without being held there, as a whole folder can be.
  */
 public final class ContainerFiles {
 
@@ -69,6 +69,31 @@ public final class ContainerFiles {
      */
     public static boolean copy(DockerClient docker, String from, String path, String to, int mode, long maxBytes) {
         return copy(docker, from, path, to, mode, maxBytes, null);
+    }
+
+    /**
+     * Copies all that the folder {@code folder} in container {@code from} holds into the folder {@code target} of
+     * container {@code to}, with its owners and modes. It goes through a temporary file as a copied file does.
+     */
+    public static void copyFolder(DockerClient docker, String from, String folder, String to, String target) {
+        try {
+            Path spool = Files.createTempFile(SPOOL_PREFIX, null);
+            try {
+                try (InputStream archive = docker.copyArchiveFromContainerCmd(from, folder + "/.").exec();
+                     OutputStream out = Files.newOutputStream(spool)) {
+                    archive.transferTo(out);
+                }
+                try (InputStream content = Files.newInputStream(spool)) {
+                    docker.copyArchiveToContainerCmd(to).withRemotePath(target).withCopyUIDGID(true)
+                            .withTarInputStream(content).exec();
+                }
+            } finally {
+                Files.deleteIfExists(spool);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not copy " + folder + " from container " + from + ": "
+                    + e.getMessage(), e);
+        }
     }
 
     // As copy above, its temporary file in spoolFolder, or in the default temporary folder where that is null.

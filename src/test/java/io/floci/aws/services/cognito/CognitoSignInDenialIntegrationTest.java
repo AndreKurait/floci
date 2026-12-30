@@ -176,7 +176,7 @@ class CognitoSignInDenialIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", equalTo("NotAuthorizedException"))
-                .body("message", equalTo("User is disabled."));
+                .body("message", equalTo("Invalid session for the user."));
     }
 
     private static Response refresh(Pool pool, String way, String refreshToken) {
@@ -320,7 +320,7 @@ class CognitoSignInDenialIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", equalTo("NotAuthorizedException"))
-                .body("message", equalTo("User is disabled."));
+                .body("message", equalTo("Invalid session for the user."));
 
         cognitoAction("AdminEnableUser", """
                 {"UserPoolId":"%s","Username":"%s"}

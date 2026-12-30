@@ -28,24 +28,33 @@ def template(ec2_client):
 
 
 @pytest.mark.parametrize("by_name", [False, True])
-def test_batch_retains_default_and_never_reuses_deleted_version_numbers(
+def test_batch_with_the_default_deletes_nothing_and_deleted_version_numbers_are_never_reused(
         ec2_client, template, by_name):
     template_id, name = template
     ec2_client.modify_launch_template(
         LaunchTemplateId=template_id, DefaultVersion="3")
     selector = {"LaunchTemplateName": name} if by_name else {"LaunchTemplateId": template_id}
-    result = ec2_client.delete_launch_template_versions(
-        **selector, Versions=["2", "3", "5", "83"])
+    before = ec2_client.describe_launch_template_versions(
+        LaunchTemplateId=template_id)["LaunchTemplateVersions"]
+    with pytest.raises(ClientError) as refused:
+        ec2_client.delete_launch_template_versions(**selector, Versions=["2", "3", "5", "83"])
+    assert refused.value.response["Error"] == {
+        "Code": "InvalidParameterValue",
+        "Message": "The default version cannot be deleted. Either specify another version as default "
+                   "or delete the launch template.",
+    }
+    assert ec2_client.describe_launch_template_versions(
+        LaunchTemplateId=template_id)["LaunchTemplateVersions"] == before
+    result = ec2_client.delete_launch_template_versions(**selector, Versions=["2", "5", "83"])
     successes = result["SuccessfullyDeletedLaunchTemplateVersions"]
     errors = result["UnsuccessfullyDeletedLaunchTemplateVersions"]
     assert {item["VersionNumber"] for item in successes} == {2, 5}
-    assert {item["VersionNumber"] for item in errors} == {3, 83}
+    assert {item["VersionNumber"] for item in errors} == {83}
     for item in successes + errors:
         assert item["LaunchTemplateId"] == template_id
         assert item["LaunchTemplateName"] == name
-    assert all(item["ResponseError"]["Message"] for item in errors)
-    assert next(item for item in errors if item["VersionNumber"] == 83)[
-        "ResponseError"]["Code"] == "launchTemplateVersionDoesNotExist"
+    assert errors[0]["ResponseError"]["Code"] == "launchTemplateVersionDoesNotExist"
+    assert errors[0]["ResponseError"]["Message"]
     remaining = ec2_client.describe_launch_template_versions(
         LaunchTemplateId=template_id)["LaunchTemplateVersions"]
     assert [item["VersionNumber"] for item in remaining] == [1, 3, 4]

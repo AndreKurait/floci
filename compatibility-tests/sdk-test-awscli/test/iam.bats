@@ -238,7 +238,7 @@ create_oidc_provider() {
         --url http://oidc.bats.example.com/id/insecure \
         --thumbprint-list 9e99a48a9960b14926bb7f3b02e22da2b0ab7280
     assert_failure
-    assert_output --partial "ValidationError"
+    assert_output --partial "InvalidInput"
 }
 
 @test "IAM: list account aliases is empty by default" {

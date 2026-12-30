@@ -15,6 +15,7 @@ import org.mockito.InOrder;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Types;
 import java.util.List;
 
@@ -54,6 +55,7 @@ class RedshiftZeroEtlWriterRowChangeTest {
                         "admin", "secret", "admin"));
         RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         when(factory.open(any())).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(mock(Statement.class));
         return new RedshiftZeroEtlWriter(mock(RedshiftService.class), endpoints, factory, JacksonConfig.jsonMapper());
     }
 

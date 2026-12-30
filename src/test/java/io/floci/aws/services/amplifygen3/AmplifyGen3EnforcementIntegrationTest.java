@@ -383,7 +383,7 @@ class AmplifyGen3EnforcementIntegrationTest {
         Gen3Branch branch = new Gen3Branch(account, "us-east-1", "shop", "preview", id,
                 "arn:aws:amplifygen3:us-east-1:" + account + ":app/shop/environment/preview/branch/" + id, id, id, 0,
                 Gen3Branch.READY, null, List.of(new Gen3Branch.Key("1", "publishable", Gen3Branch.Key.ACTIVE, 0, 0)),
-                null, null, null);
+                null, null, null, null);
         RequestScopes.runAs(account, "us-east-1", () -> branches.put(branch));
         cleanup.register(() -> RequestScopes.runAs(account, "us-east-1", () -> branches.delete(branch)));
         return branch;

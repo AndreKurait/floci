@@ -83,7 +83,7 @@ import java.util.Map;
  *   runner rather than simulating the run. {@code GlueScriptRunIntegrationTest} relies on it, with
  *   the container replaced by a mock runner.</li>
  *   <li>{@code floci.jackson.max-string-length=}{@value #MAX_STRING_LENGTH} limits a string in a JSON request.
- *   {@code ApiGatewayV2ImportStringLimitIntegrationTest} relies on it.</li>
+ *   {@code RequestStringLimitIntegrationTest} and {@code ApiGatewayV2ImportStringLimitIntegrationTest} rely on it.</li>
  * </ul>
  *
  * <p>Each override is inert for the other classes. Each one is read by a single service: the
@@ -95,8 +95,8 @@ import java.util.Map;
  * only acts once a class creates a listener or registers a target. Each class is the only one here
  * that calls its service, so no override reaches another class. Strict claiming is read for every
  * request, but only changes the answer to an RPC-signaled request no protocol claims, which only
- * the two protocol classes send. The string limit too is read for every request, but only the class
- * that relies on it sends a string that long. Route53, RDS and ELBv2 do look VPCs and subnets up in EC2, but
+ * the two protocol classes send. The string limit too is read for every request, but only the last
+ * of the two sends a string that long. Route53, RDS and ELBv2 do look VPCs and subnets up in EC2, but
  * only read what EC2 has stored, which does not change with EC2 mocked or not.
  *
  * <p>Each class also deletes what it creates, so a class that joins later finds nothing left

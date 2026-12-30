@@ -1,0 +1,53 @@
+name: Measure the quick native build
+# The full native builds of nightly.yml, by themselves: nothing is published.
+
+on:
+  push:
+    branches:
+      - 'candidate/native-quick*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Full native build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            args: '-Ob,-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
+        with:
+          java-version: '25'
+          distribution: 'mandrel'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          restore-keys: maven-all-${{ runner.os }}-
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Grow swap for the native build
+        run: |
+          sudo fallocate -l 8G /native-build.swap && sudo chmod 600 /native-build.swap && sudo mkswap /native-build.swap && sudo swapon /native-build.swap
+          free -m
+
+      - name: Build native executable
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=13g -Dquarkus.native.additional-build-args-append="${{ matrix.args }}"
+
