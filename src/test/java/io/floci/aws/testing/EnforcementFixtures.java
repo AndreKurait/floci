@@ -256,6 +256,13 @@ public final class EnforcementFixtures {
                 IamTestPolicies.LAMBDA_TRUST_POLICY, IamTestPolicies.EMPTY_POLICY_DOCUMENT);
     }
 
+    /** {@link #createLambdaRole} that may also make the network interfaces a function in a VPC is connected with. */
+    public static String createVpcLambdaRole(PartitionCleanup cleanup, int port, String account) {
+        return createRole(cleanup, port, account, "/", "lambda-vpc-" + UUID.randomUUID().toString().substring(0, 8),
+                IamTestPolicies.LAMBDA_TRUST_POLICY,
+                policyOf(statement("Allow", "ec2:CreateNetworkInterface", "*")));
+    }
+
     /** The temporary credentials of a role session, which a request signs with and sends as its token. */
     public record Session(String accessKeyId, String sessionToken) {
     }

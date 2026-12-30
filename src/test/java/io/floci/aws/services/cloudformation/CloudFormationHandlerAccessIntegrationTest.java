@@ -513,7 +513,7 @@ class CloudFormationHandlerAccessIntegrationTest {
 
     @Test
     void aFunctionIsMadeInAndMovedToOnlyTheSubnetsItsCallerMayUse() {
-        String role = EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
+        String role = EnforcementFixtures.createVpcLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
         String open = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
         String second = Ec2Service.defaultSubnetId("us-east-1", "b", ACCOUNT);
         String closed = Ec2Service.defaultSubnetId("us-east-1", "c", ACCOUNT);
@@ -543,7 +543,7 @@ class CloudFormationHandlerAccessIntegrationTest {
      */
     @Test
     void aStackFunctionInANamedVpcIsRefusedAsADirectRequestIs() {
-        String role = EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
+        String role = EnforcementFixtures.createVpcLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
         String subnet = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
         String vpc = Ec2Service.defaultVpcId("us-east-1", ACCOUNT);
         grantStatements(statement("Allow", "cloudformation:*", "*") + "," + statement("Allow", "lambda:*", "*") + ","
@@ -561,7 +561,7 @@ class CloudFormationHandlerAccessIntegrationTest {
      */
     @Test
     void aStackSubnetOfAnotherVpcIsRefusedOnItsVpc() {
-        String role = EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
+        String role = EnforcementFixtures.createVpcLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
         String vpc = Ec2Requests.createVpc(ACCOUNT, "10.98.0.0/16");
         String other = Ec2Requests.createSubnet(ACCOUNT, vpc, "10.98.1.0/24");
         grantStatements(statement("Allow", "cloudformation:*", "*") + "," + statement("Allow", "lambda:*", "*") + ","
@@ -576,7 +576,7 @@ class CloudFormationHandlerAccessIntegrationTest {
     /** A function that stays in its subnets is changed without a word about them. */
     @Test
     void aFunctionInASubnetItsCallerMayNotUseIsStillChanged() {
-        String role = EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
+        String role = EnforcementFixtures.createVpcLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
         String closed = Ec2Service.defaultSubnetId("us-east-1", "c", ACCOUNT);
         CfnStackWaits.createStack(root, stack, function(role, closed, "first"), "CREATE_COMPLETE");
         grantStatements(statement("Allow", "cloudformation:*", "*") + "," + statement("Allow", "lambda:*", "*") + ","
