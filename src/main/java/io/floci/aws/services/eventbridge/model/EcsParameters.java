@@ -34,6 +34,7 @@ public class EcsParameters {
     public EcsParameters() {
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     @JsonProperty("TaskDefinitionArn")
     public String getTaskDefinitionArn() {
         return taskDefinitionArn;
@@ -54,6 +55,7 @@ public class EcsParameters {
         this.taskCount = taskCount;
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     @JsonProperty("LaunchType")
     public String getLaunchType() {
         return launchType;
@@ -94,6 +96,7 @@ public class EcsParameters {
         this.platformVersion = platformVersion;
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     @JsonProperty("PropagateTags")
     public String getPropagateTags() {
         return propagateTags;

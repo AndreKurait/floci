@@ -126,6 +126,8 @@ class EventBridgeEcsTargetSettingsIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "\"CapacityProviderStrategy\":{\"capacityProvider\":\"FARGATE_SPOT\"}",
+            "\"PlacementStrategy\":{\"type\":\"random\"}",
+            "\"PlacementConstraints\":{\"type\":\"distinctInstance\"}",
             "\"Tags\":{\"Key\":\"team\",\"Value\":\"core\"}"})
     void anObjectWhereTheModelHasAListRejectsTheWholeRequest(String member) {
         assertRejected("\"EcsParameters\":{\"TaskDefinitionArn\":\"" + TASK + "\"," + member + "}",

@@ -10,6 +10,7 @@ import tools.jackson.databind.AnnotationIntrospector;
 import tools.jackson.databind.BeanDescription;
 import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.PropertyNamingStrategies;
 import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.annotation.JsonPOJOBuilder;
 import tools.jackson.databind.cfg.DateTimeFeature;
@@ -70,6 +71,11 @@ public final class JacksonConfig {
     /** See {@link #isoDateMapperBuilder()}. */
     public static JsonMapper isoDateMapper() {
         return isoDateMapperBuilder().build();
+    }
+
+    /** Jackson 2 defaults with a capital first letter in a member's name, as most of AWS's API models write it. */
+    public static JsonMapper capitalizedNamesMapper() {
+        return jsonMapperBuilder().propertyNamingStrategy(PropertyNamingStrategies.UPPER_CAMEL_CASE).build();
     }
 
     /**

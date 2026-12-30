@@ -19,6 +19,7 @@ public class AwsVpcConfiguration {
     public AwsVpcConfiguration() {
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     @JsonProperty("Subnets")
     public List<String> getSubnets() {
         return subnets;
@@ -39,6 +40,7 @@ public class AwsVpcConfiguration {
         this.securityGroups = securityGroups;
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     @JsonProperty("AssignPublicIp")
     public String getAssignPublicIp() {
         return assignPublicIp;

@@ -715,17 +715,21 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     // ──────────────────────────── Targets ────────────────────────────
 
     public int putTargets(String ruleName, String busName, List<Target> newTargets, String region) {
-        validateTargetSettings(newTargets);
+        requireLists(newTargets);
+        EventBridgeRequestShapes.requireTargets(newTargets);
+        validateTargetArns(newTargets);
+        newTargets.forEach(TargetInputs::validate);
         newTargets.forEach(appSyncTargetValidator::validate);
         return upsertTargets(ruleName, busName, newTargets, region);
     }
 
     /**
-     * Internal rollback path for previously accepted targets. Local shape checks still apply,
-     * but restoring a snapshot must not depend on the GraphQL sidecar being available.
+     * Internal rollback path for previously accepted targets. The form of their ARNs is still checked, but
+     * neither the constraints of the API model, which a target stored by an earlier version may break, nor the
+     * GraphQL operation, since restoring a snapshot must not depend on the GraphQL sidecar being available.
      */
     public int restoreAcceptedTargets(String ruleName, String busName, List<Target> targets, String region) {
-        validateTargetSettings(targets);
+        validateTargetArns(targets);
         return upsertTargets(ruleName, busName, targets, region);
     }
 
@@ -767,70 +771,20 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return arn.resource().startsWith("event-bus/") && AwsArnUtils.isForeignAccount(arn, accountId);
     }
 
-    private static void validateTargetSettings(List<Target> targets) {
-        for (int i = 0; i < targets.size(); i++) {
-            Target target = targets.get(i);
-            String operation = target.getAppSyncParameters() == null
-                    ? null : target.getAppSyncParameters().graphQLOperation();
-            if (operation != null) {
-                String violation = SmithyValidationErrors.Violations.WITHOUT_VALUES.lengthOutOfRange(
-                        "targets." + (i + 1) + ".member.appSyncParameters.graphQLOperation", operation, 1, 1048576);
-                if (violation != null) {
-                    throw SmithyValidationErrors.validationException(violation);
-                }
-            }
-            Target.KinesisParameters kinesisParameters = target.getKinesisParameters();
-            if (kinesisParameters != null) {
-                String path = kinesisParameters.partitionKeyPath();
-                String field = "targets." + (i + 1) + ".member.kinesisParameters.partitionKeyPath";
-                String violation = path == null ? SmithyValidationErrors.notNull(field)
-                        : SmithyValidationErrors.Violations.WITHOUT_VALUES.lengthOutOfRange(field, path, 0, 256);
-                if (violation != null) {
-                    throw SmithyValidationErrors.validationException(violation);
-                }
-            }
-            Integer attempts = target.getRetryPolicy() != null ? target.getRetryPolicy().maximumRetryAttempts() : null;
-            Integer age = target.getRetryPolicy() != null ? target.getRetryPolicy().maximumEventAgeInSeconds() : null;
-            String arn = target.getDeadLetterConfig() != null ? target.getDeadLetterConfig().arn() : null;
-            Integer taskCount = target.getEcsParameters() != null ? target.getEcsParameters().getTaskCount() : null;
-            String field = null;
-            Object value = null;
-            String constraint = null;
-            if (taskCount != null && taskCount < 1) {
-                field = "ecsParameters.taskCount";
-                value = taskCount;
-                constraint = "value greater than or equal to 1";
-            } else if (attempts != null && (attempts < 0 || attempts > 185)) {
-                field = "retryPolicy.maximumRetryAttempts";
-                value = attempts;
-                constraint = attempts < 0 ? "value greater than or equal to 0" : "value less than or equal to 185";
-            } else if (age != null && (age < 60 || age > 86400)) {
-                field = "retryPolicy.maximumEventAgeInSeconds";
-                value = age;
-                constraint = age < 60 ? "value greater than or equal to 60" : "value less than or equal to 86400";
-            } else if (arn != null && (arn.isEmpty() || arn.length() > 1600)) {
-                field = "deadLetterConfig.arn";
-                value = arn;
-                constraint = arn.isEmpty() ? "length greater than or equal to 1" : "length less than or equal to 1600";
-            } else if (target.getRoleArn() != null
-                    && (target.getRoleArn().isEmpty() || target.getRoleArn().length() > 1600)) {
-                field = "roleArn";
-                value = target.getRoleArn();
-                constraint = target.getRoleArn().isEmpty()
-                        ? "length greater than or equal to 1" : "length less than or equal to 1600";
-            }
-            if (field != null) {
-                throw SmithyValidationErrors.validationException("Value '" + value
-                        + "' at 'targets." + (i + 1) + ".member." + field
-                        + "' failed to satisfy constraint: Member must have " + constraint);
-            }
-            if (target.getEcsParameters() != null) {
-                requireList(target.getEcsParameters().getCapacityProviderStrategy());
-                requireList(target.getEcsParameters().getTags());
-                validateEcsTags(target.getEcsParameters().getTags(), "targets." + (i + 1) + ".member.");
-            }
+    /** AWS reads a request before it checks a constraint, so a member of another shape is refused first. */
+    private static void requireLists(List<Target> targets) {
+        targets.stream().map(Target::getEcsParameters).filter(Objects::nonNull).forEach(ecs -> {
+            requireList(ecs.getCapacityProviderStrategy());
+            requireList(ecs.getPlacementConstraints());
+            requireList(ecs.getPlacementStrategy());
+            requireList(ecs.getTags());
+        });
+    }
+
+    private static void validateTargetArns(List<Target> targets) {
+        for (Target target : targets) {
             validateTargetArn(target.getRoleArn(), "iam");
-            validateTargetArn(arn, "sqs");
+            validateTargetArn(target.getDeadLetterConfig() == null ? null : target.getDeadLetterConfig().arn(), "sqs");
         }
     }
 
@@ -842,25 +796,6 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         RequestShapeCheck.Messages wording = RequestShapeCheck.UNMEASURED_WORDING;
         throw new AwsException(wording.errorCode(),
                 value.isObject() ? wording.objectNotExpected() : wording.scalarForList().member(), 400);
-    }
-
-    /** Holds an ECS target's tags to the lengths the API model gives {@code TagKey} and {@code TagValue}. */
-    private static void validateEcsTags(JsonNode tags, String path) {
-        if (tags == null) {
-            return;
-        }
-        for (int i = 0; i < tags.size(); i++) {
-            String member = path + "ecsParameters.tags." + (i + 1) + ".member.";
-            String violation = SmithyValidationErrors.lengthOutOfRange(
-                    member + "key", JsonNodes.asText(tags.path(i).path("Key")), 1, 128);
-            if (violation == null) {
-                violation = SmithyValidationErrors.lengthOutOfRange(
-                        member + "value", JsonNodes.asText(tags.path(i).path("Value")), 0, 256);
-            }
-            if (violation != null) {
-                throw SmithyValidationErrors.validationException(violation);
-            }
-        }
     }
 
     private static void validateTargetArn(String arn, String service) {

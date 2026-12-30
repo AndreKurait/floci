@@ -10,7 +10,6 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.PropertyNamingStrategies;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
@@ -28,9 +27,7 @@ final class SchedulerRequestShapes {
     private static final int MAX_VIOLATIONS = 10;
     private static final String RESOURCE_NAME = "aws/scheduler-request-shapes.json";
     private static final String DESCRIPTION = "Scheduler request shapes";
-    private static final ObjectMapper MODEL_NAMES = JacksonConfig.jsonMapperBuilder()
-            .propertyNamingStrategy(PropertyNamingStrategies.UPPER_CAMEL_CASE)
-            .build();
+    private static final ObjectMapper MODEL_NAMES = JacksonConfig.capitalizedNamesMapper();
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.load(RESOURCE_NAME, DESCRIPTION,
             RequestConstraintCheck.standardMessages("ValidationException"),
             new RequestConstraintCheck.ViolationOrder(false, false, false, true),

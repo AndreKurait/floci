@@ -1,0 +1,573 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_eventbridge_shapes.py",
+    "botocore": "botocore 1.45.9 (installed package)"
+  },
+  "operations": {
+    "PutTargets": "PutTargetsRequest"
+  },
+  "shapes": {
+    "AppSyncParameters": {
+      "type": "structure",
+      "members": {
+        "GraphQLOperation": "GraphQLOperation"
+      }
+    },
+    "Arn": {
+      "type": "string",
+      "min": 1,
+      "max": 1600
+    },
+    "AssignPublicIp": {
+      "type": "string",
+      "enum": [
+        "ENABLED",
+        "DISABLED"
+      ]
+    },
+    "AwsVpcConfiguration": {
+      "type": "structure",
+      "required": [
+        "Subnets"
+      ],
+      "members": {
+        "Subnets": "StringList",
+        "SecurityGroups": "StringList",
+        "AssignPublicIp": "AssignPublicIp"
+      }
+    },
+    "BatchArrayProperties": {
+      "type": "structure",
+      "members": {
+        "Size": "Integer"
+      }
+    },
+    "BatchParameters": {
+      "type": "structure",
+      "required": [
+        "JobDefinition",
+        "JobName"
+      ],
+      "members": {
+        "JobDefinition": "String",
+        "JobName": "String",
+        "ArrayProperties": "BatchArrayProperties",
+        "RetryStrategy": "BatchRetryStrategy"
+      }
+    },
+    "BatchRetryStrategy": {
+      "type": "structure",
+      "members": {
+        "Attempts": "Integer"
+      }
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "CapacityProvider": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "CapacityProviderStrategy": {
+      "type": "list",
+      "max": 6,
+      "member": "CapacityProviderStrategyItem"
+    },
+    "CapacityProviderStrategyItem": {
+      "type": "structure",
+      "required": [
+        "capacityProvider"
+      ],
+      "members": {
+        "capacityProvider": "CapacityProvider",
+        "weight": "CapacityProviderStrategyItemWeight",
+        "base": "CapacityProviderStrategyItemBase"
+      }
+    },
+    "CapacityProviderStrategyItemBase": {
+      "type": "integer",
+      "min": 0,
+      "max": 100000
+    },
+    "CapacityProviderStrategyItemWeight": {
+      "type": "integer",
+      "min": 0,
+      "max": 1000
+    },
+    "Database": {
+      "type": "string",
+      "min": 1,
+      "max": 64
+    },
+    "DbUser": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "DeadLetterConfig": {
+      "type": "structure",
+      "members": {
+        "Arn": "ResourceArn"
+      }
+    },
+    "EcsParameters": {
+      "type": "structure",
+      "required": [
+        "TaskDefinitionArn"
+      ],
+      "members": {
+        "TaskDefinitionArn": "Arn",
+        "TaskCount": "LimitMin1",
+        "LaunchType": "LaunchType",
+        "NetworkConfiguration": "NetworkConfiguration",
+        "PlatformVersion": "String",
+        "Group": "String",
+        "CapacityProviderStrategy": "CapacityProviderStrategy",
+        "EnableECSManagedTags": "Boolean",
+        "EnableExecuteCommand": "Boolean",
+        "PlacementConstraints": "PlacementConstraints",
+        "PlacementStrategy": "PlacementStrategies",
+        "PropagateTags": "PropagateTags",
+        "ReferenceId": "ReferenceId",
+        "Tags": "TagList"
+      }
+    },
+    "EventBusNameOrArn": {
+      "type": "string",
+      "min": 1,
+      "max": 1600,
+      "pattern": "(arn:aws[\\w-]*:events:[a-z]+-[a-z]+-[\\w-]+:[0-9]{12}:event-bus\\/)?[/\\.\\-_A-Za-z0-9]+"
+    },
+    "GraphQLOperation": {
+      "type": "string",
+      "min": 1,
+      "max": 1048576,
+      "sensitive": true
+    },
+    "HeaderKey": {
+      "type": "string",
+      "min": 0,
+      "max": 512,
+      "pattern": "^[!#$%&'*+-.^_`|~0-9a-zA-Z]+$"
+    },
+    "HeaderParametersMap": {
+      "type": "map",
+      "key": "HeaderKey",
+      "value": "HeaderValue"
+    },
+    "HeaderValue": {
+      "type": "string"
+    },
+    "HttpParameters": {
+      "type": "structure",
+      "members": {
+        "PathParameterValues": "PathParameterList",
+        "HeaderParameters": "HeaderParametersMap",
+        "QueryStringParameters": "QueryStringParametersMap"
+      }
+    },
+    "InputTransformer": {
+      "type": "structure",
+      "required": [
+        "InputTemplate"
+      ],
+      "members": {
+        "InputPathsMap": "TransformerPaths",
+        "InputTemplate": "TransformerInput"
+      }
+    },
+    "InputTransformerPathKey": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "[A-Za-z0-9\\_\\-]+"
+    },
+    "Integer": {
+      "type": "integer"
+    },
+    "KinesisParameters": {
+      "type": "structure",
+      "required": [
+        "PartitionKeyPath"
+      ],
+      "members": {
+        "PartitionKeyPath": "TargetPartitionKeyPath"
+      }
+    },
+    "LaunchType": {
+      "type": "string",
+      "enum": [
+        "FARGATE",
+        "EXTERNAL",
+        "EC2"
+      ]
+    },
+    "LimitMin1": {
+      "type": "integer",
+      "min": 1
+    },
+    "MaximumEventAgeInSeconds": {
+      "type": "integer",
+      "min": 60,
+      "max": 86400
+    },
+    "MaximumRetryAttempts": {
+      "type": "integer",
+      "min": 0,
+      "max": 185
+    },
+    "MessageGroupId": {
+      "type": "string",
+      "max": 100
+    },
+    "NetworkConfiguration": {
+      "type": "structure",
+      "members": {
+        "awsvpcConfiguration": "AwsVpcConfiguration"
+      }
+    },
+    "PathParameter": {
+      "type": "string",
+      "pattern": "^(?!\\s*$).+"
+    },
+    "PathParameterList": {
+      "type": "list",
+      "member": "PathParameter"
+    },
+    "PlacementConstraint": {
+      "type": "structure",
+      "members": {
+        "type": "PlacementConstraintType",
+        "expression": "PlacementConstraintExpression"
+      }
+    },
+    "PlacementConstraintExpression": {
+      "type": "string",
+      "max": 2000
+    },
+    "PlacementConstraintType": {
+      "type": "string",
+      "enum": [
+        "memberOf",
+        "distinctInstance"
+      ]
+    },
+    "PlacementConstraints": {
+      "type": "list",
+      "max": 10,
+      "member": "PlacementConstraint"
+    },
+    "PlacementStrategies": {
+      "type": "list",
+      "max": 5,
+      "member": "PlacementStrategy"
+    },
+    "PlacementStrategy": {
+      "type": "structure",
+      "members": {
+        "type": "PlacementStrategyType",
+        "field": "PlacementStrategyField"
+      }
+    },
+    "PlacementStrategyField": {
+      "type": "string",
+      "max": 255
+    },
+    "PlacementStrategyType": {
+      "type": "string",
+      "enum": [
+        "binpack",
+        "random",
+        "spread"
+      ]
+    },
+    "PropagateTags": {
+      "type": "string",
+      "enum": [
+        "TASK_DEFINITION"
+      ]
+    },
+    "PutTargetsRequest": {
+      "type": "structure",
+      "required": [
+        "Rule",
+        "Targets"
+      ],
+      "members": {
+        "Rule": "RuleName",
+        "EventBusName": "EventBusNameOrArn",
+        "Targets": "TargetList"
+      }
+    },
+    "QueryStringKey": {
+      "type": "string",
+      "min": 0,
+      "max": 512,
+      "pattern": "[^\\x00-\\x1F\\x7F]+"
+    },
+    "QueryStringParametersMap": {
+      "type": "map",
+      "key": "QueryStringKey",
+      "value": "QueryStringValue"
+    },
+    "QueryStringValue": {
+      "type": "string",
+      "min": 0,
+      "max": 512,
+      "pattern": "[^\\x00-\\x09\\x0B\\x0C\\x0E-\\x1F\\x7F]+"
+    },
+    "RedshiftDataParameters": {
+      "type": "structure",
+      "required": [
+        "Database"
+      ],
+      "members": {
+        "SecretManagerArn": "RedshiftSecretManagerArn",
+        "Database": "Database",
+        "DbUser": "DbUser",
+        "Sql": "Sql",
+        "StatementName": "StatementName",
+        "WithEvent": "Boolean",
+        "Sqls": "Sqls"
+      }
+    },
+    "RedshiftSecretManagerArn": {
+      "type": "string",
+      "min": 1,
+      "max": 1600,
+      "pattern": "(^arn:aws([a-z]|\\-)*:secretsmanager:[a-z0-9-.]+:.*)|(\\$(\\.[\\w_-]+(\\[(\\d+|\\*)\\])*)*)"
+    },
+    "ReferenceId": {
+      "type": "string",
+      "max": 1024
+    },
+    "ResourceArn": {
+      "type": "string",
+      "min": 1,
+      "max": 1600
+    },
+    "RetryPolicy": {
+      "type": "structure",
+      "members": {
+        "MaximumRetryAttempts": "MaximumRetryAttempts",
+        "MaximumEventAgeInSeconds": "MaximumEventAgeInSeconds"
+      }
+    },
+    "RoleArn": {
+      "type": "string",
+      "min": 1,
+      "max": 1600
+    },
+    "RuleName": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[\\.\\-_A-Za-z0-9]+"
+    },
+    "RunCommandParameters": {
+      "type": "structure",
+      "required": [
+        "RunCommandTargets"
+      ],
+      "members": {
+        "RunCommandTargets": "RunCommandTargets"
+      }
+    },
+    "RunCommandTarget": {
+      "type": "structure",
+      "required": [
+        "Key",
+        "Values"
+      ],
+      "members": {
+        "Key": "RunCommandTargetKey",
+        "Values": "RunCommandTargetValues"
+      }
+    },
+    "RunCommandTargetKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "^[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*$"
+    },
+    "RunCommandTargetValue": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "RunCommandTargetValues": {
+      "type": "list",
+      "min": 1,
+      "max": 50,
+      "member": "RunCommandTargetValue"
+    },
+    "RunCommandTargets": {
+      "type": "list",
+      "min": 1,
+      "max": 5,
+      "member": "RunCommandTarget"
+    },
+    "SageMakerPipelineParameter": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "Value"
+      ],
+      "members": {
+        "Name": "SageMakerPipelineParameterName",
+        "Value": "SageMakerPipelineParameterValue"
+      }
+    },
+    "SageMakerPipelineParameterList": {
+      "type": "list",
+      "min": 0,
+      "max": 200,
+      "member": "SageMakerPipelineParameter"
+    },
+    "SageMakerPipelineParameterName": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "^[a-zA-Z0-9](-*[a-zA-Z0-9])*$"
+    },
+    "SageMakerPipelineParameterValue": {
+      "type": "string",
+      "max": 1024
+    },
+    "SageMakerPipelineParameters": {
+      "type": "structure",
+      "members": {
+        "PipelineParameterList": "SageMakerPipelineParameterList"
+      }
+    },
+    "Sql": {
+      "type": "string",
+      "min": 1,
+      "max": 100000,
+      "sensitive": true
+    },
+    "SqlOfSqls": {
+      "type": "string",
+      "min": 1,
+      "max": 100000
+    },
+    "Sqls": {
+      "type": "list",
+      "min": 0,
+      "max": 40,
+      "sensitive": true,
+      "member": "SqlOfSqls"
+    },
+    "SqsParameters": {
+      "type": "structure",
+      "members": {
+        "MessageGroupId": "MessageGroupId"
+      }
+    },
+    "StatementName": {
+      "type": "string",
+      "min": 1,
+      "max": 500
+    },
+    "String": {
+      "type": "string"
+    },
+    "StringList": {
+      "type": "list",
+      "member": "String"
+    },
+    "Tag": {
+      "type": "structure",
+      "required": [
+        "Key",
+        "Value"
+      ],
+      "members": {
+        "Key": "TagKey",
+        "Value": "TagValue"
+      }
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "TagList": {
+      "type": "list",
+      "member": "Tag"
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256
+    },
+    "Target": {
+      "type": "structure",
+      "required": [
+        "Id",
+        "Arn"
+      ],
+      "members": {
+        "Id": "TargetId",
+        "Arn": "TargetArn",
+        "RoleArn": "RoleArn",
+        "Input": "TargetInput",
+        "InputPath": "TargetInputPath",
+        "InputTransformer": "InputTransformer",
+        "KinesisParameters": "KinesisParameters",
+        "RunCommandParameters": "RunCommandParameters",
+        "EcsParameters": "EcsParameters",
+        "BatchParameters": "BatchParameters",
+        "SqsParameters": "SqsParameters",
+        "HttpParameters": "HttpParameters",
+        "RedshiftDataParameters": "RedshiftDataParameters",
+        "SageMakerPipelineParameters": "SageMakerPipelineParameters",
+        "DeadLetterConfig": "DeadLetterConfig",
+        "RetryPolicy": "RetryPolicy",
+        "AppSyncParameters": "AppSyncParameters"
+      }
+    },
+    "TargetArn": {
+      "type": "string",
+      "min": 1,
+      "max": 1600
+    },
+    "TargetId": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[\\.\\-_A-Za-z0-9]+"
+    },
+    "TargetInput": {
+      "type": "string",
+      "max": 8192
+    },
+    "TargetInputPath": {
+      "type": "string",
+      "min": 0,
+      "max": 256
+    },
+    "TargetList": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "Target"
+    },
+    "TargetPartitionKeyPath": {
+      "type": "string",
+      "max": 256
+    },
+    "TransformerInput": {
+      "type": "string",
+      "min": 1,
+      "max": 8192
+    },
+    "TransformerPaths": {
+      "type": "map",
+      "max": 100,
+      "key": "InputTransformerPathKey",
+      "value": "TargetInputPath"
+    }
+  }
+}
