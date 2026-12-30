@@ -3493,32 +3493,44 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return names;
     }
 
-    /**
-     * A client gives values to the attributes its WriteAttributes names and to the pool's required ones: "All app
-     * clients can write user pool required attributes" (Cognito Developer Guide). A blank value deletes, so it needs
-     * the list.
-     */
-    private void requireWritableByClient(UserPool pool, UserPoolClient client, Map<String, String> attributes) {
-        requireWritableByClient(pool, client, attributes.keySet().stream()
-                .filter(name -> blankToNull(attributes.get(name)) == null || !isRequiredInPool(pool, name)
-                        || isDeveloperOnly(pool, name))
-                .toList());
-    }
-
-    /**
-     * A client whose WriteAttributes names attributes writes only those; an unset or empty list writes all. None
-     * writes a developer-only attribute, which "can only be modified by an administrator" (SchemaAttributeType).
-     */
-    private static void requireWritableByClient(UserPool pool, UserPoolClient client,
-                                                Iterable<String> attributeNames) {
-        List<String> writable = client == null ? null : client.getWriteAttributes();
-        Set<String> writableNames = writable == null || writable.isEmpty() ? null : namesAClientListStands(writable);
-        for (String name : attributeNames) {
-            if (writableNames != null && !writableNames.contains(name) || isDeveloperOnly(pool, name)) {
+    private static void requireWritableByClient(UserPool pool, UserPoolClient client, Map<String, String> attributes) {
+        attributes.forEach((name, value) -> {
+            if (!isWritableByClient(pool, client, name, value)) {
                 throw new AwsException("NotAuthorizedException",
                         "A client attempted to write unauthorized attribute", 400);
             }
+        });
+    }
+
+    /**
+     * A client whose WriteAttributes names attributes writes only those and gives values to the pool's required ones:
+     * "All app clients can write user pool required attributes" (Cognito Developer Guide). A blank value deletes, so it
+     * needs the list. An unset or empty list writes all. Developer-only attributes "are read-only to all app clients"
+     * (SchemaAttributeType).
+     */
+    private static boolean isWritableByClient(UserPool pool, UserPoolClient client, String name, String value) {
+        if (isDeveloperOnly(pool, name)) {
+            return false;
         }
+        List<String> writable = client == null ? null : client.getWriteAttributes();
+        return writable == null || writable.isEmpty() || namesAClientListStands(writable).contains(name)
+                || value != null && !value.isBlank() && isRequiredInPool(pool, name);
+    }
+
+    /**
+     * What a provider's attribute mapping writes through a client: "If your IdP sends a value for a mapped non-writable
+     * attribute, Amazon Cognito doesn't set the attribute value and proceeds with authentication" (Cognito Developer
+     * Guide). No client's list can name email_verified or phone_number_verified, so each goes with what it verifies.
+     */
+    private static Map<String, String> writableByClient(UserPool pool, UserPoolClient client,
+                                                        Map<String, String> mappedAttributes) {
+        Map<String, String> written = new LinkedHashMap<>(mappedAttributes);
+        written.keySet().removeIf(name -> {
+            String asked = VERIFIED_ALIASES.stream().filter(alias -> name.equals(alias + "_verified")).findFirst()
+                    .orElse(name);
+            return !isWritableByClient(pool, client, asked, mappedAttributes.get(asked));
+        });
+        return written;
     }
 
     /**
@@ -4117,8 +4129,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public CognitoUser provisionFederatedUser(String userPoolId, String clientId, IdentityProvider provider,
                                                String subject, String issuer, Map<String, String> mappedAttributes) {
         UserPool pool = describeUserPool(userPoolId);
+        UserPoolClient client = clientId == null ? null : clientStore.get(clientId).orElse(null);
+        Map<String, String> writtenAttributes = writableByClient(pool, client, mappedAttributes);
         synchronized (federatedSignInLock(userPoolId, provider.getProviderName(), subject)) {
-            return signInFederatedUser(pool, clientId, provider, subject, issuer, mappedAttributes);
+            return signInFederatedUser(pool, client, provider, subject, issuer, writtenAttributes);
         }
     }
 
@@ -4132,13 +4146,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return federatedSignInLocks.lockFor(key);
     }
 
-    private CognitoUser signInFederatedUser(UserPool pool, String clientId, IdentityProvider provider,
+    private CognitoUser signInFederatedUser(UserPool pool, UserPoolClient client, IdentityProvider provider,
                                             String subject, String issuer, Map<String, String> mappedAttributes) {
         CognitoUser signedIn = reconcileFederatedUser(pool, provider, subject, issuer, mappedAttributes, null);
         if (signedIn != null) {
             return signedIn;
         }
-        FederatedSignUp signUp = federatedSignUp(pool, clientId, provider, subject, mappedAttributes);
+        FederatedSignUp signUp = federatedSignUp(pool, client, provider, subject, mappedAttributes);
         // Whatever moves an alias in one pool takes turns from finding its holder to storing its new one, so two
         // changes cannot both find an alias free.
         synchronized (aliasLocks.lockFor(pool.getId())) {
@@ -4383,14 +4397,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * Runs the pre sign-up trigger for the user a first sign-in would create, named and given its {@code sub} here
      * so the function sees the user that is then created, with the attributes mapped from the provider.
      */
-    private FederatedSignUp federatedSignUp(UserPool pool, String clientId, IdentityProvider provider,
+    private FederatedSignUp federatedSignUp(UserPool pool, UserPoolClient client, IdentityProvider provider,
                                             String subject, Map<String, String> mappedAttributes) {
         CognitoUser user = new CognitoUser();
         user.setUsername(generatedFederatedUsername(pool, provider, subject));
         user.setUserPoolId(pool.getId());
         user.getAttributes().put("sub", UUID.randomUUID().toString());
         putFederatedAttributes(user, mappedAttributes);
-        UserPoolClient client = clientId == null ? null : clientStore.get(clientId).orElse(null);
         try {
             return new FederatedSignUp(user, authFlowHandler.firePreSignUp(pool, client, user, null, null,
                     "PreSignUp_ExternalProvider"));
@@ -6852,7 +6865,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         requireScope(accessToken, USER_ADMIN_SCOPE);
         requireMutableAttributes(attributeNames);
         requireWritableByClient(describeUserPool(token.poolId()), describeUserPoolClient(token.clientId()),
-                attributeNames);
+                attributeNames.stream().collect(Collectors.toMap(name -> name, name -> "", (first, again) -> first)));
         String username = token.username();
         String poolId = token.poolId();
 

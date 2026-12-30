@@ -351,7 +351,10 @@ name in lower case in a case-insensitive pool), maps attributes by their SAML `N
 `AttributeMapping`, and redirects to the client's callback with a Cognito authorization code. An
 attribute with several values is mapped as AWS maps it: in square brackets, separated by `, `,
 each value percent-encoded except for letters, digits, spaces and `. - * _`, as in
-`[admins, read only]`. The `identities` attribute records `providerType` `SAML` and the
+`[admins, read only]`. A mapped attribute that the app client's `WriteAttributes` leaves out is
+not set and the sign-in goes on, as on AWS; a value for one the pool requires is always set, one
+for a developer-only attribute never, and `email_verified` and `phone_number_verified` follow
+`email` and `phone_number`. The `identities` attribute records `providerType` `SAML` and the
 provider's entity ID as `issuer`. An identity added by `AdminLinkProviderForUser` keeps a null
 `issuer` after a sign-in, as on AWS.
 
@@ -377,8 +380,9 @@ plain HTTP redirect URIs only for `localhost`.
 
 Google users receive usernames of the form `Google_<sub>`. Repeated sign-ins reconcile the same
 user. `AttributeMapping` maps userinfo claims such as `email`, `email_verified`, `name`,
-`given_name`, `family_name`, `picture`, and `sub` to user pool attributes. The `identities`
-attribute records `providerName` and `providerType` as `Google`.
+`given_name`, `family_name`, `picture`, and `sub` to user pool attributes; as in a SAML sign-in,
+only those the app client may write are set. The `identities` attribute records `providerName`
+and `providerType` as `Google`.
 
 For an offline test provider, set `floci.services.cognito.google-issuer` or
 `FLOCI_SERVICES_COGNITO_GOOGLE_ISSUER` to its issuer URL. The default is
