@@ -7,6 +7,7 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.ContainerMount;
 import com.github.dockerjava.api.model.ContainerPort;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
@@ -782,11 +783,11 @@ public class EcrRegistryManager implements ShutdownHook {
         // Check for existing container to adopt. The registry survives shutdown by design and is
         // adopted BY NAME, so look up the pre-migration name too: otherwise an upgraded emulator
         // orphans the old container while it still holds the registry host port and its data.
-        Optional<Container> existing = lifecycleManager.findByName(name);
+        Optional<Container> existing = survivor(name);
         String adoptedName = name;
         if (existing.isEmpty()) {
             adoptedName = legacyRegistryContainerName();
-            existing = lifecycleManager.findByName(adoptedName);
+            existing = survivor(adoptedName);
         }
         // The network is only named here, never made: a survivor still on a backend network made for the other mode
         // (internal in a container, a bridge with a publish natively) is removed below before the network is made
@@ -852,6 +853,47 @@ public class EcrRegistryManager implements ShutdownHook {
         completeStartup();
     }
 
+    /**
+     * The registry that is there under {@code name}, for this Floci to use or replace. Another Floci's holds that
+     * one's images and takes only its credential, so it is left as it is and fails the start.
+     */
+    private Optional<Container> survivor(String name) {
+        Optional<Container> found = lifecycleManager.findByName(name);
+        if (found.isPresent() && ContainerStorageHelper.namesAnotherFloci(config, ownerLabels(found.get()))) {
+            throw new IllegalStateException("Container " + name + " is the ECR registry of another Floci and is kept."
+                    + " Set floci.docker.resource-namespace so this Floci has a registry of its own, or remove the"
+                    + " container and its volume if that Floci is not used any more");
+        }
+        return found;
+    }
+
+    /**
+     * The labels that tell whose a registry is: its own, or, for one from before the registry had an owner label, those
+     * of its data volume, which had one earlier. None for such a registry on a bind mount, on a volume that is gone, or
+     * on the volume that is given to this Floci, whoever made that.
+     */
+    private Map<String, String> ownerLabels(Container registry) {
+        Map<String, String> labels = registry.getLabels();
+        if (labels != null && ContainerStorageHelper.labelValue(labels, ContainerStorageHelper.OWNER_LABEL) != null) {
+            return labels;
+        }
+        if (registry.getMounts() == null) {
+            return Map.of();
+        }
+        String given = config.services().ecr().registryVolume().orElse(null);
+        for (ContainerMount mount : registry.getMounts()) {
+            if (DATA_DIRECTORY.equals(mount.getDestination()) && mount.getName() != null
+                    && !mount.getName().equals(given)) {
+                try {
+                    return lifecycleManager.getDockerClient().inspectVolumeCmd(mount.getName()).exec().getLabels();
+                } catch (NotFoundException gone) {
+                    LOG.debugv("The volume {0} of the ECR backing registry is gone", mount.getName());
+                }
+            }
+        }
+        return Map.of();
+    }
+
     private void completeStartup() {
         awaitRegistryReady();
         runReconcileOnce();
@@ -869,8 +911,8 @@ public class EcrRegistryManager implements ShutdownHook {
                 "REGISTRY_AUTH_HTPASSWD_REALM=floci-ecr-backing-registry",
                 "REGISTRY_AUTH_HTPASSWD_PATH=" + HTPASSWD_DIRECTORY + "/" + HTPASSWD_FILE
         ));
-        Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
-                "ecr", null, regionResolver.getAccountId(), regionResolver.getDefaultRegion()));
+        Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.ownedIdentityLabels(config,
+                SERVICE, null, regionResolver.getAccountId(), regionResolver.getDefaultRegion()));
         labels.putAll(BackendNetworks.memberLabels(SERVICE));
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(config.services().ecr().registryImage())
                 .withName(name)
