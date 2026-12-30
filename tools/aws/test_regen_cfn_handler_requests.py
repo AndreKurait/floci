@@ -283,8 +283,12 @@ def test_a_create_gives_the_member_naming_the_source_whose_value_a_key_takes_whe
         "test:Restore": {"test:Engine": ["Engine", "Copy", "SourceId"], "test:Size": ["Size"]}, "test:Create": {}}
     restores = {need["call"]: need for need in json.loads(r.OUTPUT.read_text())["types"]["AWS::RDS::DBInstance"]
                 ["needs"]["create"]}
-    assert restores["rds:RestoreDBInstanceToPointInTime"]["conditions"]["SourceDbiResourceId"] == "SourceDbiResourceId"
+    replica = restores["rds:CreateDBInstanceReadReplica"]["conditions"]
+    assert replica["SourceDBInstanceIdentifier"] == "SourceDBInstanceIdentifier"
     # One that names the resource the request is checked on is a member of it already.
+    in_time = restores["rds:RestoreDBInstanceToPointInTime"]
+    assert in_time["members"]["SourceDbiResourceId"] == "SourceDbiResourceId"
+    assert "SourceDbiResourceId" not in in_time["conditions"]
     assert "DBSnapshotIdentifier" not in restores["rds:RestoreDBInstanceFromDBSnapshot"]["conditions"]
     assert "SourceDBInstanceIdentifier" not in restores["rds:CreateDBInstance"]["conditions"]
     assert restores["rds:CreateDBInstanceReadReplica"]["with"] == [

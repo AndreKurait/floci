@@ -180,8 +180,8 @@ AssociateResourceSharePermission, by `PermissionArns`. Where two of its properti
 request of a create for a property that the one making the resource does not take (`creating`) has its `added` too.
 
 `conditions` are the other members of a create that condition keys read (`Scheme`, by `elasticloadbalancing:Scheme`),
-and those naming the source a key's value is taken from where its member is left out (`SourceDbiResourceId`, of a
-restore), and the one whose presence is a key's value (`kubeApiServerConfig`, by `eks:kubeApiServerConfig`), each a
+and those naming the source a key's value is taken from where its member is left out (`SourceDBInstanceIdentifier`, of
+a read replica), and the one whose presence is a key's value (`kubeApiServerConfig`, by `eks:kubeApiServerConfig`), each a
 member of the SDK's input given by the property of its own name, a list as `AlarmActions[]`. One inside a
 structure is given where the property's schema has it by its own name, letter case aside, at its own place:
 `accessConfig.authenticationMode`, by `AccessConfig/AuthenticationMode`. A list of structures is given as a whole where
@@ -1516,7 +1516,7 @@ OWN_NAMES = "*()"
 
 def condition_reads(condition_keys: dict) -> dict[str, dict[str, list[str]]]:
     """The members each call's request gives each condition key: those read for it, and those naming the source whose
-    value it takes where they are left out (`sourceMembers`): `Engine`, and the `SourceDbiResourceId` of a restore. A
+    value it takes where they are left out (`sourceMembers`): `Engine`, and the `DBSnapshotIdentifier` of a restore. A
     key read from the names the request itself has (`*()`) is given by the one that is its value (`memberValues`):
     `eks:kubeApiServerConfig`, by `kubeApiServerConfig`."""
     sources = condition_keys.get("sourceMembers", {})

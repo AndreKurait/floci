@@ -126,7 +126,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public Map<String, Set<String>> listAttributes() {
+    public Map<String, Set<String>> commaListAttributes() {
         return Map.of(HOSTED_ZONE, Set.of("NameServers"));
     }
 
