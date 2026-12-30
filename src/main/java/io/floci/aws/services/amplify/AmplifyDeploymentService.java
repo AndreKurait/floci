@@ -70,7 +70,7 @@ public class AmplifyDeploymentService implements Resettable {
     private static final int DEFAULT_BUILD_TIMEOUT = 30;
     private static final int MIN_BUILD_TIMEOUT = 5;
     private static final int MAX_BUILD_TIMEOUT = 120;
-    static final String INDEX = "index.html";
+    private static final String INDEX = "index.html";
     private static final int MAX_JOBS_PER_PAGE = 50;
     private static final int MAX_ARTIFACTS_PER_PAGE = 50;
 
@@ -149,7 +149,7 @@ public class AmplifyDeploymentService implements Resettable {
     public Job startDeployment(String appId, String branchName, JsonNode body, String region) {
         AmplifyRequestShapes.check("StartDeployment", AmplifyService.identified(body).put("appId", appId)
                 .put("branchName", branchName));
-        String branchArn = amplify.requireBranch(appId, branchName, region).getBranchArn();
+        Branch branch = amplify.requireBranch(appId, branchName, region);
         String jobId = body.path("jobId").stringValue("");
         String sourceUrl = body.path("sourceUrl").stringValue("");
         if (jobId.isEmpty() && sourceUrl.isEmpty()) {
@@ -160,7 +160,7 @@ public class AmplifyDeploymentService implements Resettable {
             return start(region, () -> startable(requireJob(appId, branchName, jobId, region)));
         }
         String type = body.path("sourceUrlType").stringValue(ZIP);
-        requireSource(sourceUrl, type, branchArn);
+        requireSource(sourceUrl, type, branch.getBranchArn());
         return start(region, () -> reserve(appId, branchName, region, null, sourceUrl, type));
     }
 
@@ -425,12 +425,8 @@ public class AmplifyDeploymentService implements Resettable {
             return;
         }
         S3Location source = S3Location.of(sourceUrl);
-        if (!siteFiles.mayRead(source, branchArn, regionResolver.getAccountId())) {
-            throw new AwsException("UnauthorizedException",
-                    "The bucket policy is either missing or has insufficient permissions for this operation", 401);
-        }
         if (ZIP.equals(type)) {
-            if (!siteFiles.sourceExists(source.bucket(), source.key())) {
+            if (!siteFiles.sourceExists(source.bucket(), source.key(), branchArn)) {
                 throw invalidS3Source();
             }
             return;
@@ -438,7 +434,7 @@ public class AmplifyDeploymentService implements Resettable {
         if (!sourceUrl.endsWith("/")) {
             throw badRequest("The s3 sourceUrl must end with '/'");
         }
-        if (!siteFiles.sourceExists(source.bucket(), source.key() + INDEX)) {
+        if (!siteFiles.sourceExists(source.bucket(), source.key() + INDEX, branchArn)) {
             throw badRequest("The bucket must have an index.html file at the path provided in the sourceUrl");
         }
     }

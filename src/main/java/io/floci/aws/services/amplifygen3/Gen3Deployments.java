@@ -168,7 +168,7 @@ public class Gen3Deployments implements Resettable {
         Backend backend = branches.backendOf(appName, environment, branchArn, newKey, region);
         String id = newId(region, appName, environmentName);
         Gen3Deployment created = new Gen3Deployment(regionResolver.getAccountId(), region, appName, environmentName, id,
-                environment.arn() + "/deployment/" + id, uploadId,
+                environment.arn() + AmplifyGen3ResourceType.DEPLOYMENT.resource(id), uploadId,
                 sourceType, description, tags, gen3.deployedVariables(environment, region),
                 Gen3Deployment.QUEUED, null, null, now(), null, null, null, null, repository,
                 backend, policies.roleOf(environment, backend != null, region));
@@ -553,7 +553,7 @@ public class Gen3Deployments implements Resettable {
             deployments.put(ended);
             if (Gen3Deployment.SUCCEEDED.equals(status)) {
                 if (isLatestOnBranch(ended)) {
-                    branches.live(ended);
+                    branches.live(current.get(), ended.endedAt());
                 }
                 aliases.deployed(ended);
             }

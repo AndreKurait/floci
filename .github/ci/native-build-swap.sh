@@ -1,11 +1,23 @@
 #!/usr/bin/env bash
 # Grows the runner's swap before a native build.
 #
-# native-image needs about 11 GB of heap for Floci, and its builder uses about 3 GB more outside the
-# heap. On a 16 GB runner that leaves nothing for the system: an uncapped arm64 build peaked at
-# 15.6 GB RSS and the runner was killed ("The runner has received a shutdown signal"). The heap is
-# capped (quarkus.native.native-image-xmx), so the GC never works out of swap; swap only gives the
-# off-heap overflow somewhere to go instead of taking the runner down.
+# After the analysis 9,800 to 10,300 MB of the builder's objects stay in use, and the builder takes
+# about 3 GB more outside its heap. So on a 16 GB runner the build's own settings belong to the swap:
+#   native-image-xmx=13g             a larger heap leaves too little of the runner outside it.
+#   -J-XX:MaxNewSize=2g              by default a third of the heap is the young generation. The old one
+#                                    then holds 8,875 MB at 13g and 9,557 MB at 14g, which is less than
+#                                    what is in use, so every collection is a full one. With a young
+#                                    generation of 2 GB it holds 11,264 MB.
+#   -J-XX:+UseCompactObjectHeaders   smaller objects.
+#   -H:DeadlockWatchdogInterval=20   the watchdog stops a build that shows no progress for 10 minutes by
+#                                    default. Building the universe shows none and took 1 to 5 minutes,
+#                                    depending on the runner. 20 is still under every job's time limit.
+# Swap takes the overflow outside the heap instead of the runner going down.
+#
+# Measured on 2026-12-30, full builds: at 14g without MaxNewSize arm64 ended when the build watchdog
+# saw no progress for ten minutes. At 13g without it arm64 passed, with 34 percent of the time in GC.
+# With these settings arm64 and amd64 passed, with 12 and 13 percent, at a peak RSS of 14.0 GiB of the
+# runners' 15.6 and 15.3. The runners differ in speed: arm64 took 19 minutes, amd64 15.
 #
 # Best effort: it never fails the job. Usage: native-build-swap.sh [target-gib], default 8.
 set -uo pipefail

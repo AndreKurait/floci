@@ -32,6 +32,7 @@ public class RoleCredentials {
     private static final Logger LOG = Logger.getLogger(RoleCredentials.class);
     private static final List<String> KEYS = List.of("AWS_ACCESS_KEY_ID=", "AWS_SECRET_ACCESS_KEY=",
             "AWS_SESSION_TOKEN=");
+    private static final LaunchedContainerAwsEnv.Launch LAUNCH = LaunchedContainerAwsEnv.Launch.of("Amplify");
 
     private final EcsTaskRoleCredentials sessions;
     private final ContainerCredentialsEndpoint endpoint;
@@ -80,7 +81,8 @@ public class RoleCredentials {
      * Gives a container that is about to be made the Region, the endpoint and the credentials to call AWS with.
      *
      * @param owner   what {@link #takeBack} ends the session of
-     * @param role    null for a container without one, which gets the placeholder credentials of its account
+     * @param role    null for a container without one, which gets the placeholder credentials of its account, or none
+     *                with IAM enforcement on
      * @param network the Docker network the container joins, empty for the default bridge
      */
     Access give(String owner, Role role, String accountId, String region, Optional<String> network)
@@ -99,6 +101,8 @@ public class RoleCredentials {
         if (path.isEmpty()) {
             return placeholders(accountId, region);
         }
+        // A server outlives its first session.
+        sessions.requireTrustOnRenewal(owner, () -> refusal(role).isEmpty());
         try {
             Optional<String> address = endpoint.serve(network, owner);
             if (address.isPresent()) {
@@ -115,11 +119,12 @@ public class RoleCredentials {
         SessionCredential session = sessions.resolveByPath(path.get(), Instant.now()).orElseThrow(() ->
                 new IllegalStateException("The session of " + role.arn() + " was revoked as it was minted"));
         return new Access(awsEnv.sdkBaselineEnv(region, Optional.empty(), Optional.of(new SessionCreds(
-                session.getAccessKeyId(), session.getSecretAccessKey(), session.getSessionToken())), accountId), null);
+                session.getAccessKeyId(), session.getSecretAccessKey(), session.getSessionToken())), accountId, LAUNCH),
+                null);
     }
 
     private Access placeholders(String accountId, String region) {
-        return new Access(awsEnv.sdkBaselineEnv(region, Optional.empty(), Optional.empty(), accountId), null);
+        return new Access(awsEnv.sdkBaselineEnv(region, Optional.empty(), Optional.empty(), accountId, LAUNCH), null);
     }
 
     /** Ends the session of {@code owner}, whose container is gone. */

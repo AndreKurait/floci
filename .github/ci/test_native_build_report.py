@@ -78,19 +78,22 @@ class NativeBuildReportTest(unittest.TestCase):
 
 
 class NativeBuildStepsTest(unittest.TestCase):
-    """Every Linux native build caps the heap, grows swap first and reports its memory after."""
+    """Every Linux native build sets its heap, grows swap first and reports its memory after."""
 
     def test_every_native_build_is_capped_swapped_and_reported(self):
         builds = 0
         for name in NATIVE_WORKFLOWS:
-            steps = re.split(r'\n(?=      - )', (WORKFLOWS / name).read_text())
+            steps = re.split(r'\n(?=(?:    |      )- )', (WORKFLOWS / name).read_text())
             for i, step in enumerate(steps):
-                run = re.search(r'run: \./mvnw clean package -Dnative[^\n]*', step)
+                run = re.search(r'run: (?:\./mvnw|python3 \.github/ci/maven_compile\.py) clean package [^\n]*-Dnative\b[^\n]*',
+                                step)
                 if not run:
                     continue
                 builds += 1
                 where = f'{name}: {step.splitlines()[0].strip()}'
-                self.assertIn('-Dquarkus.native.native-image-xmx=12g', run.group(0), where)
+                self.assertIn('-Dquarkus.native.native-image-xmx=13g ', run.group(0), where)
+                self.assertIn('-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g', run.group(0), where)
+                self.assertIn('-H:DeadlockWatchdogInterval=20,', run.group(0), where)
                 swap = '.workflow-ci/.github/ci/native-build-swap.sh' if name == 'release.yml' else '.github/ci/native-build-swap.sh'
                 self.assertIn(f'run: {swap}', steps[i - 1], where)
                 self.assertIn('native-build-report.py', steps[i + 1], where)
@@ -109,6 +112,7 @@ class NativeBuildStepsTest(unittest.TestCase):
             self.assertIn('path: .workflow-ci', job, where)
             self.assertIn('sparse-checkout: .github/ci', job, where)
             self.assertNotRegex(job, r'run: (python3 )?\.github/ci/native-build-', where)
+
 
 if __name__ == '__main__':
     unittest.main()

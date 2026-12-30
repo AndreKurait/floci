@@ -85,6 +85,7 @@ async function install() {
   return { ...auth, ...migration, jwt: plugins.jwt, emailOTP: plugins.emailOTP,
     magicLink: plugins.magicLink, genericOAuth: plugins.genericOAuth, admin: plugins.admin,
     twoFactor: plugins.twoFactor, passkey: passkeys.passkey, APIError: api.APIError,
+    createAuthEndpoint: api.createAuthEndpoint,
     toNodeHandler: node.toNodeHandler, runWithTransaction: core.runWithTransaction, Pool: pg.default.Pool };
 }
 
@@ -149,6 +150,17 @@ function emails(options) {
       add('emailOtp', email, { otp });
     },
   };
+}
+
+/** Reads a cookie of a request for the code here as the library does, so that both go by the same one. No route. */
+function cookieReader({ createAuthEndpoint }) {
+  return { id: 'cookie-reader', endpoints: {
+    readCookie: createAuthEndpoint.serverOnly({ method: 'GET' }, async (ctx) => {
+      const { name } = ctx.context.createAuthCookie(ctx.query.name);
+      return { sent: encodeURIComponent(ctx.getCookie(name) ?? ''),
+        signed: await ctx.getSignedCookie(name, ctx.context.secret) };
+    }),
+  } };
 }
 
 /** The second step, after an emailed link or code too. The library asks for it after a password only. */
@@ -218,7 +230,7 @@ async function setUp({ baseURL, secret, database, options, plugins = {} }) {
       deleteUser: { ...options.user?.deleteUser, sendDeleteAccountVerification: send.deleteUser },
     },
     databaseHooks: untilProven(plugins),
-    plugins: [jwt({
+    plugins: [cookieReader(loaded), jwt({
       jwt: {
         expirationTime: TOKEN_LIFETIME,
         definePayload: ({ user, session }) => ({
@@ -348,10 +360,10 @@ function isOtherHost(origin, host) {
   return Boolean(origin) && URL.canParse(origin) && new URL(origin).hostname !== host;
 }
 
-/** What identifies the second step that `cookies`, of a request or an answer, belong to, or null. */
+/** What identifies the second step that `cookies` of an answer belong to, or null. */
 async function stepOf(auth, cookies) {
   const { name } = (await auth.$context).createAuthCookie('two_factor');
-  const cookie = cookies.map((each) => each.trim()).find((each) => each.startsWith(`${name}=`));
+  const cookie = cookies.find((each) => each.startsWith(`${name}=`));
   return cookie ? decodeURIComponent(cookie.slice(name.length + 1).split(';')[0]).split('.')[0] : null;
 }
 
@@ -390,11 +402,16 @@ async function afterEmail(auth, url, response, methods) {
 
 /** Sends or checks an emailed code as the second step, or for a signed-in user who turns it on. */
 async function emailedStep(auth, request, url) {
-  const step = await stepOf(auth, (request.headers.get('cookie') ?? '').split(';'));
-  if (!step || await auth.api.getSession({ headers: request.headers })) {
+  const { signed: step } = await auth.api.readCookie({ headers: request.headers, query: { name: 'two_factor' } });
+  if (!step) {
     return auth.handler(request);
   }
   const { internalAdapter, adapter } = await auth.$context;
+  if (await auth.api.getSession({ headers: request.headers })) {
+    // The library goes by the session then. The step ends here, or it would go by that once the session has ended.
+    await internalAdapter.deleteVerificationByIdentifier(step);
+    return auth.handler(request);
+  }
   if (await internalAdapter.findVerificationValue(identifier('emailed', step))) {
     return Response.json({ code: 'EMAILED_SECOND_FACTOR_REFUSED',
       message: 'The first step came by email. Use an authenticator app or a backup code.' }, { status: 403 });
@@ -806,8 +823,7 @@ async function leavePage(auth, { origins: own, base }, request, url) {
   }
   // The app gets the session, and this host, where the next user may sign in, keeps none of it.
   const { name, attributes } = (await auth.$context).createAuthCookie('session_token');
-  const value = request.headers.get('cookie').split(';').map((each) => each.trim())
-    .find((each) => each.startsWith(`${name}=`)).slice(name.length + 1);
+  const { sent: value } = await auth.api.readCookie({ headers: request.headers, query: { name: 'session_token' } });
   const lifetime = Math.floor((new Date(session.session.expiresAt) - Date.now()) / 1000);
   const line = (kept, age) => [`${name}=${kept}`, `Max-Age=${age}`, `Path=${attributes.path}`, 'HttpOnly',
     `SameSite=${attributes.sameSite}`, ...(attributes.domain ? [`Domain=${attributes.domain}`] : []),

@@ -223,15 +223,17 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
             App before = requireApp(appId, region);
             App app = read(changes("UpdateApp", body), copy(before, App.class));
             settle(app);
-            if (body.hasNonNull("iamServiceRoleArn")) {
+            // A stack's update sends every member again, so a role the app has already is not asked for.
+            if (!Objects.equals(before.getIamServiceRoleArn(), app.getIamServiceRoleArn())) {
                 checkRole(app.getIamServiceRoleArn(), branchArns(app, region));
             }
-            if (body.hasNonNull("computeRoleArn")) {
+            boolean otherComputeRole = !Objects.equals(before.getComputeRoleArn(), app.getComputeRoleArn());
+            if (otherComputeRole) {
                 checkRole(app.getComputeRoleArn(), branchArns(app, region));
             }
             app.setUpdateTime(EpochSeconds.fromInstant(Instant.now()));
             apps.put(appKey(region, appId), app);
-            if (!Objects.equals(before.getComputeRoleArn(), app.getComputeRoleArn())) {
+            if (otherComputeRole) {
                 jobs.stopServers(region, appId, branch -> true);
             }
             return keepingToken(body, app, region);
@@ -285,8 +287,11 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
     /** Puts {@code prior} back in place of what an update made of it. */
     public void restore(App prior, String region) {
         synchronized (lock(region)) {
-            requireApp(prior.getAppId(), region);
+            App current = requireApp(prior.getAppId(), region);
             apps.put(appKey(region, prior.getAppId()), prior);
+            if (!Objects.equals(current.getComputeRoleArn(), prior.getComputeRoleArn())) {
+                jobs.stopServers(region, prior.getAppId(), branch -> true);
+            }
         }
     }
 
@@ -298,6 +303,9 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
             prior.setLastJobNumber(current.getLastJobNumber());
             prior.setTotalNumberOfJobs(current.getTotalNumberOfJobs());
             branches.put(inAppKey(region, appId, prior.getBranchName()), prior);
+            if (!Objects.equals(current.getComputeRoleArn(), prior.getComputeRoleArn())) {
+                jobs.stopServers(region, appId, prior.getBranchName()::equals);
+            }
         }
     }
 
@@ -431,11 +439,21 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
                                 activeJob(app.getAppId(), branch, region))));
     }
 
-    /** Whether {@code job} is still the branch's active one. Called as the branch's account. */
+    /**
+     * Whether {@code job} is still the branch's active one, and the branch's compute role still the one that
+     * {@code hosted} has. Called as the branch's account.
+     */
     boolean isDeployed(HostedBranch hosted, Job job) {
-        return branches.get(inAppKey(hosted.region(), job.appId(), job.branchName()))
-                .flatMap(branch -> activeJob(job.appId(), branch, hosted.region()))
-                .filter(current -> current.filesId().equals(job.filesId())).isPresent();
+        String region = hosted.region();
+        Optional<App> app = apps.get(appKey(region, job.appId()));
+        Optional<Branch> branch = branches.get(inAppKey(region, job.appId(), job.branchName()));
+        if (app.isEmpty() || branch.isEmpty()) {
+            return false;
+        }
+        Optional<Job> active = activeJob(job.appId(), branch.get(), region);
+        return active.isPresent() && active.get().filesId().equals(job.filesId())
+                && Objects.equals(computeRole(hosted), computeRole(
+                        new HostedBranch(hosted.accountId(), region, app.get(), branch.get(), active)));
     }
 
     private Optional<AccountAwareStorageBackend.AccountEntry<App>> inAnyAccount(String appId) {
@@ -510,12 +528,13 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
             Branch before = requireBranch(appId, branchName, region);
             Branch branch = read(changes, copy(before, Branch.class));
             settle(branch);
-            if (body.hasNonNull("computeRoleArn")) {
+            boolean otherComputeRole = !Objects.equals(before.getComputeRoleArn(), branch.getComputeRoleArn());
+            if (otherComputeRole) {
                 checkRole(branch.getComputeRoleArn(), Stream.of(branch.getBranchArn()));
             }
             branch.setUpdateTime(EpochSeconds.fromInstant(Instant.now()));
             branches.put(inAppKey(region, appId, branchName), branch);
-            if (!Objects.equals(before.getComputeRoleArn(), branch.getComputeRoleArn())) {
+            if (otherComputeRole) {
                 jobs.stopServers(region, appId, branchName::equals);
             }
             return branch;

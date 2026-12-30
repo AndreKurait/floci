@@ -9,6 +9,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.amplifygen3.model.Gen3App;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.amplifygen3.model.Gen3NetworkConnector;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.SecurityGroup;
@@ -84,7 +85,8 @@ public class Gen3NetworkConnectors {
             vpcOf(subnets, groups, region);
             String failure = refusal(role, subnets, groups, region).orElse(null);
             Gen3NetworkConnector connector = new Gen3NetworkConnector(region, name,
-                    regionResolver.buildArn(AmplifyGen3Service.SERVICE, region, "network-connector/" + name), subnets,
+                    regionResolver.buildArn(AmplifyGen3Service.SERVICE, region,
+                            AmplifyGen3ResourceType.NETWORK_CONNECTOR.resource(name)), subnets,
                     groups, role, failure == null ? createInterfaces(name, subnets, groups, region) : List.of(),
                     now(), null, tags, failure);
             store.put(connector);
@@ -148,10 +150,14 @@ public class Gen3NetworkConnectors {
         }
     }
 
-    /** Puts a connector back as {@code before} has it, with new network interfaces if it changed those. */
+    /**
+     * Puts a connector back as {@code before} has it, with new network interfaces if it changed those, unless another
+     * was made under its name since.
+     */
     public void restore(Gen3NetworkConnector before) {
         synchronized (gen3.lock()) {
             Gen3NetworkConnector current = require(before.name(), before.region());
+            AmplifyGen3Service.requireSame(before.arn(), before.createdAt(), current.createdAt());
             if (current.interfaceIds().equals(before.interfaceIds())) {
                 store.put(before);
                 return;
@@ -240,8 +246,9 @@ public class Gen3NetworkConnectors {
         }
         String account = regionResolver.getAccountId();
         List<String> resources = Stream.concat(
-                subnets.stream().map(id -> regionResolver.buildArn("ec2", region, "subnet/" + id)),
-                groups.stream().map(id -> regionResolver.buildArn("ec2", region, "security-group/" + id))).toList();
+                subnets.stream().map(id -> regionResolver.buildArn("ec2", region, Ec2ResourceType.SUBNET.resource(id))),
+                groups.stream().map(id -> regionResolver.buildArn("ec2", region,
+                        Ec2ResourceType.SECURITY_GROUP.resource(id)))).toList();
         ServiceCaller amplify = ServiceCaller.of(ServicePrincipals.of(IamAuthorizedActions.guideRoleTrusts(
                 AmplifyGen3Service.SERVICE, "ec2", resources)), null, null);
         if (roles.refusal(role, account, amplify, List.of()).isPresent()) {

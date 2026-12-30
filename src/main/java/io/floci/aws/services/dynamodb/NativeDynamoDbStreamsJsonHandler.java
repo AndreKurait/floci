@@ -66,12 +66,14 @@ public class NativeDynamoDbStreamsJsonHandler {
                     DynamoDbTableNames.NAME_LENGTH_REFUSAL, 400);
         }
 
-        List<StreamDescription> streams =
-                streamService.listStreams(tableNameFilter, regionResolver.getAccountId(), region);
+        String startArn = request.hasNonNull("ExclusiveStartStreamArn")
+                ? JsonNodes.asText(request.get("ExclusiveStartStreamArn")) : null;
+        DynamoDbStreamService.StreamsPage page = streamService.listStreams(tableNameFilter, startArn,
+                limitOf(request), regionResolver.getAccountId(), region);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode streamList = objectMapper.createArrayNode();
-        for (StreamDescription sd : streams) {
+        for (StreamDescription sd : page.streams()) {
             ObjectNode entry = objectMapper.createObjectNode();
             entry.put("StreamArn", sd.getStreamArn());
             entry.put("StreamLabel", sd.getStreamLabel());
@@ -79,11 +81,14 @@ public class NativeDynamoDbStreamsJsonHandler {
             streamList.add(entry);
         }
         response.set("Streams", streamList);
+        if (page.lastEvaluatedStreamArn() != null) {
+            response.put("LastEvaluatedStreamArn", page.lastEvaluatedStreamArn());
+        }
         return Response.ok(response).build();
     }
 
     private Response handleDescribeStream(JsonNode request, String region) {
-        String streamArn = JsonNodes.asText(request.path("StreamArn"));
+        String streamArn = requireStreamArn(request);
         StreamDescription sd = streamService.describeStream(
                 requireInScope(streamArn, region, () -> DynamoDbStreamService.streamNotFound(streamArn)));
 
@@ -101,15 +106,15 @@ public class NativeDynamoDbStreamsJsonHandler {
 
         String exclusiveStartShardId = request.hasNonNull("ExclusiveStartShardId")
                 ? JsonNodes.asText(request.get("ExclusiveStartShardId")) : null;
-        Integer limit = request.hasNonNull("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
-        DynamoDbStreamService.ShardsPage shards = streamService.describeShards(streamArn, exclusiveStartShardId, limit);
+        DynamoDbStreamService.ShardsPage shards =
+                streamService.describeShards(streamArn, exclusiveStartShardId, limitOf(request));
 
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode description = describeStreamToNode(sd, sd.getKeySchema(), shards);
         if (tableCreating) {
             description.put("StreamStatus", "ENABLING");
             description.putArray("Shards");
-            description.putNull("LastEvaluatedShardId");
+            description.remove("LastEvaluatedShardId");
         }
         response.set("StreamDescription", description);
         return Response.ok(response).build();
@@ -153,14 +158,11 @@ public class NativeDynamoDbStreamsJsonHandler {
 
         if (page.lastEvaluatedShardId() != null) {
             node.put("LastEvaluatedShardId", page.lastEvaluatedShardId());
-        } else {
-            node.putNull("LastEvaluatedShardId");
         }
         return node;
     }
 
     private Response handleGetShardIterator(JsonNode request, String region) {
-        String streamArn = JsonNodes.asText(request.path("StreamArn"));
         String shardId = JsonNodes.asText(request.path("ShardId"), null);
         String iteratorType = JsonNodes.asText(request.path("ShardIteratorType"), null);
         String sequenceNumber = JsonNodes.asText(request.path("SequenceNumber"), null);
@@ -169,7 +171,7 @@ public class NativeDynamoDbStreamsJsonHandler {
 
         DynamoDbRequestShapes.checkShardIteratorConstraints(request);
         streamService.requireIteratorRequest(iteratorType, sequenceNumber, timestamp);
-        String scopedArn = requireInScope(streamArn, region, DynamoDbStreamService::streamDoesNotExist);
+        String scopedArn = requireInScope(requireStreamArn(request), region, DynamoDbStreamService::streamDoesNotExist);
         String iterator = "AT_TIMESTAMP".equals(iteratorType)
                 ? streamService.getShardIteratorAt(scopedArn, shardId, timestamp)
                 : streamService.getShardIterator(scopedArn, shardId, iteratorType, sequenceNumber);
@@ -181,12 +183,10 @@ public class NativeDynamoDbStreamsJsonHandler {
 
     private Response handleGetRecords(JsonNode request, String region) {
         String shardIterator = JsonNodes.asText(request.path("ShardIterator"));
-        Integer limit = request.has("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
-
         String streamArn = streamService.streamArnOf(shardIterator);
         requireInScope(streamArn, region,
                 () -> new AwsException("ResourceNotFoundException", "Stream not found: " + streamArn, 400));
-        DynamoDbStreamService.GetRecordsResult result = streamService.getRecords(shardIterator, limit);
+        DynamoDbStreamService.GetRecordsResult result = streamService.getRecords(shardIterator, limitOf(request));
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode recordsArray = objectMapper.createArrayNode();
@@ -202,10 +202,22 @@ public class NativeDynamoDbStreamsJsonHandler {
         return Response.ok(response).build();
     }
 
+    private static Integer limitOf(JsonNode request) {
+        return request.hasNonNull("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
+    }
+
+    private static String requireStreamArn(JsonNode request) {
+        String streamArn = JsonNodes.asText(request.path("StreamArn"));
+        if (DynamoDbStreamService.tableOf(streamArn) == null) {
+            throw DynamoDbStreamService.invalidStreamArn();
+        }
+        return streamArn;
+    }
+
     /** A stream of another account or region is not found, as ListStreams leaves it out. */
     private String requireInScope(String streamArn, String region, Supplier<AwsException> notFound) {
         if (!streamArn.startsWith(
-                regionResolver.buildArn("dynamodb", region, regionResolver.getAccountId(), "table/"))) {
+                regionResolver.buildArn("dynamodb", region, regionResolver.getAccountId(), DynamoDbResourceType.TABLE.prefix()))) {
             throw notFound.get();
         }
         return streamArn;

@@ -68,7 +68,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       # Restore-only, keyed identically to ci.yml so this reads the ~/.m2 that
-      # ci.yml's shard 1 saves on every push to main. This job checks out `ref:
+      # ci.yml's maven-cache job saves on main. This job checks out `ref:
       # main`, so the pristine pom hashed here matches the one ci.yml hashed,
       # and restoring before `versions:set` keeps it that way. Nothing is saved:
       # ci.yml is the single writer, and a save here would recreate the mutated-
@@ -76,8 +76,8 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
-          restore-keys: maven-${{ runner.os }}-
+          key: maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          restore-keys: maven-all-${{ runner.os }}-
 
       # The Maven distribution ./mvnw runs, saved by ci.yml on main, so this job does not fetch it from
       # Maven Central with the wrapper's one unretried wget.
@@ -99,11 +99,9 @@ jobs:
         # single call site of a very large method; inlined, the method outgrows the aarch64
         # conditional-branch range and the build dies with BranchTargetOutOfBoundsException.
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
-        # The build needs about 11 GB of heap. Uncapped, native-image takes 75% of the runner's
-        # 16 GB, which leaves too little for its off-heap memory, and the runner is killed; at 10 GB
-        # it spends most of the build in GC until the build watchdog aborts it (2026-12-29). A 12 GB
-        # cap with the swap step above fits; the report step below warns before it stops fitting.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=12g -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline"
+        # The heap, its small young generation and the compact object headers fit the builder into a
+        # 16 GB runner: native-build-swap.sh says why and what was measured.
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=13g -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=20,-H:-UnlockExperimentalVMOptions"
 
       - name: Record native build memory
         # GC share, peak RSS and image size in the job summary, with a warning near the limit.
@@ -150,7 +148,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       # Restore-only, keyed identically to ci.yml so this reads the ~/.m2 that
-      # ci.yml's shard 1 saves on every push to main. This job checks out `ref:
+      # ci.yml's maven-cache job saves on main. This job checks out `ref:
       # main`, so the pristine pom hashed here matches the one ci.yml hashed,
       # and restoring before `versions:set` keeps it that way. Nothing is saved:
       # ci.yml is the single writer, and a save here would recreate the mutated-
@@ -158,8 +156,8 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
-          restore-keys: maven-${{ runner.os }}-
+          key: maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          restore-keys: maven-all-${{ runner.os }}-
 
       # The Maven distribution ./mvnw runs, saved by ci.yml on main, so this job does not fetch it from
       # Maven Central with the wrapper's one unretried wget.
@@ -181,11 +179,9 @@ jobs:
         # single call site of a very large method; inlined, the method outgrows the aarch64
         # conditional-branch range and the build dies with BranchTargetOutOfBoundsException.
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
-        # The build needs about 11 GB of heap. Uncapped, native-image takes 75% of the runner's
-        # 16 GB, which leaves too little for its off-heap memory, and the runner is killed; at 10 GB
-        # it spends most of the build in GC until the build watchdog aborts it (2026-12-29). A 12 GB
-        # cap with the swap step above fits; the report step below warns before it stops fitting.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=12g -Dquarkus.native.additional-build-args-append="-H:-AOTSingleCallsiteInline"
+        # The heap, its small young generation and the compact object headers fit the builder into a
+        # 16 GB runner: native-build-swap.sh says why and what was measured.
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=13g -Dquarkus.native.additional-build-args-append="-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=20,-H:-UnlockExperimentalVMOptions"
 
       - name: Record native build memory
         # GC share, peak RSS and image size in the job summary, with a warning near the limit.

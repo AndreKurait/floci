@@ -6,6 +6,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.Role;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.amplifygen3.model.Gen3Integration;
+import io.floci.aws.services.bedrock.BedrockResourceType;
 import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamAuthorizedActions.IntegrationGrant;
@@ -120,7 +121,8 @@ public class Gen3SessionPolicies {
             Set<String> arns = new LinkedHashSet<>(List.of(profile.inferenceProfileArn()));
             arns.addAll(profile.models());
             return List.copyOf(arns);
-        }).orElseGet(() -> List.of(AwsArnUtils.Arn.of("bedrock", region, "", "foundation-model/" + id).toString()));
+        }).orElseGet(() -> List.of(AwsArnUtils.Arn.of("bedrock", region, "",
+                BedrockResourceType.FOUNDATION_MODEL.resource(id)).toString()));
     }
 
     /**

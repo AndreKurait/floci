@@ -153,8 +153,8 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
-          restore-keys: maven-${{ runner.os }}-
+          key: maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          restore-keys: maven-all-${{ runner.os }}-
 
       # The Maven distribution ./mvnw runs, saved by ci.yml on main, so this job does not fetch it from
       # Maven Central with the wrapper's one unretried wget.
@@ -173,11 +173,9 @@ jobs:
         # single call site of a very large method; inlined, the method outgrows the aarch64
         # conditional-branch range and the build dies with BranchTargetOutOfBoundsException.
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
-        # The build needs about 11 GB of heap. Uncapped, native-image takes 75% of the runner's
-        # 16 GB, which leaves too little for its off-heap memory, and the runner is killed; at 10 GB
-        # it spends most of the build in GC until the build watchdog aborts it (2026-12-29). A 12 GB
-        # cap with the swap step above fits; the report step below warns before it stops fitting.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=12g -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline"
+        # The heap, its small young generation and the compact object headers fit the builder into a
+        # 16 GB runner: native-build-swap.sh says why and what was measured.
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=13g -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=20,-H:-UnlockExperimentalVMOptions"
 
       - name: Record native build memory
         # GC share, peak RSS and image size in the job summary, with a warning near the limit.
@@ -246,8 +244,8 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
-          restore-keys: maven-${{ runner.os }}-
+          key: maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          restore-keys: maven-all-${{ runner.os }}-
 
       # The Maven distribution ./mvnw runs, saved by ci.yml on main, so this job does not fetch it from
       # Maven Central with the wrapper's one unretried wget.
@@ -266,11 +264,9 @@ jobs:
         # single call site of a very large method; inlined, the method outgrows the aarch64
         # conditional-branch range and the build dies with BranchTargetOutOfBoundsException.
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
-        # The build needs about 11 GB of heap. Uncapped, native-image takes 75% of the runner's
-        # 16 GB, which leaves too little for its off-heap memory, and the runner is killed; at 10 GB
-        # it spends most of the build in GC until the build watchdog aborts it (2026-12-29). A 12 GB
-        # cap with the swap step above fits; the report step below warns before it stops fitting.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=12g -Dquarkus.native.additional-build-args-append="-H:-AOTSingleCallsiteInline"
+        # The heap, its small young generation and the compact object headers fit the builder into a
+        # 16 GB runner: native-build-swap.sh says why and what was measured.
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=13g -Dquarkus.native.additional-build-args-append="-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=20,-H:-UnlockExperimentalVMOptions"
 
       - name: Record native build memory
         # GC share, peak RSS and image size in the job summary, with a warning near the limit.
@@ -330,8 +326,8 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
-          restore-keys: maven-${{ runner.os }}-
+          key: maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          restore-keys: maven-all-${{ runner.os }}-
 
       # The Maven distribution ./mvnw runs, saved by ci.yml on main, so this job does not fetch it from
       # Maven Central with the wrapper's one unretried wget.
@@ -348,11 +344,9 @@ jobs:
         # Keep the normal arm64 artifact optimized as before. This additional release-only build
         # targets ARMv8.0 explicitly so older cores such as Raspberry Pi 4's Cortex-A72 do not
         # inherit optional AArch64 features (notably LSE) from the GitHub-hosted build runner.
-        # The build needs about 11 GB of heap. Uncapped, native-image takes 75% of the runner's
-        # 16 GB, which leaves too little for its off-heap memory, and the runner is killed; at 10 GB
-        # it spends most of the build in GC until the build watchdog aborts it (2026-12-29). A 12 GB
-        # cap with the swap step above fits; the report step below warns before it stops fitting.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=12g -Dquarkus.native.additional-build-args-append="-march=armv8-a,-H:-AOTSingleCallsiteInline"
+        # The heap, its small young generation and the compact object headers fit the builder into a
+        # 16 GB runner: native-build-swap.sh says why and what was measured.
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=13g -Dquarkus.native.additional-build-args-append="-march=armv8-a,-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=20,-H:-UnlockExperimentalVMOptions"
 
       - name: Record native build memory
         # GC share, peak RSS and image size in the job summary, with a warning near the limit.

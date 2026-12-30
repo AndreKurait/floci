@@ -1,5 +1,7 @@
 package io.floci.aws.services.amplifygen3.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
@@ -14,13 +16,14 @@ import java.util.Objects;
  * {@code role} is null for one that was made before Floci kept it. {@code reason} and {@code reasonCode} are null
  * unless it failed or was cancelled, and the times until they come.
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 @RegisterForReflection
 public record Gen3Deployment(String accountId, String region, String appName, String environmentName, String id,
                              String arn, String sourceUploadId, String sourceType, String description,
                              Map<String, String> tags, Map<String, Variable> variables, String status, String reason,
                              String reasonCode, double createdAt, Double startedAt, Double endedAt,
                              Double expiredAt, Double builtAt, GitSource git, Backend backend,
-                             Role role) {
+                             @JsonInclude(JsonInclude.Include.NON_NULL) Role role) {
 
     /**
      * The branch or tag to build, and its commit, whose members are null until the repository is cloned.
@@ -60,7 +63,8 @@ public record Gen3Deployment(String accountId, String region, String appName, St
      */
     @RegisterForReflection
     public record Backend(String branchName, String migrationsDirectory, JsonNode auth, JsonNode database,
-                          Migration migration, boolean newKey, String keyId, Map<String, String> emailTemplates) {
+                          Migration migration, boolean newKey, String keyId,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, String> emailTemplates) {
     }
 
     /** The step that applies the migrations. {@code endedAt} is null while it runs. */
@@ -168,7 +172,22 @@ public record Gen3Deployment(String accountId, String region, String appName, St
     public Gen3Deployment ended(String endStatus, String endReason, String endReasonCode, double now) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, tags, variables, endStatus, endReason, endReasonCode, createdAt, startedAt, now, null,
-                builtAt, git, backend, role);
+                builtAt, git, ended(backend, now), role);
+    }
+
+    /**
+     * Migrations that a restart interrupted end with their deployment. The templates of its emails are those of its
+     * branch by then, so it does not keep them too.
+     */
+    private static Backend ended(Backend backend, double now) {
+        if (backend == null) {
+            return null;
+        }
+        Migration step = backend.migration();
+        return new Backend(backend.branchName(), backend.migrationsDirectory(), backend.auth(), backend.database(),
+                step == null || step.endedAt() != null ? step
+                        : new Migration(FAILED, step.startedAt(), now, step.applied(), step.skipped()),
+                backend.newKey(), backend.keyId(), null);
     }
 
     public Gen3Deployment expired(double now) {

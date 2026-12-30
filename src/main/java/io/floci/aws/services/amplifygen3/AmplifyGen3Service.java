@@ -19,10 +19,12 @@ import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
 import io.floci.aws.services.amplifygen3.model.Gen3Integration;
 import io.floci.aws.services.amplifygen3.model.Gen3NetworkConnector;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -54,6 +56,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
 
     static final String SERVICE = "amplifygen3";
 
+    private static final Logger LOG = Logger.getLogger(AmplifyGen3Service.class);
     private static final int MAX_PER_PAGE = 50;
     private static final int LOG_RETENTION_DAYS = 7;
     private static final int MAX_VARIABLES_BYTES = 4096;
@@ -115,7 +118,8 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
             }
             double now = now();
             ObjectNode settings = Gen3Settings.ofNewApp(request);
-            Gen3App app = new Gen3App(name, regionResolver.buildArn(SERVICE, region, "app/" + name), now, now,
+            Gen3App app = new Gen3App(name, regionResolver.buildArn(SERVICE, region,
+                    AmplifyGen3ResourceType.APP.resource(name)), now, now,
                     settings, tags, Map.of());
             for (String type : List.of(Gen3Settings.PRODUCTION, Gen3Settings.PREVIEW)) {
                 app = app.withEnvironment(defaultEnvironment(app, type, defaults.get(type),
@@ -224,18 +228,20 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
     }
 
     /**
-     * Puts an app back as {@code before} has it. Its custom environments stay as they are, but for the backend settings
-     * they lost with the app's backend.
+     * Puts an app back as {@code before} has it, unless another was made under its name since. Its custom environments
+     * stay as they are, but for the backend settings they lost with the app's backend.
      */
     public void restore(Gen3App before, String region) {
         synchronized (lock) {
+            Gen3App now = requireApp(before.name(), region);
+            requireSame(before.arn(), before.createdAt(), now.createdAt());
             Gen3App restored = before;
             for (Gen3Environment environment : before.environments().values()) {
                 if (Gen3Settings.CUSTOM.equals(environment.type())) {
                     restored = restored.withoutEnvironment(environment.name());
                 }
             }
-            for (Gen3Environment environment : requireApp(before.name(), region).environments().values()) {
+            for (Gen3Environment environment : now.environments().values()) {
                 if (Gen3Settings.CUSTOM.equals(environment.type())) {
                     restored = restored.withEnvironment(withBackendOf(before, environment));
                 }
@@ -254,10 +260,19 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         return environment.withSettings(settings, prior.updatedAt());
     }
 
-    /** Puts an environment of an app back as {@code before} has it. */
+    /** Puts an environment of an app back as {@code before} has it, unless another was made under its name since. */
     public void restore(String appName, Gen3Environment before, String region) {
         synchronized (lock) {
-            apps.put(key(region, appName), requireApp(appName, region).withEnvironment(before));
+            Gen3App app = requireApp(appName, region);
+            requireSame(before.arn(), before.createdAt(), requireEnvironment(app, before.name()).createdAt());
+            apps.put(key(region, appName), app.withEnvironment(before));
+        }
+    }
+
+    static void requireSame(String arn, double createdBefore, double created) {
+        if (created != createdBefore) {
+            throw new AwsException("ConflictException",
+                    arn + " was deleted and made again since, so it is left as it is", 409);
         }
     }
 
@@ -349,7 +364,8 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
                                         Map<String, String> tags, String region) {
         double now = now();
         return new Gen3Environment(name,
-                regionResolver.buildArn(SERVICE, region, "app/" + app.name() + "/environment/" + name), type, now, now,
+                regionResolver.buildArn(SERVICE, region, AmplifyGen3ResourceType.APP.resource(app.name())
+                        + AmplifyGen3ResourceType.ENVIRONMENT.resource(name)), type, now, now,
                 settings, tags, Map.of());
     }
 
@@ -370,7 +386,8 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
     }
 
     private String logGroupArn(String appName, String environmentName, String region) {
-        return regionResolver.buildArn("logs", region, "log-group:" + logGroup(appName, environmentName));
+        return regionResolver.buildArn("logs", region,
+                CloudWatchLogsResourceType.LOG_GROUP.resource(logGroup(appName, environmentName)));
     }
 
     // ------------------------------------------------------------- variables
@@ -621,12 +638,15 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         return apps.get(key(region, name));
     }
 
-    /** Refuses a network connector that does not exist. An empty ARN takes one away. */
+    /**
+     * Tells of a network connector that does not exist. It is taken, as no connector changes what an environment
+     * reaches here and AWS documents no refusal. An empty ARN takes one away.
+     */
     private void checkConnectors(JsonNode request, String region) {
         for (Map.Entry<String, JsonNode> given : request.path("NetworkConfig").properties()) {
             String arn = given.getValue().stringValue("");
             if (!arn.isEmpty() && connect.connectorOfArn(region, arn).isEmpty()) {
-                throw Gen3Settings.invalid("Network connector '" + arn + "' not found");
+                LOG.warnv("Amplify network connector {0} does not exist", arn);
             }
         }
     }

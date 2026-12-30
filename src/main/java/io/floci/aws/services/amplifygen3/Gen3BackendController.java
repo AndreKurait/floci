@@ -57,6 +57,8 @@ import java.util.regex.Pattern;
 public class Gen3BackendController {
 
     private static final String REST = "/rest";
+    /** What the identity that signs needs on the branch (Amplify User Guide, "Data API errors"). */
+    private static final String CONNECT = IamAuthorizedActions.clientAction(AmplifyGen3Service.SERVICE, "Branch");
     private static final String AUTH = "/auth";
     /** The routes that an email links to, which {@code auth-server.mjs} has too. */
     static final String EMAIL_LINKS = "verify-email|magic-link/verify|reset-password/[^/]+|delete-user/callback";
@@ -71,8 +73,6 @@ public class Gen3BackendController {
     private static final int MAX_BODY = 10 * 1024 * 1024;
     /** Of a signed request, and of any to another path than that of the Data API. */
     private static final int MAX_SMALL_BODY = 1024 * 1024;
-    /** What a signed request needs on the ARN of the branch it reaches. */
-    private static final String CONNECT = IamAuthorizedActions.clientAction(AmplifyGen3Service.SERVICE, "Branch");
     private static final Logger LOG = Logger.getLogger(Gen3BackendController.class);
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
     private static final String REQUEST_ID = "x-request-id";
@@ -202,7 +202,7 @@ public class Gen3BackendController {
                 return refused != null ? refused : Gen3SignInPage.page(settings, request, path, url);
             }
         }
-        String rest = data ? uri.substring(REST.length()) : uri;
+        String rest = data ? uri.substring(REST.length()) : page ? Gen3SignInPage.returnUri(request) : uri;
         int limit = data && !signed ? MAX_BODY : MAX_SMALL_BODY;
         try {
             Call call = Call.of(request, rest.startsWith("/") ? rest : "/" + rest, body, TIMEOUT);
@@ -301,14 +301,20 @@ public class Gen3BackendController {
                 && signature.credential().endsWith("/" + AmplifyGen3Service.SERVICE + "/aws4_request");
     }
 
+    /**
+     * Why the identity that signed may not run a request as {@code service_role}, or null. It is of the account of the
+     * backend and, with IAM enforcement on, has {@link #CONNECT} on the branch. No operation of the service has this
+     * route, so the filter leaves both, and whether the access key is one IAM knows, to be asked here.
+     */
     private Response.ResponseBuilder refusalOfSigner(Gen3Branch branch, String caller, String authorization) {
         if (!branch.accountId().equals(caller)) {
             return Gen3DataApi.error(403, "FORBIDDEN",
                     "The identity that signed the request is not of the account of the backend.");
         }
         try {
-            // A backend has no resource-based policy, and AWS does not give the requester's address to the check.
-            return iam.signedCallerRefusalWithoutResourcePolicy(authorization, CONNECT, branch.arn(), Map.of(), null)
+            // "You cannot attach a policy to a backend or branch" (Amplify User Guide, "Backend identity and access
+            // management").
+            return iam.signedCallerRefusalWithoutResourcePolicy(authorization, CONNECT, branch.arn(), Map.of())
                     .map(refusal -> Gen3DataApi.error(403, "FORBIDDEN", "Forbidden")).orElse(null);
         } catch (AwsException e) {
             if (e.getHttpStatus() >= 500) {

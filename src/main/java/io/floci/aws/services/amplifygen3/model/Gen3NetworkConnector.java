@@ -1,5 +1,7 @@
 package io.floci.aws.services.amplifygen3.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
@@ -12,11 +14,12 @@ import java.util.Map;
  * @param interfaceIds the network interfaces it has in its subnets
  * @param createdAt    in seconds since the epoch, as is {@code updatedAt}, which is null until it is changed
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 @RegisterForReflection
 public record Gen3NetworkConnector(String region, String name, String arn, List<String> subnetIds,
                                    List<String> securityGroupIds, String roleArn, List<String> interfaceIds,
                                    double createdAt, Double updatedAt, Map<String, String> tags,
-                                   String failure) {
+                                   @JsonInclude(JsonInclude.Include.NON_NULL) String failure) {
 
     public static final String ACTIVE = "ACTIVE";
     public static final String CREATE_FAILED = "CREATE_FAILED";
