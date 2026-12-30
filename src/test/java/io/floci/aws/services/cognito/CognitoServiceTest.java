@@ -3122,12 +3122,26 @@ class CognitoServiceTest {
     void theSubOfAUserOfAPoolWhoseIdStartsTheSameIsUnused() {
         UserPool foo = service.createUserPool(Map.of("PoolName", "Foo",
                 "UserPoolTags", new HashMap<>(Map.of("floci:override-id", "foo"))), "us-east-1");
-        UserPool fooBar = service.createUserPool(Map.of("PoolName", "FooBar",
-                "UserPoolTags", new HashMap<>(Map.of("floci:override-id", "foo::bar"))), "us-east-1");
+        // Stored before such an ID was refused.
+        UserPool fooBar = service.createUserPool(Map.of("PoolName", "FooBar"), "us-east-1");
+        fooBar.setId("foo::bar");
+        poolStore.put(fooBar.getId(), fooBar);
         service.adminCreateUser(foo.getId(), "bar::alice", Map.of("sub", "shared"), "TempPass1!");
 
         assertEquals("shared", CognitoService.subjectOf(
                 service.adminCreateUser(fooBar.getId(), "bob", Map.of("sub", "shared"), "TempPass1!")));
+    }
+
+    /** A user of the pool foo::bar would be one of the pool foo too. */
+    @Test
+    void aPoolsOwnIdCannotReadAsAUserOfAnotherPool() {
+        Map<String, Object> request = Map.of("PoolName", "FooBar",
+                "UserPoolTags", new HashMap<>(Map.of("floci:override-id", "foo::bar")));
+
+        AwsRefusals.assertRefused("InvalidParameterException",
+                "Override Resource ID must not contain '::' or end with ':'.",
+                () -> service.createUserPool(request, "us-east-1"));
+        assertEquals(Set.of(), poolStore.keys());
     }
 
     /** A migration trigger that answers for a user the pool has does not change the user's sub. */
