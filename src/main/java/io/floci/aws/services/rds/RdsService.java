@@ -4863,16 +4863,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         String account = currentAccountId();
         String effectiveRegion = effectiveRegion(region);
-        String selector = names.getFirst();
-        String snapshotName = AwsArnUtils.isArnFor(selector, "rds")
-                ? AwsArnUtils.parse(selector).resource().substring(AwsArnUtils.parse(selector).resource().indexOf(':') + 1)
-                : selector;
         Objects.requireNonNull(type);
         RdsResourceType resourceType = "proxy".equals(type) ? RdsResourceType.DB_PROXY
                 : "proxy-endpoint".equals(type) ? RdsResourceType.DB_PROXY_ENDPOINT
                 : RdsResourceType.DB_PROXY_TARGET_GROUP.kind().equals(type)
-                        ? RdsResourceType.DB_PROXY_TARGET_GROUP
-                : RdsResourceType.DB_SNAPSHOT.kind().equals(type) ? RdsResourceType.DB_SNAPSHOT : null;
+                        ? RdsResourceType.DB_PROXY_TARGET_GROUP : null;
         Optional<String> found = switch (resourceType) {
             case DB_PROXY -> names.size() == 1
                     ? readScopedResource(proxies, account, effectiveRegion, names.getFirst()).map(DbProxy::getDbProxyArn)
@@ -4884,13 +4879,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     ? readScopedResource(proxyTargetGroups, account, effectiveRegion, names.getFirst())
                             .filter(group -> (names.size() == 1 ? "default" : names.get(1)).equals(group.getTargetGroupName()))
                             .map(DbProxyTargetGroup::getTargetGroupArn) : Optional.empty();
-            case DB_SNAPSHOT -> names.size() == 1
-                    ? readScopedResource(clusterSnapshots, account, effectiveRegion, snapshotName)
-                            .map(DbClusterSnapshot::getDbClusterSnapshotArn)
-                            .or(() -> readScopedResource(snapshots, account, effectiveRegion, snapshotName)
-                                    .map(DbSnapshot::getDbSnapshotArn))
-                            .filter(value -> !AwsArnUtils.looksLikeArn(selector) || selector.equals(value))
-                    : Optional.empty();
             case null, default -> Optional.empty();
         };
         return found.filter(value -> AwsArnUtils.isArnFor(value, "rds"))

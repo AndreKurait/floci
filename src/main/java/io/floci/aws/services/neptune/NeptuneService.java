@@ -1322,11 +1322,6 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         return snapshots.get(key);
     }
 
-    /** The ARN of the cluster snapshot a restore finds by {@code identifier}, its name or its ARN. */
-    public Optional<String> findStoredSnapshotArn(String identifier) {
-        return findSnapshot(identifier).map(NeptuneClusterSnapshot::dbClusterSnapshotArn);
-    }
-
     private List<NeptuneClusterSnapshot> scanSnapshots() {
         String region = currentRegion();
         if (snapshots instanceof AccountAwareStorageBackend<NeptuneClusterSnapshot> aware) {

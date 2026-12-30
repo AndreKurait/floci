@@ -1904,6 +1904,8 @@ public final class RequestResources {
                                       JsonNode body, String partition, String region, String accountId,
                                       StoredResourceArns stored, String signer) {
         Set<String> arns = new LinkedHashSet<>();
+        Map<String, Map<String, Set<String>>> givenArns = givenArns(operation, resources, formats, form, body, region,
+                stored);
         for (RequestResourceMembers.Resource resource : resources) {
             if (!applies(resource, form, body, formats) || !onDefault(resource, form, body, formats, region, stored)) {
                 continue;
@@ -1948,7 +1950,8 @@ public final class RequestResources {
                     stored.findDefault(resource.types().getFirst(), region).ifPresent(arns::add);
                 }
             } else {
-                fill(operation, arns, resource, formats, form, body, partition, region, accountId, stored);
+                fill(operation, arns, resource, formats, form, body, partition, region, accountId, stored,
+                        givenArns);
             }
         }
         if (anElementNamesNone(resources, form, body)) {
@@ -1975,6 +1978,52 @@ public final class RequestResources {
         }
         return fields.entrySet().stream().anyMatch(list -> body.path(list.getKey()).valueStream().anyMatch(
                 element -> list.getValue().stream().allMatch(field -> values(Map.of(), element, field).isEmpty())));
+    }
+
+    /**
+     * The values each member an ARN resource of the request reads gives as the ARN of one or more of its types, as
+     * {@link #named} reads them, with those types: a fill of the same member reads such a value as that resource alone
+     * ({@link #asAnother}).
+     */
+    private static Map<String, Map<String, Set<String>>> givenArns(
+            String operation, List<RequestResourceMembers.Resource> resources,
+            Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form, JsonNode body,
+            String region, StoredResourceArns stored) {
+        Map<String, Map<String, Set<String>>> given = new HashMap<>();
+        for (RequestResourceMembers.Resource resource : resources) {
+            if (resource.arn() == null || !applies(resource, form, body, formats)
+                    || !onDefault(resource, form, body, formats, region, stored)) {
+                continue;
+            }
+            for (String value : arnValues(operation, form, body, resource.arn())) {
+                if (narrowerFormat(value, resource.types(), formats)) {
+                    continue;
+                }
+                for (String type : resource.types()) {
+                    RequestResourceMembers.ArnFormat format = formats.get(type);
+                    if (format != null && format.pattern().matcher(value).matches()) {
+                        given.computeIfAbsent(resource.arn().path(), path -> new HashMap<>())
+                                .computeIfAbsent(value, arn -> new HashSet<>()).add(type);
+                    }
+                }
+            }
+        }
+        return given;
+    }
+
+    /**
+     * Whether a value a fill reads from a member is one an ARN resource of the request reads from that member as the
+     * ARN of other types alone ({@link #givenArns}), which names that resource and no name of the fill's type:
+     * RestoreDBClusterFromSnapshot's {@code SnapshotIdentifier} gives a DB cluster snapshot by its name or its ARN
+     * and a DB snapshot by its ARN alone, as its documentation says. A value the fill reads another type's ARN from
+     * ({@code arnOf}) is its own.
+     */
+    private static boolean asAnother(RequestResourceMembers.Resource resource, RequestResourceMembers.Member member,
+                                     String value, Map<String, Map<String, Set<String>>> givenArns,
+                                     Map<String, RequestResourceMembers.ArnFormat> formats) {
+        Set<String> types = givenArns.getOrDefault(member.path(), Map.of()).getOrDefault(value, Set.of());
+        return !types.isEmpty() && !types.contains(resource.types().getFirst())
+                && !isArnOf(arnOf(resource, member.path(), formats), value);
     }
 
     /**
@@ -3074,18 +3123,19 @@ public final class RequestResources {
     private static void fill(String operation, Set<String> arns, RequestResourceMembers.Resource resource,
                              Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
                              JsonNode body, String partition, String region, String accountId,
-                             StoredResourceArns stored) {
+                             StoredResourceArns stored, Map<String, Map<String, Set<String>>> givenArns) {
         String entries = sharedList(resource);
         if (entries != null && body != null && body.isObject() && body.path(entries).isArray()
                 && body.path(entries).size() > 1) {
             for (JsonNode entry : body.path(entries)) {
                 fill(operation, arns, resource, formats, form, alone(body, entries, entry), partition, region,
-                        accountId, stored);
+                        accountId, stored, givenArns);
             }
             return;
         }
         if (resource.region() != null) {
-            inItsRegion(operation, arns, resource, formats, form, body, partition, region, accountId, stored);
+            inItsRegion(operation, arns, resource, formats, form, body, partition, region, accountId, stored,
+                    givenArns);
             return;
         }
         RequestResourceMembers.ArnFormat format = formats.get(resource.types().getFirst());
@@ -3106,6 +3156,7 @@ public final class RequestResources {
             List<String> values = (nullInStructure(resource, body, variable.getValue()) ? Stream.<String>empty()
                     : separated(resource, variable.getValue(),
                             namingNoneWhenNull(form, body, variable.getValue())).stream())
+                    .filter(value -> !asAnother(resource, variable.getValue(), value, givenArns, formats))
                     .map(value -> variable.getKey().endsWith(WITHOUT_LEADING_SLASH)
                             ? asVariable(variable.getKey(), value)
                             : format != null && format.withoutLeadingSlash().contains(variable.getKey())
@@ -3254,8 +3305,7 @@ public final class RequestResources {
             String member = list < 0 ? parameter : parameter.substring(0, list);
             Named named = members.get(alike.getOrDefault(member, member));
             if (named != null && value != null && !AwsArnUtils.looksLikeArn(value)) {
-                String name = named.found() ? foundName(named.type(), value, region, stored)
-                        : inStoredCase(named.format(), named.variable(), value, partition, region, account, stored);
+                String name = inStoredCase(named.format(), named.variable(), value, partition, region, account, stored);
                 if (!name.equals(value)) {
                     names.put(parameter, name);
                 }
@@ -3264,15 +3314,8 @@ public final class RequestResources {
         return names;
     }
 
-    /** The name of the resource {@code stored} finds by the name given, or else that name in lower case. */
-    private static String foundName(String type, String name, String region, StoredResourceArns stored) {
-        return (stored == null ? Optional.<String>empty() : stored.find(type, List.of(name), region))
-                .map(arn -> AwsArnUtils.parse(arn).resourceAfterType()).filter(name::equalsIgnoreCase)
-                .orElseGet(() -> name.toLowerCase(Locale.ROOT));
-    }
-
-    /** What a member names: the type and its variable, and whether its service finds it by the name ({@code find}). */
-    private record Named(String type, RequestResourceMembers.ArnFormat format, String variable, boolean found) {
+    /** What a member names: the ARN of a type, and the variable the name fills there. */
+    private record Named(RequestResourceMembers.ArnFormat format, String variable) {
     }
 
     private static final Map<String, Map<String, Named>> LOWERCASED_MEMBERS = new ConcurrentHashMap<>();
@@ -3286,19 +3329,15 @@ public final class RequestResources {
                 return;
             }
             for (RequestResourceMembers.Resource resource : resources) {
-                String type = resource.types().getFirst();
-                RequestResourceMembers.ArnFormat format = formats.get(type);
+                RequestResourceMembers.ArnFormat format = formats.get(resource.types().getFirst());
                 if (format == null || format.lowercased().isEmpty()) {
                     continue;
                 }
                 resource.fill().forEach((variable, member) -> {
                     if (format.lowercased().contains(variable) && member.field() == null && !member.map()) {
-                        members.put(member.name(), new Named(type, format, variable, false));
+                        members.put(member.name(), new Named(format, variable));
                     }
                 });
-                if (resource.fill().isEmpty() && resource.find().size() == 1 && resource.find().getFirst().field() == null) {
-                    members.putIfAbsent(resource.find().getFirst().name(), new Named(type, format, null, true));
-                }
             }
         });
         return members;
@@ -3483,13 +3522,14 @@ public final class RequestResources {
     private static void inItsRegion(String operation, Set<String> arns, RequestResourceMembers.Resource resource,
                                     Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
                                     JsonNode body, String partition, String region, String accountId,
-                                    StoredResourceArns stored) {
+                                    StoredResourceArns stored, Map<String, Map<String, Set<String>>> givenArns) {
         List<String> given = isNull(body, resource.region()) ? List.of() : values(form, body, resource.region());
         if (given.isEmpty() || !REGION_NAME.matcher(given.getFirst()).matches()) {
             return;
         }
         Set<String> named = new LinkedHashSet<>();
-        fill(operation, named, resource.withRegion(null), formats, form, body, partition, region, accountId, stored);
+        fill(operation, named, resource.withRegion(null), formats, form, body, partition, region, accountId, stored,
+                givenArns);
         named.stream().map(AwsArnUtils::parse)
                 .map(arn -> new AwsArnUtils.Arn(arn.partition(), arn.service(), given.getFirst(), arn.accountId(),
                         arn.resource()).toString())
