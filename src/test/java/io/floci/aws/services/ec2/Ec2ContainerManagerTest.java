@@ -9905,6 +9905,33 @@ class Ec2ContainerManagerTest {
                 "the workload may repair sshd, but must never host the helper's IMDS setup");
     }
 
+    // Catches: an instance stopped before a restart of Floci that never starts again on an internal VPC network, as its
+    // helper asks for metadata from its address on the control network, which only the launch registered.
+    @Test
+    void aStartedInstancesMetadataIsServedOnEveryNetworkOfItsHelperBeforeItIsAskedFor() throws Exception {
+        Ec2MetadataServer metadataServer = new Ec2MetadataServer(null, null, null, (InstanceConnectKeys) null);
+        DockerClient docker = mock(DockerClient.class);
+        recordExecs(docker, TEST_CONTAINER_ID);
+        ContainerExecStubs.completeEveryExec(docker, "helper-1", 0, "", "");
+        List<Optional<Instance>> asTheGuestStarts = new CopyOnWriteArrayList<>();
+        Instance instance = startProtectedInstance(metadataServer, metadataHelperLabels(), docker,
+                () -> asTheGuestStarts.addAll(List.of(metadataServer.registeredContainer("10.0.1.10"),
+                        metadataServer.registeredContainer("172.18.0.2"))),
+                existing -> existing.setContainerBridgeIp("10.0.1.10"), (hostResolver, networks) -> {
+                    InspectContainerResponse helper = docker.inspectContainerCmd("helper-1").exec();
+                    NetworkSettings settings = helper.getNetworkSettings();
+                    when(settings.getNetworks()).thenReturn(Map.of(
+                            "vpc", new ContainerNetwork().withIpv4Address("10.0.1.10"),
+                            CONTROL_NETWORK, new ContainerNetwork().withIpv4Address("172.18.0.2")));
+                    HostConfig onControlNetwork = mock(HostConfig.class);
+                    when(onControlNetwork.getNetworkMode()).thenReturn(CONTROL_NETWORK);
+                    when(helper.getHostConfig()).thenReturn(onControlNetwork);
+                });
+
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(5));
+        assertEquals(List.of(Optional.of(instance), Optional.of(instance)), asTheGuestStarts);
+    }
+
     /**
      * An instance on the EC2 control network starts again only while Floci listens there, as a new one does. Asked only
      * where it reaches Floci, as while Floci restores its instances, no listener is needed. Its firewall or metadata

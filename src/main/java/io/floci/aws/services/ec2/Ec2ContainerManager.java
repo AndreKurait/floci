@@ -3995,9 +3995,14 @@ public class Ec2ContainerManager {
                     if (firewallManager != null && firewallManager.enabled() && !namespace.securityGroupsEnforced()) {
                         throw new IllegalStateException("Recreate the EC2 instance to enable security-group enforcement");
                     }
-                    registerProtectedStartAddress(instance, namespace.privateAddress(), addedMetadataAddresses);
-                    if (!Objects.equals(namespace.privateAddress(), namespace.transportAddress())) {
-                        registerProtectedStartAddress(instance, namespace.transportAddress(), addedMetadataAddresses);
+                    Set<String> addresses = new LinkedHashSet<>();
+                    addresses.add(namespace.privateAddress());
+                    addresses.add(namespace.transportAddress());
+                    // The helper asks for metadata from its address on the EC2 control network where it is on that one,
+                    // which a Floci started since the launch does not know.
+                    attachments(namespace.helperId()).values().forEach(network -> addresses.add(network.getIpAddress()));
+                    for (String address : addresses) {
+                        registerProtectedStartAddress(instance, address, addedMetadataAddresses);
                     }
                     configureLinkLocalMetadataEndpoint(namespace.helperId(), instance,
                             metadataHost(instance, namespace.helperId(), true), config.services().ec2().imdsPort(),
