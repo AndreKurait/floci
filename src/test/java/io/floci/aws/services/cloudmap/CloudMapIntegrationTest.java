@@ -9,6 +9,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -371,6 +373,36 @@ class CloudMapIntegrationTest {
 
         callIn("us-east-1", "DeleteService", "{\"Id\":\"" + svcId + "\"}").then().statusCode(200);
         callIn("us-east-1", "DeleteNamespace", "{\"Id\":\"" + nsId + "\"}").then().statusCode(200);
+    }
+
+    /** As aws-emulator-evaluation-suite discover-instances-reserved-aws-query-parameter-rejected records it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"QueryParameters", "OptionalParameters"})
+    void discoverInstancesRefusesAReservedAttributeFilter(String member) {
+        discover(member, "{\"tier\":\"web\",\"AWS_INSTANCE_PORT\":\"80\"}").then().statusCode(400)
+                .body("__type", equalTo("InvalidInput"))
+                .body("Message", equalTo("Request " + member + " contains invalid attribute: [AWS_INSTANCE_PORT]. "
+                        + "[aws_] prefix is reserved for AWS attributes."));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"QueryParameters", "OptionalParameters"})
+    void discoverInstancesRefusesAnAttributeFilterOfTheWrongType(String member) {
+        discover(member, "[]").then().statusCode(400)
+                .body("__type", equalTo("SerializationException"))
+                .body("Message", equalTo(member + " must be a map."));
+        discover(member, "{\"az\":1}").then().statusCode(400)
+                .body("__type", equalTo("SerializationException"))
+                .body("Message", equalTo(member + ".az must be a string."));
+        discover(member, "{\"" + "k".repeat(256) + "\":\"v\"}").then().statusCode(400)
+                .body("__type", equalTo("ValidationException"));
+        discover(member, "null").then()
+                .body("__type", equalTo("NamespaceNotFound"));
+    }
+
+    private static Response discover(String member, String filter) {
+        return call("DiscoverInstances", "{\"NamespaceName\":\"cm-no-such-ns\",\"ServiceName\":\"svc\",\""
+                + member + "\":" + filter + "}");
     }
 
     private static Response discoverOptional(String queryParameters, String optionalParameters) {
