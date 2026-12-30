@@ -1366,8 +1366,7 @@ public class StepFunctionsService
         ResolvedStateMachine resolved = resolveStateMachineForExecution(stateMachineArn);
         StateMachine sm = resolved.stateMachine();
         if (!"EXPRESS".equals(sm.getType())) {
-            throw new AwsException("StateMachineTypeNotSupported",
-                    "StartSyncExecution is only supported for EXPRESS state machines", 400);
+            throw stateMachineTypeNotSupported();
         }
         String executionInput = input != null ? input : "{}";
         DataKeyRenewal dataKey = dataKeyRenewal(sm, RoleUse.SYNCHRONOUS_EXPRESS, "StartSyncExecution");
@@ -1827,13 +1826,17 @@ public class StepFunctionsService
 
     /** ListExecutions declares InvalidArn, not DescribeStateMachine's InvalidName, for a malformed alias qualifier. */
     private void requireStateMachineForListing(String stateMachineArn) {
+        StateMachine stateMachine;
         try {
-            describeStateMachine(stateMachineArn);
+            stateMachine = describeStateMachine(stateMachineArn);
         } catch (AwsException e) {
             if ("InvalidName".equals(e.getErrorCode())) {
                 throw new AwsException("InvalidArn", "Invalid Arn: '" + stateMachineArn + "'", 400);
             }
             throw e;
+        }
+        if ("EXPRESS".equals(stateMachine.getType())) {
+            throw stateMachineTypeNotSupported();
         }
     }
 
@@ -3482,6 +3485,11 @@ public class StepFunctionsService
                 codePoint == 0xFFFE
                         || codePoint == 0xFFFF
                         || Character.getType(codePoint) == Character.SURROGATE);
+    }
+
+    private static AwsException stateMachineTypeNotSupported() {
+        return new AwsException("StateMachineTypeNotSupported",
+                "This operation is not supported by this type of state machine", 400);
     }
 
     private static AwsException invalidExecutionName(String name) {
