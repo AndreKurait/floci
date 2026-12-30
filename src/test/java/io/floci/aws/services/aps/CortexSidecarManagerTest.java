@@ -785,6 +785,20 @@ class CortexSidecarManagerTest {
     }
 
     @Test
+    void onlyACortexGivenByUrlOutlivesRecordsInMemory() {
+        when(aps.cortexUrl()).thenReturn(Optional.of("http://cortex.internal:9009"));
+        when(apsStorage.mode()).thenReturn(Optional.of("memory"));
+        assertTrue(manager().outlivesRecords());
+
+        when(apsStorage.mode()).thenReturn(Optional.of("persistent"));
+        assertFalse(manager().outlivesRecords());
+
+        when(apsStorage.mode()).thenReturn(Optional.of("memory"));
+        when(aps.cortexUrl()).thenReturn(Optional.empty());
+        assertFalse(manager().outlivesRecords(), "its container goes with the run");
+    }
+
+    @Test
     void withAnAbsoluteHostPersistentPathCortexKeepsItsDataUnderIt(@TempDir Path host) throws IOException {
         when(apsStorage.mode()).thenReturn(Optional.of("persistent"));
         when(storage.hostPersistentPath()).thenReturn(host.toString());

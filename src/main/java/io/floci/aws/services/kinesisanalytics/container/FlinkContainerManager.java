@@ -622,13 +622,18 @@ public class FlinkContainerManager implements ShutdownHook {
     }
 
     /** Best-effort removal of a snapshot's files. A no-op if the JobManager isn't currently running —
-     *  the files remain in the savepoints volume until {@link #removeSavepointsVolume} on delete. */
+     *  the files remain in the savepoints volume until {@link #removeSavepointsVolume} on delete. They remain, too, in
+     *  a volume that a Floci in memory keeps, as the application came from a seed file: the snapshot is still on
+     *  record there. */
     public void deleteSnapshotFiles(FlinkApplication app, Snapshot snapshot) {
         String containerId = app.getContainerId();
         if (containerId == null || snapshot.getFlinkLocation() == null) {
             return;
         }
         try {
+            if (ContainerStorageHelper.seededByState(config, lifecycleManager, resolveVolumeName(app))) {
+                return;
+            }
             execInContainer(containerId, new String[]{"rm", "-rf", snapshot.getFlinkLocation()});
         } catch (Exception e) {
             LOG.warnv("Could not remove savepoint files at {0} for application {1}: {2}",

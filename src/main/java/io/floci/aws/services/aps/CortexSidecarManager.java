@@ -160,6 +160,14 @@ public class CortexSidecarManager implements ContainerTeardown {
     }
 
     /**
+     * Whether Cortex goes on with what it holds after the workspaces are gone with this run: one given by
+     * {@value #URL_ENV} while AMP's records are in memory.
+     */
+    boolean outlivesRecords() {
+        return configuredUrl().isPresent() && "memory".equals(storageMode(config));
+    }
+
+    /**
      * Whether Cortex can hold tenants of another state directory: every Floci on the port that keeps its state in named
      * volumes uses the same one. True as well when Docker does not tell whose the volume is.
      */

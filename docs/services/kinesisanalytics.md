@@ -151,7 +151,9 @@ snapshot starts `CREATING` and transitions to `READY` (or `FAILED`) once Flink's
 polled the same way `StartApplication` polls job readiness. Snapshot files land on a **named Docker
 volume** mounted at `/opt/flink/savepoints` in the JobManager container, not the container's ephemeral
 filesystem, so they survive a `StopApplication`/`StartApplication` cycle; the volume itself is only
-removed on `DeleteApplication`.
+removed on `DeleteApplication`. While Floci runs in memory, `DeleteApplicationSnapshot` leaves the
+files of an application from a seed file (`storage.memory.load-on-start`) in the volume, as a Floci
+started on the state directory again still has the snapshot.
 
 ```bash
 aws kinesisanalyticsv2 create-application-snapshot \

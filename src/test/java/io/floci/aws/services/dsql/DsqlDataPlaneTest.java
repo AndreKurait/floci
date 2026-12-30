@@ -5,6 +5,8 @@ import io.floci.aws.services.dsql.dataplane.DsqlDatabases;
 import io.floci.aws.services.dsql.dataplane.DsqlEndpoint;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.sql.SQLException;
 import java.time.Duration;
@@ -22,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
@@ -206,6 +209,60 @@ class DsqlDataPlaneTest {
         assertTrue(plane.deprovisionForReset(cluster, false, roles -> { }));
         verify(databases, times(3)).stop(cluster, true);
         verify(endpoint, times(4)).unregister(cluster);
+    }
+
+    /** What can end a cluster. */
+    private enum End { SHUTDOWN, DELETION, DELETION_WHILE_STARTING, ACCOUNT_CLOSED, RESET }
+
+    // Catches: a run in memory drops the database and the roles that a cluster on its state directory still uses.
+    @ParameterizedTest
+    @EnumSource(End.class)
+    void aRunInMemoryKeepsTheDatabaseOfAClusterItFoundAtItsStartAndDropsThatOfOneItMade(End end) throws Exception {
+        DsqlDataPlane plane = new DsqlDataPlane(config("memory"), databases, endpoint);
+        DsqlCluster found = cluster();
+        DsqlCluster made = cluster();
+        made.setIdentifier("made");
+        made.setArn(found.getArn() + "-made");
+        when(databases.rolesToDrop(any())).thenReturn(List.of("a_role"));
+        plane.foundAtStart(found);
+
+        for (DsqlCluster cluster : List.of(found, made)) {
+            if (end == End.DELETION_WHILE_STARTING) {
+                when(databases.start(cluster)).thenAnswer(started -> {
+                    assertTrue(plane.deprovisionNow(cluster, false, roles -> { }));
+                    return null;
+                });
+            }
+            plane.provision(cluster, readies::add);
+        }
+        assertEquals(List.of(), plane.awaitWork(Duration.ofSeconds(10)));
+        for (DsqlCluster cluster : List.of(found, made)) {
+            switch (end) {
+                case DELETION -> plane.deprovision(cluster, false, roles -> { }, () -> { });
+                case ACCOUNT_CLOSED -> assertTrue(plane.deprovisionNow(cluster, false, roles -> { }));
+                case RESET -> assertTrue(plane.deprovisionForReset(cluster, false, roles -> { }));
+                case SHUTDOWN, DELETION_WHILE_STARTING -> { }
+            }
+        }
+        plane.onStop(null);
+
+        verify(databases, atLeastOnce()).stop(found, false);
+        verify(databases, never()).stop(found, true);
+        verify(databases, never()).rolesToDrop(found);
+        verify(databases, atLeastOnce()).stop(made, true);
+        verify(databases, never()).stop(made, false);
+    }
+
+    @Test
+    void withPersistentStorageADeletionDropsTheDatabaseOfAClusterFoundAtTheStart() throws Exception {
+        DsqlDataPlane plane = new DsqlDataPlane(config("persistent"), databases, endpoint);
+        DsqlCluster cluster = cluster();
+        when(databases.rolesToDrop(cluster)).thenReturn(List.of());
+        plane.foundAtStart(cluster);
+
+        assertTrue(plane.deprovisionNow(cluster, false, roles -> { }));
+
+        verify(databases).stop(cluster, true);
     }
 
     /**

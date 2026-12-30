@@ -304,7 +304,11 @@ Cortex for the workspace's tenant, so they run as they do on AMP.
 - **Deleting a workspace deletes its tenant.** `DeleteWorkspace` has a running Cortex delete the
   tenant's rule groups, Alertmanager configuration and state, and its samples. AMP deletes a
   workspace's data in the background, so what Cortex fails to delete is logged, not answered, and
-  its rule groups and alert manager definition are deleted the next time Cortex is used.
+  its rule groups and alert manager definition are deleted the next time Cortex is used. A Cortex
+  given by `FLOCI_SERVICES_APS_CORTEX_URL` outlives a Floci in `memory` mode: of a workspace that a
+  seed file gave (`storage.memory.load-on-start`) only the rule groups are deleted from it. A Floci
+  started on the state directory again has the workspace with its samples, and hands Cortex the rule
+  groups again.
 
 ## Logging and resource policy
 

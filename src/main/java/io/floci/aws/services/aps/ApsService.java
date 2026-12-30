@@ -31,7 +31,9 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
+import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
@@ -257,6 +259,10 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
         this.certificates = certificates;
         this.cortex = cortex;
         this.flociEndpoint = flociEndpoint;
+    }
+
+    void onStart(@Observes StartupEvent ignored) {
+        cortex.foundAtStart(workspacesByTenant().keySet());
     }
 
     public PrometheusWorkspace createWorkspace(String region, String alias, Map<String, String> tags,

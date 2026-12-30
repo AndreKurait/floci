@@ -523,6 +523,7 @@ public class DsqlService implements Resettable, AccountPurgeable {
             String accountId = cluster.getAccountId();
             String region = cluster.getRegion();
             String identifier = cluster.getIdentifier();
+            dataPlane.foundAtStart(cluster);
             if (DELETING.equals(cluster.getStatus())) {
                 // Whether it had FAILED is not kept, so its deletion waits for the server as any other.
                 dataPlane.deprovision(cluster, false,

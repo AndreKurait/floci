@@ -903,6 +903,15 @@ class ApsServiceCortexTest {
         assertTrue(tenantsToDelete.keys().isEmpty());
     }
 
+    @Test
+    void cortexIsToldTheTenantsOfEveryAccountsWorkspacesAtTheStart() {
+        String others = workspaceOf(OTHER_ACCOUNT);
+
+        service.onStart(null);
+
+        verify(cortex).foundAtStart(Set.of(tenant, OTHER_ACCOUNT + "_" + others));
+    }
+
     /** Stores a workspace of another account, as a request of that account does. */
     private String workspaceOf(String accountId) {
         PrometheusWorkspace workspace = new PrometheusWorkspace();

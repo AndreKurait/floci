@@ -14,6 +14,7 @@ import io.floci.aws.testing.StateResets;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
@@ -38,6 +39,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -418,9 +420,12 @@ class DsqlServiceTest {
         DsqlService after = service(storage, dataPlane);
         after.onStart(null);
 
+        // Before the deletion goes on, which asks whether the cluster was there at the start.
+        InOrder order = inOrder(dataPlane);
+        order.verify(dataPlane).foundAtStart(named(deleting.getIdentifier()));
+        order.verify(dataPlane).deprovision(named(deleting.getIdentifier()), anyBoolean(), any(), any());
+        verify(dataPlane).foundAtStart(named(kept.getIdentifier()));
         verify(dataPlane).provision(argThat(cluster -> kept.getIdentifier().equals(cluster.getIdentifier())), any());
-        verify(dataPlane).deprovision(argThat(cluster -> deleting.getIdentifier().equals(cluster.getIdentifier())),
-                anyBoolean(), any(), any());
         assertEquals(DsqlService.ACTIVE, after.getCluster(REGION, kept.getIdentifier()).getStatus());
         assertThrows(AwsException.class, () -> after.getCluster(REGION, deleting.getIdentifier()));
     }

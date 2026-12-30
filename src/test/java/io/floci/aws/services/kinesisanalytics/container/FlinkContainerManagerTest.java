@@ -215,6 +215,27 @@ class FlinkContainerManagerTest {
         assertEquals(List.of(List.of("rm", "-rf", "/savepoints/savepoint-1")), commands);
     }
 
+    // Catches: a run in memory deletes the savepoint that a snapshot on its state directory still names.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aRunInMemoryLeavesTheSavepointsInAVolumeOfAStateDirectory(boolean seeded) {
+        when(storage.mode()).thenReturn("memory");
+        DockerClient dockerClient = mock(DockerClient.class);
+        when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
+        when(lifecycleManager.volumeLabelsStrict("the-savepoints"))
+                .thenReturn(seeded ? Map.of(ContainerStorageHelper.STATE_LABEL, "0a1b") : Map.of());
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, "jm-container-id", 0, "", "");
+        FlinkApplication app = application("my-app");
+        app.setContainerId("jm-container-id");
+        app.setDockerVolumeName("the-savepoints");
+        Snapshot snapshot = new Snapshot();
+        snapshot.setFlinkLocation("/savepoints/savepoint-1");
+
+        manager.deleteSnapshotFiles(app, snapshot);
+
+        assertEquals(seeded ? List.of() : List.of(List.of("rm", "-rf", "/savepoints/savepoint-1")), commands);
+    }
+
     /**
      * #5664: a cluster that outlived Floci, as when Floci is killed, is kept when its JobManager and TaskManager are
      * running, the JobManager answers on the recorded REST endpoint and the recorded job still runs; shutdown then
