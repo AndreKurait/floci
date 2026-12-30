@@ -802,6 +802,8 @@ For an app client with a secret, `AuthParameters` needs a `SECRET_HASH` over the
 names. A token refresh names no user, so its hash is over the username in the user's tokens. Where
 users sign in with an email address or phone number instead of a username, that is their `sub`, as
 [AWS documents](https://docs.aws.amazon.com/cognito/latest/developerguide/signing-up-users-in-your-app.html#cognito-user-pools-computing-secret-hash).
+For a client without a secret, a sign-in, a token refresh or a challenge answer with a `SECRET_HASH`
+fails with `InvalidParameterException`.
 
 `USER_AUTH` is the choice-based flow: with no `PREFERRED_CHALLENGE` it returns
 `ChallengeName=SELECT_CHALLENGE` and an `AvailableChallenges` list drawn from what the user has

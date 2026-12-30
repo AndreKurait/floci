@@ -1638,12 +1638,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * and one with a hash for a client that has no secret. AWS decides this before it looks at the user or a code.
      */
     void requireSecretHash(String clientId, String username, String secretHash) {
-        UserPoolClient client = describeUserPoolClient(clientId);
-        if (secretHash != null && !ClientSecrets.has(client)) {
-            throw new AwsException("InvalidParameterException", "App client " + clientId
-                    + " is not configured for secret but secret hash was received", 400);
-        }
-        ClientSecrets.requireHash(client, secretHash, username);
+        ClientSecrets.requireHash(describeUserPoolClient(clientId), secretHash, username);
     }
 
     /** Refuses an API request without a secret of its app client, unless the client has none. */
