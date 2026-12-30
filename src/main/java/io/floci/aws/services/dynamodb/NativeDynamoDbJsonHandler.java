@@ -396,10 +396,10 @@ public class NativeDynamoDbJsonHandler {
                 }
                 JsonNode gsiOnDemand = gsiNode.path("OnDemandThroughput");
                 if (gsiOnDemand.isObject()) {
-                    if (gsiOnDemand.hasNonNull("MaxReadRequestUnits")) {
+                    if (gsiOnDemand.has("MaxReadRequestUnits")) {
                         gsi.setOnDemandMaxReadRequestUnits(JsonNodes.asInt(gsiOnDemand.get("MaxReadRequestUnits"), 0));
                     }
-                    if (gsiOnDemand.hasNonNull("MaxWriteRequestUnits")) {
+                    if (gsiOnDemand.has("MaxWriteRequestUnits")) {
                         gsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asInt(gsiOnDemand.get("MaxWriteRequestUnits"), 0));
                     }
                 }
@@ -455,7 +455,7 @@ public class NativeDynamoDbJsonHandler {
      * is null; the service applies the per-operation defaults.
      */
     private static TableSettings parseTableSettings(JsonNode request) {
-        String billingMode = request.hasNonNull("BillingMode") ? JsonNodes.asText(request.get("BillingMode")) : null;
+        String billingMode = request.has("BillingMode") ? JsonNodes.asText(request.get("BillingMode")) : null;
 
         JsonNode deletionProtectionNode = request.path("DeletionProtectionEnabled");
         Boolean deletionProtection = deletionProtectionNode.isMissingNode()
@@ -1048,7 +1048,7 @@ public class NativeDynamoDbJsonHandler {
         throwValidationErrors(olderTableNameErrors(tableName, region));
         rejectMixedParameters(request, List.of("AttributeUpdates", "Expected", "ConditionalOperator"),
                 List.of("UpdateExpression", "ConditionExpression"));
-        boolean usesExpressions = request.hasNonNull("UpdateExpression") || request.hasNonNull("ConditionExpression");
+        boolean usesExpressions = request.has("UpdateExpression") || request.has("ConditionExpression");
         if (!usesExpressions) {
             requireAbsentWithoutExpression(request.get("ExpressionAttributeNames"), "ExpressionAttributeNames");
         }
@@ -1092,12 +1092,12 @@ public class NativeDynamoDbJsonHandler {
         if (switchToOlderValidator(request, List.of("Item", "ExpressionAttributeValues"), List.of("Expected"))) {
             requireValidOlderItemWrite(request, "Item", region);
         }
-        String tableName = request.hasNonNull("TableName") ? JsonNodes.asText(request.path("TableName")) : null;
+        String tableName = request.has("TableName") ? JsonNodes.asText(request.path("TableName")) : null;
         requireValidItemWriteMembers(request, tableName, region);
         JsonNode item = request.path("Item");
         String returnValues = JsonNodes.asText(request.path("ReturnValues"), "NONE");
         String returnValuesOnConditionCheckFailure = JsonNodes.asText(request.path("ReturnValuesOnConditionCheckFailure"), "NONE");
-        String conditionExpression = request.hasNonNull("ConditionExpression")
+        String conditionExpression = request.has("ConditionExpression")
                 ? JsonNodes.asText(request.get("ConditionExpression")) : null;
         JsonNode exprAttrNames = request.has("ExpressionAttributeNames")
                 ? request.get("ExpressionAttributeNames") : null;
@@ -1108,7 +1108,7 @@ public class NativeDynamoDbJsonHandler {
         item.forEach(DynamoDbAttributeValueValidator::validate);
 
         JsonNode expected = request.has("Expected") ? request.get("Expected") : null;
-        String conditionalOperator = request.hasNonNull("ConditionalOperator")
+        String conditionalOperator = request.has("ConditionalOperator")
                 ? JsonNodes.asText(request.get("ConditionalOperator")) : "AND";
         requireValidConditionMembers(request, conditionExpression, exprAttrNames, exprAttrValues);
 
@@ -1204,7 +1204,7 @@ public class NativeDynamoDbJsonHandler {
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
         JsonNode key = request.path("Key");
-        String projectionExpression = request.hasNonNull("ProjectionExpression")
+        String projectionExpression = request.has("ProjectionExpression")
                 ? JsonNodes.asText(request.get("ProjectionExpression")) : null;
         JsonNode exprAttrNames = request.has("ExpressionAttributeNames")
                 ? request.get("ExpressionAttributeNames") : null;
@@ -1278,7 +1278,7 @@ public class NativeDynamoDbJsonHandler {
         JsonNode key = request.path("Key");
         String returnValues = JsonNodes.asText(request.path("ReturnValues"), "NONE");
         String returnValuesOnConditionCheckFailure = JsonNodes.asText(request.path("ReturnValuesOnConditionCheckFailure"), "NONE");
-        String conditionExpression = request.hasNonNull("ConditionExpression")
+        String conditionExpression = request.has("ConditionExpression")
                 ? JsonNodes.asText(request.get("ConditionExpression")) : null;
         JsonNode exprAttrNames = request.has("ExpressionAttributeNames")
                 ? request.get("ExpressionAttributeNames") : null;
@@ -1289,7 +1289,7 @@ public class NativeDynamoDbJsonHandler {
         JsonNode expectedDel = request.has("Expected") ? request.get("Expected") : null;
         requireValidConditionMembers(request, conditionExpression, exprAttrNames, exprAttrValues);
 
-        String condOpDel = request.hasNonNull("ConditionalOperator")
+        String condOpDel = request.has("ConditionalOperator")
                 ? JsonNodes.asText(request.get("ConditionalOperator")) : "AND";
         Consumer<JsonNode> expectedCheck = legacyExpectedCheck(expectedDel, condOpDel,
                 returnValuesOnConditionCheckFailure);
@@ -1327,9 +1327,9 @@ public class NativeDynamoDbJsonHandler {
                 ? request.get("ExpressionAttributeNames") : null;
         JsonNode exprAttrValues = request.has("ExpressionAttributeValues")
                 ? request.get("ExpressionAttributeValues") : null;
-        String updateExpression = request.hasNonNull("UpdateExpression")
+        String updateExpression = request.has("UpdateExpression")
                 ? JsonNodes.asText(request.get("UpdateExpression")) : null;
-        String conditionExpression = request.hasNonNull("ConditionExpression")
+        String conditionExpression = request.has("ConditionExpression")
                 ? JsonNodes.asText(request.get("ConditionExpression")) : null;
         String returnValues = JsonNodes.asText(request.path("ReturnValues"), "NONE");
         String returnValuesOnConditionCheckFailure = JsonNodes.asText(request.path("ReturnValuesOnConditionCheckFailure"), "NONE");
@@ -1357,7 +1357,7 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbExpressionSize.checkWrite(conditionExpression, "ConditionExpression");
         JsonNode updateData = attributeUpdates.isMissingNode() ? null : attributeUpdates;
         JsonNode expectedUpd = request.has("Expected") ? request.get("Expected") : null;
-        String conditionalOperatorUpd = request.hasNonNull("ConditionalOperator")
+        String conditionalOperatorUpd = request.has("ConditionalOperator")
                 ? JsonNodes.asText(request.get("ConditionalOperator")) : "AND";
 
         try {
@@ -1435,7 +1435,7 @@ public class NativeDynamoDbJsonHandler {
             JsonNode condition = entry.getValue();
             JsonNode attrValue = existing != null ? existing.get(attrName) : null;
             boolean condResult;
-            if (condition.hasNonNull("Exists") && !JsonNodes.asBoolean(condition.get("Exists"), false)) {
+            if (condition.has("Exists") && !JsonNodes.asBoolean(condition.get("Exists"), false)) {
                 condResult = attrValue == null;
             } else {
                 // Exists:true always carries a Value, so it evaluates as an attribute
@@ -1457,7 +1457,7 @@ public class NativeDynamoDbJsonHandler {
      * Operators that already use AttributeValueList (IN, BETWEEN) pass through unchanged.
      */
     private JsonNode normalizeLegacyCondition(JsonNode condition) {
-        if (!condition.hasNonNull("Value") || condition.hasNonNull("AttributeValueList")) {
+        if (!condition.has("Value") || condition.has("AttributeValueList")) {
             return condition;
         }
         ObjectNode normalized = objectMapper.createObjectNode();
@@ -1639,20 +1639,20 @@ public class NativeDynamoDbJsonHandler {
                 ? request.get("ExpressionAttributeValues") : null;
         JsonNode exprAttrNames = request.has("ExpressionAttributeNames")
                 ? request.get("ExpressionAttributeNames") : null;
-        String keyConditionExpr = request.hasNonNull("KeyConditionExpression")
+        String keyConditionExpr = request.has("KeyConditionExpression")
                 ? JsonNodes.asText(request.get("KeyConditionExpression")) : null;
-        String filterExpr = request.hasNonNull("FilterExpression")
+        String filterExpr = request.has("FilterExpression")
                 ? JsonNodes.asText(request.get("FilterExpression")) : null;
         JsonNode queryFilter = request.has("QueryFilter") ? request.get("QueryFilter") : null;
         JsonNode attributesToGet = request.has("AttributesToGet") ? request.get("AttributesToGet") : null;
         Integer limit = request.has("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
         Boolean scanIndexForward = request.has("ScanIndexForward")
                 ? JsonNodes.asBoolean(request.get("ScanIndexForward"), false) : null;
-        String indexName = request.hasNonNull("IndexName") ? JsonNodes.asText(request.get("IndexName")) : null;
+        String indexName = request.has("IndexName") ? JsonNodes.asText(request.get("IndexName")) : null;
         JsonNode exclusiveStartKey = request.hasNonNull("ExclusiveStartKey")
                 ? request.get("ExclusiveStartKey") : null;
-        String select = request.hasNonNull("Select") ? JsonNodes.asText(request.get("Select")) : null;
-        String projectionExpression = request.hasNonNull("ProjectionExpression")
+        String select = request.has("Select") ? JsonNodes.asText(request.get("Select")) : null;
+        String projectionExpression = request.has("ProjectionExpression")
                 ? JsonNodes.asText(request.get("ProjectionExpression")) : null;
 
         requireValidNamesAndCapacity(request, tableName, region);
@@ -1824,7 +1824,7 @@ public class NativeDynamoDbJsonHandler {
                     "TableName", "TotalSegments");
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
-        String filterExpr = request.hasNonNull("FilterExpression")
+        String filterExpr = request.has("FilterExpression")
                 ? JsonNodes.asText(request.get("FilterExpression")) : null;
         JsonNode exprAttrNames = request.has("ExpressionAttributeNames")
                 ? request.get("ExpressionAttributeNames") : null;
@@ -1835,9 +1835,9 @@ public class NativeDynamoDbJsonHandler {
         Integer limit = request.has("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
         JsonNode exclusiveStartKey = request.hasNonNull("ExclusiveStartKey")
                 ? request.get("ExclusiveStartKey") : null;
-        String select = request.hasNonNull("Select") ? JsonNodes.asText(request.get("Select")) : null;
-        String indexNameScan = request.hasNonNull("IndexName") ? JsonNodes.asText(request.get("IndexName")) : null;
-        String projectionExpressionScan = request.hasNonNull("ProjectionExpression")
+        String select = request.has("Select") ? JsonNodes.asText(request.get("Select")) : null;
+        String indexNameScan = request.has("IndexName") ? JsonNodes.asText(request.get("IndexName")) : null;
+        String projectionExpressionScan = request.has("ProjectionExpression")
                 ? JsonNodes.asText(request.get("ProjectionExpression")) : null;
         JsonNode attributesToGetScan = request.has("AttributesToGet") ? request.get("AttributesToGet") : null;
         Integer segment = request.has("Segment") ? JsonNodes.asInt(request.get("Segment"), 0) : null;
@@ -2260,7 +2260,7 @@ public class NativeDynamoDbJsonHandler {
         for (Map.Entry<String, List<JsonNode>> entry : result.responses().entrySet()) {
             String tblName = entry.getKey();
             JsonNode tableRequest = requestItems.get(tblName);
-            String projExpr = tableRequest != null && tableRequest.hasNonNull("ProjectionExpression")
+            String projExpr = tableRequest != null && tableRequest.has("ProjectionExpression")
                     ? JsonNodes.asText(tableRequest.get("ProjectionExpression")) : null;
             JsonNode exprNames = tableRequest != null && tableRequest.has("ExpressionAttributeNames")
                     ? tableRequest.get("ExpressionAttributeNames") : null;
@@ -2401,10 +2401,10 @@ public class NativeDynamoDbJsonHandler {
                     }
                     JsonNode newGsiOnDemand = createNode.path("OnDemandThroughput");
                     if (newGsiOnDemand.isObject()) {
-                        if (newGsiOnDemand.hasNonNull("MaxReadRequestUnits")) {
+                        if (newGsiOnDemand.has("MaxReadRequestUnits")) {
                             newGsi.setOnDemandMaxReadRequestUnits(JsonNodes.asInt(newGsiOnDemand.get("MaxReadRequestUnits"), 0));
                         }
-                        if (newGsiOnDemand.hasNonNull("MaxWriteRequestUnits")) {
+                        if (newGsiOnDemand.has("MaxWriteRequestUnits")) {
                             newGsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asInt(newGsiOnDemand.get("MaxWriteRequestUnits"), 0));
                         }
                     }
@@ -2591,8 +2591,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private static Throughput parseThroughput(JsonNode pt) {
-        Long readCapacity = pt.hasNonNull("ReadCapacityUnits") ? capacityUnits(pt.get("ReadCapacityUnits"), 0L) : null;
-        Long writeCapacity = pt.hasNonNull("WriteCapacityUnits") ? capacityUnits(pt.get("WriteCapacityUnits"), 0L) : null;
+        Long readCapacity = pt.has("ReadCapacityUnits") ? capacityUnits(pt.get("ReadCapacityUnits"), 0L) : null;
+        Long writeCapacity = pt.has("WriteCapacityUnits") ? capacityUnits(pt.get("WriteCapacityUnits"), 0L) : null;
         return new Throughput(readCapacity, writeCapacity);
     }
 
@@ -5093,7 +5093,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleListExports(JsonNode request, String region) {
-        String tableArn = request.hasNonNull("TableArn") ? JsonNodes.asText(request.get("TableArn")) : null;
+        String tableArn = request.has("TableArn") ? JsonNodes.asText(request.get("TableArn")) : null;
         Integer maxResults = request.has("MaxResults") ? JsonNodes.asInt(request.get("MaxResults"), 0) : null;
         String nextToken = request.has("NextToken") && !request.get("NextToken").isNull()
                 ? JsonNodes.asText(request.get("NextToken")) : null;
@@ -5305,7 +5305,7 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbPartiQLParser.Stmt stmt = parsePartiQLStatement(statement, parameters, region);
         PartiQLExecuteContext ctx = PartiQLExecuteContext.builder()
                 .limit(limit)
-                .nextToken(request.hasNonNull("NextToken") ? JsonNodes.asText(request.get("NextToken")) : null)
+                .nextToken(request.has("NextToken") ? JsonNodes.asText(request.get("NextToken")) : null)
                 .consistentRead(JsonNodes.asBoolean(request.path("ConsistentRead"), false))
                 .returnValuesOnConditionCheckFailure(JsonNodes.asText(request.path("ReturnValuesOnConditionCheckFailure"), "NONE"))
                 .tokenBinding(partiQLHandler.tokenBinding(statement, parameters));
