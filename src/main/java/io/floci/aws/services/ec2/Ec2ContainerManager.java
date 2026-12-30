@@ -287,6 +287,9 @@ public class Ec2ContainerManager {
      * write would restore it as {@code pending} or {@code shutting-down} for good.
      */
     private volatile Consumer<Instance> persister = instance -> { };
+    /** The guest container of each instance that seed files name, and the images of the AMIs they do ({@link #seeded}). */
+    private volatile Map<String, String> seededGuests = Map.of();
+    private volatile Set<String> seededImages = Set.of();
     /** API reboots queued or running per container, distinct from guest reboot observation. */
     private final Map<String, Integer> apiReboots = new ConcurrentHashMap<>();
     private final Clock clock;
@@ -2364,6 +2367,17 @@ public class Ec2ContainerManager {
     /** Called when an instance's guest could not be kept running, so that the instance stops. */
     void setGuestGivenUpHandler(Consumer<Instance> guestGivenUpHandler) {
         this.guestGivenUpHandler = guestGivenUpHandler;
+    }
+
+    /**
+     * Names what the records say that EC2 keeps in memory but read from seed files
+     * ({@code floci.storage.memory.load-on-start}) at its start: the guest container by instance, with its root disk, and
+     * the images that AMIs were captured in. The files still name them when the process ends, for the next one that reads
+     * them, so this one never removes them. An instance that ends is stopped.
+     */
+    public void seeded(Map<String, String> guests, Set<String> images) {
+        seededGuests = Map.copyOf(guests);
+        seededImages = Set.copyOf(images);
     }
 
     void setPersister(Consumer<Instance> persister) {
@@ -4992,6 +5006,10 @@ public class Ec2ContainerManager {
             unpublishedSshWarnings.remove(instance.getInstanceId());
             sharedNetworkNotices.remove(instance.getInstanceId());
         }
+        if (seededGuests.containsKey(instance.getInstanceId())) {
+            return registerTermination(new TerminationCleanup(instance, accountId, region, capturedHelperId, afterTeardown,
+                    task -> leaveSeededGuest(task, containerId, containerIp, imdsSourceIp)));
+        }
         // Capture ownership before asynchronous Docker cleanup permits a replacement registration.
         Runnable firewallCleanup = firewallManager != null && firewallManager.enabled() && firewallEniId != null
                 ? firewallManager.captureUnregister(firewallEniId) : null;
@@ -5109,8 +5127,46 @@ public class Ec2ContainerManager {
                 task.callbackReady = containerGone;
             }
         });
-        TerminationCleanup existing = pendingTerminations.putIfAbsent(instance.getInstanceId(), cleanup);
+        return registerTermination(cleanup);
+    }
+
+    private TerminationCleanup registerTermination(TerminationCleanup cleanup) {
+        TerminationCleanup existing = pendingTerminations.putIfAbsent(cleanup.instance.getInstanceId(), cleanup);
         return existing == null ? cleanup : existing;
+    }
+
+    /**
+     * Ends a {@link #seeded} instance for this run alone: its guest is stopped as at a shutdown, so it keeps its root
+     * disk and its network helper, which holds its address, its firewall and its SSH port. A guest that this run put in
+     * its place, with another root volume, is removed.
+     */
+    private void leaveSeededGuest(TerminationCleanup task, String containerId, String containerIp, String imdsSourceIp) {
+        Instance instance = task.instance;
+        boolean guestEnded = containerId == null
+                || (seededGuests.containsValue(containerId) ? stopAndConfirm(instance) : removeContainer(containerId));
+        synchronized (instance) {
+            instance.markTerminated(clock.millis());
+            instance.setInterfacesFreed(guestEnded);
+            if (guestEnded) {
+                instance.setGpuDevices(null);
+                instance.setGpuDevicesUnidentified(false);
+            }
+        }
+        persist(instance);
+        if (!guestEnded) {
+            return;
+        }
+        cleanupStep(task, "port forwards", () -> portForwardManager.unpublishAll(instance));
+        cleanupStep(task, "own usage", () -> {
+            if (ownUsage != null) {
+                ownUsage.forget(instance.getInstanceId());
+            }
+        });
+        cleanupStep(task, "bridge metadata", () -> metadataServer.unregisterContainer(containerIp, instance));
+        cleanupStep(task, "IMDS metadata", () -> metadataServer.unregisterContainer(imdsSourceIp, instance));
+        cleanupStep(task, "instance metadata", () -> metadataServer.unregisterInstance(instance));
+        task.callbackReady = true;
+        task.complete = task.completedSteps.size() == 5;
     }
 
     private static final class TerminationCleanup {
@@ -5283,7 +5339,8 @@ public class Ec2ContainerManager {
                 return true;
             }
         }
-        if (!removeContainer(ContainerStorageHelper.resourceName(config, "ec2", null, instance.getInstanceId()))) {
+        if (!seededGuests.containsKey(instance.getInstanceId())
+                && !removeContainer(ContainerStorageHelper.resourceName(config, "ec2", null, instance.getInstanceId()))) {
             return false;
         }
         synchronized (instance) {
@@ -5716,7 +5773,9 @@ public class Ec2ContainerManager {
             uncountNew.run();
         }
         try {
-            lifecycleManager.removeIfExists(oldId);
+            if (!seededGuests.containsValue(oldId)) {
+                lifecycleManager.removeIfExists(oldId);
+            }
         } catch (RuntimeException e) {
             LOG.warnv("Could not remove the replaced guest {0} of EC2 instance {1}: {2}",
                     oldId, instanceId, e.getMessage());
@@ -5950,14 +6009,15 @@ public class Ec2ContainerManager {
 
     /**
      * Removes an image previously produced by {@link #commitInstance}. Called when the AMI that
-     * owns it is deregistered, so captures do not accumulate on disk indefinitely.
+     * owns it is deregistered, so captures do not accumulate on disk indefinitely. A {@link #seeded}
+     * one stays, and the caller drops its reference all the same.
      *
      * @return true when the layer is known to be gone, either removed now or already absent;
      *         false when the daemon refused, in which case the caller must keep the reference
      *         so the layer can still be found and removed later
      */
     public boolean removeCommittedImage(String tag) {
-        if (tag == null) {
+        if (tag == null || seededImages.contains(tag)) {
             return true;
         }
         try {

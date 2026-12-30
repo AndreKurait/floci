@@ -554,6 +554,34 @@ class VpcNetworkManagerTest {
         assertEquals(List.of("without-instance", "with-leftover"), removedNetworks);
     }
 
+    // Catches: a reset in memory that takes the network of an instance that seed files name, or gives its address to a new
+    // one. The instance has no state label when an earlier version created it.
+    @Test
+    void aResetLeavesTheNetworkAndTheAddressOfAnInstanceThatSeedFilesName() {
+        String network = manager.networkName(ACCOUNT, REGION, "vpc-default");
+        existingNetwork(network, "10.221.0.0/16", bothLabels("vpc-default", "4650"));
+        existingNetwork("own", "10.2.0.0/16", bothLabels("vpc-2", "4650"));
+        Container seeded = onNetwork(network, "10.221.1.10", "",
+                Map.of(ContainerStorageHelper.RESOURCE_ID_LABEL, "i-seeded"));
+        when(docker.listContainersCmd()).thenAnswer(listing -> {
+            ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
+            when(list.exec()).thenReturn(List.of());
+            when(list.withNetworkFilter(List.of(network))).thenAnswer(asked -> {
+                when(list.exec()).thenReturn(List.of(seeded));
+                return list;
+            });
+            return list;
+        });
+        manager.seeded(Set.of("i-seeded"));
+
+        manager.resetNetworks();
+        manager.declareVpc(ACCOUNT, REGION, "vpc-default", "10.221.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-default", "subnet-default", "10.221.1.0/24");
+
+        assertEquals(List.of("own"), removedNetworks);
+        assertEquals(Optional.of("10.221.1.11"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-default"));
+    }
+
     // Catches: an instance, a router or a prefix that is given the address of a container another state directory made on
     // the default VPC's network, so Docker refuses it or never starts the other one again. With the VPC on record, as
     // after an earlier start on this directory, and without.

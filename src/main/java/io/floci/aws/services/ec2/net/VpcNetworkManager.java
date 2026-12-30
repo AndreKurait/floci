@@ -147,6 +147,9 @@ public class VpcNetworkManager implements AccountPurgeable {
     private final AtomicBoolean warnedPrefixClamp =
             new AtomicBoolean();
 
+    /** The instances that seed files name ({@link #seeded}). */
+    private volatile Set<String> seededInstances = Set.of();
+
     /** Runs the retries of a network removal that Docker refused, each NETWORK_REMOVAL_RETRY_DELAY after the last. */
     private final ScheduledExecutorService retries;
 
@@ -1986,6 +1989,11 @@ public class VpcNetworkManager implements AccountPurgeable {
 
     // ─── Teardown ────────────────────────────────────────────────────────────
 
+    /** Names the instances that seed files name, whose guests stay for a later start on these with their networks. */
+    public void seeded(Set<String> instanceIds) {
+        seededInstances = Set.copyOf(instanceIds);
+    }
+
     /**
      * Removes this deployment's networks before reset discards their records.
      * The caller must first stop guest admission and finish guest teardown.
@@ -2335,27 +2343,36 @@ public class VpcNetworkManager implements AccountPurgeable {
 
     /**
      * Whether a container is on the network, running or not, that {@link FlociOwnership#keptByAnotherState another
-     * state directory keeps}, such as a stopped instance: Docker does not start a container again whose network is
-     * gone. Without one the network goes, as the other Floci makes it again when it needs it, and its range is free.
+     * state directory keeps}, such as a stopped instance, or one of a {@link #seeded} instance: Docker does not start a
+     * container again whose network is gone. Without one the network goes, as the other Floci makes it again when it
+     * needs it, and its range is free.
      */
     private boolean holdsInstanceOfAnotherState(String network) {
         return dockerClient.listContainersCmd().withShowAll(true).withNetworkFilter(List.of(network)).exec()
-                .stream().anyMatch(container -> FlociOwnership.keptByAnotherState(config, container.getLabels()));
+                .stream().anyMatch(container -> isSeeded(container.getLabels())
+                        || FlociOwnership.keptByAnotherState(config, container.getLabels()));
+    }
+
+    private boolean isSeeded(Map<String, String> labels) {
+        String instanceId = labels == null ? null : labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL);
+        return instanceId != null && seededInstances.contains(instanceId);
     }
 
     /**
      * The addresses on the network {@code networkName} of the containers there that were created on another state
-     * directory, none when there is no such network or Docker can't say. The default VPC's network has one name for
-     * every state directory, so this Floci's instances join it beside them. Docker refuses an address that a running
-     * container has, such as a stopped instance's network helper, and starts no container whose address another one has
-     * by then. That one the network's own inspection leaves out while it is stopped, so the containers are asked.
+     * directory or are a {@link #seeded} instance's, none when there is no such network or Docker can't say. The default
+     * VPC's network has one name for every state directory, so this Floci's instances join it beside them. Docker refuses
+     * an address that a running container has, such as a stopped instance's network helper, and starts no container whose
+     * address another one has by then. That one the network's own inspection leaves out while it is stopped, so the
+     * containers are asked.
      */
     private Set<String> addressesOfOtherStates(String networkName) {
         Set<String> addresses = new HashSet<>();
         try {
             for (Container container : dockerClient.listContainersCmd().withShowAll(true)
                     .withNetworkFilter(List.of(networkName)).exec()) {
-                if (!FlociOwnership.ofAnotherState(config, container.getLabels())) {
+                if (!isSeeded(container.getLabels())
+                        && !FlociOwnership.ofAnotherState(config, container.getLabels())) {
                     continue;
                 }
                 ContainerNetworkSettings settings = container.getNetworkSettings();

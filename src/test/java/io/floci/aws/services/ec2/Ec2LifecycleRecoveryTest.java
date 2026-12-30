@@ -32,6 +32,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -68,6 +69,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -170,6 +172,51 @@ class Ec2LifecycleRecoveryTest {
         assertTrue(persistedTerminatedAt(dir, "i-terminate") > 0, "the retention clock must be on disk");
         assertEquals("terminated", describedState(node, "i-terminate"));
         verify(node.docker).removeContainerCmd("container-terminate");
+    }
+
+    /** The ways a run in memory ends its instances. */
+    private enum Ending {
+        SHUTDOWN(service -> {
+            service.beginShutdown();
+            service.stopManagedContainers();
+        }),
+        RESET(service -> {
+            service.stopManagedContainers();
+            service.beforeReset();
+        }),
+        ACCOUNT_CLOSED(service -> service.purgeAccount(ACCOUNT)),
+        TERMINATE_INSTANCES(service ->
+                service.terminateInstances(REGION, List.of("i-seeded", "i-seeded-stopped", "i-new")));
+
+        private final Consumer<Ec2Service> way;
+
+        Ending(Consumer<Ec2Service> way) {
+            this.way = way;
+        }
+    }
+
+    // Catches: a run in memory that read its records from the seed files of another run, and removes the containers with
+    // the root disks that the next run on those files looks for.
+    @ParameterizedTest
+    @EnumSource(Ending.class)
+    void aGuestThatSeedFilesNameIsStoppedAndANewOneRemoved(Ending ending) {
+        seed(config(dir, false, true), ACCOUNT, instance("i-seeded", InstanceState.running(), "c-seeded"),
+                instance("i-seeded-stopped", InstanceState.stopped(), "c-seeded-stopped"));
+        Node node = startNode(new Options().inMemory());
+        node.storage.create("ec2", "ec2-instances.json", new TypeReference<Map<String, Instance>>() { })
+                .putForAccount(ACCOUNT, REGION + "::i-new", instance("i-new", InstanceState.running(), "c-new"));
+
+        ending.way.accept(node.service);
+
+        await().atMost(Duration.ofSeconds(WAIT_SECONDS)).untilAsserted(() -> {
+            for (String id : List.of("i-seeded", "i-seeded-stopped", "i-new")) {
+                assertEquals("terminated", describedState(node, id), id);
+            }
+        });
+        verify(node.docker, timeout(WAIT_SECONDS * 1000)).removeContainerCmd("c-new");
+        verify(node.docker, never()).removeContainerCmd("c-seeded");
+        verify(node.docker, never()).removeContainerCmd("c-seeded-stopped");
+        verify(node.docker, atLeastOnce()).stopContainerCmd("c-seeded");
     }
 
     @Test
@@ -586,6 +633,13 @@ class Ec2LifecycleRecoveryTest {
         private boolean containerRunning;
         private RuntimeException inspectFailure;
         private boolean securityGroupEnforcement;
+        private String mode;
+
+        /** EC2 keeps its records in memory: those stored before the start are the ones of seed files. */
+        Options inMemory() {
+            this.mode = "memory";
+            return this;
+        }
 
         Options removing(Consumer<RemoveContainerCmd> behaviour) {
             this.removeBehaviour = behaviour;
@@ -698,6 +752,7 @@ class Ec2LifecycleRecoveryTest {
                 when(lifecycle.isContainerRunning(anyString())).thenReturn(true);
             }
             EmulatorConfig config = config(dir, false, true);
+            when(config.storage().mode()).thenReturn(options.mode);
             when(config.network().securityGroupEnforcement().enabled()).thenReturn(options.securityGroupEnforcement);
             manager = spy(new Ec2ContainerManager(
                     mock(ContainerBuilder.class), lifecycle, mock(ContainerLogStreamer.class),
