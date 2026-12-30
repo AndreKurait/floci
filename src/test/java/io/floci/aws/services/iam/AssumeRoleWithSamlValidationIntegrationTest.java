@@ -190,8 +190,56 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     @Test
     void wrongAudienceIsRejected() {
         String role = createRole(true);
-        assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), "wrong-audience", ISSUER, true), PROVIDER)
-                .statusCode(400).body(containsString("InvalidIdentityToken"));
+        for (String audience : List.of("wrong-audience", "https://us-east-1.signin.aws.amazon.com/saml",
+                "urn:amazon:webservices:govcloud")) {
+            assertRefused(assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), audience, ISSUER, true),
+                    PROVIDER), "InvalidIdentityToken", SAMLAssertionVerifier.ASSERTION_INVALID);
+        }
+    }
+
+    /** AWS's evaluation suite sets the assertion's audience to the sign-in URL, and AWS takes it. */
+    @Test
+    void theSignInUrlIsAnAudienceOfAws() {
+        String role = createRole(true);
+        assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), COMMERCIAL_RECIPIENT, ISSUER, true),
+                PROVIDER).statusCode(200)
+                .body("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.Audience", equalTo(COMMERCIAL_RECIPIENT));
+    }
+
+    /**
+     * SAML 2.0 core, 2.5.1.4: "within a given &lt;AudienceRestriction&gt;, the &lt;Audience&gt;s form a disjunction (an
+     * "OR") while multiple &lt;AudienceRestriction&gt;s form a conjunction (an "AND")".
+     */
+    @Test
+    void oneAudienceOfEveryRestrictionIsAws() {
+        String role = createRole(true);
+        assume(role, assertionRestrictedTo(role, List.of(List.of("https://other.example.test", AUDIENCE))), PROVIDER)
+                .statusCode(200);
+        assume(role, assertionRestrictedTo(role, List.of(List.of(AUDIENCE), List.of(COMMERCIAL_RECIPIENT))), PROVIDER)
+                .statusCode(200);
+        for (List<List<String>> restrictions : List.of(List.<List<String>>of(), List.of(List.<String>of()),
+                List.of(List.of(AUDIENCE), List.of("https://other.example.test")))) {
+            assertRefused(assume(role, assertionRestrictedTo(role, restrictions), PROVIDER), "InvalidIdentityToken",
+                    SAMLAssertionVerifier.ASSERTION_INVALID);
+        }
+    }
+
+    /** A valid signed assertion for {@code role} with one AudienceRestriction for each list, of the audiences it holds. */
+    private static String assertionRestrictedTo(String role, List<List<String>> restrictions) {
+        return assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true, false,
+                factory -> List.of(enveloped(factory)), document -> {
+                    Element conditions = (Element) document.getElementsByTagNameNS(SAML_NS, "Conditions").item(0);
+                    conditions.removeChild(conditions.getFirstChild());
+                    for (List<String> audiences : restrictions) {
+                        Element restriction = document.createElementNS(SAML_NS, "saml:AudienceRestriction");
+                        for (String audience : audiences) {
+                            Element element = document.createElementNS(SAML_NS, "saml:Audience");
+                            element.setTextContent(audience);
+                            restriction.appendChild(element);
+                        }
+                        conditions.appendChild(restriction);
+                    }
+                });
     }
 
     /**

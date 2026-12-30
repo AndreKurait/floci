@@ -27,6 +27,13 @@ China and GovCloud user guides for what neither transcribes, are the sources her
   `samlRegionalSignInUrl` with a `{region}` placeholder, from
     https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_saml_assertions.html -> aws/id_roles_providers_create_saml_assertions.md
     https://docs.aws.eu/IAM/latest/UserGuide/id_roles_providers_create_saml_assertions.html -> eusc/id_roles_providers_create_saml_assertions.md
+- The entity ID an identity provider names as an assertion's audience: the `entityID` of the service
+  provider metadata AWS publishes for each partition an identity provider can read it in
+  (`SAML_METADATA_PAGES`), whose assertion consumer services have to include the sign-on URL, from
+    https://signin.aws.amazon.com/static/saml-metadata.xml -> aws/saml-metadata.xml
+    https://signin.amazonaws.cn/static/saml-metadata.xml -> cn/saml-metadata.xml
+    https://signin.amazonaws-us-gov.com/static/saml-metadata.xml -> gov/saml-metadata.xml
+    https://eusc-de-east-1.signin.amazonaws-eusc.eu/static/saml-metadata.xml -> eusc/saml-metadata.xml
 - VPC endpoint service-name prefixes: the CDK's `aws-ec2/lib/vpc-endpoint.ts` exception table
   (China and the ISO/EUSC partitions reverse their DNS suffix, but only for the listed services)
   plus the `.cn` suffix exceptions; the per-partition `<reversed suffix>.vpce` prefix from
@@ -74,6 +81,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from xml.etree import ElementTree
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/region-facts.json"
@@ -143,6 +151,10 @@ SAML_REGIONAL_SIGN_IN_SENTENCES = {
     "aws": ("aws/id_roles_providers_create_saml_assertions.md", SAML_REGIONAL_SIGN_IN),
     "aws-eusc": ("eusc/id_roles_providers_create_saml_assertions.md", SAML_REGIONAL_SIGN_IN),
 }
+# partition -> the service provider metadata AWS publishes for it.
+SAML_METADATA_PAGES = {"aws": "aws/saml-metadata.xml", "aws-cn": "cn/saml-metadata.xml",
+                       "aws-us-gov": "gov/saml-metadata.xml", "aws-eusc": "eusc/saml-metadata.xml"}
+SAML_METADATA = "{urn:oasis:names:tc:SAML:2.0:metadata}"
 # The commercial suffix is the one in the example distribution name of these two model members.
 BOTOCORE_CLOUDFRONT_DOMAIN_SHAPES = ("Distribution", "DistributionSummary")
 BOTOCORE_CLOUDFRONT_EXAMPLE_RE = re.compile(r"<code>d[0-9a-z]+\.(cloudfront\.[a-z]+)</code>")
@@ -173,6 +185,7 @@ RDS_ZONE_SENTENCES = {
 GUIDE_PAGES = sorted({page for page, _ in CONSOLE_HOST_SENTENCES.values()}
                      | {page for page, _ in SAML_REGIONAL_ACS_SENTENCES.values()}
                      | {page for page, _ in SAML_REGIONAL_SIGN_IN_SENTENCES.values()}
+                     | set(SAML_METADATA_PAGES.values())
                      | {page for page, _ in CLOUDFRONT_SUFFIX_SENTENCES.values()}
                      | {APIGATEWAY_REGIONAL_ZONE_PAGE}
                      | {page for page, _ in RDS_ZONE_SENTENCES.values()})
@@ -297,6 +310,20 @@ def parse_saml_regional_sign_in_urls(guides: Path) -> dict[str, str]:
             for partition, domain in parse_guide_sentences(guides, SAML_REGIONAL_SIGN_IN_SENTENCES).items()}
 
 
+def parse_saml_entity_ids(guides: Path, sign_on_urls: dict[str, str]) -> dict[str, str]:
+    """partition -> the entity ID of its service provider metadata, which takes assertions at the sign-on URL."""
+    entity_ids = {}
+    for partition, page in SAML_METADATA_PAGES.items():
+        root = ElementTree.fromstring((guides / page).read_bytes())
+        locations = {service.get("Location") for service in root.iter(SAML_METADATA + "AssertionConsumerService")}
+        if root.tag != SAML_METADATA + "EntityDescriptor" or not root.get("entityID") or not locations:
+            raise ValueError(f"{page}: not the metadata of a SAML service provider")
+        if partition in sign_on_urls and sign_on_urls[partition] not in locations:
+            raise ValueError(f"{page}: takes assertions at {sorted(locations)}, not at {sign_on_urls[partition]}")
+        entity_ids[partition] = root.get("entityID")
+    return entity_ids
+
+
 def parse_botocore_cloudfront_suffix(text: str) -> str:
     """The suffix of the example distribution name in the model's `DomainName` documentation."""
     shapes = json.loads(text)["shapes"]
@@ -396,6 +423,7 @@ def build(terraform: Path, cdk: Path, guides: Path, botocore_data: Path, partiti
     console_hosts = parse_console_hosts(guides)
     saml_regional_acs = parse_saml_regional_acs_urls(guides)
     saml_regional_sign_in = parse_saml_regional_sign_in_urls(guides)
+    saml_entity_ids = parse_saml_entity_ids(guides, saml)
     cloudfront_suffixes = parse_cloudfront_suffixes(botocore_data, guides)
     apigateway_zones = parse_apigateway_endpoint_zones(
         (guides.parent / APIGATEWAY_ENDPOINTS_PAGE).read_text(encoding="utf-8"))
@@ -441,6 +469,8 @@ def build(terraform: Path, cdk: Path, guides: Path, botocore_data: Path, partiti
             entry["cloudfrontHostedZoneId"] = cloudfront_tf[partition_id]
         if partition_id in saml:
             entry["samlSignOnUrl"] = saml[partition_id]
+        if partition_id in saml_entity_ids:
+            entry["samlEntityId"] = saml_entity_ids[partition_id]
         if partition_id in saml_regional_acs:
             entry["samlRegionalAcsUrl"] = saml_regional_acs[partition_id]
         if partition_id in saml_regional_sign_in:
@@ -481,6 +511,7 @@ def strip_source(text: str) -> str:
 
 HOSTED_ZONE_ID_RE = re.compile(r"Z[0-9A-Z]{9,31}")
 SAML_URL_RE = re.compile(r"https://[a-z0-9.-]+/saml")
+SAML_ENTITY_ID_RE = re.compile(r"urn(:[a-z0-9-]+)+")
 SAML_REGIONAL_ACS_RE = re.compile(r"https://\{region\}\.signin(\.[a-z0-9-]+)+/saml/acs/\{id\}")
 SAML_REGIONAL_SIGN_IN_RE = re.compile(r"https://\{region\}\.signin(\.[a-z0-9-]+)+/saml")
 VPCE_PREFIX_RE = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*\.vpce")
@@ -524,6 +555,8 @@ def self_check(path: Path, partitions_path: Path = PARTITIONS) -> list[str]:
             problems.append(f"{path}: {partition['id']}.vpcEndpointServiceNamePrefix should be {expected!r}")
         if partition["id"] in CONSOLE_HOST_SENTENCES and "consoleHost" not in entry:
             problems.append(f"{path}: {partition['id']}.consoleHost is missing")
+        if partition["id"] in SAML_METADATA_PAGES and "samlEntityId" not in entry:
+            problems.append(f"{path}: {partition['id']}.samlEntityId is missing")
         if partition["id"] in SAML_REGIONAL_ACS_SENTENCES and "samlRegionalAcsUrl" not in entry:
             problems.append(f"{path}: {partition['id']}.samlRegionalAcsUrl is missing")
         if partition["id"] in SAML_REGIONAL_SIGN_IN_SENTENCES and "samlRegionalSignInUrl" not in entry:
@@ -541,6 +574,7 @@ def self_check(path: Path, partitions_path: Path = PARTITIONS) -> list[str]:
     for partition, entry in document["partitions"].items():
         for key, value in entry.items():
             pattern = {"cloudfrontHostedZoneId": HOSTED_ZONE_ID_RE, "samlSignOnUrl": SAML_URL_RE,
+                       "samlEntityId": SAML_ENTITY_ID_RE,
                        "samlRegionalAcsUrl": SAML_REGIONAL_ACS_RE, "samlRegionalSignInUrl": SAML_REGIONAL_SIGN_IN_RE,
                        "vpcEndpointServiceNamePrefix": VPCE_PREFIX_RE, "consoleHost": CONSOLE_HOST_RE,
                        "cloudfrontDomainSuffix": CLOUDFRONT_SUFFIX_RE}.get(key)

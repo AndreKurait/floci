@@ -125,6 +125,17 @@ without a signature, which is Floci's reading. What the suite has no case for ke
 sentence, `The SAML assertion is invalid.`: another issuer, audience or recipient, or a `NotBefore`
 still to come. An assertion that gives no `IssueInstant` is not held to the five minutes.
 
+The audience of an assertion is AWS in the provider's partition. It is the entity ID of the metadata AWS
+publishes for identity providers there, `urn:amazon:webservices` in
+[the commercial partition](https://signin.aws.amazon.com/static/saml-metadata.xml) and EUSC,
+`urn:amazon:webservices:cn-north-1` in [China](https://signin.amazonaws.cn/static/saml-metadata.xml) and
+`urn:amazon:webservices:govcloud` in
+[GovCloud](https://docs.aws.amazon.com/govcloud-us/latest/UserGuide/govcloud-iam.html), or the sign-in URL
+without a Region, `https://signin.aws.amazon.com/saml`, which AWS's evaluation suite names. In China and
+GovCloud `urn:amazon:webservices` alone is no audience, and nowhere is a Region's sign-in URL one, which is
+a recipient. One of the `Audience` elements has to name it in every
+`AudienceRestriction` of the assertion, and an assertion without one is refused.
+
 `AssumeRoleWithSAML` is refused with `AccessDenied` on a role IAM Identity Center manages, one whose name starts
 with `AWSReservedSSO_`, whatever its trust policy says.
 
