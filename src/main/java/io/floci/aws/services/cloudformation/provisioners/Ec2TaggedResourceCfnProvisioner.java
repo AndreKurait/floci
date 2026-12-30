@@ -59,7 +59,7 @@ public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public Map<String, Set<String>> listAttributes() {
+    public Map<String, Set<String>> commaListAttributes() {
         return Map.of(CONNECT_ENDPOINT, Set.of("NetworkInterfaceIds"));
     }
 

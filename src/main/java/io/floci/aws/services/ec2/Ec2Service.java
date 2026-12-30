@@ -7878,11 +7878,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // floci-kt9: a caller-supplied primary ENI (override-default-eni) governs its own
         // subnet/VPC/security-groups and can only ever back a single instance.
         NetworkInterface suppliedEni = null;
+        Ec2LaunchTemplateInputs.validateInterfaceDeletion(networkInterfaceId, networkInterfaceDeleteOnTermination);
         if (networkInterfaceId != null && !networkInterfaceId.isBlank()) {
-            if (Boolean.TRUE.equals(networkInterfaceDeleteOnTermination)) {
-                throw new AwsException("InvalidParameterCombination",
-                        "DeleteOnTermination can only be true for a new network interface.", 400);
-            }
             if (Math.max(maxCount, Math.max(minCount, 1)) > 1) {
                 throw new AwsException("InvalidParameterCombination",
                         "Network interfaces may only be specified for a single instance.", 400);
@@ -18288,10 +18285,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (names.isEmpty()) {
             return new ArrayList<>(ids);
         }
-        if (interfaces) {
-            throw new AwsException("InvalidParameterCombination",
-                    Ec2LaunchTemplateInputs.INTERFACES_AND_INSTANCE_GROUPS, 400);
-        }
+        Ec2LaunchTemplateInputs.validateInstanceGroups(true, interfaces);
         if (subnetId != null) {
             throw new AwsException("InvalidParameterCombination", Ec2LaunchTemplateInputs.GROUP_NAMES_AND_SUBNET, 400);
         }
@@ -35274,10 +35268,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             NetworkInterface held = null;
             Subnet subnet = null;
             if (each.existing()) {
-                if (Boolean.TRUE.equals(each.getDeleteOnTermination())) {
-                    throw new AwsException("InvalidParameterCombination",
-                            "DeleteOnTermination can only be true for a new network interface.", 400);
-                }
+                Ec2LaunchTemplateInputs.validateInterfaceDeletion(each.getNetworkInterfaceId(),
+                        each.getDeleteOnTermination());
                 if (count > 1) {
                     throw new AwsException("InvalidParameterCombination",
                             "Network interfaces may only be specified for a single instance.", 400);

@@ -4938,7 +4938,7 @@ class RedshiftServiceTest {
     }
 
     /**
-     * A snapshot ARN of the caller's names the copy kept in its Region before the snapshot itself, a cluster left open
+     * A snapshot ARN of the caller's names the copy kept in its Region before the one taken there, a cluster left open
      * matching any, and what it records as its {@code KmsKeyId} is the key a restore decrypts with. One of another
      * account names that account's snapshot itself alone, taken in the ARN's Region, as a shared restore reads it.
      */
@@ -4954,6 +4954,8 @@ class RedshiftServiceTest {
         assertEquals(Optional.of(copy), service.findSnapshotAt(prefix + "c1/snap"));
         assertEquals(Optional.of(copy), service.findSnapshotAt(prefix + "*/snap"));
         assertEquals(Optional.of(original), service.findSnapshotAt("arn:aws:redshift:us-east-1:111111111111:snapshot:c1/snap"));
+        assertEquals(Optional.empty(),
+                service.findSnapshotAt("arn:aws:redshift:us-west-2:111111111111:snapshot:c1/snap"));
         assertEquals(Optional.empty(), service.findSnapshotAt(prefix + "c2/snap"));
         assertEquals(Optional.empty(), service.findSnapshotAt("arn:aws:redshift:eu-west-1:111111111111:cluster:c1"));
         assertEquals(Optional.empty(), service.findSnapshotAt("arn:aws:redshift-serverless:eu-west-1:111111111111:snapshot/x"));

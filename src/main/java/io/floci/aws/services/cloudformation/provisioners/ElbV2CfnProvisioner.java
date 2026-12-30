@@ -145,7 +145,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public Map<String, Set<String>> listAttributes() {
+    public Map<String, Set<String>> commaListAttributes() {
         return Map.of(LOAD_BALANCER, Set.of("SecurityGroups"), TARGET_GROUP, Set.of("LoadBalancerArns"));
     }
 
@@ -826,8 +826,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("TargetGroupArn", group.getTargetGroupArn());
         r.getAttributes().put("TargetGroupName", group.getTargetGroupName());
         r.getAttributes().put("TargetGroupFullName", targetGroupFullName(group.getTargetGroupArn()));
-        // A list-valued attribute, joined the way Route53's NameServers is. Empty until a listener
-        // forwards to the group, as on AWS.
+        // Empty until a listener forwards to the group, as on AWS.
         r.getAttributes().put("LoadBalancerArns", String.join(",", group.getLoadBalancerArns()));
         // Each of these has actions of its own, so one the update leaves is not written.
         Predicate<String> left = property -> !created && ctx.leaves(TARGET_GROUP, props, property);

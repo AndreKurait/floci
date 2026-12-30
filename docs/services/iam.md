@@ -3340,7 +3340,7 @@ its own ARN is `instance/<name>_<id>`. A CloudHSM cluster or backup is checked b
 name. An automated backup deleted by the resource ID of its DB instance or DB cluster is checked on the backup's own
 ARN. A `RestoreDBInstanceToPointInTime` naming its source by resource ID or by automated backup is checked on the DB
 instance it makes, since the [reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_rds.html)
-requires a `db` there and no `auto-backup`. RDS's `DeleteDBCluster` is checked on the cluster, and on the cluster
+requires a `db` there and no `auto-backup`; one naming it by resource ID is checked on that source too. RDS's `DeleteDBCluster` is checked on the cluster, and on the cluster
 snapshot it makes where `FinalDBSnapshotIdentifier` names one. An Application Auto Scaling scalable target, whose ARN ends
 in the id Application Auto Scaling assigns it, `scalable-target/<id>`, while its requests name it by
 `ServiceNamespace`, `ResourceId` and `ScalableDimension`, is checked on the ARN it is stored under, and
@@ -6326,7 +6326,13 @@ floci populates:
   ("The ID of the environment to terminate") is checked on `environment/<application>/<name>` of the environment of
   that id, and so are the other requests taking an `EnvironmentId` beside an `EnvironmentName`. A name given names the
   environment, the id beside it read no more. Kinesis's `StreamId`, "Not Implemented. Reserved for future use", names
-  nothing.
+  nothing. So does a member whose documentation calls it an ID of what the name's own documentation says the name is
+  of, word for word, however the two are named: RDS's `RestoreDBInstanceToPointInTime` naming its source by
+  `SourceDbiResourceId` ("The resource ID of the source DB instance from which to restore") beside
+  `SourceDBInstanceIdentifier` ("The identifier of the source DB instance from which to restore") is checked on
+  `db:<identifier>` of the instance RDS holds of that resource ID, live or kept by its retained automated backup, and
+  on `db:*` where RDS holds none, beside the DB instance it makes. A blank `SourceDBInstanceIdentifier` is not left
+  out: the restore reads it as naming a source, and refuses it beside a `SourceDbiResourceId`.
 - A member taking one type by its name or its ARN and another by its ARN alone: botocore documents
   `RestoreDBClusterFromSnapshot`'s `SnapshotIdentifier` so ("You can use either the name or the Amazon Resource Name
   (ARN) to specify a DB cluster snapshot. However, you can use only the ARN to specify a DB snapshot."), so the restore
@@ -7611,8 +7617,9 @@ floci populates:
   on `io1` or `io2` whose IOPS were not kept gives no `rds:Piops`. The
   snapshot of a cluster has no class to give, and no IOPS here. A restore that gives an `Engine` is
   checked with its source's all the same, as the DB instance it makes is of that engine. Any other member left out gives no key,
-  except on a `RestoreDBInstanceToPointInTime` naming its source by `SourceDBInstanceIdentifier`, which is checked on
-  that instance. The reference lists no `rds:DatabaseEngine` on `CreateDBInstanceReadReplica`. A stack's create is
+  except on a `RestoreDBInstanceToPointInTime` naming its source by `SourceDBInstanceIdentifier` or by
+  `SourceDbiResourceId`, which is checked on that instance. The reference lists no `rds:DatabaseEngine` on
+  `CreateDBInstanceReadReplica`. A stack's create is
   checked with what its template gives of them, and that of a DocumentDB or Neptune type, which has no property for its
   engine, with `docdb` or `neptune`. RDS reads an `Engine` in any letter case, so `rds:DatabaseEngine` is given as AWS
   lists the engine: `mysql`, for `MySQL`. The reference says "For possible values refer to the engine parameter in

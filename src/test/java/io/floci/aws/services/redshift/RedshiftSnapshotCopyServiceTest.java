@@ -127,12 +127,7 @@ class RedshiftSnapshotCopyServiceTest {
         RedshiftService destination = fixture.service(DESTINATION);
         destination.deleteSnapshot("nightly", "warehouse");
 
-        List<Executable> calls = List.of(() -> destination.deleteSnapshot("nightly", "warehouse"),
-                () -> destination.modifyClusterSnapshot("nightly", 90),
-                () -> destination.modifyClusterSnapshot("nightly", 1, true));
-        for (Executable call : calls) {
-            AwsRefusals.assertRefused("ClusterSnapshotNotFound", 404, "Snapshot nightly not found", call);
-        }
+        assertNotFound(destination, "nightly");
 
         Snapshot source = fixture.snapshots().getForAccount(ACCOUNT, "nightly").orElseThrow();
         assertEquals("backup contents", Files.readString(Path.of(source.getSqlDump())));
@@ -141,15 +136,38 @@ class RedshiftSnapshotCopyServiceTest {
     }
 
     @Test
-    void aSnapshotThatWasNeverCopiedIsDeletedInItsOwnRegionAlone() {
+    void aSnapshotIsFoundInItsOwnRegionAlone() {
         Fixture fixture = fixture();
         seedCluster(fixture, "warehouse", SOURCE, null, null);
-        fixture.service(SOURCE).createSnapshot("nightly", "warehouse");
+        fixture.service(SOURCE).createSnapshot("nightly", "warehouse", Map.of("team", "data"));
+        String arn = fixture.service(SOURCE).describeSnapshots("nightly").getFirst().getSnapshotArn();
+        RedshiftService elsewhere = fixture.service(DESTINATION);
 
+        assertNotFound(elsewhere, "nightly");
+        assertEquals(List.of(), elsewhere.describeSnapshots(null));
+        assertEquals(List.of(), elsewhere.describeSnapshots(null, "warehouse"));
+        assertEquals(List.of(), elsewhere.describeTags(null, "snapshot", null, null));
         AwsRefusals.assertRefused("ClusterSnapshotNotFound", 404, "Snapshot nightly not found",
-                () -> fixture.service(DESTINATION).deleteSnapshot("nightly"));
+                () -> elsewhere.createTags(arn.replace(SOURCE, DESTINATION), Map.of("team", "other")));
 
+        Snapshot untouched = fixture.service(SOURCE).describeSnapshots(null).getFirst();
+        assertEquals("nightly", untouched.getSnapshotIdentifier());
+        assertEquals(-1, untouched.getManualSnapshotRetentionPeriod());
+        assertEquals(Map.of("team", "data"), untouched.getTags());
         assertEquals("deleted", fixture.service(SOURCE).deleteSnapshot("nightly").getStatus());
+    }
+
+    /** Every call that names a snapshot answers that this Region has none, in AWS's words for that call. */
+    private static void assertNotFound(RedshiftService service, String snapshot) {
+        Map<Executable, String> calls = Map.of(
+                () -> service.describeSnapshots(snapshot), "Snapshot " + snapshot + " not found.",
+                () -> service.restoreFromClusterSnapshot("restored", snapshot), "Snapshot not found: " + snapshot,
+                () -> service.modifyClusterSnapshot(snapshot, 90), "ClusterSnapshot not found: " + snapshot,
+                () -> service.modifyClusterSnapshot(snapshot, 1, true), "ClusterSnapshot not found: " + snapshot,
+                () -> service.copyClusterSnapshot(snapshot, "kept", null, null),
+                "ClusterSnapshot not found: " + snapshot,
+                () -> service.deleteSnapshot(snapshot), "ClusterSnapshot not found: " + snapshot);
+        calls.forEach((call, message) -> AwsRefusals.assertRefused("ClusterSnapshotNotFound", 404, message, call));
     }
 
     @Test

@@ -61,7 +61,7 @@ public class AmazonMqCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     @Override
-    public Map<String, Set<String>> listAttributes() {
+    public Map<String, Set<String>> commaListAttributes() {
         return Map.of(BROKER, Set.of("AmqpEndpoints", "ConsoleURLs", "IpAddresses", "MqttEndpoints",
                 "OpenWireEndpoints", "StompEndpoints", "WssEndpoints"));
     }
