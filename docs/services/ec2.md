@@ -2881,7 +2881,7 @@ primary private address under `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES=fixed`, 
 the configured address. This is a deliberate deviation from AWS, where an EIP's public IP is fixed
 from allocation: without it, `aws_eip.x.public_ip` hands every caller a dead address. The
 allocation ID, association ID and domain are unaffected, and disassociating restores the
-allocated address.
+allocated address. So does the end of the instance where the address stays on a retained interface.
 
 #### Elastic IP transfers
 
@@ -4644,8 +4644,8 @@ For an address that reaches the instance itself, run it with a container (`FLOCI
   automatic address and is kept across a stop. Disassociating it from a running instance assigns
   a new automatic address when the rule above allows one.
 - An Elastic IP that a retained interface carries becomes the public address of the next instance
-  launched on that interface, although DescribeAddresses does not report that instance as its
-  `InstanceId`.
+  launched on that interface. DescribeAddresses reports that instance as its `InstanceId`, and so it does
+  an instance the interface is attached to beside its primary one, whose own public address stays as it is.
 
 Under `none` the rule still runs, but a mock instance has only the Elastic IP, if any, to show.
 Otherwise a mock instance's address appears whether DescribeInstances or DescribeInstanceStatus

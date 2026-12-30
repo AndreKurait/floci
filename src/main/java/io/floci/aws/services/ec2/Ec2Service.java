@@ -28818,24 +28818,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         String interfaceKey = key(address.getRegion(), address.getNetworkInterfaceId());
         networkInterfaces.get(interfaceKey).ifPresent(ni -> {
-            // The address sits on the secondary private address it names, otherwise on the primary.
-            boolean onSecondary = ni.getPrivateIpAddresses().stream()
-                    .anyMatch(ip -> !ip.isPrimary() && Objects.equals(ip.getPrivateIpAddress(), address.getPrivateIpAddress()));
-            for (NetworkInterfacePrivateIpAddress ip : ni.getPrivateIpAddresses()) {
-                boolean target = onSecondary
-                        ? !ip.isPrimary() && Objects.equals(ip.getPrivateIpAddress(), address.getPrivateIpAddress())
-                        : ip.isPrimary();
-                if (address.getAssociationId() != null) {
-                    if (target) {
-                        ip.setAssociation(networkInterfaceAssociation(address, ni.getOwnerId()));
-                    }
-                } else if (ip.getAssociation() != null
-                        && address.getAllocationId().equals(ip.getAssociation().getAllocationId())) {
-                    ip.setAssociation(null);
-                }
-            }
+            setAddressAssociation(ni, address);
             networkInterfaces.put(interfaceKey, ni);
         });
+    }
+
+    private static void setAddressAssociation(NetworkInterface ni, Address address) {
+        // The address sits on the secondary private address it names, otherwise on the primary.
+        boolean onSecondary = ni.getPrivateIpAddresses().stream()
+                .anyMatch(ip -> !ip.isPrimary() && Objects.equals(ip.getPrivateIpAddress(), address.getPrivateIpAddress()));
+        for (NetworkInterfacePrivateIpAddress ip : ni.getPrivateIpAddresses()) {
+            boolean target = onSecondary
+                    ? !ip.isPrimary() && Objects.equals(ip.getPrivateIpAddress(), address.getPrivateIpAddress())
+                    : ip.isPrimary();
+            if (address.getAssociationId() != null) {
+                if (target) {
+                    ip.setAssociation(networkInterfaceAssociation(address, ni.getOwnerId()));
+                }
+            } else if (ip.getAssociation() != null
+                    && address.getAllocationId().equals(ip.getAssociation().getAllocationId())) {
+                ip.setAssociation(null);
+            }
+        }
     }
 
     private static NetworkInterfaceAssociation networkInterfaceAssociation(Address address, String ownerId) {
@@ -29141,10 +29145,29 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (deleted) {
                 disassociateAddress(region, address.getAssociationId());
             } else {
-                address.setInstanceId(null);
-                addresses.put(key(region, address.getAllocationId()), address);
+                leaveInstance(region, address);
             }
         }
+    }
+
+    /**
+     * Takes the instance off an Elastic IP that stays on its interface. It shows its allocated address again: nothing
+     * answers any more on the one {@link #pointAddressAtInstance} gave it.
+     */
+    private void leaveInstance(String region, Address address) {
+        String own = ownPublicIp(address);
+        if (address.getInstanceId() == null && Objects.equals(own, address.getPublicIp())) {
+            return;
+        }
+        address.setInstanceId(null);
+        address.setPublicIp(own);
+        updateStoredAddressAssociation(address);
+        addresses.put(key(region, address.getAllocationId()), address);
+    }
+
+    /** The address it was allocated with, whatever an instance's address it shows. */
+    private static String ownPublicIp(Address address) {
+        return address.getAllocatedPublicIp() != null ? address.getAllocatedPublicIp() : address.getPublicIp();
     }
 
     public List<Address> describeAddresses(String region, List<String> allocationIds, Map<String, List<String>> filters) {
@@ -29184,21 +29207,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .filter(Objects::nonNull)
                         .collect(Collectors.toList());
                 for (Address addr : candidates) {
-                    String holder = addr.getAssociationId() == null ? null : addressHolder(region, addr);
-                    if (holder != null) {
-                        Instance host = instances.get(key(region, holder)).orElse(null);
-                        if (isMissingOrTerminated(host)) {
-                            if (addr.getInstanceId() != null) {
-                                addr.setInstanceId(null);
-                                addresses.put(key(region, addr.getAllocationId()), addr);
-                            }
-                            continue;
-                        }
-                        String before = addr.getPublicIp();
-                        pointAddressAtInstance(addr, region, holder);
-                        if (!Objects.equals(before, addr.getPublicIp())) {
-                            addresses.put(key(region, addr.getAllocationId()), addr);
-                        }
+                    if (addr.getAssociationId() == null) {
+                        continue;
+                    }
+                    String holder = addressHolder(region, addr);
+                    if (holder == null || isMissingOrTerminated(instances.get(key(region, holder)).orElse(null))) {
+                        leaveInstance(region, addr);
+                        continue;
+                    }
+                    String before = addr.getPublicIp();
+                    pointAddressAtInstance(addr, region, holder);
+                    if (!Objects.equals(before, addr.getPublicIp())) {
+                        addresses.put(key(region, addr.getAllocationId()), addr);
                     }
                 }
             }
@@ -36016,11 +36036,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 continue;
             }
             address.setInstanceId(null);
+            address.setPublicIp(ownPublicIp(address));
             if (addresses instanceof AccountAwareStorageBackend<Address> aware) {
                 aware.putForAccount(safeAccount, key(region, address.getAllocationId()), address);
             } else {
                 addresses.put(key(region, address.getAllocationId()), address);
             }
+            setAddressAssociation(ni, address);
         }
         markReleased(ni);
         if (networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware) {
@@ -36038,7 +36060,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * As {@link #releaseIfHostIsGone}, for a read that must leave the store as it is: the interface as releasing it
-     * leaves it, in a copy, with nothing written. Describing or using the interface writes the release.
+     * leaves it, in a copy, with nothing written; an Elastic IP on it shows the address of the instance until then.
+     * Describing or using the interface writes the release.
      */
     private Optional<NetworkInterface> releasedIfHostIsGone(String accountId, String region, NetworkInterface ni) {
         if (!hostIsGone(interfaceAccount(accountId, ni), region, ni)) {
