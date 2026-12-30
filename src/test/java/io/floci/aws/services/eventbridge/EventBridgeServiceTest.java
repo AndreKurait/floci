@@ -1304,7 +1304,7 @@ class EventBridgeServiceTest {
         putScheduledRuleWithTargets("legacy-rule", "t1");
         Target withoutId = new Target();
         withoutId.setArn("arn:aws:sqs:us-east-1:000000000000:no-id");
-        service.putTargets("legacy-rule", null, List.of(withoutId), REGION);
+        service.restoreAcceptedTargets("legacy-rule", null, List.of(withoutId), REGION);
 
         PaginatedResult<Target> first = service.listTargetsByRule("legacy-rule", null, 1, null, REGION);
         assertNull(first.items().getFirst().getId());
@@ -1387,7 +1387,7 @@ class EventBridgeServiceTest {
     @Test
     void crossAccountBusUpdateReplacesStoredTargetWithoutArn() {
         service.putRule("role-rule", null, "{}", null, RuleState.ENABLED, null, null, null, REGION);
-        service.putTargets("role-rule", null, List.of(new Target("bus", null, null, null)), REGION);
+        service.restoreAcceptedTargets("role-rule", null, List.of(new Target("bus", null, null, null)), REGION);
         String arn = "arn:aws:events:us-east-1:111111111111:event-bus/destination";
 
         service.putTargets("role-rule", null, List.of(new Target("bus", arn, null, null)), REGION);

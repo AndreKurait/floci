@@ -68,6 +68,7 @@ import regen_servicequotas_shapes
 import regen_ssm_shapes
 import regen_sqs_shapes
 import regen_emr_containers_shapes
+import regen_eventbridge_shapes
 import regen_eventbridgev2_shapes
 import regen_emr_serverless_shapes
 import regen_iam_shapes
@@ -786,6 +787,7 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_cur_shapes,
     regen_stepfunctions_shapes,
     regen_scheduler_shapes,
+    regen_eventbridge_shapes,
     regen_pricing_shapes,
     regen_emr_containers_shapes,
     regen_bedrock_shapes,
@@ -975,6 +977,19 @@ def test_bedrock_runtime_prepare_refuses_a_trace_enum_the_model_changed():
 
     with pytest.raises(SystemExit):
         regen_bedrock_runtime_shapes.prepare(model)
+
+
+def test_eventbridge_shapes_hold_the_targets_of_a_rule_with_the_measured_orders_and_bounds():
+    doc = json.loads(regen_eventbridge_shapes.OUTPUT.read_text(encoding="utf-8"))
+    shapes = doc["shapes"]
+
+    assert doc["operations"] == {"PutTargets": "PutTargetsRequest"}
+    for name, values in regen_eventbridge_shapes.ENUM_ORDER.items():
+        assert shapes[name]["enum"] == values
+    assert shapes["Sqls"]["sensitive"] and "sensitive" not in shapes[shapes["Sqls"]["member"]]
+    assert shapes["HeaderKey"]["min"] == 0 and shapes["HeaderValue"] == {"type": "string"}
+    assert shapes["TargetInputPath"] == {"type": "string", "min": 0, "max": 256}
+    assert shapes["MessageGroupId"]["max"] == 100
 
 
 def test_eventbridgev2_shapes_keep_the_measured_orders_and_the_sensitive_mark():

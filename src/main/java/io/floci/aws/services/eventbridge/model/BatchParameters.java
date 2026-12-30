@@ -23,6 +23,7 @@ public class BatchParameters {
     public BatchParameters() {
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     @JsonProperty("JobDefinition")
     public String getJobDefinition() {
         return jobDefinition;
@@ -33,6 +34,7 @@ public class BatchParameters {
         this.jobDefinition = jobDefinition;
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     @JsonProperty("JobName")
     public String getJobName() {
         return jobName;

@@ -180,6 +180,16 @@ identify an SQS queue with a region. Both require a published AWS partition and 
 12-digit account ID. Queue names are limited to 80 characters, including a FIFO
 suffix when present. These checks do not verify resource existence or permissions.
 
+`PutTargets` also refuses these with a `ValidationException`, and stores no target of the request:
+
+- a member outside the constraints of EventBridge's API model: a required member that is missing, such as `Id`, `Arn`
+  or the `TaskDefinitionArn` of `EcsParameters`, a text, a list or a number over or under its limit, a text that does
+  not match its pattern, or a value that an enum such as `LaunchType` does not have. The answer names every violation
+  of the request. `RunCommandParameters` and `SageMakerPipelineParameters` are not checked, as Floci does not store
+  them.
+- a target with more than one of `Input`, `InputPath` and `InputTransformer`
+- an `Input` that is not JSON: text needs its quotes, `"order placed"`
+
 ## Default Event Bus
 
 EventBridge includes a default event bus (`default`) that accepts events from AWS services. Custom buses are for your own application events.
