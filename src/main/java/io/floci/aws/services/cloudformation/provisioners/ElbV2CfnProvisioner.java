@@ -345,7 +345,6 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             return restorePriorLoadBalancer(resource);
         }
         if (TARGET_GROUP.equals(resource.getResourceType())) {
-            restorePriorAttributes(resource);
             restorePriorTargetGroup(resource);
             return true;
         }
@@ -377,7 +376,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restorePriorTargetGroup(StackResource resource) {
-        restoreEach(() -> restorePriorTags(resource), () -> targetGroupAttributes.restore(resource),
+        restoreEach(() -> restorePriorAttributes(resource), () -> restorePriorTags(resource),
+                () -> targetGroupAttributes.restore(resource),
                 () -> targetGroupControlPort.restore(resource),
                 () -> restorePriorRegistrations(resource), () -> restorePriorHealth(resource));
     }
@@ -833,10 +833,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         Predicate<String> left = property -> !created && ctx.leaves(TARGET_GROUP, props, property);
         CfnRollback.guarded(r, ctx, created,
                 () -> elbV2Service.deleteTargetGroup(ctx.region(), group.getTargetGroupArn()),
-                () -> {
-                    restorePriorAttributes(r);
-                    restorePriorTargetGroup(r);
-                },
+                () -> restorePriorTargetGroup(r),
                 () -> {
                     ElbV2CfnHealthCheck health = declaredHealth.withDefaultsForDropped(group, ctx);
                     if (ctx.reusesPriorEntity(group.getTargetGroupArn()) && !health.isEmpty()

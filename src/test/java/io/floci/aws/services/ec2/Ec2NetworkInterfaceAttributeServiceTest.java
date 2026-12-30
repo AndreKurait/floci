@@ -38,6 +38,7 @@ class Ec2NetworkInterfaceAttributeServiceTest {
         stale.setStatus("in-use");
         NetworkInterfaceAttachment attachment = new NetworkInterfaceAttachment();
         attachment.setInstanceId(ended.getInstanceId());
+        attachment.setDeleteOnTermination(false);
         stale.setAttachment(attachment);
         interfaces.put(region + "::eni-stale", stale);
 
@@ -61,14 +62,15 @@ class Ec2NetworkInterfaceAttributeServiceTest {
         Ec2Service service = Ec2ServiceFixtures.mockModeService(new InMemoryStorageFactory(ACCOUNT)
                 .withStore("ec2-network-interfaces.json", interfaces));
         NetworkInterface ni = new NetworkInterface();
-        ni.setNetworkInterfaceId("eni-other");
-        interfaces.putForAccount("111111111111", "us-east-1::eni-other", ni);
-        interfaces.putForAccount(ACCOUNT, "us-west-2::eni-other", ni);
+        String id = "eni-0123456789abcdef0";
+        ni.setNetworkInterfaceId(id);
+        interfaces.putForAccount("111111111111", "us-east-1::" + id, ni);
+        interfaces.putForAccount(ACCOUNT, "us-west-2::" + id, ni);
 
         AwsException missing = assertThrows(AwsException.class,
-                () -> service.networkInterfaceForAttribute("us-east-1", "eni-other"));
+                () -> service.networkInterfaceForAttribute("us-east-1", id));
         assertEquals("InvalidNetworkInterfaceID.NotFound", missing.getErrorCode());
-        assertEquals("eni-other", service.networkInterfaceForAttribute("us-west-2", "eni-other").getNetworkInterfaceId());
+        assertEquals(id, service.networkInterfaceForAttribute("us-west-2", id).getNetworkInterfaceId());
     }
 
     /** A description applies to an interface the launch creates, so it asks nothing of an existing one. */
