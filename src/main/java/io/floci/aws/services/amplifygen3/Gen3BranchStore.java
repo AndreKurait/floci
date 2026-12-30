@@ -13,6 +13,8 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -153,11 +155,16 @@ public class Gen3BranchStore implements AccountPurgeable {
         copies.afterReset();
     }
 
-    /** Removes every database, for a reset, which wipes the branches after that and then calls {@link #afterReset}. */
+    /**
+     * Removes every database, for a reset, which wipes the branches after that and then calls {@link #afterReset}. One
+     * that cannot be removed fails the reset, and its branch stays on record, so that the next reset finds it. Those
+     * that a restore still copies into come last, since it ends once the database it copies is gone.
+     */
     void removeAll() {
         copies.beforeReset();
-        all(branches).forEach(this::remove);
-        all(removing).forEach(this::remove);
+        Stream.concat(all(branches).stream(), all(removing).stream())
+                .sorted(Comparator.comparing(branch -> Gen3Branch.CREATING.equals(branch.status())))
+                .forEach(databases::removeForReset);
     }
 
     void clear() {
@@ -179,10 +186,29 @@ public class Gen3BranchStore implements AccountPurgeable {
         }
     }
 
+    /**
+     * Removes the account's databases. One that cannot be removed fails the purge once the others are gone. A branch
+     * that was never made may have none, so that one is given up as in a reset.
+     */
     @Override
     public void purgeAccount(String accountId) {
+        List<String> left = new ArrayList<>();
         Stream.concat(all(branches).stream(), all(removing).stream())
-                .filter(branch -> branch.accountId().equals(accountId)).forEach(databases::remove);
+                .filter(branch -> branch.accountId().equals(accountId)).forEach(branch -> {
+                    try {
+                        if (!Gen3Branch.READY.equals(branch.status())) {
+                            databases.removeForReset(branch);
+                        } else {
+                            databases.remove(branch);
+                        }
+                    } catch (RuntimeException e) {
+                        LOG.warnv(e, "The database of {0} could not be removed", branch.arn());
+                        left.add(branch.arn());
+                    }
+                });
+        if (!left.isEmpty()) {
+            throw new IllegalStateException("Could not remove the databases of the Amplify Gen 3 branches " + left);
+        }
     }
 
     private static String key(Gen3Branch branch) {

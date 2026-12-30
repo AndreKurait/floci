@@ -1,20 +1,39 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
+import java.security.MessageDigest;
+import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.CfnStackWaits.awaitStatus;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -29,6 +48,103 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @QuarkusTest
 class CloudFormationS3BucketPropertiesIntegrationTest {
+
+    private static final String DEFAULT_ACCOUNT = "000000000000";
+
+    @Inject
+    StackLifecycleSizesStartupHook storedSizes;
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void replacementUsesTheDeclaredRetentionPolicy(boolean retain) {
+        String name = "cfn-bucket-replace-" + Long.toString(System.nanoTime(), 36);
+        String original = name + "-old";
+        String replacement = name + "-new";
+        try {
+            stack("CreateStack", name, replacementTemplate(original, retain, false));
+            assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(name).status());
+            stack("UpdateStack", name, replacementTemplate(replacement, retain, false));
+            assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(name).status());
+            given().when().head("/" + replacement).then().statusCode(200);
+            given().when().head("/" + original).then().statusCode(retain ? 200 : 404);
+
+            given().contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "DeleteStack").formParam("StackName", name)
+                    .post("/").then().statusCode(200);
+            CfnStackWaits.awaitStackDeleted(name);
+            given().when().head("/" + replacement).then().statusCode(404);
+            given().when().head("/" + original).then().statusCode(retain ? 200 : 404);
+        } finally {
+            deleteReplacementFixtures(name, original, replacement);
+        }
+    }
+
+    @Test
+    void failedReplacementRestoresTheOriginalBucketAndItsObjects() {
+        String name = "cfn-bucket-rollback-" + Long.toString(System.nanoTime(), 36);
+        String original = name + "-old";
+        String replacement = name + "-new";
+        try {
+            stack("CreateStack", name, replacementTemplate(original, false, false));
+            assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(name).status());
+            given().body("retained document").put("/" + original + "/document").then().statusCode(200);
+            stack("UpdateStack", name, replacementTemplate(replacement, false, true));
+            CfnStackWaits.StackState terminal = CfnStackWaits.awaitTerminal(name);
+            List<Map<String, String>> events = XmlParser.extractGroups(stackEvents(name), "member");
+            assertTrue(events.stream().anyMatch(event -> "Bucket".equals(event.get("LogicalResourceId"))
+                    && replacement.equals(event.get("PhysicalResourceId"))
+                    && "UPDATE_COMPLETE".equals(event.get("ResourceStatus"))),
+                    "Replacement bucket was not created before rollback: " + events);
+            assertTrue(events.stream().anyMatch(event -> "Failure".equals(event.get("LogicalResourceId"))
+                    && "AWS::SecretsManager::Secret".equals(event.get("ResourceType"))
+                    && "CREATE_FAILED".equals(event.get("ResourceStatus"))),
+                    "The dependent secret did not trigger rollback: " + events);
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", terminal.status());
+            given().get("/" + original + "/document").then().statusCode(200).body(containsString("retained document"));
+            given().head("/" + replacement).then().statusCode(404);
+            given().contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "DescribeStackResources").formParam("StackName", name)
+                    .post("/").then().statusCode(200)
+                    .body(containsString("<PhysicalResourceId>" + original + "</PhysicalResourceId>"));
+        } finally {
+            deleteReplacementFixtures(name, original, replacement);
+        }
+        given().head("/" + original).then().statusCode(404);
+        given().head("/" + replacement).then().statusCode(404);
+    }
+
+    private static void deleteReplacementFixtures(String name, String original, String replacement) {
+        for (String bucket : List.of(original, replacement)) {
+            given().delete("/" + bucket + "/document").then().statusCode(anyOf(equalTo(204), equalTo(404)));
+        }
+        given().contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "DeleteStack").formParam("StackName", name)
+                .post("/").then().statusCode(200);
+        CfnStackWaits.awaitStackDeleted(name);
+        for (String bucket : List.of(original, replacement)) {
+            given().delete("/" + bucket).then().statusCode(anyOf(equalTo(204), equalTo(404)));
+        }
+    }
+
+    private static String replacementTemplate(String bucket, boolean retain, boolean fail) {
+        String failure = fail ? """
+                , "Failure": {
+                  "Type": "AWS::SecretsManager::Secret",
+                  "DependsOn": "Bucket",
+                  "Properties": {
+                    "SecretString": "explicit", "GenerateSecretString": {"PasswordLength": 32}
+                  }
+                }
+                """ : "";
+        return """
+                {"Resources": {
+                  "Bucket": {
+                    "Type": "AWS::S3::Bucket", "UpdateReplacePolicy": "%s",
+                    "Properties": {"BucketName": "%s"}
+                  }%s
+                }}
+                """.formatted(retain ? "Retain" : "Delete", bucket, failure);
+    }
 
     private static String template(String bucket, int noncurrentDays) {
         return """
@@ -95,7 +211,7 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
 
         stack("UpdateStack", stackName, ownershipTemplate(bucket, null, "removed"));
         awaitStatus(stackId, "UPDATE_COMPLETE");
-        given().when().get("/" + bucket + "?ownershipControls").then().statusCode(404);
+        bucketGet(bucket, "ownershipControls").body(containsString("<ObjectOwnership>BucketOwnerEnforced</ObjectOwnership>"));
 
         given().contentType("application/xml")
             .body("<OwnershipControls><Rule><ObjectOwnership>BucketOwnerPreferred</ObjectOwnership></Rule></OwnershipControls>")
@@ -103,6 +219,27 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
         stack("UpdateStack", stackName, ownershipTemplate(bucket, null, "unmanaged"));
         awaitStatus(stackId, "UPDATE_COMPLETE");
         bucketGet(bucket, "ownershipControls").body(containsString("<ObjectOwnership>BucketOwnerPreferred</ObjectOwnership>"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"BucketOwnerFullControl", "BucketOwnerRead"})
+    void aCannedAclForObjectsCreatesABucketWithoutAcls(String accessControl) {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cfn-owner-acl-" + suffix;
+        String stackId = stack("CreateStack", "cfn-owner-acl-stack-" + suffix, """
+                {"Resources": {"Bucket": {"Type": "AWS::S3::Bucket",
+                  "Properties": {"BucketName": "%s", "AccessControl": "%s"}}}}
+                """.formatted(bucket, accessControl));
+
+        awaitStatus(stackId, "CREATE_COMPLETE");
+        bucketGet(bucket, "ownershipControls").body(containsString("<ObjectOwnership>BucketOwnerEnforced</ObjectOwnership>"));
+        bucketGet(bucket, "acl").body(containsString("<Permission>FULL_CONTROL</Permission>"))
+                .body(not(containsString("<Permission>READ</Permission>"))).body(not(containsString("<URI>")));
+        given().header("x-amz-acl", "bucket-owner-full-control").body("uploaded")
+            .when().put("/" + bucket + "/object").then().statusCode(200);
+        given().header("x-amz-acl", "public-read").body("uploaded")
+            .when().put("/" + bucket + "/public")
+            .then().statusCode(400).body(containsString("AccessControlListNotSupported"));
     }
 
     @Test
@@ -381,6 +518,28 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
             .body(not(containsString("<Days>7</Days>")));
     }
 
+    /** S3 refuses a period of 0 and a mode it does not know, so the update fails and the retention in place stays. */
+    @ParameterizedTest
+    @CsvSource({"GOVERNANCE, 0, Default retention period must be a positive integer value.",
+            "governance, 7, did not validate against our published schema"})
+    void anUpdateToARetentionS3RefusesKeepsTheOneInPlace(String mode, int days, String reason) {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cfn-object-lock-values-" + suffix;
+        String stackName = "cfn-object-lock-values-stack-" + suffix;
+        String stackId = stack("CreateStack", stackName,
+                objectLockTemplate(bucket, retention("GOVERNANCE", "Days", 2)));
+        awaitStatus(stackId, "CREATE_COMPLETE");
+
+        stack("UpdateStack", stackName, objectLockTemplate(bucket, retention(mode, "Days", days)));
+        awaitStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
+
+        String events = stackEvents(stackId);
+        assertTrue(events.contains(reason), "the update failed on the retention: " + events);
+        bucketGet(bucket, "object-lock")
+            .body(containsString("<Mode>GOVERNANCE</Mode>"))
+            .body(containsString("<Days>2</Days>"));
+    }
+
     private static String objectLockTemplate(String bucket, String objectLock) {
         return """
                 { "Resources": { "Bucket": { "Type": "AWS::S3::Bucket", "Properties": {
@@ -450,6 +609,36 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
         });
     }
 
+    /** The template decides both where S3 blocks customer provided keys by default and where it does not. */
+    @ParameterizedTest
+    @ValueSource(strings = {"us-east-1", "me-south-1"})
+    void aBucketTakesCustomerKeysOnlyWhereItsTemplateDoesNotBlockThem(String region) throws Exception {
+        String bucket = "cfn-customer-keys-" + Long.toString(System.nanoTime(), 36);
+        String template = """
+            { "Resources": { "b": { "Type": "AWS::S3::Bucket", "Properties": { "BucketName": "%s",
+              "BucketEncryption": { "ServerSideEncryptionConfiguration": [ {
+                "ServerSideEncryptionByDefault": { "SSEAlgorithm": "AES256" },
+                "BlockedEncryptionTypes": { "EncryptionType": [ "%s" ] } } ] } } } } }
+            """;
+        byte[] bytes = new byte[32];
+        String key = Base64.getEncoder().encodeToString(bytes);
+        String md5 = Base64.getEncoder().encodeToString(MessageDigest.getInstance("MD5").digest(bytes));
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test",
+                     Region.of(region));
+             S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), "test",
+                     Region.of(region))) {
+            CfnStackWaits.createStack(cfn, bucket, template.formatted(bucket, "NONE"), "CREATE_COMPLETE");
+            PutObjectRequest put = PutObjectRequest.builder().bucket(bucket).key("secret")
+                    .sseCustomerAlgorithm("AES256").sseCustomerKey(key).sseCustomerKeyMD5(md5).build();
+            assertEquals("AES256", s3.putObject(put, RequestBody.fromString("taken")).sseCustomerAlgorithm());
+            s3.deleteObject(request -> request.bucket(bucket).key("secret"));
+
+            CfnStackWaits.updateStack(cfn, bucket, template.formatted(bucket, "SSE-C"), "UPDATE_COMPLETE");
+            assertAwsError("AccessDenied", 403, () -> s3.putObject(put, RequestBody.fromString("refused")));
+            CfnStackWaits.deleteStack(cfn, bucket);
+        }
+    }
+
     /** A size and a tag that name nothing limit the rule to no object, where dropping them would take them all. */
     @Test
     void aLifecycleRuleWithAnEmptyConditionExpiresNothing() {
@@ -473,13 +662,53 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
                 .collect(Collectors.joining(", ")));
     }
 
+    /** An earlier version stored the rules of a stack without their sizes, and they stay stored until a start. */
+    @Test
+    void theStartGivesStoredLifecycleRulesTheSizesOfTheirStack() {
+        String account = TestAccounts.randomId();
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cfn-lifecycle-stored-" + suffix;
+        String stackName = "cfn-lifecycle-stored-stack-" + suffix;
+        given().header("Authorization", authorization(account, "cloudformation"))
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStack").formParam("StackName", stackName).formParam("TemplateBody", """
+                { "Parameters": { "Least": { "Type": "Number", "Default": 4 } },
+                  "Resources": { "b": { "Type": "AWS::S3::Bucket", "Properties": { "BucketName": "%s",
+                  "LifecycleConfiguration": { "Rules": [ { "Id": "large", "Status": "Enabled", "Prefix": "logs/",
+                    "ExpirationInDays": 1, "ObjectSizeGreaterThan": { "Ref": "Least" } } ] } } } } }
+                """.formatted(bucket))
+        .when().post("/").then().statusCode(200);
+        awaitStatus(stackName, "CREATE_COMPLETE", authorization(account, "cloudformation"));
+        given().header("Authorization", authorization(account, "s3")).contentType("application/xml")
+            .body("<LifecycleConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Rule><ID>large</ID>"
+                    + "<Status>Enabled</Status><Filter><Prefix>logs/</Prefix></Filter><Expiration><Days>1</Days>"
+                    + "</Expiration></Rule></LifecycleConfiguration>")
+        .when().put("/" + bucket + "?lifecycle").then().statusCode(200);
+        assertEquals("large", expiringRule(bucket, "logs/four", 4, "", account));
+
+        storedSizes.restoreSizes();
+
+        assertNull(expiringRule(bucket, "logs/four", 4, "", account));
+        assertEquals("large", expiringRule(bucket, "logs/five", 5, "", account));
+    }
+
     /** The id of the lifecycle rule that expires a new object of {@code size} bytes, or null for none. */
     private static String expiringRule(String bucket, String key, int size, String tagging) {
-        given().header("x-amz-tagging", tagging).body("x".repeat(size))
+        return expiringRule(bucket, key, size, tagging, DEFAULT_ACCOUNT);
+    }
+
+    private static String expiringRule(String bucket, String key, int size, String tagging, String account) {
+        String authorization = authorization(account, "s3");
+        given().header("Authorization", authorization).header("x-amz-tagging", tagging).body("x".repeat(size))
                 .when().put("/" + bucket + "/" + key).then().statusCode(200);
-        String expiration = given().when().head("/" + bucket + "/" + key).then().statusCode(200)
-                .extract().header("x-amz-expiration");
+        String expiration = given().header("Authorization", authorization)
+                .when().head("/" + bucket + "/" + key).then().statusCode(200).extract().header("x-amz-expiration");
         return expiration == null ? null : expiration.replaceFirst(".*rule-id=\"(.*)\"$", "$1");
+    }
+
+    private static String authorization(String account, String service) {
+        return "AWS4-HMAC-SHA256 Credential=" + account + "/20260205/us-east-1/" + service + "/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
     }
 
     @Test

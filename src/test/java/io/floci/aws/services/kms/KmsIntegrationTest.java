@@ -90,6 +90,33 @@ class KmsIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "true,true", "false,false", "\"yes\",true", "\"NO\",false",
+            "\"1\",true", "\"0\",false", "null,false"
+    })
+    void createKeyReadsMultiRegionThroughTheAwsBooleanDeserializer(String value, boolean expected) {
+        given()
+                .header("X-Amz-Target", "TrentService.CreateKey")
+                .contentType(KMS_CONTENT_TYPE)
+                .body("{\"MultiRegion\":" + value + "}")
+                .when().post("/")
+                .then().statusCode(200)
+                .body("KeyMetadata.MultiRegion", equalTo(expected));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1", "1.5", "[]", "{}", "\"maybe\"", "\" yes \""})
+    void createKeyRejectsMultiRegionValuesTheAwsBooleanDeserializerRefuses(String value) {
+        given()
+                .header("X-Amz-Target", "TrentService.CreateKey")
+                .contentType(KMS_CONTENT_TYPE)
+                .body("{\"MultiRegion\":" + value + "}")
+                .when().post("/")
+                .then().statusCode(400)
+                .body("__type", equalTo("SerializationException"));
+    }
+
     /** CreateKey reads MultiRegion as KMS's deserializer reads a boolean, the reading its IAM condition key has. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
@@ -115,7 +142,7 @@ class KmsIntegrationTest {
         createKeyWithMultiRegion(value)
                 .statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo(message));
+                .body("Message", equalTo(message));
     }
 
     private static ValidatableResponse createKeyWithMultiRegion(String value) {
@@ -141,7 +168,7 @@ class KmsIntegrationTest {
             callKms(call.getKey(), call.getValue().formatted("1"))
                     .then().statusCode(400)
                     .body("__type", equalTo("SerializationException"))
-                    .body("message", equalTo("NUMBER_VALUE can not be converted to a Boolean"));
+                    .body("Message", equalTo("NUMBER_VALUE can not be converted to a Boolean"));
             callKms(call.getKey(), call.getValue().formatted("true")).then().statusCode(200);
         }
     }
@@ -789,6 +816,32 @@ class KmsIntegrationTest {
         }
     }
 
+    // Catches: a key that reads as enabled while it waits for its deletion or after the deletion was cancelled, and a
+    // cancel accepted for a key that does not wait.
+    @Test
+    void aKeyWhoseDeletionIsCancelledIsDisabledUntilItIsEnabled() {
+        String keyArn = kms("us-east-1", "CreateKey", "{}").statusCode(200).extract().path("KeyMetadata.Arn");
+        String key = "{\"KeyId\":\"" + keyArn + "\"}";
+        kms("us-east-1", "ScheduleKeyDeletion", key).statusCode(200);
+        kms("us-east-1", "DescribeKey", key).statusCode(200)
+                .body("KeyMetadata.KeyState", equalTo("PendingDeletion"))
+                .body("KeyMetadata.Enabled", equalTo(false));
+
+        kms("us-east-1", "CancelKeyDeletion", key).statusCode(200).body("KeyId", equalTo(keyArn));
+
+        kms("us-east-1", "DescribeKey", key).statusCode(200)
+                .body("KeyMetadata.KeyState", equalTo("Disabled"))
+                .body("KeyMetadata.Enabled", equalTo(false))
+                .body("KeyMetadata", not(hasKey("DeletionDate")));
+        kms("us-east-1", "CancelKeyDeletion", key).statusCode(400)
+                .body("__type", equalTo("KMSInvalidStateException"))
+                .body("message", equalTo(keyArn + " is not pending deletion."));
+        kms("us-east-1", "EnableKey", key).statusCode(200);
+        kms("us-east-1", "DescribeKey", key).statusCode(200)
+                .body("KeyMetadata.KeyState", equalTo("Enabled"))
+                .body("KeyMetadata.Enabled", equalTo(true));
+    }
+
     @Test
     void aPrimaryKeyWithAReplicaAnswersNoDeletionDate() {
         String keyId = kms("us-east-1", "CreateKey", "{\"MultiRegion\":true}")
@@ -806,23 +859,6 @@ class KmsIntegrationTest {
                 .body("KeyMetadata.KeyState", equalTo("PendingReplicaDeletion"))
                 .body("KeyMetadata.PendingDeletionWindowInDays", equalTo(7))
                 .body("KeyMetadata", not(hasKey("DeletionDate")));
-    }
-
-    @Test
-    void cancellingADeletionLeavesTheKeyDisabled() {
-        String keyId = kms("us-east-1", "CreateKey", "{}").statusCode(200).extract().path("KeyMetadata.KeyId");
-        String key = "{\"KeyId\":\"" + keyId + "\"}";
-        kms("us-east-1", "ScheduleKeyDeletion", key).statusCode(200);
-
-        kms("us-east-1", "CancelKeyDeletion", key).statusCode(200);
-        kms("us-east-1", "DescribeKey", key)
-                .statusCode(200)
-                .body("KeyMetadata.KeyState", equalTo("Disabled"))
-                .body("KeyMetadata.Enabled", equalTo(false))
-                .body("KeyMetadata", not(hasKey("DeletionDate")));
-        kms("us-east-1", "CancelKeyDeletion", key)
-                .statusCode(400)
-                .body("__type", equalTo("KMSInvalidStateException"));
     }
 
     @Test
@@ -1442,7 +1478,7 @@ class KmsIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo(token + " can not be converted to a String"));
+                .body("Message", equalTo(token + " can not be converted to a String"));
     }
 
     @ParameterizedTest
@@ -1504,10 +1540,12 @@ class KmsIntegrationTest {
                 .statusCode(400)
                 .body("__type", equalTo("NotFoundException"))
                 .body("message", equalTo("Alias " + ownerAliasArn + " is not found."));
+        // Another account's existing key, with no grant to this caller: AWS refuses access to it
+        // (only a grant can admit it here, as no key policy is evaluated).
         kmsAs(caller, "DescribeKey", "{\"KeyId\":\"%s\"}".formatted(ownerKeyArn)).then()
                 .statusCode(400)
-                .body("__type", equalTo("NotFoundException"))
-                .body("message", equalTo("Key '" + ownerKeyArn + "' does not exist"));
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("Message", containsString("kms:DescribeKey on resource: " + ownerKeyArn));
         kmsAs(caller, "DescribeKey", "{\"KeyId\":\"%s\"}".formatted(callerAliasArn)).then()
                 .statusCode(200)
                 .body("KeyMetadata.Arn", equalTo(callerKeyArn));
@@ -3023,7 +3061,7 @@ class KmsIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo(error));
+                .body("Message", equalTo(error));
 
         assertEquals(keysBefore, listKeyIds());
     }
@@ -3055,7 +3093,7 @@ class KmsIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo(error));
+                .body("Message", equalTo(error));
     }
 
     @ParameterizedTest
@@ -3243,7 +3281,7 @@ class KmsIntegrationTest {
         callKms("CreateAlias", "{\"AliasName\":\"alias/aws/reserved\",\"TargetKeyId\":\"%s\"}".formatted(keyArn))
                 .then().statusCode(400)
                 .body("__type", equalTo("NotAuthorizedException"))
-                .body("message", equalTo("The alias name for a customer managed CMK cannot begin with alias/aws/."));
+                .body("Message", equalTo("The alias name for a customer managed CMK cannot begin with alias/aws/."));
         // The model says the name "must begin with alias/ followed by a name": the bare prefix has none.
         callKms("CreateAlias", "{\"AliasName\":\"alias/\",\"TargetKeyId\":\"%s\"}".formatted(keyArn))
                 .then().statusCode(400)
@@ -3279,7 +3317,7 @@ class KmsIntegrationTest {
         callKms(operation, "{\"AliasName\":7" + target + "}")
                 .then().statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo("NUMBER_VALUE can not be converted to a String"));
+                .body("Message", equalTo("NUMBER_VALUE can not be converted to a String"));
         callKms(operation, "{\"AliasName\":\"\"" + target + "}")
                 .then().statusCode(400)
                 .body("__type", equalTo("ValidationException"))
@@ -3369,7 +3407,7 @@ class KmsIntegrationTest {
             callKms("ScheduleKeyDeletion", "{\"KeyId\":\"%s\",\"PendingWindowInDays\":%s}".formatted(keyArn, days))
                     .then().statusCode(400)
                     .body("__type", equalTo("SerializationException"))
-                    .body("message", equalTo((days.startsWith("\"") ? "STRING_VALUE" : "NUMBER_VALUE")
+                    .body("Message", equalTo((days.startsWith("\"") ? "STRING_VALUE" : "NUMBER_VALUE")
                             + " can not be converted to an Integer"));
         }
         callKms("DescribeKey", "{\"KeyId\":\"%s\"}".formatted(keyArn))
@@ -3415,7 +3453,7 @@ class KmsIntegrationTest {
         callKms("GetKeyPolicy", "{\"KeyId\":\"%s\",\"PolicyName\":5}".formatted(keyArn))
                 .then().statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo("NUMBER_VALUE can not be converted to a String"));
+                .body("Message", equalTo("NUMBER_VALUE can not be converted to a String"));
         callKms("PutKeyPolicy", named.formatted(keyArn, "AWS_RAM"))
                 .then().statusCode(400)
                 .body("__type", equalTo("ValidationException"))
@@ -4738,7 +4776,8 @@ class KmsIntegrationTest {
         assertEmptyBody("UpdateKeyDescription",
                 "{\"KeyId\":\"%s\",\"Description\":\"updated\"}".formatted(keyArn));
         assertEmptyBody("PutKeyPolicy", """
-                {"KeyId":"%s","PolicyName":"default","Policy":"{\\"Version\\":\\"2012-10-17\\",\\"Statement\\":[]}"}
+                {"KeyId":"%s","PolicyName":"default","BypassPolicyLockoutSafetyCheck":true,
+                 "Policy":"{\\"Version\\":\\"2012-10-17\\",\\"Statement\\":[]}"}
                 """.formatted(keyArn));
         assertEmptyBody("TagResource",
                 "{\"KeyId\":\"%s\",\"Tags\":[{\"TagKey\":\"env\",\"TagValue\":\"test\"}]}".formatted(keyArn));
@@ -4751,6 +4790,37 @@ class KmsIntegrationTest {
         assertEmptyBody("RevokeGrant",
                 "{\"KeyId\":\"%s\",\"GrantId\":\"%s\"}".formatted(keyArn, revokableGrantId));
         assertEmptyBody("RetireGrant", "{\"GrantToken\":\"%s\"}".formatted(retirableGrantToken));
+    }
+
+    /**
+     * "The key policy must allow the calling principal to make a subsequent PutKeyPolicy request on the KMS key"
+     * (CreateKey, ReplicateKey and PutKeyPolicy, Policy), "(To omit this condition, set
+     * BypassPolicyLockoutSafetyCheck to true.)". The calling principal here is the account's root.
+     */
+    @Test
+    void aKeyPolicyThatKeepsItsCallerFromPutKeyPolicyIsRefusedUnlessTheCheckIsBypassed() {
+        String policy = """
+                "Policy":"{\\"Version\\":\\"2012-10-17\\",\\"Statement\\":[{\\"Effect\\":\\"Allow\\",\\"Principal\\":\
+                {\\"AWS\\":\\"arn:aws:iam::000000000000:root\\"},\\"Action\\":\\"kms:Decrypt\\",\\"Resource\\":\\"*\\"}]}"\
+                """;
+        String bypass = "\"BypassPolicyLockoutSafetyCheck\":true";
+        String refusal = "The key policy must allow the calling principal to make a subsequent PutKeyPolicy request "
+                + "on the KMS key.";
+
+        callKms("CreateKey", "{" + policy + "}").then().statusCode(400)
+                .body("__type", equalTo("MalformedPolicyDocumentException"))
+                .body("message", equalTo(refusal));
+        callKms("CreateKey", "{" + policy + "," + bypass + "}").then().statusCode(200);
+
+        String keyId = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
+        String before = callKms("GetKeyPolicy", "{\"KeyId\":\"%s\"}".formatted(keyId)).then().statusCode(200)
+                .extract().path("Policy");
+        callKms("PutKeyPolicy", "{\"KeyId\":\"%s\",%s}".formatted(keyId, policy)).then().statusCode(400)
+                .body("__type", equalTo("MalformedPolicyDocumentException"))
+                .body("message", equalTo(refusal));
+        callKms("GetKeyPolicy", "{\"KeyId\":\"%s\"}".formatted(keyId)).then().statusCode(200)
+                .body("Policy", equalTo(before));
+        callKms("PutKeyPolicy", "{\"KeyId\":\"%s\",%s,%s}".formatted(keyId, policy, bypass)).then().statusCode(200);
     }
 
     private static void assertEmptyBody(String operation, String body) {

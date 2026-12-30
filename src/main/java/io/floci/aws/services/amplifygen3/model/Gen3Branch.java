@@ -1,5 +1,7 @@
 package io.floci.aws.services.amplifygen3.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
 
@@ -19,11 +21,14 @@ import java.util.Map;
  * @param authSecrets the values of the secret variables that the providers of {@code auth} name, by their keys
  * @param deployedAt when the first deployment to it succeeded, in seconds since the epoch, or null before that
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 @RegisterForReflection
 public record Gen3Branch(String accountId, String region, String appName, String environmentName, String name,
                          String arn, String id, String gitBranch, double createdAt, String status, JsonNode database,
-                         List<Key> keys, String auth, Map<String, String> emailTemplates,
-                         Map<String, String> authSecrets, Double deployedAt) {
+                         List<Key> keys, @JsonInclude(JsonInclude.Include.NON_NULL) String auth,
+                         @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> emailTemplates,
+                         @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> authSecrets,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) Double deployedAt) {
 
     public static final String CREATING = "CREATING";
     public static final String READY = "READY";
