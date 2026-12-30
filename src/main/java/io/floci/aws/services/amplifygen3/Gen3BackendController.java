@@ -83,20 +83,20 @@ public class Gen3BackendController {
     private final Gen3Auth auth;
     private final Gen3BackendHost host;
     private final Gen3Site site;
-    private final IamEnforcementFilter iamEnforcement;
+    private final IamEnforcementFilter iam;
     private final RequestContext requestContext;
     private final CurrentVertxRequest currentVertxRequest;
     private final ObjectMapper mapper;
 
     @Inject
     public Gen3BackendController(Gen3DataApi dataApi, Gen3Auth auth, Gen3BackendHost host, Gen3Site site,
-                                 IamEnforcementFilter iamEnforcement, RequestContext requestContext,
+                                 IamEnforcementFilter iam, RequestContext requestContext,
                                  CurrentVertxRequest currentVertxRequest, ObjectMapper mapper) {
         this.dataApi = dataApi;
         this.auth = auth;
         this.host = host;
         this.site = site;
-        this.iamEnforcement = iamEnforcement;
+        this.iam = iam;
         this.requestContext = requestContext;
         this.currentVertxRequest = currentVertxRequest;
         this.mapper = mapper;
@@ -184,7 +184,7 @@ public class Gen3BackendController {
                 || (method.equals("GET") || method.equals("POST")) && CALLBACK.matcher(path).matches();
         // A browser that is sent to the page cannot send a header.
         boolean page = isUnder(path, Gen3SignInPage.ROOT);
-        Response.ResponseBuilder refusal = signed && !page ? refusalOfSigner(branch, authorization, caller)
+        Response.ResponseBuilder refusal = signed && !page ? refusalOfSigner(branch, caller, authorization)
                 : link ? null : refusal(branch, page ? request.getParam("key") : request.getHeader("apikey"));
         if (refusal != null) {
             return refusal;
@@ -211,7 +211,7 @@ public class Gen3BackendController {
                 return Gen3DataApi.error(413, "PAYLOAD_TOO_LARGE", "The body is larger than " + limit + " bytes.");
             }
             if (data) {
-                return data(branch, call, sent, request.getHeader(HttpHeaders.AUTHORIZATION), signed);
+                return data(branch, call, sent, authorization, signed);
             }
             if (path.equals(AUTH + "/methods") && call.method().equals("GET")) {
                 return Response.ok(Gen3AuthSettings.methods(Gen3AuthSettings.of(branch.auth()), host.url(branch))
@@ -306,23 +306,23 @@ public class Gen3BackendController {
      * backend and, with IAM enforcement on, has {@link #CONNECT} on the branch. No operation of the service has this
      * route, so the filter leaves both, and whether the access key is one IAM knows, to be asked here.
      */
-    private Response.ResponseBuilder refusalOfSigner(Gen3Branch branch, String authorization, String caller) {
+    private Response.ResponseBuilder refusalOfSigner(Gen3Branch branch, String caller, String authorization) {
         if (!branch.accountId().equals(caller)) {
-            return forbidden("The identity that signed the request is not of the account of the backend.");
+            return Gen3DataApi.error(403, "FORBIDDEN",
+                    "The identity that signed the request is not of the account of the backend.");
         }
         try {
-            return iamEnforcement.signedCallerRefusal(authorization, CONNECT, branch.arn(), Map.of())
-                    .map(refused -> forbidden(refused.message())).orElse(null);
+            // "You cannot attach a policy to a backend or branch" (Amplify User Guide, "Backend identity and access
+            // management").
+            return iam.signedCallerRefusalWithoutResourcePolicy(authorization, CONNECT, branch.arn(), Map.of())
+                    .map(refusal -> Gen3DataApi.error(403, "FORBIDDEN", "Forbidden")).orElse(null);
         } catch (AwsException e) {
             if (e.getHttpStatus() >= 500) {
                 throw e;
             }
-            return forbidden(e.getMessage());
+            LOG.debugv("A signed request to {0} was refused: {1}", branch.arn(), e.getMessage());
+            return Gen3DataApi.error(403, "FORBIDDEN", "Forbidden");
         }
-    }
-
-    private static Response.ResponseBuilder forbidden(String message) {
-        return Gen3DataApi.error(403, "FORBIDDEN", message);
     }
 
     private static Response.ResponseBuilder refusal(Gen3Branch branch, String key) {

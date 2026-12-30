@@ -13,7 +13,8 @@ import java.util.Objects;
 /**
  * A deployment of an uploaded zip or of a Git repository to an environment, with the environment's variables as they
  * were when it was made. Of a zip {@code git} is null, and of a repository {@code sourceUploadId} is.
- * {@code reason} and {@code reasonCode} are null unless it failed or was cancelled, and the times until they come.
+ * {@code role} is null for one that was made before Floci kept it. {@code reason} and {@code reasonCode} are null
+ * unless it failed or was cancelled, and the times until they come.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 @RegisterForReflection
@@ -21,7 +22,8 @@ public record Gen3Deployment(String accountId, String region, String appName, St
                              String arn, String sourceUploadId, String sourceType, String description,
                              Map<String, String> tags, Map<String, Variable> variables, String status, String reason,
                              String reasonCode, double createdAt, Double startedAt, Double endedAt,
-                             Double expiredAt, Double builtAt, GitSource git, Backend backend) {
+                             Double expiredAt, Double builtAt, GitSource git, Backend backend,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) Role role) {
 
     /**
      * The branch or tag to build, and its commit, whose members are null until the repository is cloned.
@@ -71,6 +73,17 @@ public record Gen3Deployment(String accountId, String region, String appName, St
                             List<String> skipped) {
     }
 
+    /**
+     * What it runs as.
+     *
+     * @param arn           the role of the environment
+     * @param sourceArn     the environment, which Amplify assumes the role for
+     * @param sessionPolicy what its servers are limited to, or null when only the role limits them
+     */
+    @RegisterForReflection
+    public record Role(String arn, String sourceArn, String sessionPolicy) {
+    }
+
     /** The type of a source that Amplify builds. */
     public static final String SOURCE_CODE = "SOURCE_CODE";
 
@@ -87,21 +100,22 @@ public record Gen3Deployment(String accountId, String region, String appName, St
 
     public Gen3Deployment started(double now) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
-                description, tags, variables, IN_PROGRESS, null, null, createdAt, now, null, null, null, git, backend);
+                description, tags, variables, IN_PROGRESS, null, null, createdAt, now, null, null, null, git, backend,
+                role);
     }
 
     /** A build is done, and its files are deployed from {@code now} on. */
     public Gen3Deployment built(double now) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, tags, variables, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
-                now, git, backend);
+                now, git, backend, role);
     }
 
     /** The repository is cloned, at {@code commit}, or the pull request of it is closed. */
     public Gen3Deployment withGit(GitSource commit) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, tags, variables, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
-                builtAt, commit, backend);
+                builtAt, commit, backend, role);
     }
 
     /** The deployment runs against the branch {@code branchName}. */
@@ -110,7 +124,7 @@ public record Gen3Deployment(String accountId, String region, String appName, St
                 description, tags, variables, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
                 builtAt, git, new Backend(branchName, backend.migrationsDirectory(), backend.auth(),
                         backend.database(), backend.migration(), backend.newKey(), backend.keyId(),
-                        backend.emailTemplates()));
+                        backend.emailTemplates()), role);
     }
 
     /** The app gets {@code all} as its variables, with the publishable key {@code keyId} of the branch. */
@@ -118,7 +132,8 @@ public record Gen3Deployment(String accountId, String region, String appName, St
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, tags, all, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
                 builtAt, git, new Backend(backend.branchName(), backend.migrationsDirectory(), backend.auth(),
-                        backend.database(), backend.migration(), backend.newKey(), keyId, backend.emailTemplates()));
+                        backend.database(), backend.migration(), backend.newKey(), keyId, backend.emailTemplates()),
+                role);
     }
 
     /**
@@ -129,7 +144,7 @@ public record Gen3Deployment(String accountId, String region, String appName, St
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, tags, variables, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
                 builtAt, git, new Backend(backend.branchName(), backend.migrationsDirectory(), document,
-                        backend.database(), backend.migration(), backend.newKey(), backend.keyId(), emails));
+                        backend.database(), backend.migration(), backend.newKey(), backend.keyId(), emails), role);
     }
 
     public Gen3Deployment withMigration(Migration step) {
@@ -137,7 +152,7 @@ public record Gen3Deployment(String accountId, String region, String appName, St
                 description, tags, variables, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
                 builtAt, git, new Backend(backend.branchName(), backend.migrationsDirectory(), backend.auth(),
                         backend.database(), step, backend.newKey(), backend.keyId(),
-                        backend.emailTemplates()));
+                        backend.emailTemplates()), role);
     }
 
     /**
@@ -157,7 +172,7 @@ public record Gen3Deployment(String accountId, String region, String appName, St
     public Gen3Deployment ended(String endStatus, String endReason, String endReasonCode, double now) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, tags, variables, endStatus, endReason, endReasonCode, createdAt, startedAt, now, null,
-                builtAt, git, ended(backend, now));
+                builtAt, git, ended(backend, now), role);
     }
 
     /**
@@ -178,12 +193,12 @@ public record Gen3Deployment(String accountId, String region, String appName, St
     public Gen3Deployment expired(double now) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, tags, variables, EXPIRED, reason, reasonCode, createdAt, startedAt, endedAt, now,
-                builtAt, git, backend);
+                builtAt, git, backend, role);
     }
 
     public Gen3Deployment withTags(Map<String, String> changed) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, changed, variables, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
-                builtAt, git, backend);
+                builtAt, git, backend, role);
     }
 }

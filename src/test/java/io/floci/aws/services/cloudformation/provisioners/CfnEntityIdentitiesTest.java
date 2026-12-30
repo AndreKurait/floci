@@ -382,7 +382,7 @@ class CfnEntityIdentitiesTest {
             @Override
             void exists(Services s, int generation, String name) {
                 when(s.iam().getPolicy(name)).thenReturn(
-                        new IamPolicy("ANPA" + generation, "the-policy", "/", name, null, "{}"));
+                        new IamPolicy("ANPA" + generation, "the-policy", "/", name, null, "{}", Instant.EPOCH));
             }
 
             @Override

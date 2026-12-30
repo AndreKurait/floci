@@ -19,7 +19,7 @@ public class SigningCertificate {
     private String certificateId;
     private String certificateBody;
     private String status = "Active";
-    private Instant uploadDate = Instant.now();
+    private Instant uploadDate;
 
     public SigningCertificate() {}
 

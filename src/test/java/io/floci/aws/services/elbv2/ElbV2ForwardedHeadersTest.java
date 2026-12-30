@@ -116,7 +116,7 @@ class ElbV2ForwardedHeadersTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void lambdaEventCarriesTheForwardedHeadersInBothHeaderMaps() {
+    void lambdaEventCarriesTheForwardedHeadersInEitherHeaderFormat() {
         HttpServerRequest request = mock(HttpServerRequest.class);
         when(request.method()).thenReturn(HttpMethod.GET);
         when(request.path()).thenReturn("/");
@@ -124,16 +124,19 @@ class ElbV2ForwardedHeadersTest {
                 .add("X-Forwarded-For", "127.0.0.4")
                 .add("X-Forwarded-Proto", "gopher"));
         ElbV2ForwardedHeaders forwarded = new ElbV2ForwardedHeaders(CLIENT_V4, true, 443, "append", false);
+        ElbV2DataPlane dataPlane = new ElbV2DataPlane(new ConcurrentHashMap<>(), new ProxyPeerAddresses());
 
-        Map<String, Object> event = new ElbV2DataPlane(new ConcurrentHashMap<>(), new ProxyPeerAddresses())
-                .buildAlbEvent(request, forwarded, AS_RECEIVED, Buffer.buffer());
-
-        Map<String, String> headers = (Map<String, String>) event.get("headers");
+        Map<String, String> headers = (Map<String, String>) dataPlane
+                .buildAlbEvent(request, forwarded, AS_RECEIVED, Buffer.buffer(), false).get("headers");
         assertEquals("127.0.0.4, 12.34.56.78", headers.get("x-forwarded-for"));
         assertEquals("https", headers.get("x-forwarded-proto"));
         assertEquals("443", headers.get("x-forwarded-port"));
-        Map<String, List<String>> multiValueHeaders = (Map<String, List<String>>) event.get("multiValueHeaders");
+
+        Map<String, List<String>> multiValueHeaders = (Map<String, List<String>>) dataPlane
+                .buildAlbEvent(request, forwarded, AS_RECEIVED, Buffer.buffer(), true).get("multiValueHeaders");
         assertEquals(List.of("127.0.0.4, 12.34.56.78"), multiValueHeaders.get("x-forwarded-for"));
+        assertEquals(List.of("https"), multiValueHeaders.get("x-forwarded-proto"));
+        assertEquals(List.of("443"), multiValueHeaders.get("x-forwarded-port"));
     }
 
     @Test
@@ -147,27 +150,30 @@ class ElbV2ForwardedHeadersTest {
                 .add("Cookie", "name2=value2"));
 
         Map<String, Object> event = new ElbV2DataPlane(new ConcurrentHashMap<>(), new ProxyPeerAddresses())
-                .buildAlbEvent(request, mode("append"), AS_RECEIVED, Buffer.buffer());
+                .buildAlbEvent(request, mode("append"), AS_RECEIVED, Buffer.buffer(), false);
 
         assertEquals("name2=value2", ((Map<String, String>) event.get("headers")).get("cookie"));
     }
 
     @Test
     @SuppressWarnings("unchecked")
-    void lambdaHostRewriteReachesBothHeaderMaps() {
+    void lambdaHostRewriteReachesEitherHeaderFormat() {
         HttpServerRequest request = mock(HttpServerRequest.class);
         when(request.method()).thenReturn(HttpMethod.GET);
         when(request.path()).thenReturn("/");
         when(request.headers()).thenReturn(MultiMap.caseInsensitiveMultiMap()
                 .add("Host", "client.example.test").add("Host", "second.example.test"));
+        ElbV2DataPlane dataPlane = new ElbV2DataPlane(new ConcurrentHashMap<>(), new ProxyPeerAddresses());
 
-        Map<String, Object> event = new ElbV2DataPlane(new ConcurrentHashMap<>(), new ProxyPeerAddresses())
-                .buildAlbEvent(request, mode("append"), new ElbV2TargetRequest("client.example.test:8080", null),
-                        Buffer.buffer());
+        ElbV2TargetRequest rewritten = new ElbV2TargetRequest("client.example.test:8080", null);
+        Map<String, Object> singleValue = dataPlane
+                .buildAlbEvent(request, mode("append"), rewritten, Buffer.buffer(), false);
+        Map<String, Object> multiValue = dataPlane
+                .buildAlbEvent(request, mode("append"), rewritten, Buffer.buffer(), true);
 
-        assertEquals("client.example.test:8080", ((Map<String, String>) event.get("headers")).get("host"));
+        assertEquals("client.example.test:8080", ((Map<String, String>) singleValue.get("headers")).get("host"));
         assertEquals(List.of("client.example.test:8080"),
-                ((Map<String, List<String>>) event.get("multiValueHeaders")).get("host"));
+                ((Map<String, List<String>>) multiValue.get("multiValueHeaders")).get("host"));
     }
 
     @Test
@@ -180,9 +186,9 @@ class ElbV2ForwardedHeadersTest {
         ElbV2DataPlane dataPlane = new ElbV2DataPlane(new ConcurrentHashMap<>(), new ProxyPeerAddresses());
 
         Map<String, Object> event = dataPlane.buildAlbEvent(request, mode("append"),
-                new ElbV2TargetRequest(null, "/product.php?id=B09G3HRMW"), Buffer.buffer());
+                new ElbV2TargetRequest(null, "/product.php?id=B09G3HRMW"), Buffer.buffer(), false);
         Map<String, Object> withoutQuery = dataPlane.buildAlbEvent(request, mode("append"),
-                new ElbV2TargetRequest(null, "/product"), Buffer.buffer());
+                new ElbV2TargetRequest(null, "/product"), Buffer.buffer(), false);
 
         assertEquals("/product.php", event.get("path"));
         assertEquals(Map.of("id", "B09G3HRMW"), event.get("queryStringParameters"));
@@ -200,7 +206,7 @@ class ElbV2ForwardedHeadersTest {
                 .add("Host", "client.example.test").add("Host", "second.example.test:8443"));
 
         Map<String, Object> event = new ElbV2DataPlane(new ConcurrentHashMap<>(), new ProxyPeerAddresses())
-                .buildAlbEvent(request, mode("append"), AS_RECEIVED, Buffer.buffer());
+                .buildAlbEvent(request, mode("append"), AS_RECEIVED, Buffer.buffer(), true);
 
         assertEquals(List.of("client.example.test", "second.example.test:8443"),
                 ((Map<String, List<String>>) event.get("multiValueHeaders")).get("host"));

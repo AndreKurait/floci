@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.IamEnforcementFilter.CallerRefusal;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.amplify.SiteServerProxy.Call;
 import io.floci.aws.services.amplifygen3.Gen3Auth.Verified;
@@ -69,12 +70,12 @@ class Gen3BackendControllerTest {
     private final RequestContext requestContext = mock(RequestContext.class);
     private final RoutingContext routing = mock(RoutingContext.class);
     private final CurrentVertxRequest current = mock(CurrentVertxRequest.class);
-    private final IamEnforcementFilter iamEnforcement = mock(IamEnforcementFilter.class);
     private final Gen3DataApi dataApi = mock(Gen3DataApi.class);
     private final Gen3Auth auth = mock(Gen3Auth.class);
     private final Gen3BackendHost host = mock(Gen3BackendHost.class);
+    private final IamEnforcementFilter iam = mock(IamEnforcementFilter.class);
     private final Gen3BackendController backend = new Gen3BackendController(dataApi, auth,
-            host, site, iamEnforcement, requestContext, current, new ObjectMapper());
+            host, site, iam, requestContext, current, new ObjectMapper());
 
     @BeforeEach
     void routeToTheBranch() {
@@ -120,7 +121,7 @@ class Gen3BackendControllerTest {
 
         assertEquals(status, ask("GET", "/auth/ui/sign-in?key=" + key + "&redirect_uri=http://b1.test:4566/",
                 Map.of("Authorization", SIGNED)).getStatus());
-        verifyNoInteractions(iamEnforcement);
+        verifyNoInteractions(iam);
     }
 
     @Test
@@ -185,6 +186,20 @@ class Gen3BackendControllerTest {
 
     private static String inLink(String address) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(address.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void aSignedRequestNeedsConnectOnTheBranch() {
+        when(iam.signedCallerRefusalWithoutResourcePolicy(eq(SIGNED), eq("amplifygen3:Connect"), eq(branch.arn()),
+                any())).thenReturn(Optional.of(new CallerRefusal("arn", null, "no")))
+                .thenThrow(new AwsException("UnrecognizedClientException", "unknown", 403));
+
+        for (String path : List.of("/auth/admin/list-users", "/rest/notes")) {
+            Response refused = ask("GET", path, Map.of("Authorization", SIGNED));
+            assertEquals(403, refused.getStatus());
+            assertTrue(refused.getEntity().toString().contains("\"code\":\"FORBIDDEN\",\"message\":\"Forbidden\""));
+        }
+        verifyNoInteractions(auth, dataApi);
     }
 
     private void settings(String document) {
@@ -280,27 +295,18 @@ class Gen3BackendControllerTest {
         assertEquals(404, ask("GET", "/other", Map.of("Authorization", SIGNED)).getStatus());
 
         when(requestContext.getAccountId()).thenReturn("111111111111");
-        forbidden("/rest/notes", "The identity that signed the request is not of the account of the backend.");
+        Response refused = ask("GET", "/rest/notes", Map.of("Authorization", SIGNED));
+        assertEquals(403, refused.getStatus());
+        assertEquals("{\"code\":\"FORBIDDEN\",\"message\":\"The identity that signed the request is not of the "
+                + "account of the backend.\",\"details\":null,\"hint\":null}", refused.getEntity());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"/rest/notes", "/auth/admin/list-users"})
-    void aSignerThatMayNotConnectToTheBranchIsForbidden(String path) {
-        when(iamEnforcement.signedCallerRefusal(SIGNED, "amplifygen3:Connect", "arn", Map.of()))
-                .thenReturn(Optional.of(new IamEnforcementFilter.CallerRefusal("caller", null, "not authorized")))
-                .thenThrow(new AwsException("UnrecognizedClientException", "invalid token", 403))
+    @Test
+    void aSignerThatCouldNotBeCheckedIsNotAnswered() {
+        when(iam.signedCallerRefusalWithoutResourcePolicy(SIGNED, "amplifygen3:Connect", "arn", Map.of()))
                 .thenThrow(new AwsException("InternalFailure", "storage", 500));
 
-        forbidden(path, "not authorized");
-        forbidden(path, "invalid token");
-        assertThrows(AwsException.class, () -> ask("GET", path, Map.of("Authorization", SIGNED)));
-    }
-
-    private void forbidden(String path, String message) {
-        Response refused = ask("GET", path, Map.of("Authorization", SIGNED));
-        assertEquals(403, refused.getStatus());
-        assertEquals("{\"code\":\"FORBIDDEN\",\"message\":\"" + message
-                + "\",\"details\":null,\"hint\":null}", refused.getEntity());
+        assertThrows(AwsException.class, () -> ask("GET", "/rest/notes", Map.of("Authorization", SIGNED)));
     }
 
     @Test

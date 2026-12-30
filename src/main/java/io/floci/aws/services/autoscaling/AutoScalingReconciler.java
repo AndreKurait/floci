@@ -548,20 +548,30 @@ public class AutoScalingReconciler {
      * the next pass.
      */
     private void replaceUnhealthyReturns(AutoScalingGroup asg, List<AsgInstance> returning) {
-        List<String> instanceIds = returning.stream().map(AsgInstance::getInstanceId).toList();
-        List<String> stillThere = instanceIds.stream()
+        List<AsgInstance> leaving = returning;
+        List<String> stillThere = returning.stream().map(AsgInstance::getInstanceId)
                 .filter(id -> !isMissingOrTerminalEc2Instance(asg, id, TERMINATED_STATES))
                 .toList();
         AutoScalingEventPublisher.Termination termination = null;
         if (!stillThere.isEmpty()) {
+            termination = asgService.terminationObserver(asg, stillThere);
             try {
-                termination = terminateEc2Instances(asg, stillThere);
+                terminateEc2Instances(asg, stillThere, termination);
             } catch (Exception e) {
                 LOG.warnv("ASG {0}: could not terminate instance(s) {1} back from standby: {2}",
                         asg.getAutoScalingGroupName(), stillThere, e.getMessage());
-                return;
+                leaving = withIds(returning, endingIn(termination));
+                if (leaving.isEmpty()) {
+                    return;
+                }
             }
         }
+        removeUnhealthyReturns(asg, leaving, termination);
+    }
+
+    private void removeUnhealthyReturns(AutoScalingGroup asg, List<AsgInstance> returning,
+                                        AutoScalingEventPublisher.Termination termination) {
+        List<String> instanceIds = returning.stream().map(AsgInstance::getInstanceId).toList();
         failActiveSsmInvocations(asg, instanceIds);
         AutoScalingService.deregisterFromTargetGroups(elbV2Service, asg, instanceIds);
         AutoScalingService.deregisterFromClassicLoadBalancers(elbClassicService, asg, instanceIds);
@@ -583,15 +593,18 @@ public class AutoScalingReconciler {
                 asg.getAutoScalingGroupName(), instanceIds);
     }
 
-    private AutoScalingEventPublisher.Termination terminateEc2Instances(AutoScalingGroup group,
-                                                                        List<String> instanceIds) {
-        AutoScalingEventPublisher.Termination observer = asgService.terminationObserver(group, instanceIds);
+    /** The instances that end although EC2's call failed: they leave now, as no later call tells of them. */
+    private static List<String> endingIn(AutoScalingEventPublisher.Termination termination) {
+        return termination == null ? List.of() : termination.ending();
+    }
+
+    private void terminateEc2Instances(AutoScalingGroup group, List<String> instanceIds,
+                                       AutoScalingEventPublisher.Termination observer) {
         if (observer == null) {
             ec2Service.terminateInstances(group.getRegion(), instanceIds);
         } else {
             ec2Service.terminateInstancesWithCompletion(group.getRegion(), instanceIds, observer);
         }
-        return observer;
     }
 
     private void failActiveSsmInvocations(AutoScalingGroup asg, List<String> instanceIds) {
@@ -634,32 +647,32 @@ public class AutoScalingReconciler {
                 .anyMatch(Set.of("Terminate", "HealthCheck", "ReplaceUnhealthy")::contains)) {
             return false;
         }
+        // Container exit alone does not release EC2 identity, ENIs or volumes.
+        // Keep membership until normal EC2 termination succeeds so cleanup can retry.
+        AutoScalingEventPublisher.Termination termination = asgService.terminationObserver(asg, List.of(instanceId));
         try {
-            // Container exit alone does not release EC2 identity, ENIs or volumes.
-            // Keep membership until normal EC2 termination succeeds so cleanup can retry.
-            AutoScalingEventPublisher.Termination termination = terminateEc2Instances(asg, List.of(instanceId));
-            if (termination != null) {
-                try {
-                    ScalingActivity activity = asgService.recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
-                            "Terminating EC2 instance: " + instanceId,
-                            "An instance failed the EC2 health check.", "Successful");
-                    termination.activity(List.of(instanceId), activity);
-                } catch (RuntimeException failure) {
-                    LOG.warnv(failure, "Could not record termination event activity for {0}", instanceId);
-                }
-            }
-            return true;
-        } catch (AwsException failure) {
-            if ("InvalidInstanceID.NotFound".equals(failure.getErrorCode())) {
+            terminateEc2Instances(asg, List.of(instanceId), termination);
+        } catch (Exception failure) {
+            if (failure instanceof AwsException aws && "InvalidInstanceID.NotFound".equals(aws.getErrorCode())) {
                 return true;
             }
-            LOG.debugv("ASG {0}: keeping exited instance {1} for cleanup retry: {2}",
-                    asg.getAutoScalingGroupName(), instanceId, failure.getMessage());
-        } catch (Exception failure) {
-            LOG.debugv("ASG {0}: keeping exited instance {1} for cleanup retry: {2}",
-                    asg.getAutoScalingGroupName(), instanceId, failure.getMessage());
+            if (endingIn(termination).isEmpty()) {
+                LOG.debugv("ASG {0}: keeping exited instance {1} for cleanup retry: {2}",
+                        asg.getAutoScalingGroupName(), instanceId, failure.getMessage());
+                return false;
+            }
         }
-        return false;
+        if (termination != null) {
+            try {
+                ScalingActivity activity = asgService.recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
+                        "Terminating EC2 instance: " + instanceId,
+                        "An instance failed the EC2 health check.", "Successful");
+                termination.activity(List.of(instanceId), activity);
+            } catch (RuntimeException failure) {
+                LOG.warnv(failure, "Could not record termination event activity for {0}", instanceId);
+            }
+        }
+        return true;
     }
 
     private boolean isFailedStandbyReturn(AutoScalingGroup asg, String instanceId) {
@@ -757,14 +770,16 @@ public class AutoScalingReconciler {
                 : "Terminating EC2 instance(s) for refresh: ";
         String cause = scaleIn ? "An instance was terminated in response to a desired capacity change."
                 : "An instance refresh requested replacement of active instances.";
-        AutoScalingEventPublisher.Termination termination;
+        AutoScalingEventPublisher.Termination termination = asgService.terminationObserver(asg, instanceIds);
         try {
-            termination = terminateEc2Instances(asg, instanceIds);
+            terminateEc2Instances(asg, instanceIds, termination);
         } catch (Exception e) {
             LOG.warnv("ASG {0}: failed to terminate selected instances {1}: {2}",
                     asg.getAutoScalingGroupName(), instanceIds, e.getMessage());
+            List<String> ending = endingIn(termination);
             // Only real failures are recorded, not an instance that is going away or has gone in the meantime.
             List<String> stillPresent = instanceIds.stream()
+                    .filter(id -> !ending.contains(id))
                     .filter(id -> !isMissingOrTerminalEc2Instance(asg, id, TERMINATED_STATES))
                     .toList();
             List<String> untracked = untrackedTerminations(selected, stillPresent);
@@ -778,9 +793,17 @@ public class AutoScalingReconciler {
                 recordFailedActivity(asg, Type.TERMINATE_ERROR, description + untracked, cause, e,
                         withIds(selected, untracked));
             }
+            if (!ending.isEmpty()) {
+                removeTerminated(asg, selected, ending, termination, description, cause);
+            }
             return;
         }
+        removeTerminated(asg, selected, instanceIds, termination, description, cause);
+    }
 
+    private void removeTerminated(AutoScalingGroup asg, List<AsgInstance> selected, List<String> instanceIds,
+                                  AutoScalingEventPublisher.Termination termination, String description,
+                                  String cause) {
         Map<String, ScalingActivity> tracked = new LinkedHashMap<>();
         if (termination != null) {
             selected.forEach(instance -> {
