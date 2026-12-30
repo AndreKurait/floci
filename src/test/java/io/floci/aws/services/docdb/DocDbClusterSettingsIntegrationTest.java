@@ -9,9 +9,12 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.floci.aws.testing.RdsRequests.rds;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 
 /**
  * The settings a DocumentDB cluster is created with come back from DescribeDBClusters, as on a
@@ -66,6 +69,22 @@ class DocDbClusterSettingsIntegrationTest {
                 .when().post("/").then().statusCode(200)
                 .body(containsString("<VpcSecurityGroupId>" + first.getGroupId() + "</VpcSecurityGroupId>"))
                 .body(containsString("<VpcSecurityGroupId>" + second.getGroupId() + "</VpcSecurityGroupId>"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"rdsadmin", "serviceadmin"})
+    void aReservedMasterUserNameIsRefused(String reserved) {
+        rds("CreateDBCluster")
+                .formParam("DBClusterIdentifier", ID)
+                .formParam("Engine", "docdb")
+                .formParam("MasterUsername", reserved)
+                .formParam("MasterUserPassword", "secret99password")
+                .when().post("/").then().statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("InvalidParameterValue"))
+                .body("ErrorResponse.Error.Message", equalTo("MasterUsername " + reserved
+                        + " cannot be used as it is a reserved word used by the engine"));
+
+        rds("DescribeDBClusters").formParam("DBClusterIdentifier", ID).when().post("/").then().statusCode(404);
     }
 
     /** The group's name is stored lower case by RDS, and the cluster reports that name, not the spelling sent. */

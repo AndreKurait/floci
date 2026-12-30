@@ -660,6 +660,26 @@ class RdsQueryHandlerTest {
                 any(), any(), any(), any(), any(), any());
     }
 
+    @ParameterizedTest
+    @CsvSource({"CreateDBInstance, DBInstanceIdentifier, mysql", "CreateDBInstance, DBInstanceIdentifier, postgres",
+            "CreateDBCluster, DBClusterIdentifier, aurora-postgresql", "CreateDBCluster, DBClusterIdentifier, mysql"})
+    void aNewDatabaseCannotHaveTheMasterUserRdsKeepsForItself(String action, String identifier, String engine) {
+        MultivaluedMap<String, String> p = params();
+        p.putSingle(identifier, "mydb");
+        p.putSingle("Engine", engine);
+        p.putSingle("MasterUsername", "rdsadmin");
+        p.putSingle("MasterUserPassword", "Probe7pass9word");
+
+        Response response = handler.handle(action, p, "us-east-1");
+
+        assertEquals(400, response.getStatus());
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<Code>InvalidParameterValue</Code>"), body);
+        assertTrue(body.contains("<Message>MasterUsername rdsadmin cannot be used as it is a reserved word used by the"
+                + " engine</Message>"), body);
+        verifyNoInteractions(service);
+    }
+
     @Test
     void createDbInstance_rejectsMalformedPubliclyAccessible() {
         MultivaluedMap<String, String> p = params();

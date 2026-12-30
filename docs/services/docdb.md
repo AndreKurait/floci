@@ -57,7 +57,8 @@ names are only checked: one outside the region or the subnet group is refused wi
 `CreateDBInstance` keeps `AutoMinorVersionUpgrade`, `PreferredMaintenanceWindow`,
 `CopyTagsToSnapshot`, `PromotionTier` and `Tags`. `EngineVersion` must be one a live account lists
 (`3.6.0`, `4.0.0`, `5.0.0`, `5.0.1`, `8.0.0`, `8.0.1`, or the `major.minor` form of one); any other
-is refused with `Cannot find version X for docdb`, on create and on modify.
+is refused with `Cannot find version X for docdb`, on create and on modify. A `MasterUsername` of `rdsadmin` or
+`serviceadmin` returns `InvalidParameterValue`, as on AWS; a restored cluster has the master user of its source.
 
 ## Configuration
 

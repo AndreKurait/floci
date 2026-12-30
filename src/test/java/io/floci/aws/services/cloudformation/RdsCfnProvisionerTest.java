@@ -1592,6 +1592,21 @@ class RdsCfnProvisionerTest {
         verifyNoInteractions(rdsService);
     }
 
+    @ParameterizedTest
+    @CsvSource({"DBInstance, postgres", "DBCluster, aurora-postgresql"})
+    void aNewDatabaseCannotHaveTheMasterUserRdsKeepsForItself(String type, String databaseEngine) {
+        stubCreatedInstance("mydb");
+        createDbClusterEchoesRequestedId();
+
+        StackResource r = provision("Db", "AWS::RDS::" + type, """
+                {"%sIdentifier":"mydb","Engine":"%s","MasterUsername":"rdsadmin","MasterUserPassword":"secret-1"}
+                """.formatted(type, databaseEngine));
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertEquals("MasterUsername rdsadmin cannot be used as it is a reserved word used by the engine",
+                r.getStatusReason());
+    }
+
     @Test
     void parametersThatAreNoMapAreRefusedBeforeTheGroupIsCreated() {
         StackResource r = provision("Pg", "AWS::RDS::DBParameterGroup", """

@@ -13,6 +13,7 @@ import io.floci.aws.services.docdb.model.DocDbClusterSettings;
 import io.floci.aws.services.docdb.model.DocDbClusterSnapshot;
 import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.docdb.model.DocDbInstanceSettings;
+import io.floci.aws.services.rds.RdsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -24,11 +25,14 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @ApplicationScoped
 public class DocDbQueryHandler {
 
     private static final Logger LOG = Logger.getLogger(DocDbQueryHandler.class);
+    /** The names no new cluster gives its master user. A restored one has the master user of its source. */
+    private static final Set<String> RESERVED_MASTER_USERNAMES = Set.of("rdsadmin", "serviceadmin");
 
     private final DocDbService service;
     private final EmulatorConfig config;
@@ -83,6 +87,9 @@ public class DocDbQueryHandler {
         }
         String engineVersion = params.getFirst("EngineVersion");
         String masterUsername = params.getFirst("MasterUsername");
+        if (masterUsername != null && RESERVED_MASTER_USERNAMES.contains(masterUsername)) {
+            throw RdsService.reservedMasterUsername(masterUsername);
+        }
         String masterPassword = params.getFirst("MasterUserPassword");
         boolean iamEnabled = "true".equalsIgnoreCase(params.getFirst("EnableIAMDatabaseAuthentication"));
 

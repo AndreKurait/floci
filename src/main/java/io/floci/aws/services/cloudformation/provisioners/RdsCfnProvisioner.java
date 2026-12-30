@@ -590,7 +590,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     id,
                     resolveOptional(props, "Engine", engine),
                     resolveOptional(props, "EngineVersion", engine),
-                    resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUsername", engine), region, false),
+                    newMasterUsername(props, engine, region),
                     resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true),
                     resolveOptional(props, "DBName", engine),
                     firstNonBlank(resolveOptional(props, "DBInstanceClass", engine), "db.t3.micro"),
@@ -966,8 +966,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         parseServerlessV2SecondsUntilAutoPause(props, engine);
                 String engineName = resolveOptional(props, "Engine", engine);
                 String engineVersion = resolveOptional(props, "EngineVersion", engine);
-                String masterUsername = resolveDynamicReferences(
-                        resolveOptionalWithoutDynamicReferences(props, "MasterUsername", engine), region, false);
+                String masterUsername = newMasterUsername(props, engine, region);
                 String masterPassword = resolveDynamicReferences(
                         resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true);
                 boolean iamEnabled = parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
@@ -1760,6 +1759,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         return engine.resolveWithoutDynamicReferences(props.get(name));
+    }
+
+    /** The master user of a new database. */
+    private String newMasterUsername(JsonNode props, CloudFormationTemplateEngine engine, String region) {
+        String masterUsername = resolveDynamicReferences(
+                resolveOptionalWithoutDynamicReferences(props, "MasterUsername", engine), region, false);
+        RdsService.requireFreeMasterUsername(masterUsername);
+        return masterUsername;
     }
 
     private String resolveDynamicReferences(String value, String region, boolean allowSsmSecure) {

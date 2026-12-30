@@ -132,6 +132,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private static final int REPORTED_CLUSTER_ZONES = 3;
     /** Value AWS reports as the OwningService of a secret RDS manages. */
     private static final String MANAGED_SECRET_OWNING_SERVICE = "rds";
+    private static final String RESERVED_MASTER_USERNAME = "rdsadmin";
     /** The AWS managed key an instance created with StorageEncrypted and no KmsKeyId is encrypted with. */
     private static final String DEFAULT_RDS_KMS_KEY_ALIAS = "alias/aws/rds";
     private static final List<ManagedClusterParameterGroup> MANAGED_CLUSTER_PARAMETER_GROUPS = List.of(
@@ -13882,6 +13883,21 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         LOG.infov("Data API endpoint {0} for DB cluster {1}", enabled ? "enabled" : "disabled",
                 cluster.getDbClusterIdentifier());
         return RESPONSE_COPIER.convertValue(cluster, DbCluster.class);
+    }
+
+    /**
+     * Refuses a request that names the master user of a new database {@code rdsadmin}, the role RDS keeps for its own
+     * management tasks. A copy of a database is not checked: it has the master user of its source.
+     */
+    public static void requireFreeMasterUsername(String masterUsername) {
+        if (RESERVED_MASTER_USERNAME.equals(masterUsername)) {
+            throw reservedMasterUsername(masterUsername);
+        }
+    }
+
+    public static AwsException reservedMasterUsername(String masterUsername) {
+        return new AwsException("InvalidParameterValue", "MasterUsername " + masterUsername
+                + " cannot be used as it is a reserved word used by the engine", 400);
     }
 
     public static void validateBackupRetentionPeriod(int backupRetentionPeriod) {
