@@ -124,7 +124,7 @@ class OrganizationsCfnIntegrationTest {
             "AccountArn":     { "Value": { "Fn::GetAtt": ["Dev", "Arn"] } },
             "AccountStatus":  { "Value": { "Fn::GetAtt": ["Dev", "Status"] } },
             "AccountState":   { "Value": { "Fn::GetAtt": ["Dev", "State"] } },
-            "AccountPaths":   { "Value": { "Fn::GetAtt": ["Dev", "Paths"] } },
+            "AccountPaths":   { "Value": { "Fn::Join": [";", { "Fn::GetAtt": ["Dev", "Paths"] }] } },
             "AccountPath0":   { "Value": { "Fn::Select": [0, { "Fn::GetAtt": ["Dev", "Paths"] }] } },
             "AccountJoined":  { "Value": { "Fn::GetAtt": ["Dev", "JoinedMethod"] } },
             "AccountJoinedAt":{ "Value": { "Fn::GetAtt": ["Dev", "JoinedTimestamp"] } },
