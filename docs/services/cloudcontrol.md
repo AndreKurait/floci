@@ -113,15 +113,18 @@ Cloud Control.
   A create's call carries the resource's tags as `aws:RequestTag` and `aws:TagKeys`, and
   the other condition keys a property gives by name (`cloudwatch:AlarmActions`). A condition
   on any other input of the call, such as `s3:locationconstraint`, finds no key.
-  A handler is checked only where AWS says which single call it makes: 20 resource types,
-  in `src/main/resources/aws/cloudcontrol-handler-requests.json`, whose `leftOut` gives the
-  reason for each handler left out. `make cloudcontrol-handler-requests-sync` regenerates it
-  from what AWS publishes. The other types' handlers and the calls a handler makes only for
-  some requests (`iam:PassRole` on a role in `DesiredState`) are not
-  checked, since the schema's permission list says what a handler may call and not what a
-  request needs. The table also gives each type the tagging calls an update changing its
-  tags makes (`tagging`), which a stack's update decides; Floci does not serve
-  `UpdateResource`.
+  A handler is checked only where AWS says which single call it makes: 24 resource types, in
+  `src/main/resources/aws/cloudcontrol-handler-requests.json`, whose `leftOut` gives the reason
+  for each handler left out. For 20 of them AWS's emulator says it. For four EC2 types that act
+  on other resources of the account (`Snapshot`, `VolumeAttachment`, `TransitGatewayAttachment`
+  and `TransitGatewayVpcAttachment`) it is the one call the type's schema lists for the handler
+  beside those that read the resource, tag it or pass a role, and it is checked on every resource
+  it names. `make cloudcontrol-handler-requests-sync` regenerates it from what AWS publishes. The
+  other types' handlers and the calls a handler makes only for some requests (`iam:PassRole` on a
+  role in `DesiredState`) are not checked, since the schema's permission list says what a handler
+  may call and not what a request needs. The table also gives each type the tagging calls an
+  update changing its tags makes (`tagging`), which a stack's update decides; Floci does not
+  serve `UpdateResource`.
 
 ## Configuration
 
