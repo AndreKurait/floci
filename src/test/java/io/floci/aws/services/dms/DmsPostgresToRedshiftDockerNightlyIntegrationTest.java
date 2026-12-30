@@ -5,6 +5,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.PostgresOperatorProbe;
 import io.floci.aws.testing.RdsRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -87,6 +88,7 @@ class DmsPostgresToRedshiftDockerNightlyIntegrationTest {
                 "DROP TABLE IF EXISTS sales.orders",
                 "CREATE TABLE sales.orders (id int4 PRIMARY KEY, note text, amount numeric(10,2))",
                 "INSERT INTO sales.orders VALUES (1, 'first', 12.50), (2, NULL, 99.00)");
+        executeSource(PostgresOperatorProbe.statements("!~~", "name").toArray(String[]::new));
 
         String taskArn = fixture.createAndStartTask("dms-task-ok-" + suffix, """
                 {"rules":[{"rule-type":"selection","rule-id":"1","rule-name":"orders",
@@ -103,6 +105,8 @@ class DmsPostgresToRedshiftDockerNightlyIntegrationTest {
             List<String> rows = fixture.queryTarget(
                     "SELECT id || ':' || COALESCE(note, '-') || ':' || amount FROM sales.orders ORDER BY id");
             assertEquals(List.of("1:first:12.50", "2:-:99.00"), rows);
+            assertEquals(List.of("f"),
+                    DmsRedshiftTargetFixture.query(this::openSource, PostgresOperatorProbe.CALLED_SQL));
 
             Response stats = dms("DescribeTableStatistics", "{\"ReplicationTaskArn\":\"" + taskArn + "\"}")
                     .then().statusCode(200).extract().response();
@@ -130,6 +134,7 @@ class DmsPostgresToRedshiftDockerNightlyIntegrationTest {
                 "DROP TABLE IF EXISTS public.good_items",
                 "DROP TABLE IF EXISTS public.bad_items",
                 "CREATE TABLE public.bad_items (id int4 PRIMARY KEY, amount int4)");
+        fixture.executeTarget(PostgresOperatorProbe.statements("~~", "name").toArray(String[]::new));
 
         String taskArn = fixture.createAndStartTask("dms-task-err-" + suffix, """
                 {"rules":[{"rule-type":"selection","rule-id":"1","rule-name":"public",
@@ -141,6 +146,7 @@ class DmsPostgresToRedshiftDockerNightlyIntegrationTest {
             assertEquals(1, (int) described.path("ReplicationTasks[0].ReplicationTaskStats.TablesLoaded"));
             assertEquals(1, (int) described.path("ReplicationTasks[0].ReplicationTaskStats.TablesErrored"));
             assertTrue(fixture.queryTarget("SELECT label FROM public.good_items").contains("ok"));
+            assertEquals(List.of("f"), fixture.queryTarget(PostgresOperatorProbe.CALLED_SQL));
 
             Response errorStats = dms("DescribeTableStatistics", """
                     {"ReplicationTaskArn":"%s","Filters":[{"Name":"table-state","Values":["Table error"]}]}"""

@@ -22,6 +22,9 @@ import java.util.List;
  * or {@code TIME WITH TIME ZONE} normalized to UTC, {@code MONEY} as a plain number, a boolean as {@code true} or
  * {@code false}, and an infinite timestamp as the bound the DMS User Guide gives. Dates are written in ISO form
  * whatever the source's default {@code DateStyle}.
+ *
+ * <p>Rows are read with the search path of the endpoint's user, as a function a view calls may look names up by it, so
+ * the types, functions and operators of these statements are named with their schema.
  */
 public final class PostgresSourceCatalog {
 
@@ -117,19 +120,20 @@ public final class PostgresSourceCatalog {
     private static String selectExpression(SourceColumn column) {
         String name = PostgresWire.quoteIdentifier(column.name());
         return switch (column.sourceType()) {
-            case "bool" -> name + "::text";
-            case "bytea" -> "encode(" + name + ", 'hex')";
+            case "bool" -> name + "::pg_catalog.text";
+            case "bytea" -> "pg_catalog.encode(" + name + ", 'hex')";
             case "money" -> name + "::numeric";
-            case "timetz" -> "(" + name + " AT TIME ZONE 'UTC')::time::text";
-            case "timestamp" -> finiteTimestamp(name, name + "::text");
-            case "timestamptz" -> finiteTimestamp(name, "(" + name + " AT TIME ZONE 'UTC')::text");
+            case "timetz" -> "(" + name + " AT TIME ZONE 'UTC')::time::pg_catalog.text";
+            case "timestamp" -> finiteTimestamp(name, name + "::pg_catalog.text");
+            case "timestamptz" -> finiteTimestamp(name, "(" + name + " AT TIME ZONE 'UTC')::pg_catalog.text");
             default -> name;
         };
     }
 
     private static String finiteTimestamp(String name, String finite) {
-        return "CASE WHEN " + name + " = 'infinity' THEN '" + POSITIVE_INFINITY + "' WHEN " + name
-                + " = '-infinity' THEN '" + NEGATIVE_INFINITY + "' ELSE " + finite + " END";
+        String equals = name + " OPERATOR(pg_catalog.=) ";
+        return "CASE WHEN " + equals + "'infinity' THEN '" + POSITIVE_INFINITY + "' WHEN " + equals
+                + "'-infinity' THEN '" + NEGATIVE_INFINITY + "' ELSE " + finite + " END";
     }
 
     private static char firstChar(String value) {
