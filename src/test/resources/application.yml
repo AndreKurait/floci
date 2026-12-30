@@ -460,6 +460,7 @@ floci:
       max-health-check-interval-millis: 0
       enabled: true
       mock: true
+      cloudwatch-metrics-enabled: false   # tests publish themselves, so no tick stamps another test's load balancer behind its back
       backend-keep-alive: true
       backend-keep-alive-timeout-seconds: 60
 

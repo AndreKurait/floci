@@ -4929,6 +4929,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("false")
         boolean mock();
 
+        /**
+         * Publish the AWS/ApplicationELB capacity metrics (ConsumedLCUs and ConsumedLBCapacityUnits) of every
+         * Application Load Balancer once a minute.
+         * Env: FLOCI_SERVICES_ELBV2_CLOUDWATCH_METRICS_ENABLED
+         */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
+
         /** Reuse backend HTTP/1.x connections between ordinary forwarded requests. */
         @WithDefault("true")
         boolean backendKeepAlive();
