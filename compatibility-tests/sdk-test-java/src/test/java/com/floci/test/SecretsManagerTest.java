@@ -534,7 +534,19 @@ class SecretsManagerTest {
                 .secretId(secretArn)
                 .build());
         assertThat(got.arn()).isEqualTo(secretArn);
-        assertThat(got.resourcePolicy()).isEqualTo(policy);
+        // AWS returns the policy laid out over several lines, as its own JSON writer prints it.
+        assertThat(got.resourcePolicy()).isEqualTo("""
+                {
+                  "Version" : "2012-10-17",
+                  "Statement" : [ {
+                    "Effect" : "Allow",
+                    "Principal" : {
+                      "AWS" : "*"
+                    },
+                    "Action" : "secretsmanager:GetSecretValue",
+                    "Resource" : "*"
+                  } ]
+                }""");
 
         DeleteResourcePolicyResponse deleted = sm.deleteResourcePolicy(DeleteResourcePolicyRequest.builder()
                 .secretId(secretArn)

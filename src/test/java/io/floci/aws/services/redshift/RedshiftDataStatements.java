@@ -17,11 +17,14 @@ final class RedshiftDataStatements {
 
     private RedshiftDataStatements() {}
 
-    /** Returns the statement's description once it has finished, failed or been aborted. */
+    /**
+     * Returns the statement's description once it has finished, failed or been aborted. It asks in the calling
+     * thread, whose request the statement's owner is read from.
+     */
     static ObjectNode awaitDataStatement(RedshiftDataService service, String statementId) {
         ObjectNode describe = JSON.createObjectNode().put("Id", statementId);
-        return Awaitility.await().atMost(Duration.ofSeconds(30)).pollDelay(Duration.ZERO)
-                .pollInterval(Duration.ofMillis(50))
+        return Awaitility.await().pollInSameThread().atMost(Duration.ofSeconds(30))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50))
                 .until(() -> service.describeStatement(describe),
                         status -> FINAL_STATUSES.contains(status.get("Status").asString()));
     }

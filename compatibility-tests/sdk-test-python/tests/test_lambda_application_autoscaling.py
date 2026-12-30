@@ -139,13 +139,16 @@ def test_lambda_metric_alarms_drive_real_capacity(
         invoke_provisioned(lambda_client, function)
         activities = scaling_client.describe_scaling_activities(**target(function))["ScalingActivities"]
         assert activities
+        # The invocation reported half of the capacity in use, above the lower alarm's threshold, so its minute, this
+        # one or the one before, is outweighed too.
+        now = datetime.now(timezone.utc)
         cloudwatch_client.put_metric_data(
             Namespace="AWS/Lambda",
             MetricData=[
                 {"MetricName": "ProvisionedConcurrencyUtilization", "Dimensions": dimensions,
                  "Timestamp": now - timedelta(seconds=60 * minute),
                  "StatisticValues": {"SampleCount": 100, "Sum": 0, "Minimum": 0, "Maximum": 0}}
-                for minute in range(1, 7)
+                for minute in range(7)
             ],
         )
         capacity(lambda_client, function, 1)

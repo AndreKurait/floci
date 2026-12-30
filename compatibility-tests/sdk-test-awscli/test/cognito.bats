@@ -230,7 +230,7 @@ teardown() {
     [[ "$output" == *"ValidationException"* ]]
 }
 
-@test "Cognito: describe-user-pool returns all 20 standard SchemaAttributes" {
+@test "Cognito: describe-user-pool returns all 21 standard SchemaAttributes" {
     out=$(aws_cmd cognito-idp create-user-pool --pool-name "bats-test-pool-$(unique_name)")
     POOL_ID=$(json_get "$out" '.UserPool.Id')
 
@@ -238,12 +238,12 @@ teardown() {
     assert_success
 
     count=$(echo "$output" | jq '.UserPool.SchemaAttributes | length')
-    [ "$count" -eq 20 ]
+    [ "$count" -eq 21 ]
 
     for attr in sub name given_name family_name middle_name nickname \
                 preferred_username profile picture website email email_verified \
                 gender birthdate zoneinfo locale phone_number phone_number_verified \
-                address updated_at; do
+                address updated_at identities; do
         found=$(echo "$output" | jq --arg n "$attr" '[.UserPool.SchemaAttributes[] | select(.Name == $n)] | length')
         [ "$found" -eq 1 ] || { echo "missing standard attribute: $attr"; return 1; }
     done
