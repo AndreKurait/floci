@@ -45,9 +45,8 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
                 throw new AwsException("ValidationError", "Composite action suppression is not supported", 400);
             }
         }
-        if (resource.getAttributes().containsKey(SNAPSHOT)) {
-            throw new AwsException("ResourceConflictException", "Alarm update cleanup is still pending", 400);
-        }
+        // One still here is of an earlier update that was paused or skipped; this one starts from what that left.
+        resource.getAttributes().remove(SNAPSHOT);
         NamedChange change = ctx.changes(TYPE, props, ctx.resolveOptional(props, "AlarmName"),
                 resource.getLogicalId(), 255, false, UnaryOperator.identity());
         String name = change.name();

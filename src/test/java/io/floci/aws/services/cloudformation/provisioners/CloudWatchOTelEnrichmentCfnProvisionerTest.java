@@ -143,15 +143,18 @@ class CloudWatchOTelEnrichmentCfnProvisionerTest {
     }
 
     @Test
-    void anUpdateWhileTheLastOnesCleanupIsPendingIsRefused() {
+    void anUpdateAfterAPausedOneIsUndoneToWhatThatOneLeft() {
+        when(enrichments.get(REGION)).thenReturn(Optional.of(enrichment(List.of(
+                new MetricStreamFilter("AWS/Lambda", List.of())))));
         StackResource resource = resource();
         resource.getAttributes().put(SNAPSHOT, "{}");
 
-        AwsException refused = assertThrows(AwsException.class,
-                () -> provisioner.provision(resource, SQS, standalone(ACCOUNT, SQS)));
+        provisioner.provision(resource, SQS, standalone(ACCOUNT, SQS));
+        assertTrue(provisioner.rollbackUpdate(resource));
 
-        assertEquals("ResourceConflictException", refused.getErrorCode());
-        verify(enrichments, never()).update(anyString(), any(), any(), any());
+        ArgumentCaptor<List<MetricStreamFilter>> restored = filters();
+        verify(enrichments).restore(eq(REGION), restored.capture(), eq(List.of()));
+        assertEquals(List.of("AWS/Lambda[]"), render(restored.getValue()));
     }
 
     @Test

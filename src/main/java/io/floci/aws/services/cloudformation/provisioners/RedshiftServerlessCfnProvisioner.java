@@ -147,6 +147,8 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
     }
 
     private NamedChange provisionNamespace(StackResource r, JsonNode props, ProvisionContext ctx, boolean priorIsStub) {
+        // One still here is of an earlier update that was paused or skipped; this one starts from what that left.
+        r.getAttributes().remove(REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR);
         NamedChange change = ctx.changes(NAMESPACE, props, ctx.resolveOptional(props, "NamespaceName"),
                 r.getLogicalId(), NAME_MAX_LENGTH, true, UnaryOperator.identity(), priorIsStub);
         String name = change.name();
@@ -172,9 +174,6 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
                         "DbName cannot be changed in place; it is fixed when the namespace is created, so "
                                 + "remove the namespace from the template and add it back",
                         400);
-            }
-            if (r.getAttributes().containsKey(REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR)) {
-                throw new AwsException("ConflictException", "Namespace update rollback is still pending.", 400);
             }
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
             snapshot.set("attributes", MAPPER.valueToTree(r.getAttributes()));

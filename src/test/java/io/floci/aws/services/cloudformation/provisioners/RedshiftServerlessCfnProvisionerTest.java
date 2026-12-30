@@ -157,6 +157,30 @@ class RedshiftServerlessCfnProvisionerTest {
         assertEquals(Map.of("env", "dev"), tags.getValue());
     }
 
+    /** The first update is neither committed nor rolled back, as when a later resource paused it. */
+    @Test
+    void aNamespaceUpdateAfterAPausedOneIsUndoneToWhatThatOneLeft() throws Exception {
+        NamespaceUpdateSnapshot stable = new NamespaceUpdateSnapshot(namespace("existing-ns"), null);
+        Namespace changed = namespace("existing-ns");
+        changed.setLogExports(List.of("first"));
+        when(service.getNamespace("existing-ns", REGION)).thenReturn(changed);
+        when(service.snapshotNamespaceUpdate("existing-ns", REGION))
+                .thenReturn(stable, new NamespaceUpdateSnapshot(changed, null));
+        when(service.reconcileNamespace(eq("existing-ns"), any(), any(), any(), any(), anyList(), anyList(),
+                eq(false), any(), eq(REGION))).thenReturn(changed);
+        StackResource resource = resource(NAMESPACE_TYPE, "existing-ns");
+        JsonNode props = mapper.readTree("{\"NamespaceName\":\"existing-ns\"}");
+        provisioner.provision(resource, props, namedNamespaceContext("existing-ns"));
+        provisioner.provision(resource, props, namedNamespaceContext("existing-ns"));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        ArgumentCaptor<NamespaceUpdateSnapshot> restored = ArgumentCaptor.forClass(NamespaceUpdateSnapshot.class);
+        verify(service).restoreNamespaceUpdate(restored.capture(), eq(REGION));
+        assertEquals(List.of("first"), restored.getValue().namespace().getLogExports());
+        assertFalse(provisioner.retainsFailedUpdateState(resource));
+    }
+
     @Test
     void namespaceRollbackRetainsSnapshotOnFailureAndRestoresAttributesOnRetry() throws Exception {
         Namespace previous = namespace("existing-ns");

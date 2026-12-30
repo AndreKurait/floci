@@ -64,6 +64,8 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        // One still here is of an earlier update that was paused or skipped; this one starts from what that left.
+        clearUpdate(r);
         JsonNode resolved = pruneNoValue(ctx.engine().resolveNode(markNoValue(props)));
         MetricFilter definition = definition(resolved);
         String explicitName = string(resolved, "FilterName", false, 1, 512, "[^:*]+");
@@ -124,9 +126,6 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private ObjectNode snapshot(StackResource r, Identity prior, Identity target, String region) {
-        if (r.getAttributes().containsKey(SNAPSHOT)) {
-            throw new IllegalStateException("Metric filter update still needs rollback or commit: " + r.getLogicalId());
-        }
         ObjectNode priorState = currentState(r, prior);
         resolveUnknown(r, priorState, null, region);
         ObjectNode snapshot = MAPPER.createObjectNode();

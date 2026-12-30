@@ -58,6 +58,27 @@ class CloudWatchCompositeAlarmCfnProvisionerTest {
     }
 
     @Test
+    void anUpdateAfterAPausedOneIsUndoneToWhatThatOneLeft() {
+        CloudWatchMetricsService service = mock(CloudWatchMetricsService.class);
+        CloudWatchCompositeAlarmCfnProvisioner provisioner = new CloudWatchCompositeAlarmCfnProvisioner(service);
+        CompositeAlarm first = new CompositeAlarm();
+        first.setAlarmName("kept");
+        first.setAlarmRule("TRUE");
+        when(service.describeCompositeAlarms(List.of("kept"), null, REGION)).thenReturn(List.of(first));
+        StackResource resource = resource(TYPE, "Alarm");
+        resource.setPhysicalId("kept");
+        resource.getAttributes().put("FlociCompositeAlarmSnapshot", "{}");
+        JsonNode props = JacksonConfig.jsonMapper().createObjectNode()
+                .put("AlarmName", "kept").put("AlarmRule", "FALSE");
+
+        provisioner.provision(resource, props, ctx("kept", props));
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(service).putCompositeAlarm(argThat(alarm -> "TRUE".equals(alarm.getAlarmRule())), eq(REGION));
+        assertFalse(provisioner.retainsFailedUpdateState(resource));
+    }
+
+    @Test
     void inPlaceUpdateRetriesPreviouslyDisplacedAlarmCleanup() {
         CloudWatchMetricsService service = mock(CloudWatchMetricsService.class);
         doAnswer(call -> {

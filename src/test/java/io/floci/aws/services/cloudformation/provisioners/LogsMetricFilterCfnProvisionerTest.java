@@ -232,6 +232,18 @@ class LogsMetricFilterCfnProvisionerTest {
         assertTrue(service.findMetricFilter(GROUP, "bad", REGION).isEmpty());
     }
 
+    /** The first update is neither committed nor rolled back, as when a later resource paused it. */
+    @Test
+    void anUpdateAfterAPausedOneIsUndoneToWhatThatOneLeft() {
+        StackResource r = create(props());
+        update(r, props().put("FilterPattern", "first"));
+        update(r, props().put("FilterPattern", "second"));
+        assertEquals("second", filter(GROUP, "errors").getFilterPattern());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals("first", filter(GROUP, "errors").getFilterPattern());
+    }
+
     @Test
     void inPlaceRollbackRestoresEveryTransformationAndFlagWithoutRecreating() {
         StackResource r = create(props());
