@@ -22,6 +22,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -35,6 +36,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -238,6 +240,46 @@ class AslExecutorTaskHistoryEventsTest {
     void credentialsNamingNoRoleAreOmitted() throws Exception {
         assertFalse(scheduledDetails("TaskScheduled", SQS_RESOURCE,
                 "\"Credentials\": {\"RoleArn\": 42},", "{}").containsKey("taskCredentials"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"TimeoutSecondsPath\": \"$.budget\", \"HeartbeatSecondsPath\": \"$.gap\",",
+            "\"InputPath\": \"$.nested\", \"TimeoutSecondsPath\": \"$.budget\", \"HeartbeatSeconds\": 5,",
+            "\"TimeoutSecondsPath\": \"$$.Execution.Input.budget\", \"HeartbeatSecondsPath\": \"$.nested.gap\",",
+            "\"QueryLanguage\": \"JSONata\", \"TimeoutSeconds\": \"{% $states.input.gap * 6 %}\","
+                    + " \"HeartbeatSeconds\": \"{% $states.input.gap %}\","})
+    void timesReadFromTheInputAppearInTaskScheduled(String times) throws Exception {
+        Map<String, Object> scheduled = scheduledDetails("TaskScheduled", SQS_RESOURCE, times,
+                "{\"budget\": 30, \"gap\": 5, \"nested\": {\"budget\": 30, \"gap\": \"5\"}}");
+
+        assertEquals(30L, scheduled.get("timeoutInSeconds"));
+        assertEquals(5L, scheduled.get("heartbeatInSeconds"));
+    }
+
+    /** The first two causes are AWS's own. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            "TimeoutSecondsPath": "$.over" | States.Runtime | The value referenced by TimeoutSecondsPath must be an \
+            integer between 0 and 99999999 but was 100000000
+            "HeartbeatSecondsPath": "$.text" | States.Runtime | The HeartbeatSecondsPath parameter cannot be parsed \
+            as a long value: $.text == "soon"
+            "HeartbeatSecondsPath": "$.absent" | States.Runtime | The JSONPath '$.absent' specified for the field \
+            'HeartbeatSecondsPath' could not be found in the input '{"over":100000000,"text":"soon"}'
+            "QueryLanguage": "JSONata", "TimeoutSeconds": "{% $states.input.text %}" | States.QueryEvaluationError | \
+            TimeoutSeconds must evaluate to an integer between 0 and 99999999
+            """, quoteCharacter = '`')
+    void timesThatAreNoSecondsFailTheTaskBeforeItIsScheduled(String times, String error, String cause)
+            throws Exception {
+        ArrayList<HistoryEvent> history = new ArrayList<>();
+        Execution execution = run("""
+                {"StartAt": "Send", "States": {"Send": {"Type": "Task", "Resource": "%s", %s, "End": true}}}
+                """.formatted(SQS_RESOURCE, times), "{\"over\":100000000,\"text\":\"soon\"}",
+                testCase(Map.of("Send", List.of(returnStep(0, 0, "{}")))), history);
+
+        assertEquals(error, execution.getError());
+        assertTrue(execution.getCause().endsWith(cause), execution.getCause());
+        assertFalse(typesOf(history).contains("TaskScheduled"), "history: " + typesOf(history));
     }
 
     private Map<String, Object> scheduledDetails(String eventType, String resource, String credentials, String input)
