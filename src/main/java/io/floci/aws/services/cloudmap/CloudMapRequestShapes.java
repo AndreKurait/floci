@@ -31,15 +31,6 @@ final class CloudMapRequestShapes {
     }
 
     static void check(String operation, JsonNode request) {
-        CHECK.check(operation, request);
-    }
-
-    /** Checks the attribute filters of DiscoverInstances alone. */
-    static void checkDiscoveryFilters(JsonNode request) {
-        for (String member : new String[] {"QueryParameters", "OptionalParameters"}) {
-            if (request.hasNonNull(member)) {
-                DISCOVERY.checkMember("DiscoverInstances", member, request.get(member));
-            }
-        }
+        ("DiscoverInstances".equals(operation) ? DISCOVERY : CHECK).check(operation, request);
     }
 }
