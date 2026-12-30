@@ -831,6 +831,14 @@ public final class ContainerStorageHelper {
             LOG.infov("Retained Docker volume {0}. Remove manually: docker volume rm {0}", volumeName);
             return;
         }
+        removeOwnedVolumeNotSeeded(config, lifecycleManager, volumeName);
+    }
+
+    /** What {@link #removeOwnedNamedVolume} does with a volume the policy removes, for one that goes whatever it says. */
+    public static void removeOwnedVolumeNotSeeded(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String volumeName) {
         try {
             if (seededByState(config, lifecycleManager, volumeName)) {
                 return;
@@ -842,8 +850,11 @@ public final class ContainerStorageHelper {
         lifecycleManager.removeOwnedVolume(volumeName);
     }
 
-    /** Whether a data volume the policy removes stays, as {@link FlociOwnership#seededByState} says. */
-    private static boolean seededByState(
+    /**
+     * Whether a data volume that would go with its resource stays, as {@link FlociOwnership#seededByState} says. Throws
+     * when Docker does not say what labels it has.
+     */
+    public static boolean seededByState(
             EmulatorConfig config,
             ContainerLifecycleManager lifecycleManager,
             String volumeName) {

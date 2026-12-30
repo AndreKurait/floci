@@ -1907,6 +1907,20 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         return lifecycleManager.removeOwnedVolumeOutcome(name) != ContainerLifecycleManager.VolumeRemoval.FAILED;
     }
 
+    // Removes a volume that goes as its cluster ends, as removeOwnedVolume does. A Floci in memory keeps one of a cluster
+    // whose record it loaded at its start: a Floci started on that state directory again has the cluster.
+    private boolean removeVolumeOfEnded(String name) {
+        try {
+            if (ContainerStorageHelper.seededByState(config, lifecycleManager, name)) {
+                return true;
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv("Volume {0} was not removed: {1}", name, e.getMessage());
+            return false;
+        }
+        return removeOwnedVolume(name);
+    }
+
     // Removes a node's container and, when asked, its volume; a removal Docker refuses leaves it known, so the next
     // reset or shutdown tries again. Whether it has gone.
     private boolean removeNode(String name, boolean withVolume) {
@@ -4017,11 +4031,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         }
         try {
             for (String node : nodeContainers(clusterId).keySet()) {
-                nodesGone &= removeNode(node, true);
+                nodesGone &= removeNode(node, false) && removeVolumeOfEnded(node);
             }
             // A node's data whose container a shutdown removed, which no list of containers finds.
             for (String volume : nodeVolumes(clusterId).keySet()) {
-                nodesGone &= removeOwnedVolume(volume);
+                nodesGone &= removeVolumeOfEnded(volume);
             }
         } catch (RuntimeException e) {
             // The rest is removed all the same, and the cluster's storage is asked for again.
@@ -4043,14 +4057,14 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         SparkJobRunner.Storage storage = volumes(clusterId);
         // Each is tried, so one Docker refused does not keep the others.
         boolean networkGone = lifecycleManager.removeNetwork(hdfsName(clusterId));
-        boolean homeGone = removeOwnedVolume(storage.home());
-        boolean mntGone = removeOwnedVolume(storage.mnt());
-        boolean metricsGone = removeOwnedVolume(storage.metricsCollector());
+        boolean homeGone = removeVolumeOfEnded(storage.home());
+        boolean mntGone = removeVolumeOfEnded(storage.mnt());
+        boolean metricsGone = removeVolumeOfEnded(storage.metricsCollector());
         boolean sidecarDataGone = true;
         for (EmrSidecar kind : EmrSidecar.all()) {
-            sidecarDataGone &= removeOwnedVolume(sidecarDataName(clusterId, kind));
+            sidecarDataGone &= removeVolumeOfEnded(sidecarDataName(clusterId, kind));
         }
-        return removeOwnedVolume(hdfsName(clusterId)) && mntGone && homeGone && metricsGone && networkGone
+        return removeVolumeOfEnded(hdfsName(clusterId)) && mntGone && homeGone && metricsGone && networkGone
                 && containerGone && engineGone && sidecarsGone && sidecarDataGone && nodesGone && relayGone;
     }
 
@@ -4085,7 +4099,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         lifecycleManager.removeIfExistsStrict(historyUiName(clusterId));
         historyContainers.remove(historyUiName(clusterId));
         String name = historyName(clusterId);
-        boolean volumeGone = removeOwnedVolume(name);
+        boolean volumeGone = removeVolumeOfEnded(name);
         boolean detached = detachFloci(name);
         return lifecycleManager.removeNetwork(name) && volumeGone && detached;
     }
