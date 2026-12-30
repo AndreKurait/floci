@@ -1454,9 +1454,15 @@ class RequestResourceMembersTest {
         assertEquals(List.of("thing"), parseUnchecked("{\"namespaces\":{\"a\":[]}," + kinds
                 + ",\"operations\":{\"a:Op\":{\"types\":[\"kind\"],\"resources\":[]," + makes + "}}}")
                 .makes().get("a:Op").getFirst().types());
+        // One of a type its action takes, which the operation isn't checked on (Batch's SubmitJob makes a job).
+        assertEquals(List.of("thing"), parseUnchecked("{\"namespaces\":{\"a\":[]}," + formats
+                + ",\"operations\":{\"a:Op\":{\"types\":[\"thing\"],\"resources\":[],"
+                + "\"makes\":[{\"type\":\"thing\",\"fill\":{}}]}}}")
+                .makes().get("a:Op").getFirst().types());
         for (String bad : List.of("\"types\":[\"thing\"],\"resources\":[]," + makes, "\"types\":[],\"resources\":[],"
                 + "\"makes\":[{\"type\":\"thing\",\"fill\":{},\"made\":true}]", "\"types\":[],\"resources\":[],"
-                + "\"makes\":[{\"types\":[\"thing\"],\"arn\":\"ThingArn\"}]")) {
+                + "\"makes\":[{\"types\":[\"thing\"],\"arn\":\"ThingArn\"}]", "\"types\":[\"thing\"],\"resources\":[{"
+                + "\"type\":\"thing\",\"fill\":{}}],\"makes\":[{\"type\":\"thing\",\"fill\":{}}]")) {
             assertThrows(IllegalStateException.class, () -> parse("{\"namespaces\":{\"a\":[]}," + formats
                     + ",\"operations\":{\"a:Op\":{" + bad + "}}}"), bad);
         }
