@@ -142,14 +142,14 @@ public class RamService implements StoredResourceArns {
     public ResourceShare createResourceShare(String name, List<String> principals,
                                              List<String> resourceArns, boolean allowExternalPrincipals,
                                              String region, String owningAccountId) {
-        return createResourceShare(name, principals, resourceArns, allowExternalPrincipals, Map.of(), region,
-                owningAccountId);
+        return createResourceShare(name, principals, resourceArns, allowExternalPrincipals, region, owningAccountId,
+                Map.of());
     }
 
-    /** Makes the share with its tags, so that no request finds it without them. */
+    /** Creates the share with the tags the request carries, as AWS stores them with the share. */
     public ResourceShare createResourceShare(String name, List<String> principals,
                                              List<String> resourceArns, boolean allowExternalPrincipals,
-                                             Map<String, String> tags, String region, String owningAccountId) {
+                                             String region, String owningAccountId, Map<String, String> tags) {
         if (name == null || name.isEmpty()) {
             throw new AwsException("InvalidParameterException",
                     "Name cannot be empty. Specify a value for Name and try again.", 400);
