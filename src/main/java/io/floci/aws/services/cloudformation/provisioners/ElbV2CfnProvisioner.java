@@ -365,17 +365,14 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts back what an update changed on a kept load balancer: the attributes, the IP address type, and
-     * the subnets and security groups it was moved off. All are tried, and a failure of one propagates once
+     * Puts back what an update changed on a kept load balancer: the tags, the attributes, the IP address type,
+     * and the subnets and security groups it was moved off. All are tried, and a failure of one propagates once
      * the others have run, as for a target group.
      */
     private boolean restorePriorLoadBalancer(StackResource resource) {
-        restoreEach(() -> {
-            restorePriorTags(resource);
-            loadBalancerSourceNat.restore(resource);
-            loadBalancerAttributes.restore(resource);
-            restorePriorAttributes(resource);
-        }, () -> loadBalancerSettings.restore(resource), () -> restorePriorNetwork(resource));
+        restoreEach(() -> restorePriorTags(resource), () -> loadBalancerSourceNat.restore(resource),
+                () -> loadBalancerAttributes.restore(resource), () -> restorePriorAttributes(resource),
+                () -> loadBalancerSettings.restore(resource), () -> restorePriorNetwork(resource));
         return true;
     }
 

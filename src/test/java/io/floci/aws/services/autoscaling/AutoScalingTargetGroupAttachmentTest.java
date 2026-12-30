@@ -32,6 +32,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 /**
@@ -42,7 +43,8 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 class AutoScalingTargetGroupAttachmentTest {
 
     private final ElbV2Service targets = mock(ElbV2Service.class);
-    private final AutoScalingService service = AutoScalingGroupFixtures.service(targets, mock(ElbClassicService.class));
+    private final ElbClassicService classic = mock(ElbClassicService.class);
+    private final AutoScalingService service = AutoScalingGroupFixtures.service(targets, classic);
     private final AutoScalingGroup group = ordinaryGroup(service);
 
     AutoScalingTargetGroupAttachmentTest() {
@@ -87,6 +89,41 @@ class AutoScalingTargetGroupAttachmentTest {
         InOrder order = inOrder(targets, service.ec2Service);
         order.verify(targets).deregisterTargets(eq(REGION), eq("tg-attached"), exactlyTargets(IN_SERVICE, STANDBY));
         order.verify(service.ec2Service).terminateInstances(REGION, List.of(IN_SERVICE, STANDBY));
+    }
+
+    /** EC2 no longer has one member, so the others are ended one by one until one is refused. */
+    @Test
+    void rejectedTerminationRestoresTheTrafficOfTheMembersThatStay() {
+        group.setLoadBalancerNames(List.of("classic"));
+        group.getInstances().clear();
+        List<String> ids = List.of("i-ended", "i-refused", "i-next");
+        ids.forEach(id -> group.getInstances().add(AutoScalingGroupFixtures.member(id, "InService")));
+        group.getInstances().add(AutoScalingGroupFixtures.member(STANDBY, "Standby"));
+        List<String> all = List.of("i-ended", "i-refused", "i-next", STANDBY);
+        doThrow(new AwsException("InvalidInstanceID.NotFound", "Already removed", 400))
+                .when(service.ec2Service).terminateInstances(REGION, all);
+        AwsException failure = new AwsException("InternalError", "Termination failed", 500);
+        doThrow(failure).when(service.ec2Service).terminateInstances(REGION, List.of("i-refused"));
+
+        assertSame(failure, assertThrows(AwsException.class, () -> service.deleteAutoScalingGroup(REGION, GROUP, true)));
+
+        verify(targets).deregisterTargets(eq(REGION), eq("tg-attached"), exactlyTargets(all.toArray(String[]::new)));
+        verify(classic).deregisterInstances(REGION, "classic", all);
+        verify(service.ec2Service).terminateInstances(REGION, List.of("i-ended"));
+        verify(targets).registerTargets(eq(REGION), eq("tg-attached"), exactlyTargets("i-refused", "i-next"));
+        verify(classic).registerInstances(REGION, "classic", List.of("i-refused", "i-next"));
+        verifyNoMoreInteractions(targets, classic);
+    }
+
+    @Test
+    void aTargetGroupThatRefusesTheMembersOfADeletedGroupGetsThemBack() {
+        AwsException refusal = new AwsException("Throttling", "Rate exceeded", 400);
+        doThrow(refusal).when(targets).deregisterTargets(eq(REGION), eq("tg-attached"), anyList());
+
+        assertSame(refusal, assertThrows(AwsException.class, () -> service.deleteAutoScalingGroup(REGION, GROUP, true)));
+
+        verify(targets).registerTargets(eq(REGION), eq("tg-attached"), onlyTarget(IN_SERVICE));
+        verifyNoInteractions(service.ec2Service);
     }
 
     @Test

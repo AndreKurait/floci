@@ -111,10 +111,16 @@ public class ElastiCacheMemcachedContainerManager implements ShutdownHook {
         return lifecycleManager.isDockerReachable();
     }
 
-    /** {@code region} is null for a cluster recorded without one, which then counts as the default region's. */
+    /**
+     * Starts the container of the cluster that runs under {@code clusterId}, a
+     * {@linkplain CacheRuntimeIds runtime id}. {@code region} is null for a cluster recorded without one, which then
+     * counts as the default region's.
+     */
     public ElastiCacheContainerHandle start(String clusterId, String image, String region) {
         String effectiveRegion = region != null ? region : regionResolver.getDefaultRegion();
         LOG.infov("Starting Memcached container for cluster: {0}", clusterId);
+        String cacheId = CacheRuntimeIds.cacheId(clusterId);
+        String accountId = CacheRuntimeIds.accountId(regionResolver, clusterId);
 
         String containerName = ContainerStorageHelper.resourceName(config, "memcached", null, clusterId);
         Optional<Integer> memoryMb = config.services().elasticache().containerMemoryMb();
@@ -129,7 +135,7 @@ public class ElastiCacheMemcachedContainerManager implements ShutdownHook {
                 .withLogRotation()
                 .withPushedLogs()
                 .withLabels(ContainerStorageHelper.ownedIdentityLabels(
-                        config, "elasticache", clusterId, regionResolver.getAccountId(), effectiveRegion));
+                        config, "elasticache", cacheId, accountId, effectiveRegion));
         ContainerStorageHelper.applyLimits(specBuilder, memoryMb, cpuUnits);
 
         if (!exposesOnlyToItsNetwork()) {
@@ -152,10 +158,10 @@ public class ElastiCacheMemcachedContainerManager implements ShutdownHook {
         String shortId = info.containerId().length() >= 8
                 ? info.containerId().substring(0, 8)
                 : info.containerId();
-        String logGroup = "/aws/elasticache/cluster/" + clusterId + "/engine-log";
+        String logGroup = "/aws/elasticache/cluster/" + cacheId + "/engine-log";
         String logStream = logStreamer.generateLogStreamName(shortId);
 
-        Closeable logHandle = logStreamer.attachPolled(
+        Closeable logHandle = logStreamer.attachPolledForAccount(accountId,
                 info.containerId(), logGroup, logStream, effectiveRegion, "elasticache-memcached:" + clusterId);
         handle.setLogStream(logHandle);
 

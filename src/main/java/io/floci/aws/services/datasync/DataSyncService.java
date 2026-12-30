@@ -289,7 +289,7 @@ public class DataSyncService implements StoredResourceArns {
         task.setDestinationLocationArn(destinationArn);
         task.setCloudWatchLogGroupArn(optionalText(request, "CloudWatchLogGroupArn"));
         ObjectNode options = overlaid(defaultOptions(taskMode), request.get("Options"));
-        task.setOptions(takesFormerValues ? options : checked(options, taskMode));
+        task.setOptions(takesFormerValues ? options : checked(options, mapper.createObjectNode(), taskMode));
         task.setExcludes(filterList(request.get("Excludes")));
         task.setIncludes(filterList(request.get("Includes")));
         task.setSchedule(copyOrNull(request.get("Schedule")));
@@ -726,12 +726,12 @@ public class DataSyncService implements StoredResourceArns {
 
     // ---- Helpers ----
 
-    /** The options of an update, checked as a new task's unless the task has them already or had them before. */
+    /** The options of an update, checked as a new task's but for those the task has already or had before. */
     private JsonNode updatedOptions(DataSyncTask task, JsonNode requested, boolean takesFormerValues) {
         String taskMode = taskModeOf(task);
         ObjectNode held = overlaid(defaultOptions(taskMode), task.getOptions());
         ObjectNode options = overlaid(defaultOptions(taskMode), requested);
-        return takesFormerValues || options.toString().equals(held.toString()) ? options : checked(options, taskMode);
+        return takesFormerValues ? options : checked(options, held, taskMode);
     }
 
     private ObjectNode defaultOptions(String taskMode) {
@@ -757,7 +757,8 @@ public class DataSyncService implements StoredResourceArns {
 
     /** The task's options with those {@code requested} for one execution in their place. */
     ObjectNode overriddenOptions(DataSyncTask task, JsonNode requested) {
-        return checked(overlaid((ObjectNode) task.getOptions().deepCopy(), requested), taskModeOf(task));
+        return checked(overlaid((ObjectNode) task.getOptions().deepCopy(), requested), mapper.createObjectNode(),
+                taskModeOf(task));
     }
 
     private static ObjectNode overlaid(ObjectNode options, JsonNode requested) {
@@ -767,16 +768,25 @@ public class DataSyncService implements StoredResourceArns {
         return options;
     }
 
-    private static ObjectNode checked(ObjectNode options, String taskMode) {
-        requireBytesPerSecond(options.path("BytesPerSecond"));
-        requireSupportedVerifyMode(JsonNodes.asText(options.path("VerifyMode")), taskMode);
-        requireCompatible(options, "TransferMode", "ALL", "PreserveDeletedFiles", "REMOVE");
-        if (!TASK_MODE_ENHANCED.equals(taskMode)) {
-            requireCompatible(options, "Atime", "BEST_EFFORT", "Mtime", "NONE");
-            requireCompatible(options, "Atime", "NONE", "Mtime", "PRESERVE");
+    /** Each check is made only where one of the options it reads differs from the task's own in {@code held}. */
+    private static ObjectNode checked(ObjectNode options, ObjectNode held, String taskMode) {
+        if (changes(options, held, "BytesPerSecond")) {
+            requireBytesPerSecond(options.path("BytesPerSecond"));
         }
-        requireCompatible(options, "TransferMode", "ALL", "OverwriteMode", "NEVER");
+        if (changes(options, held, "VerifyMode")) {
+            requireSupportedVerifyMode(JsonNodes.asText(options.path("VerifyMode")), taskMode);
+        }
+        requireCompatible(options, held, "TransferMode", "ALL", "PreserveDeletedFiles", "REMOVE");
+        if (!TASK_MODE_ENHANCED.equals(taskMode)) {
+            requireCompatible(options, held, "Atime", "BEST_EFFORT", "Mtime", "NONE");
+            requireCompatible(options, held, "Atime", "NONE", "Mtime", "PRESERVE");
+        }
+        requireCompatible(options, held, "TransferMode", "ALL", "OverwriteMode", "NEVER");
         return options;
+    }
+
+    private static boolean changes(ObjectNode options, ObjectNode held, String option) {
+        return !options.path(option).toString().equals(held.path(option).toString());
     }
 
     /** Refuses a bandwidth limit that is not a whole number of at least -1, the value for no limit. */
@@ -787,9 +797,10 @@ public class DataSyncService implements StoredResourceArns {
         }
     }
 
-    private static void requireCompatible(ObjectNode options, String first, String firstValue, String second,
-                                          String secondValue) {
-        if (firstValue.equals(JsonNodes.asText(options.path(first), ""))
+    private static void requireCompatible(ObjectNode options, ObjectNode held, String first, String firstValue,
+                                          String second, String secondValue) {
+        if ((changes(options, held, first) || changes(options, held, second))
+                && firstValue.equals(JsonNodes.asText(options.path(first), ""))
                 && secondValue.equals(JsonNodes.asText(options.path(second), ""))) {
             throw new AwsException("InvalidRequestException", "Invalid SyncOption value. Option: " + first + ","
                     + second + ", Value: " + firstValue + "," + secondValue + ".", 400);
