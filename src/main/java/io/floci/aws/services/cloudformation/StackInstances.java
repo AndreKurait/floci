@@ -4,10 +4,15 @@ import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.Tag;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Which EC2 instances belong to a stack, as an instance that calls CloudFormation without credentials may only name
@@ -42,11 +47,12 @@ final class StackInstances {
      * Whether the stack's running operation launched the instance. Its user data runs while the resource is still
      * being made, which has no physical ID before it is done, or has the one of what it replaces. Until then the tags
      * tell that nobody but CloudFormation can give ({@link SystemTags}). An instance keeps
-     * them when it leaves the stack, so one from before the operation does not count.
+     * them when it leaves the stack, so one from before the operation does not count, not even one started again since.
      */
     private static boolean isBeingMade(Stack stack, Map<String, StackResource> resources, Instance instance) {
         String logicalId = tag(instance, "aws:cloudformation:logical-id");
-        if (logicalId == null || instance.getLaunchTime() == null
+        Instant launch = firstLaunch(instance);
+        if (logicalId == null || launch == null
                 || !stack.getStackId().equals(tag(instance, "aws:cloudformation:stack-id"))) {
             return false;
         }
@@ -54,7 +60,19 @@ final class StackInstances {
         return resource != null
                 && (INSTANCE.equals(resource.getResourceType()) || GROUP.equals(resource.getResourceType()))
                 && stack.getOperations().stream().anyMatch(operation -> operation.running()
-                        && !instance.getLaunchTime().isBefore(operation.getStartTime()));
+                        && !launch.isBefore(operation.getStartTime()));
+    }
+
+    /**
+     * When the instance was made. A start moves its launch time, but not when the interfaces it was made with were
+     * attached, which is kept in milliseconds.
+     */
+    private static Instant firstLaunch(Instance instance) {
+        Instant launch = instance.getLaunchTime();
+        return launch == null ? null : instance.getNetworkInterfaces().stream()
+                .map(InstanceNetworkInterface::getAttachTime).filter(Objects::nonNull).map(Instant::parse)
+                .filter(attached -> attached.isBefore(launch.truncatedTo(ChronoUnit.MILLIS)))
+                .min(Comparator.naturalOrder()).orElse(launch);
     }
 
     private static String tag(Instance instance, String key) {
