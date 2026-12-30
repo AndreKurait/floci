@@ -44,6 +44,11 @@ format was used keeps its earlier ARN.
 | `EnableMetricsCollection` | Records the named group metrics, or all 20 when none are named, as `EnabledMetrics` on `DescribeAutoScalingGroups`. `Granularity` is required and must be `1Minute`; an unknown metric name raises `ValidationError`. No metrics are published to CloudWatch |
 | `DisableMetricsCollection` | Removes the named metrics from `EnabledMetrics`, or all of them when none are named. A group with no metrics enabled describes an empty `EnabledMetrics`, as on AWS |
 
+Force-deleting a group sets its minimum, maximum and desired capacity to zero. The members leave the load balancers
+before their termination. Floci skips instances that EC2 reports as already gone. If termination fails, Floci attempts
+to restore the registrations of the in-service members that stay and keeps the group, as `Delete in progress`, and its
+lifecycle hooks for a retry.
+
 `CreateAutoScalingGroup` accepts both `subnet-a,subnet-b` and
 `subnet-a, subnet-b` in `VPCZoneIdentifier`. `DescribeAutoScalingGroups` returns the
 comma-only form. This matches a live AWS comparison in `us-east-1` on October 12,
@@ -352,6 +357,8 @@ Floci does not mark instances `Unhealthy` from load balancer health checks.
 |---|---|
 | `StartInstanceRefresh` | Starts replacement of group instances and returns a refresh ID |
 | `DescribeInstanceRefreshes` | Returns refresh status and progress, with `MaxRecords`/`NextToken` paging |
+| `CancelInstanceRefresh` | Ends the active refresh or rollback. Instances not replaced yet stay `InService`, the new ones stay too, and the group goes back to the launch template it had before the refresh. The refresh is `Cancelling` while a replacement is in flight, unless `WaitForTransitioningInstances` is `false` |
+| `RollbackInstanceRefresh` | Replaces the instances the active refresh launched with ones from the group's previous launch template, then reports `RollbackSuccessful`. As in AWS, the refresh needs a `DesiredConfiguration` and the group a fixed launch template version and an AMI ID |
 
 ### Instance Refresh Recovery
 
@@ -369,8 +376,9 @@ identity recorded for that attempt even if the group configuration has changed.
 Older attempts without a recorded source use the available EC2 instance metadata
 without assigning the current launch template to the recovered instance.
 
-This does not implement rolling health-percentage limits, checkpoints, rollback,
-or cancellation. Refreshes saved by older versions without replacement ownership
+This does not implement rolling health-percentage limits, checkpoints, bake time or
+`AutoRollback`: a refresh rolls back only through `RollbackInstanceRefresh`.
+Refreshes saved by older versions without replacement ownership
 retain the previous reconciliation behavior. Storage reload coverage does not
 imply an atomic transaction spanning Auto Scaling and EC2 after a process crash.
 

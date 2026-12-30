@@ -158,6 +158,12 @@ public class StateDirectoryId {
                 .anyMatch(moved -> moved.substring(moved.indexOf('@') + 1).equals(owner));
     }
 
+    /** Whether this run leaves alone for the first time what the state directory {@code state} names created. */
+    static boolean firstLeftAlone(EmulatorConfig config, String state) {
+        Run run = run(config);
+        return run != null && run.leftAlone().add(state);
+    }
+
     /** What {@link FlociOwnership#namePort} answers: the port itself without a file. */
     static String namePort(EmulatorConfig config) {
         Run run = run(config);
@@ -243,8 +249,15 @@ public class StateDirectoryId {
         return kept;
     }
 
-    /** What this process found at its start: both are null without a file, the ID alone when Docker failed. */
-    private record Run(String id, String namePort, DockerClient docker) {
+    /**
+     * What this process found at its start: ID and port are null without a file, the ID alone when Docker failed.
+     * {@code leftAlone} are the other state directories whose containers and volumes it has left alone since.
+     */
+    private record Run(String id, String namePort, DockerClient docker, Set<String> leftAlone) {
+
+        Run(String id, String namePort, DockerClient docker) {
+            this(id, namePort, docker, ConcurrentHashMap.newKeySet());
+        }
     }
 
     /** What the file holds; {@code owners} are the {@link ContainerStorageHelper#ownerIdentity} of each run so far. */

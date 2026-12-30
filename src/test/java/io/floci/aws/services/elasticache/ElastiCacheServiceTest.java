@@ -32,6 +32,7 @@ import io.floci.aws.services.elasticache.proxy.ElastiCacheAuthProxy;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.NamedVpcs;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
@@ -81,6 +82,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -1650,8 +1652,8 @@ class ElastiCacheServiceTest {
 
         restarted.restorePersistedRuntime().join();
 
-        verify(restartedContainers).tryStart(eq("grp"), anyString(), any());
-        verify(restartedContainers).tryStart(eq("cc"), anyString(), any());
+        verify(restartedContainers).tryStart(eq("111111111111_grp"), anyString(), any());
+        verify(restartedContainers).tryStart(eq("111111111111_cc"), anyString(), any());
         assertEquals(ReplicationGroupStatus.AVAILABLE,
                 groups.getForAccount(other, "grp").orElseThrow().getStatus());
         assertEquals(CacheClusterStatus.AVAILABLE,
@@ -1739,7 +1741,7 @@ class ElastiCacheServiceTest {
 
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("grp"), eq(AuthMode.PASSWORD), eq(16379), anyString(), anyInt(),
+        verify(proxyManager).startProxy(eq("111111111111_grp"), eq(AuthMode.PASSWORD), eq(16379), anyString(), anyInt(),
                 validator.capture());
         assertTrue(validator.getValue().validatePassword(null, "secret-token"));
         assertEquals("111111111111", validator.getValue().ownerAccountId(),
@@ -1782,7 +1784,7 @@ class ElastiCacheServiceTest {
 
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("cc"), eq(AuthMode.PASSWORD), eq(16379), anyString(), anyInt(),
+        verify(proxyManager).startProxy(eq("111111111111_cc"), eq(AuthMode.PASSWORD), eq(16379), anyString(), anyInt(),
                 validator.capture());
         assertTrue(validator.getValue().validatePassword(null, "secret-token"));
     }
@@ -1795,7 +1797,7 @@ class ElastiCacheServiceTest {
         svc.createReplicationGroup("grp", "test", AuthMode.PASSWORD, "secret-token", "us-east-1");
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("grp"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
+        verify(proxyManager).startProxy(eq("111111111111_grp"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
                 validator.capture());
 
         // The proxy authenticates on its own thread, where the store falls back to the default account.
@@ -1824,7 +1826,8 @@ class ElastiCacheServiceTest {
         svc.modifyReplicationGroup("grp", List.of("app-group"), null);
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("grp"), any(), anyInt(), anyString(), anyInt(), validator.capture());
+        verify(proxyManager).startProxy(eq("111111111111_grp"), any(), anyInt(), anyString(), anyInt(),
+                validator.capture());
 
         account.set("000000000000");
         assertEquals(List.of(group.getArn(), member.getArn()), validator.getValue().connectResources("iam-app"));
@@ -1847,7 +1850,8 @@ class ElastiCacheServiceTest {
         svc.modifyReplicationGroup("grp", List.of("app-group"), null);
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("grp"), any(), anyInt(), anyString(), anyInt(), validator.capture());
+        verify(proxyManager).startProxy(eq("111111111111_grp"), any(), anyInt(), anyString(), anyInt(),
+                validator.capture());
 
         // The proxy authenticates on its own thread, where the store falls back to the default account.
         account.set("000000000000");
@@ -1992,7 +1996,7 @@ class ElastiCacheServiceTest {
         svc.modifyReplicationGroup("grp", null, List.of("redis-users"));
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("grp"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
+        verify(proxyManager).startProxy(eq("111111111111_grp"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
                 validator.capture());
 
         // ModifyReplicationGroup does not restart the proxy, which reads the mode on its own
@@ -2009,7 +2013,7 @@ class ElastiCacheServiceTest {
         svc.createCacheCluster(cacheClusterRequest("cc", "redis", null, AuthMode.PASSWORD, "secret-token", null));
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("cc"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
+        verify(proxyManager).startProxy(eq("111111111111_cc"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
                 validator.capture());
 
         // The proxy authenticates on its own thread, where the store falls back to the default account.
@@ -2965,6 +2969,82 @@ class ElastiCacheServiceTest {
         verify(containerManager, times(1)).tryStart(eq("shared"), anyString(), any());
         verify(containerManager, never()).stopByGroupId("shared");
         assertEquals("shared", service.findCacheClusters("shared").getFirst().getCacheClusterId());
+    }
+
+    @Test
+    void noOtherCacheTakesTheIdOfANodeOfALiveClusterModeGroup() {
+        // A node's container and proxy go by its id, as those of a cache of its own do.
+        stubPerNodeContainers();
+        service.createReplicationGroup(clusterRequest("orders", 1, 1));
+        ElastiCacheMemcachedService memcached = memcachedService();
+
+        AwsRefusals.assertRefused("CacheClusterAlreadyExists", "Cache cluster orders-0001-002 already exists.",
+                () -> service.createCacheCluster(cacheClusterRequest("orders-0001-002", "redis", 1)));
+        AwsRefusals.assertRefused("CacheClusterAlreadyExists", "Cache cluster orders-0001-002 already exists.",
+                () -> memcached.createCacheCluster(ElastiCacheMemcachedServiceTest.request("orders-0001-002")));
+        AwsRefusals.assertRefused("ReplicationGroupAlreadyExists",
+                "Replication group orders-0001-002 already exists.",
+                () -> service.createReplicationGroup(singleNodeRequest("orders-0001-002", null)));
+
+        verify(containerManager, never()).tryStart(anyString(), anyString(), any());
+        verify(memcachedContainerManager, never()).tryStart(anyString(), anyString(), any());
+        service.createCacheCluster(cacheClusterRequest("orders-0001-003", "redis", 1));
+    }
+
+    @Test
+    void aClusterModeGroupCannotTakeTheIdOfALiveCacheForANode() {
+        stubPerNodeContainers();
+        service.createCacheCluster(cacheClusterRequest("orders-0001-002", "redis", 1));
+
+        AwsRefusals.assertRefused("ReplicationGroupAlreadyExists",
+                "Replication group orders cannot be created: cache cluster orders-0001-002 already exists.",
+                () -> service.createReplicationGroup(clusterRequest("orders", 1, 1)));
+        verify(containerManager, never()).start(anyString(), anyString(), any(), any());
+
+        service.deleteCacheCluster("orders-0001-002");
+        assertEquals(2, service.createReplicationGroup(clusterRequest("orders", 1, 1)).getClusterNodes().size());
+    }
+
+    @Test
+    void theIdOfANodeIsTakenWhileItsGroupIsBeingCreated() {
+        stubPerNodeContainers();
+        doAnswer(inv -> {
+            AwsRefusals.assertRefused("CacheClusterAlreadyExists",
+                    "Cache cluster orders-0001-001 is already being created.",
+                    () -> service.createCacheCluster(cacheClusterRequest("orders-0001-001", "redis", 1)));
+            return null;
+        }).when(clusterFormation).form(eq("orders"), any(), eq(1));
+
+        service.createReplicationGroup(clusterRequest("orders", 1, 0));
+
+        verify(clusterFormation).form(eq("orders"), any(), eq(1));
+        verify(containerManager, never()).tryStart(anyString(), anyString(), any());
+    }
+
+    @Test
+    void aCreateSeesTheCacheStoredBetweenItsStartAndItsClaim() {
+        AtomicReference<Runnable> before = new AtomicReference<>();
+        provisioningIds = new ElastiCacheProvisioningIds() {
+            @Override
+            public boolean claim(String id) {
+                Runnable other = before.getAndSet(null);
+                if (other != null) {
+                    other.run();
+                }
+                return super.claim(id);
+            }
+        };
+        service = serviceAfterRestart();
+
+        before.set(() -> service.createCacheCluster(cacheClusterRequest("sessions", "redis", 1)));
+        AwsRefusals.assertRefused("CacheClusterAlreadyExists", "Cache cluster sessions already exists.",
+                () -> service.createCacheCluster(cacheClusterRequest("sessions", "redis", 1)));
+        before.set(() -> service.createReplicationGroup(singleNodeRequest("orders", null)));
+        AwsRefusals.assertRefused("ReplicationGroupAlreadyExists", "Replication group orders already exists.",
+                () -> service.createReplicationGroup(singleNodeRequest("orders", null)));
+
+        verify(containerManager, times(1)).tryStart(eq("sessions"), anyString(), any());
+        verify(containerManager, times(1)).tryStart(eq("orders"), anyString(), any());
     }
 
     @Test

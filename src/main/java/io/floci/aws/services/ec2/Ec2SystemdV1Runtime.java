@@ -342,10 +342,10 @@ final class Ec2SystemdV1Runtime {
             String region = labels.get(ContainerStorageHelper.REGION_LABEL);
             String account = labels.get(ContainerStorageHelper.ACCOUNT_LABEL);
             requireHelper(helper, instance, region, account);
-            if (!stillDeclared.test(region, instance)) {
-                remove(helper, instance, region, account);
-            } else {
+            if (stillDeclared.test(region, instance)) {
                 helpers.put(instance, helper.getId());
+            } else if (!FlociOwnership.keptByAnotherState(config, labels)) {
+                remove(helper, instance, region, account);
             }
         }
     }

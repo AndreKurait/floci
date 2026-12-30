@@ -49,18 +49,24 @@ class CognitoClientSecretsIntegrationTest {
 
     @BeforeEach
     void createTheClient() {
-        pool = send("CreateUserPool", """
-                {"PoolName":"client-secrets","AutoVerifiedAttributes":["email"]}""").statusCode(200)
-                .extract().path("UserPool.Id");
-        cleanup.register(() -> send("DeleteUserPool", "{\"UserPoolId\":\"" + pool + "\"}").statusCode(200));
+        pool = createPool("\"AutoVerifiedAttributes\":[\"email\"]");
         createTheClientOfThePool();
         createUser(USER);
     }
 
+    /** A pool with the members {@code settings} of its request, deleted after the test. */
+    private String createPool(String settings) {
+        String created = send("CreateUserPool", """
+                {"PoolName":"client-secrets",%s}""".formatted(settings)).statusCode(200)
+                .extract().path("UserPool.Id");
+        cleanup.register(() -> send("DeleteUserPool", "{\"UserPoolId\":\"" + created + "\"}").statusCode(200));
+        return created;
+    }
+
     private void createTheClientOfThePool() {
         ValidatableResponse created = send("CreateUserPoolClient", """
-                {"UserPoolId":"%s","ClientName":"server","GenerateSecret":true,
-                "ExplicitAuthFlows":["ALLOW_USER_PASSWORD_AUTH","ALLOW_REFRESH_TOKEN_AUTH"]}""".formatted(pool))
+                {"UserPoolId":"%s","ClientName":"server","GenerateSecret":true,"ExplicitAuthFlows":
+                ["ALLOW_USER_PASSWORD_AUTH","ALLOW_USER_AUTH","ALLOW_REFRESH_TOKEN_AUTH"]}""".formatted(pool))
                 .statusCode(200);
         client = created.extract().path("UserPoolClient.ClientId");
         first = created.extract().path("UserPoolClient.ClientSecret");
@@ -190,11 +196,7 @@ class CognitoClientSecretsIntegrationTest {
 
     @Test
     void aTokenRefreshTakesTheHashOfTheSubWhereUsersSignInWithAnEmailAddress() {
-        pool = send("CreateUserPool", """
-                {"PoolName":"client-secrets-email","UsernameAttributes":["email"]}""").statusCode(200)
-                .extract().path("UserPool.Id");
-        String emailPool = pool;
-        cleanup.register(() -> send("DeleteUserPool", "{\"UserPoolId\":\"" + emailPool + "\"}").statusCode(200));
+        pool = createPool("\"UsernameAttributes\":[\"email\"]");
         String email = "carol@" + client + ".example";
         createTheClientOfThePool();
         String sub = createUser(email);
@@ -237,6 +239,31 @@ class CognitoClientSecretsIntegrationTest {
 
     @ParameterizedTest
     @MethodSource("operationsOfAUsername")
+    void theFormOfAHashIsCheckedBeforeTheClientsSecret(String operation, String more, String unknownUser) {
+        theFormOfAHashIsChecked(operation, more);
+
+        createAClientWithoutASecret();
+
+        theFormOfAHashIsChecked(operation, more);
+    }
+
+    private void theFormOfAHashIsChecked(String operation, String more) {
+        String tooShort = "Value at 'secretHash' failed to satisfy constraint: "
+                + "Member must have length greater than or equal to 1";
+        String tooLong = "Value at 'secretHash' failed to satisfy constraint: "
+                + "Member must have length less than or equal to 128";
+        String notBase64 = "Value at 'secretHash' failed to satisfy constraint: "
+                + "Member must satisfy regular expression pattern: [\\w+=/]+";
+        refused(send(operation, about("nobody", "", more)), "InvalidParameterException",
+                "2 validation errors detected: " + tooShort + "; " + notBase64);
+        refused(send(operation, about("nobody", "a".repeat(129), more)), "InvalidParameterException",
+                "1 validation error detected: " + tooLong);
+        refused(send(operation, about("nobody", "Hq3-uX0/eVb7+Lw9Ta==", more)), "InvalidParameterException",
+                "1 validation error detected: " + notBase64);
+    }
+
+    @ParameterizedTest
+    @MethodSource("operationsOfAUsername")
     void aClientWithoutASecretTakesNoHash(String operation, String more, String unknownUser) {
         createAClientWithoutASecret();
 
@@ -266,6 +293,28 @@ class CognitoClientSecretsIntegrationTest {
 
         hashNotNeeded(answerWithANewPassword(session, hash(first)));
         answerWithANewPassword(session, null).statusCode(200)
+                .body("AuthenticationResult.AccessToken", notNullValue());
+    }
+
+    @Test
+    void anEmailedCodeAnsweredWithoutTheHashStillSignsInWithIt() {
+        pool = createPool("""
+                "Policies":{"SignInPolicy":{"AllowedFirstAuthFactors":["PASSWORD","EMAIL_OTP"]}}""");
+        createTheClientOfThePool();
+        String email = "dora@" + client + ".example";
+        send("AdminCreateUser", """
+                {"UserPoolId":"%s","Username":"%s","MessageAction":"SUPPRESS","UserAttributes":[
+                {"Name":"email","Value":"%s"},{"Name":"email_verified","Value":"true"}]}"""
+                .formatted(pool, USER, email)).statusCode(200);
+        String session = send("InitiateAuth", """
+                {"AuthFlow":"USER_AUTH","ClientId":"%s","AuthParameters":{"USERNAME":"%s",
+                "PREFERRED_CHALLENGE":"EMAIL_OTP","SECRET_HASH":"%s"}}""".formatted(client, USER, hash(first)))
+                .statusCode(200).body("ChallengeName", equalTo("EMAIL_OTP")).extract().path("Session");
+        String code = CognitoCodes.latestMailedSignInCode(email);
+
+        hashMissing(answerWithTheCode(session, code, null));
+        hashRefused(answerWithTheCode(session, code, hash("wrong" + first)));
+        answerWithTheCode(session, code, hash(first)).statusCode(200)
                 .body("AuthenticationResult.AccessToken", notNullValue());
     }
 
@@ -342,6 +391,13 @@ class CognitoClientSecretsIntegrationTest {
                 {"ClientId":"%s","ChallengeName":"NEW_PASSWORD_REQUIRED","Session":"%s",
                 "ChallengeResponses":{"USERNAME":"%s","NEW_PASSWORD":"Changed1234!"%s}}"""
                 .formatted(client, session, USER, member("SECRET_HASH", hash)));
+    }
+
+    private ValidatableResponse answerWithTheCode(String session, String code, String hash) {
+        return send("RespondToAuthChallenge", """
+                {"ClientId":"%s","ChallengeName":"EMAIL_OTP","Session":"%s",
+                "ChallengeResponses":{"USERNAME":"%s","EMAIL_OTP_CODE":"%s"%s}}"""
+                .formatted(client, session, USER, code, member("SECRET_HASH", hash)));
     }
 
     private ValidatableResponse describe() {

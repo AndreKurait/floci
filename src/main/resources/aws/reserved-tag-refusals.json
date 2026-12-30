@@ -364,11 +364,15 @@
     },
     "redshift": {
       "code": "InvalidParameterValue",
-      "own": "RedshiftEventService",
+      "own": "RedshiftTags",
       "operations": {
+        "redshift:CreateCluster": {
+          "code": "InvalidTagFault",
+          "message": "The tag is invalid."
+        },
         "redshift:CreateEventSubscription": {
           "code": "InvalidTagFault",
-          "message": "Invalid event subscription tag."
+          "message": "The tag is invalid."
         }
       }
     },

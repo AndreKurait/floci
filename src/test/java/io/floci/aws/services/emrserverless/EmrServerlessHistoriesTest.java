@@ -253,6 +253,20 @@ class EmrServerlessHistoriesTest {
         verify(lifecycle, never()).removeOwnedVolume("volume-kept");
     }
 
+    // Catches: a start on the same port that removes the kept histories of another state directory.
+    @Test
+    void theHistoriesAnotherStateDirectoryKeepsStay() {
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+        InspectVolumeResponse other = volume("volume-other", RUN);
+        when(other.getLabels()).thenReturn(Map.of(ContainerStorageHelper.RESOURCE_ID_LABEL, RUN,
+                ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
+        when(docker.listVolumesCmd().withFilter(eq("label"), any()).exec().getVolumes()).thenReturn(List.of(other));
+
+        histories.removeAllBut(runId -> false);
+
+        verify(lifecycle, never()).removeOwnedVolume(anyString());
+    }
+
     // Catches: a closed account's event logs or the server showing them stay, or another account's go.
     @Test
     void purgingAnAccountRemovesItsHistoriesAndTheirServersOnly() {

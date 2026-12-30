@@ -149,6 +149,40 @@ class RdsRestoreSourceIamIntegrationTest {
         }
     }
 
+    /** A policy on the IOPS does not take one on io1 whose IOPS nobody named for one that has none. */
+    @Test
+    void aSnapshotThatDoesNotSayItsIopsGivesNone() {
+        String unknown = snapshot + "-io2";
+        root.modifyDBInstance(request -> request.dbInstanceIdentifier(source).allocatedStorage(100).storageType("io2"));
+        root.createDBSnapshot(request -> request.dbInstanceIdentifier(source).dbSnapshotIdentifier(unknown));
+        try {
+            allowOnlyWithoutIops();
+            denied(() -> restore(Source.SNAPSHOT, unknown, null));
+            restore(Source.SNAPSHOT, snapshot, null);
+            removeTarget();
+        } finally {
+            root.deleteDBSnapshot(request -> request.dbSnapshotIdentifier(unknown));
+        }
+    }
+
+    /** The reference lists the key for the DB instance made and not for the snapshot, so the statement names the first. */
+    private void allowOnlyWithoutIops() {
+        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), user, "restores", """
+                {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"},
+                 {"Effect": "Deny", "Action": "rds:RestoreDBInstance*", "Resource": "arn:aws:rds:*:*:db:*",
+                  "Condition": {"NumericNotEquals": {"rds:Piops": "0"}}}]}""");
+    }
+
+    /** A member given without a value is left out, as the restore reads it. */
+    @Test
+    void aBlankClassIsTheSources() {
+        refuse(CLASS, "db.t3.small");
+        denied(() -> restore(Source.SNAPSHOT, snapshot, ""));
+        denied(() -> restore(Source.INSTANCE, source, ""));
+        denied(() -> limited.createDBInstanceReadReplica(request -> request.dbInstanceIdentifier(target)
+                .sourceDBInstanceIdentifier(source).dbInstanceClass("")));
+    }
+
     /** The reference lists no engine on a replica, so a policy on it does not reach one, and lists its class. */
     @Test
     void aReadReplicaIsCheckedWithItsSourcesClass() {

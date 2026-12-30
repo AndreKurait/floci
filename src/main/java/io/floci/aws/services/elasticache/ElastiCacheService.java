@@ -26,6 +26,7 @@ import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elasticache.ElastiCacheTagResourceArn.TagResourceRef;
+import io.floci.aws.services.elasticache.container.CacheRuntimeIds;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerHandle;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
 import io.floci.aws.services.elasticache.container.ElastiCacheMemcachedContainerManager;
@@ -446,6 +447,10 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         String zoneOfNode(int node) {
             return node < zones.size() ? zones.get(node) : null;
         }
+
+        String nodeId(String groupId, int node) {
+            return groupId + "-" + nodeGroupId + "-" + String.format("%03d", node + 1);
+        }
     }
 
     /**
@@ -650,21 +655,19 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         // DeleteCacheParameterGroup sees the dependency before the stored-groups scan can.
         String parameterGroupReservation = reserveParameterGroup(request.cacheParameterGroupName(), request.region());
         try {
-            // A standalone cache cluster of that id counts as taken, memcached included: see
-            // provisioningIds, and cacheClusterIdTaken for the same test the other way round.
-            if (groups.get(groupId).isPresent() || cacheClusters.get(groupId).isPresent()
-                    || memcachedClusters.get(groupId).isPresent()) {
-                throw new AwsException("ReplicationGroupAlreadyExists",
-                        "Replication group " + groupId + " already exists.", 400);
-            }
             // Claim the id for the whole provisioning attempt so a concurrent create can't race
-            // ahead and be stopped by this request's handle-less rollback fallback.
-            if (!provisioningIds.claim(groupId)) {
+            // ahead and be stopped by this request's handle-less rollback fallback. Claimed before
+            // the stores are read, so that a create which ends in between is seen there.
+            if (!provisioningIds.claim(runtimeId(groupId))) {
                 throw new AwsException("ReplicationGroupAlreadyExists",
                         "Replication group " + groupId + " is already being created.", 400);
             }
 
             try {
+                if (cacheClusterIdTaken(groupId)) {
+                    throw new AwsException("ReplicationGroupAlreadyExists",
+                            "Replication group " + groupId + " already exists.", 400);
+                }
                 String engine = engineFor(request);
                 String engineVersion = request.engineVersion() != null ? request.engineVersion() : defaultEngineVersion(engine);
                 if (request.authMode() == AuthMode.IAM) {
@@ -675,11 +678,17 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                     }
                 }
                 if (resolveClusterEnabled(request)) {
-                    return provisionClusterModeGroup(request, resolvedSettings);
+                    List<NodeGroupLayout> nodeGroups = clusterModeNodeGroups(request);
+                    List<String> nodeIds = claimNodeIds(groupId, nodeGroups);
+                    try {
+                        return provisionClusterModeGroup(request, nodeGroups, resolvedSettings);
+                    } finally {
+                        nodeIds.forEach(id -> provisioningIds.release(runtimeId(id)));
+                    }
                 }
                 return provisionSingleNodeGroup(request, resolvedSettings, seed);
             } finally {
-                provisioningIds.release(groupId);
+                provisioningIds.release(runtimeId(groupId));
             }
         } finally {
             releaseParameterGroup(parameterGroupReservation);
@@ -747,8 +756,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
             // loads it itself and no server version needs DEBUG.
             try {
                 handle = seed == null
-                        ? containerManager.tryStart(groupId, image, request.region())
-                        : containerManager.tryStart(groupId, image, request.region(), seed.rdbBase64());
+                        ? containerManager.tryStart(runtimeId(groupId), image, request.region())
+                        : containerManager.tryStart(runtimeId(groupId), image, request.region(), seed.rdbBase64());
             } catch (ElastiCacheContainerManager.SnapshotRestoreException e) {
                 LOG.warnv(e, "Failed to restore snapshot {0} into replication group {1}",
                         seed.snapshotName(), groupId);
@@ -798,7 +807,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                     groups.put(groupId, group);
                 }
                 if (handle != null) {
-                    proxyManager.startProxy(groupId, authMode, proxyPort,
+                    proxyManager.startProxy(runtimeId(groupId), authMode, proxyPort,
                             handle.getHost(), handle.getPort(),
                             groupAuthenticator(groups.accountId(), groupId));
                 } else {
@@ -844,11 +853,38 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         return layout;
     }
 
+    /**
+     * Claims the ids of a cluster-mode group's nodes for its create: their containers and proxies go by them, so one
+     * that another cache has, or is being created with, refuses the create before anything is started.
+     */
+    private List<String> claimNodeIds(String groupId, List<NodeGroupLayout> nodeGroups) {
+        List<String> claimed = new ArrayList<>();
+        try {
+            for (NodeGroupLayout nodeGroup : nodeGroups) {
+                for (int member = 0; member <= nodeGroup.replicaCount(); member++) {
+                    String nodeId = nodeGroup.nodeId(groupId, member);
+                    boolean free = provisioningIds.claim(runtimeId(nodeId));
+                    if (free) {
+                        claimed.add(nodeId);
+                    }
+                    if (!free || cacheClusterIdTaken(nodeId)) {
+                        throw new AwsException("ReplicationGroupAlreadyExists", "Replication group " + groupId
+                                + " cannot be created: cache cluster " + nodeId + " already exists.", 400);
+                    }
+                }
+            }
+            return claimed;
+        } catch (RuntimeException e) {
+            claimed.forEach(id -> provisioningIds.release(runtimeId(id)));
+            throw e;
+        }
+    }
+
     private ReplicationGroup provisionClusterModeGroup(CreateReplicationGroupRequest request,
+                                                       List<NodeGroupLayout> nodeGroups,
                                                        ReplicationGroupSettings resolvedSettings) {
         String groupId = request.replicationGroupId();
         AuthMode authMode = request.authMode();
-        List<NodeGroupLayout> nodeGroups = clusterModeNodeGroups(request);
         int numNodeGroups = nodeGroups.size();
         int replicasPerNodeGroup = nodeGroups.getFirst().replicaCount();
         String image = config.services().elasticache().defaultImage();
@@ -865,7 +901,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         try {
             for (NodeGroupLayout nodeGroup : nodeGroups) {
                 for (int member = 0; member <= nodeGroup.replicaCount(); member++) {
-                    String memberId = groupId + "-" + nodeGroup.nodeGroupId() + "-" + String.format("%03d", member + 1);
+                    String memberId = nodeGroup.nodeId(groupId, member);
                     // The group's Port is reported from the first node's proxy port, so only that
                     // node can honor a requested port; the rest take whatever is free.
                     Integer requestedPort = nodes.isEmpty() ? request.port() : null;
@@ -878,9 +914,9 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
 
             List<ValkeyClusterFormation.Node> formationNodes = new ArrayList<>(nodes.size());
             for (ClusterNode node : nodes) {
-                inFlightMemberId = node.getMemberClusterId();
+                inFlightMemberId = runtimeId(node.getMemberClusterId());
                 ElastiCacheContainerHandle handle = containerManager.start(
-                        node.getMemberClusterId(), image,
+                        inFlightMemberId, image,
                         clusterNodeFlags(endpointHost, announceIp, node.getProxyPort()), request.region());
                 inFlightMemberId = null;
                 handles.add(handle);
@@ -898,10 +934,11 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
             for (int i = 0; i < nodes.size(); i++) {
                 ClusterNode node = nodes.get(i);
                 ElastiCacheContainerHandle handle = handles.get(i);
-                proxyManager.startProxy(node.getMemberClusterId(), authMode, node.getProxyPort(),
+                String proxyKey = runtimeId(node.getMemberClusterId());
+                proxyManager.startProxy(proxyKey, authMode, node.getProxyPort(),
                         handle.getHost(), handle.getPort(),
                         groupAuthenticator(groups.accountId(), groupId));
-                startedProxyKeys.add(node.getMemberClusterId());
+                startedProxyKeys.add(proxyKey);
             }
 
             Endpoint configurationEndpoint = new Endpoint(endpointHost, nodes.getFirst().getProxyPort());
@@ -1200,11 +1237,11 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
             group.setStatus(ReplicationGroupStatus.DELETING);
             groups.putForAccount(accountId, groupId, group);
             for (ClusterNode node : group.getClusterNodes()) {
-                if (stopRuntime(node.getMemberClusterId(), node.getContainerId())) {
+                if (stopRuntime(runtimeId(accountId, node.getMemberClusterId()), node.getContainerId())) {
                     releaseProxyPort(node.getProxyPort());
                 }
             }
-            stopRuntime(groupId, group.getContainerId());
+            stopRuntime(runtimeId(accountId, groupId), group.getContainerId());
             if (recordsHoldingTheirPort.remove(recordKey(accountId, groupId))) {
                 releaseProxyPort(group.getProxyPort());
             }
@@ -1216,7 +1253,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         synchronized (lockFor("cc:" + clusterId)) {
             cluster.setCacheClusterStatus(CacheClusterStatus.DELETING);
             cacheClusters.putForAccount(accountId, clusterId, cluster);
-            stopRuntime(clusterId, cluster.getContainerId());
+            stopRuntime(runtimeId(accountId, clusterId), cluster.getContainerId());
             if (cluster.getConfigurationEndpoint() != null
                     && recordsHoldingTheirPort.remove(recordKey(accountId, clusterId))) {
                 releaseProxyPort(cluster.getConfigurationEndpoint().port());
@@ -1224,9 +1261,18 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         }
     }
 
+    private String runtimeId(String accountId, String cacheId) {
+        return CacheRuntimeIds.of(regionResolver, accountId, cacheId);
+    }
+
+    /** The runtime id of a cache of the caller's account. */
+    private String runtimeId(String cacheId) {
+        return runtimeId(groups.accountId(), cacheId);
+    }
+
     /**
-     * Stops the proxy and the container under {@code id}, and says whether it did. An id is unique only within an
-     * account, and the container of a cache that another account created since under the same id is left running.
+     * Stops the proxy and the container under the runtime id {@code id}, and says whether it did. The container of a
+     * cache created since under the same id is left running.
      */
     private boolean stopRuntime(String id, String containerId) {
         if (!containerManager.runs(id, containerId)) {
@@ -1397,7 +1443,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         String clusterId = cluster.getCacheClusterId();
         String image = config.services().elasticache().defaultImage();
         try {
-            ElastiCacheContainerHandle handle = containerManager.tryStart(clusterId, image,
+            ElastiCacheContainerHandle handle = containerManager.tryStart(runtimeId(accountId, clusterId), image,
                     regionResolver.regionOf(cluster.getArn()));
             synchronized (lockFor("cc:" + clusterId)) {
                 if (cacheClusterRestoreTargetLost(accountId, clusterId)) {
@@ -1474,12 +1520,12 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         String clusterId = cluster.getCacheClusterId();
         synchronized (lockFor("cc:" + clusterId)) {
             try {
-                proxyManager.stopProxy(clusterId);
+                proxyManager.stopProxy(runtimeId(accountId, clusterId));
             } catch (RuntimeException e) {
                 LOG.warnv("Error stopping proxy for cache cluster {0}: {1}", clusterId, e.getMessage());
             }
             try {
-                containerManager.stopByGroupId(clusterId);
+                containerManager.stopByGroupId(runtimeId(accountId, clusterId));
             } catch (RuntimeException e) {
                 LOG.warnv("Error stopping container for cache cluster {0}: {1}", clusterId, e.getMessage());
             }
@@ -1527,7 +1573,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         String groupId = group.getReplicationGroupId();
         String image = config.services().elasticache().defaultImage();
         try {
-            ElastiCacheContainerHandle handle = containerManager.tryStart(groupId, image,
+            ElastiCacheContainerHandle handle = containerManager.tryStart(runtimeId(accountId, groupId), image,
                     regionResolver.regionOf(group.getArn()));
             synchronized (lockFor("rg:" + groupId)) {
                 if (restoreTargetLost(accountId, groupId)) {
@@ -1538,7 +1584,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                     group.setContainerId(handle.getContainerId());
                     group.setContainerHost(handle.getHost());
                     group.setContainerPort(handle.getPort());
-                    proxyManager.startProxy(groupId, group.getAuthMode(), group.getProxyPort(),
+                    proxyManager.startProxy(runtimeId(accountId, groupId), group.getAuthMode(), group.getProxyPort(),
                             handle.getHost(), handle.getPort(),
                             groupAuthenticator(accountId, groupId));
                 } else {
@@ -1608,12 +1654,12 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         String groupId = group.getReplicationGroupId();
         synchronized (lockFor("rg:" + groupId)) {
             try {
-                proxyManager.stopProxy(groupId);
+                proxyManager.stopProxy(runtimeId(accountId, groupId));
             } catch (RuntimeException e) {
                 LOG.warnv("Error stopping proxy for replication group {0}: {1}", groupId, e.getMessage());
             }
             try {
-                containerManager.stopByGroupId(groupId);
+                containerManager.stopByGroupId(runtimeId(accountId, groupId));
             } catch (RuntimeException e) {
                 LOG.warnv("Error stopping container for replication group {0}: {1}", groupId, e.getMessage());
             }
@@ -1663,9 +1709,9 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         try {
             List<ValkeyClusterFormation.Node> formationNodes = new ArrayList<>(nodes.size());
             for (ClusterNode node : nodes) {
-                inFlightMemberId = node.getMemberClusterId();
+                inFlightMemberId = runtimeId(accountId, node.getMemberClusterId());
                 ElastiCacheContainerHandle handle = containerManager.start(
-                        node.getMemberClusterId(), image,
+                        inFlightMemberId, image,
                         clusterNodeFlags(endpointHost, announceIp, node.getProxyPort()),
                         regionResolver.regionOf(group.getArn()));
                 inFlightMemberId = null;
@@ -1693,10 +1739,11 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                 for (int i = 0; i < nodes.size(); i++) {
                     ClusterNode node = nodes.get(i);
                     ElastiCacheContainerHandle handle = handles.get(i);
-                    proxyManager.startProxy(node.getMemberClusterId(), group.getAuthMode(), node.getProxyPort(),
+                    String proxyKey = runtimeId(accountId, node.getMemberClusterId());
+                    proxyManager.startProxy(proxyKey, group.getAuthMode(), node.getProxyPort(),
                             handle.getHost(), handle.getPort(),
                             groupAuthenticator(accountId, groupId));
-                    startedProxyKeys.add(node.getMemberClusterId());
+                    startedProxyKeys.add(proxyKey);
                 }
 
                 group.setConfigurationEndpoint(new Endpoint(endpointHost, nodes.getFirst().getProxyPort()));
@@ -1750,7 +1797,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     private void rollbackReplicationGroup(String groupId, ElastiCacheContainerHandle handle, int proxyPort) {
         try {
             if (handle != null) {
-                proxyManager.stopProxy(groupId);
+                proxyManager.stopProxy(runtimeId(groupId));
             }
         } catch (RuntimeException e) {
             LOG.warnv("Error stopping proxy for replication group {0}: {1}", groupId, e.getMessage());
@@ -1760,7 +1807,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                 containerManager.stop(handle);
             } else {
                 // No handle: a readiness timeout throws before start() can return one.
-                containerManager.stopByGroupId(groupId);
+                containerManager.stopByGroupId(runtimeId(groupId));
             }
         } catch (RuntimeException e) {
             LOG.warnv("Error stopping container for replication group {0}: {1}", groupId, e.getMessage());
@@ -1841,24 +1888,25 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
 
             if (group.isClusterEnabled() && !group.getClusterNodes().isEmpty()) {
                 for (ClusterNode node : group.getClusterNodes()) {
-                    proxyManager.stopProxy(node.getMemberClusterId());
+                    String memberRuntimeId = runtimeId(node.getMemberClusterId());
+                    proxyManager.stopProxy(memberRuntimeId);
                     if (node.getContainerId() != null) {
                         containerManager.stop(new ElastiCacheContainerHandle(
-                                node.getContainerId(), node.getMemberClusterId(),
+                                node.getContainerId(), memberRuntimeId,
                                 node.getContainerHost(), node.getContainerPort()));
                     } else {
                         // Transient container fields are lost across a Floci restart; the
                         // deterministic container name still finds the node.
-                        containerManager.stopByGroupId(node.getMemberClusterId());
+                        containerManager.stopByGroupId(memberRuntimeId);
                     }
                     releaseProxyPort(node.getProxyPort());
                 }
             } else {
-                proxyManager.stopProxy(groupId);
+                proxyManager.stopProxy(runtimeId(groupId));
 
                 if (group.getContainerId() != null) {
-                    containerManager.stop(new ElastiCacheContainerHandle(
-                            group.getContainerId(), groupId, group.getContainerHost(), group.getContainerPort()));
+                    containerManager.stop(new ElastiCacheContainerHandle(group.getContainerId(), runtimeId(groupId),
+                            group.getContainerHost(), group.getContainerPort()));
                 }
 
                 // Only a port this process reserved for this record, as on the cluster path: a
@@ -1976,7 +2024,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     /** Whether the container of the backing cluster of a serverless cache still runs, as Floci has it registered. */
     boolean serverlessBackingRuns(CacheCluster backing) {
         return backing.getContainerId() != null
-                && containerManager.runs(backing.getCacheClusterId(), backing.getContainerId());
+                && containerManager.runs(runtimeId(backing.getCacheClusterId()), backing.getContainerId());
     }
 
     /**
@@ -1990,7 +2038,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         }
         try {
             return containerManager.holdsKeys(backing.getContainerId(),
-                    proxyManager.backendAdministrator(backing.getCacheClusterId()));
+                    proxyManager.backendAdministrator(runtimeId(backing.getCacheClusterId())));
         } catch (RuntimeException e) {
             LOG.warnv(e, "Failed to read the keyspace of serverless cache {0}", cacheName);
             throw new AwsException("InvalidServerlessCacheStateFault",
@@ -2011,7 +2059,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         try {
             // The proxy turns the backend's default user off at its first session, so Floci signs in as its
             // administrator from then on.
-            archive = containerManager.snapshot(containerId, proxyManager.backendAdministrator(backendId));
+            archive = containerManager.snapshot(containerId,
+                    proxyManager.backendAdministrator(runtimeId(backendId)));
         } catch (RuntimeException e) {
             LOG.warnv(e, "Failed to snapshot {0} {1}", kind, sourceId);
             throw new AwsException(stateFault,
@@ -2480,18 +2529,18 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         SnapshotSeed seed = cacheClusterSeed(request);
         String parameterGroupReservation = reserveParameterGroup(request.cacheParameterGroupName(), request.region());
         try {
-            if (cacheClusterIdTaken(clusterId)) {
-                throw new AwsException("CacheClusterAlreadyExists",
-                        "Cache cluster " + clusterId + " already exists.", 400);
-            }
-            if (!provisioningIds.claim(clusterId)) {
+            if (!provisioningIds.claim(runtimeId(clusterId))) {
                 throw new AwsException("CacheClusterAlreadyExists",
                         "Cache cluster " + clusterId + " is already being created.", 400);
             }
             try {
+                if (cacheClusterIdTaken(clusterId)) {
+                    throw new AwsException("CacheClusterAlreadyExists",
+                            "Cache cluster " + clusterId + " already exists.", 400);
+                }
                 return provisionCacheCluster(request, engine, cacheName, accountId, userGroupId, seed);
             } finally {
-                provisioningIds.release(clusterId);
+                provisioningIds.release(runtimeId(clusterId));
             }
         } finally {
             releaseParameterGroup(parameterGroupReservation);
@@ -2499,14 +2548,22 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     }
 
     /**
-     * Whether any of the three stores already answers for that id. A Memcached cluster of the
-     * same name is only a describe that reports one id twice, but a replication group is worse:
-     * see provisioningIds for what its container and proxy would lose.
+     * Whether any of the three stores already answers for that id, as a node of a cluster-mode
+     * group too. A Memcached cluster of the same name is only a describe that reports one id twice,
+     * but a replication group is worse: see provisioningIds for what its container and proxy would lose.
      */
     private boolean cacheClusterIdTaken(String clusterId) {
         return cacheClusters.get(clusterId).isPresent()
                 || groups.get(clusterId).isPresent()
-                || memcachedClusters.get(clusterId).isPresent();
+                || memcachedClusters.get(clusterId).isPresent()
+                || isClusterNode(groups, clusterId);
+    }
+
+    /** Whether a node of a cluster-mode group has that id. */
+    static boolean isClusterNode(StorageBackend<String, ReplicationGroup> groups, String clusterId) {
+        return groups.scan(groupId -> clusterId.startsWith(groupId + "-")).stream()
+                .flatMap(group -> group.getClusterNodes().stream())
+                .anyMatch(node -> clusterId.equals(node.getMemberClusterId()));
     }
 
     /**
@@ -2623,8 +2680,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
             // A snapshot is placed in the data directory before the server starts, as for a group.
             try {
                 handle = seed == null
-                        ? containerManager.tryStart(clusterId, image, request.region())
-                        : containerManager.tryStart(clusterId, image, request.region(), seed.rdbBase64());
+                        ? containerManager.tryStart(runtimeId(clusterId), image, request.region())
+                        : containerManager.tryStart(runtimeId(clusterId), image, request.region(), seed.rdbBase64());
             } catch (ElastiCacheContainerManager.SnapshotRestoreException e) {
                 LOG.warnv(e, "Failed to restore snapshot {0} into cache cluster {1}", seed.snapshotName(), clusterId);
                 throw new AwsException("InvalidSnapshotState", "Failed to restore snapshot " + seed.snapshotName()
@@ -2727,7 +2784,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     private void rollbackCacheCluster(String clusterId, ElastiCacheContainerHandle handle, int proxyPort) {
         try {
             if (handle != null) {
-                proxyManager.stopProxy(clusterId);
+                proxyManager.stopProxy(runtimeId(clusterId));
             }
         } catch (RuntimeException e) {
             LOG.warnv("Error stopping proxy for cache cluster {0}: {1}", clusterId, e.getMessage());
@@ -2737,7 +2794,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                 containerManager.stop(handle);
             } else {
                 // No handle: a readiness timeout throws before start() can return one.
-                containerManager.stopByGroupId(clusterId);
+                containerManager.stopByGroupId(runtimeId(clusterId));
             }
         } catch (RuntimeException e) {
             LOG.warnv("Error stopping container for cache cluster {0}: {1}", clusterId, e.getMessage());
@@ -2801,14 +2858,14 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
             cluster.setCacheClusterStatus(CacheClusterStatus.DELETING);
             cacheClusters.put(clusterId, cluster);
 
-            proxyManager.stopProxy(clusterId);
+            proxyManager.stopProxy(runtimeId(clusterId));
             if (cluster.getContainerId() != null) {
-                containerManager.stop(new ElastiCacheContainerHandle(cluster.getContainerId(), clusterId,
+                containerManager.stop(new ElastiCacheContainerHandle(cluster.getContainerId(), runtimeId(clusterId),
                         cluster.getContainerHost(), cluster.getContainerPort()));
             } else {
                 // Transient container fields are lost across a Floci restart; the deterministic
                 // container name still finds the cluster's container.
-                containerManager.stopByGroupId(clusterId);
+                containerManager.stopByGroupId(runtimeId(clusterId));
             }
             // Only a port this process reserved for this record: a restored cluster whose port
             // was already taken advertises one it does not own, and freeing it would hand the
@@ -2883,7 +2940,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
 
     private void startCacheClusterProxy(String accountId, CacheCluster cluster, ElastiCacheContainerHandle handle) {
         if (cluster.getServerlessCacheName() == null) {
-            proxyManager.startProxy(cluster.getCacheClusterId(), cluster.getAuthMode(),
+            proxyManager.startProxy(runtimeId(accountId, cluster.getCacheClusterId()), cluster.getAuthMode(),
                     cluster.getConfigurationEndpoint().port(), handle.getHost(), handle.getPort(),
                     new ElastiCacheAuthProxy.PasswordValidator() {
                         @Override
@@ -2904,7 +2961,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                         }
                     });
         } else {
-            proxyManager.startProxy(cluster.getCacheClusterId(), AuthMode.NO_AUTH,
+            proxyManager.startProxy(runtimeId(accountId, cluster.getCacheClusterId()), AuthMode.NO_AUTH,
                     cluster.getConfigurationEndpoint().port(), handle.getHost(), handle.getPort(),
                     serverlessAuthenticator(cluster), cluster.getServerlessCacheName());
         }
@@ -3091,14 +3148,15 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                 for (ClusterNode node : group.getClusterNodes()) {
                     if (node.getContainerHost() != null && node.getContainerPort() > 0) {
                         nodes.add(new EngineNode(node.getMemberClusterId(), groupId + "-" + node.getNodeGroupId(),
-                                node.getContainerHost(), node.getContainerPort(), node.getMemberClusterId(),
-                                node.getContainerId()));
+                                node.getContainerHost(), node.getContainerPort(),
+                                runtimeId(entry.accountId(), node.getMemberClusterId()), node.getContainerId()));
                     }
                 }
             } else if (group.getContainerHost() != null && group.getContainerPort() > 0) {
                 memberCacheClusters(group).stream().filter(MemberCacheCluster::primary).findFirst().ifPresent(primary ->
                         nodes.add(new EngineNode(primary.cacheClusterId(), groupId + "-0001",
-                                group.getContainerHost(), group.getContainerPort(), groupId, group.getContainerId())));
+                                group.getContainerHost(), group.getContainerPort(),
+                                runtimeId(entry.accountId(), groupId), group.getContainerId())));
             }
             if (!nodes.isEmpty()) {
                 running.add(new RunningGroup(entry.accountId(), group, List.copyOf(nodes)));
@@ -3467,9 +3525,9 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
 
     /** Required transit encryption drops every unencrypted connection, the node endpoints' included. */
     private void dropUnencryptedConnections(ReplicationGroup group) {
-        proxyManager.dropUnencryptedConnections(group.getReplicationGroupId());
+        proxyManager.dropUnencryptedConnections(runtimeId(group.getReplicationGroupId()));
         for (ClusterNode node : group.getClusterNodes()) {
-            proxyManager.dropUnencryptedConnections(node.getMemberClusterId());
+            proxyManager.dropUnencryptedConnections(runtimeId(node.getMemberClusterId()));
         }
     }
 
@@ -3933,10 +3991,10 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     private void reapplyAccessString(String userId, ElastiCacheUser user) {
         for (ReplicationGroup group : groups.scan(k -> true)) {
             if (effectiveUserIds(groups.accountId(), group).contains(userId)) {
-                proxyManager.refreshUser(group.getReplicationGroupId(), user.getUserName());
+                proxyManager.refreshUser(runtimeId(group.getReplicationGroupId()), user.getUserName());
                 // Each node of a cluster-mode group has a proxy and a backend ACL of its own.
                 for (ClusterNode node : group.getClusterNodes()) {
-                    proxyManager.refreshUser(node.getMemberClusterId(), user.getUserName());
+                    proxyManager.refreshUser(runtimeId(node.getMemberClusterId()), user.getUserName());
                 }
             }
         }
@@ -3946,7 +4004,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                 ElastiCacheUserGroup group = userGroups.getForAccount(account,
                         normalizeUserGroupId(cluster.getUserGroupId())).orElse(null);
                 if (group != null && group.getUserIds().contains(userId)) {
-                    proxyManager.refreshUser(cluster.getCacheClusterId(), user.getUserName());
+                    proxyManager.refreshUser(runtimeId(cluster.getCacheClusterId()), user.getUserName());
                 }
             }
         }

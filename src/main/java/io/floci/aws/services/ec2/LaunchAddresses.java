@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
@@ -19,17 +20,19 @@ import static io.floci.aws.services.ec2.Ec2QueryProtocol.isSet;
  * addresses, IPv6 addresses, and prefixes of both families, each named or a number of any. The options for the host
  * names of its instances, null where it leaves them to the subnet. And the interfaces they get beside the primary one.
  * {@code primaryIpv6} makes the interface's first IPv6 address its primary one, that of an existing interface too.
+ * {@code description} is that of the interface the launch creates, null for none; an existing one keeps its own.
  */
 public record LaunchAddresses(List<String> ipv4, Integer ipv4Count, PrefixRequest ipv4Prefixes,
                               List<String> ipv6, Integer ipv6Count, PrefixRequest ipv6Prefixes, boolean primaryIpv6,
-                              PrivateDnsNameOptions hostNames, List<LaunchTemplateData.NetworkInterface> further) {
+                              PrivateDnsNameOptions hostNames, List<LaunchTemplateData.NetworkInterface> further,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) String description) {
 
     /** The specification of the interface a launch makes its instances' primary one. */
     private static final String INTERFACE = "NetworkInterface.1";
     private static final String HOST_NAMES = "PrivateDnsNameOptions.";
 
     public static final LaunchAddresses NONE = new LaunchAddresses(List.of(), null, PrefixRequest.NONE, List.of(),
-            null, PrefixRequest.NONE, false, null, List.of());
+            null, PrefixRequest.NONE, false, null, List.of(), null);
 
     public LaunchAddresses {
         ipv4 = ipv4 == null ? List.of() : List.copyOf(ipv4);
@@ -38,8 +41,8 @@ public record LaunchAddresses(List<String> ipv4, Integer ipv4Count, PrefixReques
     }
 
     private LaunchAddresses(List<String> ipv4, Integer ipv4Count, PrefixRequest ipv4Prefixes, List<String> ipv6,
-                            Integer ipv6Count, PrefixRequest ipv6Prefixes, boolean primaryIpv6) {
-        this(ipv4, ipv4Count, ipv4Prefixes, ipv6, ipv6Count, ipv6Prefixes, primaryIpv6, null, List.of());
+                            Integer ipv6Count, PrefixRequest ipv6Prefixes, boolean primaryIpv6, String description) {
+        this(ipv4, ipv4Count, ipv4Prefixes, ipv6, ipv6Count, ipv6Prefixes, primaryIpv6, null, List.of(), description);
     }
 
     /**
@@ -56,7 +59,7 @@ public record LaunchAddresses(List<String> ipv4, Integer ipv4Count, PrefixReques
         if (!Ec2LaunchTemplateInputs.suppliesInterfaces(request)) {
             return new LaunchAddresses(List.of(), null, PrefixRequest.NONE,
                     fieldOfEach(request, "Ipv6Address", "Ipv6Address"), intParam(request, "Ipv6AddressCount"),
-                    PrefixRequest.NONE, primaryIpv6);
+                    PrefixRequest.NONE, primaryIpv6, null);
         }
         if (!Ec2LaunchTemplateInputs.primary(request.getFirst(INTERFACE + ".DeviceIndex"))) {
             return NONE;
@@ -69,7 +72,8 @@ public record LaunchAddresses(List<String> ipv4, Integer ipv4Count, PrefixReques
                 intParam(request, INTERFACE + ".Ipv6AddressCount"),
                 new PrefixRequest(fieldOfEach(request, INTERFACE + ".Ipv6Prefix", "Ipv6Prefix"),
                         intParam(request, INTERFACE + ".Ipv6PrefixCount")),
-                primaryIpv6 || Boolean.TRUE.equals(boolParam(request, INTERFACE + ".PrimaryIpv6")));
+                primaryIpv6 || Boolean.TRUE.equals(boolParam(request, INTERFACE + ".PrimaryIpv6")),
+                request.getFirst(INTERFACE + ".Description"));
     }
 
     private LaunchAddresses with(PrivateDnsNameOptions options, List<LaunchTemplateData.NetworkInterface> interfaces) {
@@ -79,7 +83,7 @@ public record LaunchAddresses(List<String> ipv4, Integer ipv4Count, PrefixReques
     private LaunchAddresses with(boolean primary, PrivateDnsNameOptions options,
                                  List<LaunchTemplateData.NetworkInterface> interfaces) {
         return new LaunchAddresses(ipv4, ipv4Count, ipv4Prefixes, ipv6, ipv6Count, ipv6Prefixes, primary, options,
-                interfaces);
+                interfaces, description);
     }
 
     /**
@@ -126,7 +130,7 @@ public record LaunchAddresses(List<String> ipv4, Integer ipv4Count, PrefixReques
                 template.getIpv6AddressCount(),
                 new PrefixRequest(set(template.getIpv6Prefixes().stream()
                         .map(LaunchTemplateData.Ipv6Prefix::ipv6Prefix)), template.getIpv6PrefixCount()),
-                Boolean.TRUE.equals(template.getPrimaryIpv6()));
+                Boolean.TRUE.equals(template.getPrimaryIpv6()), template.getDescription());
     }
 
     /** The primary private address a launch template's interface gives, by itself or in its list, or null. */
@@ -147,7 +151,8 @@ public record LaunchAddresses(List<String> ipv4, Integer ipv4Count, PrefixReques
 
     /** Whether the launch asks for no address and no prefix of the primary interface. */
     boolean isEmpty() {
-        return with(false, null, List.of()).equals(NONE);
+        return new LaunchAddresses(ipv4, ipv4Count, ipv4Prefixes, ipv6, ipv6Count, ipv6Prefixes, false, null)
+                .equals(NONE);
     }
 
     /** Whether the launch says which IPv6 addresses the interface gets, rather than the subnet. */

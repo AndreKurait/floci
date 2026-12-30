@@ -14,6 +14,7 @@ import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.S3WebsiteConfigurationXml;
 import io.floci.aws.services.s3.model.FilterRule;
 import io.floci.aws.services.s3.model.LambdaNotification;
 import io.floci.aws.services.s3.model.NotificationConfiguration;
@@ -625,7 +626,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         }
         String errorKey = ctx.resolveOptional(website, "ErrorDocument");
         WebsiteConfiguration config = new WebsiteConfiguration(suffix, errorKey);
-        config.setRoutingRules(rules);
+        config.setRoutingRules(S3WebsiteConfigurationXml.checkedRules(rules));
         return config;
     }
 
@@ -659,26 +660,16 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         return new WebsiteRoutingRule(
                 condition == null ? null : new WebsiteRoutingRule.Condition(
                         optionalText(condition, "KeyPrefixEquals", conditionPath),
-                        statusCode(optionalText(condition, "HttpErrorCodeReturnedEquals", conditionPath))),
+                        optionalText(condition, "HttpErrorCodeReturnedEquals", conditionPath)),
                 new WebsiteRoutingRule.Redirect(optionalText(redirect, "Protocol", redirectPath),
                         optionalText(redirect, "HostName", redirectPath),
                         optionalText(redirect, "ReplaceKeyPrefixWith", redirectPath),
                         optionalText(redirect, "ReplaceKeyWith", redirectPath),
-                        statusCode(optionalText(redirect, "HttpRedirectCode", redirectPath))));
+                        optionalText(redirect, "HttpRedirectCode", redirectPath)));
     }
 
     private static String optionalText(JsonNode props, String name, String path) {
         return declared(props, name) == null ? null : required(props, name, path);
-    }
-
-    /** A status code, which the schema has as text. S3 reads an empty one as 0 and refuses what is no number. */
-    private static Integer statusCode(String code) {
-        try {
-            return code == null ? null : code.isEmpty() ? Integer.valueOf(0) : Integer.valueOf(code);
-        } catch (NumberFormatException expected) {
-            throw new AwsException("MalformedXML", "The XML you provided was not well-formed or did not validate "
-                    + "against our published schema", 400);
-        }
     }
 
     private void applyBucketAccelerateConfiguration(String bucketName, JsonNode props, ProvisionContext ctx) {

@@ -4,23 +4,21 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
- * One rule of a website configuration's {@code RoutingRules}. A member the request left out is null.
- *
- * @param condition what a request has to meet, null for a rule that applies to every request
- * @param redirect  where the request is redirected to
+ * One rule of a website configuration's {@code RoutingRules}. A rule without a {@code condition} applies to every
+ * request.
  */
 @RegisterForReflection
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record WebsiteRoutingRule(Condition condition, Redirect redirect) {
 
-    /** Both members have to be met where both are given. */
+    /** When both members are set, both have to hold. */
     @RegisterForReflection
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Condition(String keyPrefixEquals, Integer httpErrorCodeReturnedEquals) {}
+    public record Condition(String keyPrefixEquals, String httpErrorCodeReturnedEquals) {}
 
-    /** A member that is null leaves that part of the request's own URL as it is, and the status 301. */
+    /** Members left out keep what the request had; at most one of the two key replacements is set. */
     @RegisterForReflection
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Redirect(String protocol, String hostName, String replaceKeyPrefixWith, String replaceKeyWith,
-                           Integer httpRedirectCode) {}
+                           String httpRedirectCode) {}
 }

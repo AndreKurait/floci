@@ -303,7 +303,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         } else if (manageMasterPassword) {
             String kmsKeyId = ctx.resolveOptional(props, "MasterPasswordSecretKmsKeyId");
             cluster = redshiftService.createClusterWithManagedMasterPassword(id, nodeType, masterUsername,
-                    subnetGroup, securityGroups, List.of(), kmsKeyId, ctx.region(), null, null,
+                    subnetGroup, securityGroups, List.of(), kmsKeyId, ctx.region(), null, null, null,
                     operationCaller.caller(ctx.region()));
         } else {
             cluster = redshiftService.createCluster(id, nodeType, masterUsername, masterUserPassword,
