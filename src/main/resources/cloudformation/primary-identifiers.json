@@ -103,6 +103,14 @@
     "UserPoolId",
     "Identifier"
   ],
+  "AWS::Cognito::UserPoolRiskConfigurationAttachment": [
+    "UserPoolId",
+    "ClientId"
+  ],
+  "AWS::Cognito::UserPoolUICustomizationAttachment": [
+    "UserPoolId",
+    "ClientId"
+  ],
   "AWS::Cognito::UserPoolUser": [
     "UserPoolId",
     "Username"
@@ -123,6 +131,9 @@
   ],
   "AWS::EC2::KeyPair": [
     "KeyName"
+  ],
+  "AWS::ECR::PullTimeUpdateExclusion": [
+    "PrincipalArn"
   ],
   "AWS::ECR::Repository": [
     "RepositoryName"

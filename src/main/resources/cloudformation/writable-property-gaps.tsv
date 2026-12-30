@@ -136,6 +136,7 @@ AWS::CodeBuild::SourceCredential	Username	accepted and not stored, as ImportSour
 AWS::CodeDeploy::DeploymentGroup	Deployment	accepted and ignored; the stack creates the group without running a first deployment
 AWS::CodeDeploy::DeploymentGroup	DeploymentQueue	accepted and ignored
 AWS::CodeDeploy::DeploymentGroup	Ec2DeploymentOptions	accepted and ignored
+AWS::Cognito::ManagedLoginBranding	ReturnMergedResources	accepted and ignored, as it says what a read returns
 AWS::Cognito::UserPoolClient	PublishSecretsInAWSSecretsManager	accepted and ignored
 AWS::Cognito::UserPoolDomain	Routing	accepted and ignored, as the CognitoCfnProvisioner javadoc records
 AWS::Cognito::UserPoolIdentityProvider	AcrMapping	accepted and ignored

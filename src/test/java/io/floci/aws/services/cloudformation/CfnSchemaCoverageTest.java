@@ -151,10 +151,14 @@ class CfnSchemaCoverageTest {
      * {@code OpenApiDocuments.resolve} reads {@code Body} and {@code BodyS3Location}, and
      * {@code ProvisionContext.resolvePolicyDocument} reads {@code PolicyDocument}. The Amazon MWAA API's
      * {@code CreateEnvironmentRequest} reads the create-only settings, which no update sends.
+     * {@code set} of Cognito's risk configurations and UI customizations reads what its API request also gives.
      */
     private static final Map<String, Set<String>> HELPER_READS = Map.of(
             "CreateEnvironmentRequest.class", Set.of("KmsKey", "EndpointManagement"),
             "OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location"),
+            "cognito.riskConfigurations().set(", Set.of("AccountTakeoverRiskConfiguration",
+                    "CompromisedCredentialsRiskConfiguration", "RiskExceptionConfiguration"),
+            "cognito.uiCustomizations().set(", Set.of("CSS"),
             "ctx.resolvePolicyDocument(", Set.of("PolicyDocument"));
     /**
      * Calls that hand the whole resolved property object to the service request, so every writable

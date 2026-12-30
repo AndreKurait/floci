@@ -27,7 +27,7 @@ import java.util.Optional;
  * The IP address ranges need none: an address in {@code BlockedIPRangeList} cannot sign up or sign in while threat
  * protection is in {@code ENFORCED} mode.
  */
-final class CognitoRiskConfigurations {
+public final class CognitoRiskConfigurations {
 
     private final CognitoService service;
     private final CognitoMessageDispatcher messageDispatcher;
@@ -43,13 +43,13 @@ final class CognitoRiskConfigurations {
     }
 
     /** Replaces the settings whole; a request that names none removes them. */
-    RiskConfiguration set(JsonNode request) {
+    public RiskConfiguration set(JsonNode request) {
         CognitoRequestShapes.check("SetRiskConfiguration", request);
         String poolId = JsonNodes.asText(request.path("UserPoolId"));
         String clientId = JsonNodes.asText(request.path("ClientId"), null);
         JsonNode modeled = CognitoRequestShapes.modeled("SetRiskConfigurationRequest", request);
         UserPool pool = service.describeUserPool(poolId);
-        if (clientId != null) {
+        if (!ofUserPool(clientId)) {
             service.describeUserPoolClient(poolId, clientId);
         }
         RiskExceptions exceptions = exceptions(modeled.path("RiskExceptionConfiguration"));
@@ -61,29 +61,42 @@ final class CognitoRiskConfigurations {
                 clock.instant().getEpochSecond());
         boolean sets = configuration.compromisedCredentials() != null || configuration.accountTakeover() != null
                 || configuration.exceptions() != null;
-        RiskConfiguration stored = sets ? configuration : null;
-        if (clientId == null) {
+        put(poolId, clientId, sets ? configuration : null);
+        return configuration;
+    }
+
+    /** Gives the app client or the user pool {@code configuration}, null for none. */
+    public void put(String poolId, String clientId, RiskConfiguration configuration) {
+        if (ofUserPool(clientId)) {
             service.changeUserPool(poolId, changed -> {
-                changed.setRiskConfiguration(stored);
+                changed.setRiskConfiguration(configuration);
                 return changed;
             });
         } else {
             service.changeUserPoolClient(poolId, clientId, changed -> {
-                changed.setRiskConfiguration(stored);
+                changed.setRiskConfiguration(configuration);
                 return changed;
             });
         }
-        return configuration;
     }
 
     /** The settings of the request's client or user pool itself, empty for a client that uses the user pool's. */
     Optional<RiskConfiguration> describe(JsonNode request) {
         CognitoRequestShapes.check("DescribeRiskConfiguration", request);
         String poolId = JsonNodes.asText(request.path("UserPoolId"));
-        String clientId = JsonNodes.asText(request.path("ClientId"), null);
-        return Optional.ofNullable(clientId == null
+        return find(poolId, JsonNodes.asText(request.path("ClientId"), null));
+    }
+
+    /** What the app client or the user pool itself has. */
+    public Optional<RiskConfiguration> find(String poolId, String clientId) {
+        return Optional.ofNullable(ofUserPool(clientId)
                 ? service.describeUserPool(poolId).getRiskConfiguration()
                 : service.describeUserPoolClient(poolId, clientId).getRiskConfiguration());
+    }
+
+    /** Whether the settings are the user pool's own: a request names no client for those, or {@code ALL}. */
+    private static boolean ofUserPool(String clientId) {
+        return clientId == null || CognitoUiCustomizations.ALL_CLIENTS.equals(clientId);
     }
 
     /** Whether {@code address} is always blocked in the settings that apply to {@code client}. */

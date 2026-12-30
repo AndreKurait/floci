@@ -92,12 +92,16 @@ AWS::CodeDeploy::DeploymentGroup	CodeDeployDeploymentGroupCfnProvisioner
 AWS::CodePipeline::CustomActionType	CodePipelineCfnProvisioner
 AWS::CodePipeline::Pipeline	CodePipelineCfnProvisioner
 AWS::CodePipeline::Webhook	CodePipelineCfnProvisioner
+AWS::Cognito::LogDeliveryConfiguration	CognitoPoolAttachmentCfnProvisioner
+AWS::Cognito::ManagedLoginBranding	CognitoManagedLoginBrandingCfnProvisioner
 AWS::Cognito::UserPool	CognitoCfnProvisioner
 AWS::Cognito::UserPoolClient	CognitoCfnProvisioner
 AWS::Cognito::UserPoolDomain	CognitoCfnProvisioner
 AWS::Cognito::UserPoolGroup	CognitoUserPoolGroupCfnProvisioner
 AWS::Cognito::UserPoolIdentityProvider	CognitoIdentityProviderCfnProvisioner
 AWS::Cognito::UserPoolResourceServer	CognitoResourceServerCfnProvisioner
+AWS::Cognito::UserPoolRiskConfigurationAttachment	CognitoPoolAttachmentCfnProvisioner
+AWS::Cognito::UserPoolUICustomizationAttachment	CognitoPoolAttachmentCfnProvisioner
 AWS::Cognito::UserPoolUser	CognitoUserPoolUserCfnProvisioner
 AWS::Cognito::UserPoolUserToGroupAttachment	CognitoUserPoolUserToGroupAttachmentCfnProvisioner
 AWS::Config::ConfigRule	ConfigCfnProvisioner
@@ -126,6 +130,9 @@ AWS::EC2::SubnetRouteTableAssociation	Ec2NetworkCfnProvisioner
 AWS::EC2::VPC	Ec2VpcCfnProvisioner
 AWS::EC2::VPCEndpoint	Ec2VpcEndpointCfnProvisioner
 AWS::EC2::VPCGatewayAttachment	Ec2VpcGatewayAttachmentCfnProvisioner
+AWS::ECR::PullTimeUpdateExclusion	EcrRegistryCfnProvisioner
+AWS::ECR::RegistryScanningConfiguration	EcrRegistryCfnProvisioner
+AWS::ECR::ReplicationConfiguration	EcrRegistryCfnProvisioner
 AWS::ECR::Repository	EcrCfnProvisioner
 AWS::ECS::CapacityProvider	EcsCapacityCfnProvisioner
 AWS::ECS::Cluster	EcsCfnProvisioner

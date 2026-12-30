@@ -92,12 +92,16 @@ AWS::CodeDeploy::DeploymentGroup	engine
 AWS::CodePipeline::CustomActionType	inline:Provision deletes the previous category, provider and version after creating the new action type.
 AWS::CodePipeline::Pipeline	inline:Provision deletes the previous pipeline on rename.
 AWS::CodePipeline::Webhook	inline:Provision deletes the previous webhook on rename.
+AWS::Cognito::LogDeliveryConfiguration	engine
+AWS::Cognito::ManagedLoginBranding	engine
 AWS::Cognito::UserPool	provisioner
 AWS::Cognito::UserPoolClient	provisioner
 AWS::Cognito::UserPoolDomain	inline:Provision deletes the previous domain after creating its replacement.
 AWS::Cognito::UserPoolGroup	own:Moving pools can keep the group name. The group records the pool for each owed delete.
 AWS::Cognito::UserPoolIdentityProvider	own:Cleanup uses the encoded pool and provider name.
 AWS::Cognito::UserPoolResourceServer	own:Cleanup uses the encoded pool and resource server identifier.
+AWS::Cognito::UserPoolRiskConfigurationAttachment	engine
+AWS::Cognito::UserPoolUICustomizationAttachment	engine
 AWS::Cognito::UserPoolUser	own:The user reads the new cleanup record to retain the pool for each displaced user.
 AWS::Cognito::UserPoolUserToGroupAttachment	own:The attachment reads the new cleanup record to retain displaced memberships.
 AWS::Config::ConfigRule	inline:Provision attempts to delete the previous rule on rename.
@@ -126,6 +130,9 @@ AWS::EC2::SubnetRouteTableAssociation	engine
 AWS::EC2::VPC	engine
 AWS::EC2::VPCEndpoint	inline:Provision deletes the previous endpoint after creating its replacement.
 AWS::EC2::VPCGatewayAttachment	unchecked:not read yet
+AWS::ECR::PullTimeUpdateExclusion	engine
+AWS::ECR::RegistryScanningConfiguration	engine
+AWS::ECR::ReplicationConfiguration	engine
 AWS::ECR::Repository	provisioner
 AWS::ECS::CapacityProvider	unchecked:not read yet
 AWS::ECS::Cluster	engine

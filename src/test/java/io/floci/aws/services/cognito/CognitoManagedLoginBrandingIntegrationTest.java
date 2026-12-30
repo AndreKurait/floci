@@ -15,6 +15,7 @@ import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoActio
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -421,6 +422,33 @@ class CognitoManagedLoginBrandingIntegrationTest {
                 }
                 """.formatted(poolId, ownBrandingId))
                 .then().statusCode(200);
+    }
+
+    /** Settings turn Cognito's own values off, and those take the settings and the assets away. */
+    @Test
+    void theSourceAnUpdateNamesReplacesTheOther() throws Exception {
+        String pool = cognitoJson("CreateUserPool", "{\"PoolName\": \"branding-changes-source\"}")
+                .at("/UserPool/Id").asString();
+        String client = cognitoJson("CreateUserPoolClient", """
+                {"UserPoolId": "%s", "ClientName": "web"}
+                """.formatted(pool)).at("/UserPoolClient/ClientId").asString();
+        String branding = cognitoJson("CreateManagedLoginBranding", """
+                {"UserPoolId": "%s", "ClientId": "%s", "UseCognitoProvidedValues": true}
+                """.formatted(pool, client)).at("/ManagedLoginBranding/ManagedLoginBrandingId").asString();
+        String update = "{\"UserPoolId\": \"" + pool + "\", \"ManagedLoginBrandingId\": \"" + branding + "\", ";
+
+        JsonNode own = cognitoJson("UpdateManagedLoginBranding", update + """
+                "Settings": {"components": {}},
+                "Assets": [{"Category": "FORM_LOGO", "ColorMode": "DARK", "Extension": "PNG", "Bytes": "AAAA"}]}""")
+                .path("ManagedLoginBranding");
+        assertFalse(own.path("UseCognitoProvidedValues").booleanValue());
+        assertEquals(1, own.path("Assets").size());
+
+        JsonNode defaults = cognitoJson("UpdateManagedLoginBranding", update + "\"UseCognitoProvidedValues\": true}")
+                .path("ManagedLoginBranding");
+        assertTrue(defaults.path("UseCognitoProvidedValues").booleanValue());
+        assertFalse(defaults.has("Settings"));
+        assertEquals(0, defaults.path("Assets").size());
     }
 
     /**

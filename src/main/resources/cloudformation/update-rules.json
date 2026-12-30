@@ -565,6 +565,19 @@
     "required": ["AuthenticationConfiguration", "Filters", "Authentication", "TargetPipeline", "TargetAction"],
     "types": {"Authentication": "string", "AuthenticationConfiguration": "object", "Filters": "array", "Id": "string", "Name": "string", "RegisterWithThirdParty": "boolean", "Tags": "array", "TargetAction": "string", "TargetPipeline": "string", "TargetPipelineVersion": "integer", "Url": "string"}
   },
+  "AWS::Cognito::LogDeliveryConfiguration": {
+    "primaryIdentifier": ["Id"],
+    "readOnly": ["Id"],
+    "required": ["UserPoolId"],
+    "types": {"Id": "string", "LogConfigurations": "array", "UserPoolId": "string"}
+  },
+  "AWS::Cognito::ManagedLoginBranding": {
+    "primaryIdentifier": ["UserPoolId", "ManagedLoginBrandingId"],
+    "readOnly": ["ManagedLoginBrandingId"],
+    "writeOnly": ["ClientId", "ReturnMergedResources"],
+    "required": ["UserPoolId"],
+    "types": {"Assets": "array", "ClientId": "string", "ManagedLoginBrandingId": "string", "ReturnMergedResources": "boolean", "Settings": "object", "UseCognitoProvidedValues": "boolean", "UserPoolId": "string"}
+  },
   "AWS::Cognito::UserPool": {
     "primaryIdentifier": ["UserPoolId"],
     "readOnly": ["ProviderName", "UserPoolId", "ProviderURL", "Arn"],
@@ -598,6 +611,16 @@
     "primaryIdentifier": ["UserPoolId", "Identifier"],
     "required": ["UserPoolId", "Identifier", "Name"],
     "types": {"Identifier": "string", "Name": "string", "Scopes": "array", "UserPoolId": "string"}
+  },
+  "AWS::Cognito::UserPoolRiskConfigurationAttachment": {
+    "primaryIdentifier": ["UserPoolId", "ClientId"],
+    "required": ["UserPoolId", "ClientId"],
+    "types": {"AccountTakeoverRiskConfiguration": "object", "ClientId": "string", "CompromisedCredentialsRiskConfiguration": "object", "RiskExceptionConfiguration": "object", "UserPoolId": "string"}
+  },
+  "AWS::Cognito::UserPoolUICustomizationAttachment": {
+    "primaryIdentifier": ["UserPoolId", "ClientId"],
+    "required": ["UserPoolId", "ClientId"],
+    "types": {"CSS": "string", "ClientId": "string", "UserPoolId": "string"}
   },
   "AWS::Cognito::UserPoolUser": {
     "primaryIdentifier": ["UserPoolId", "Username"],
@@ -771,6 +794,23 @@
     "readOnly": ["AttachmentType"],
     "required": ["VpcId"],
     "types": {"AttachmentType": "string", "InternetGatewayId": "string", "VpcId": "string", "VpnGatewayId": "string"}
+  },
+  "AWS::ECR::PullTimeUpdateExclusion": {
+    "primaryIdentifier": ["PrincipalArn"],
+    "required": ["PrincipalArn"],
+    "types": {"PrincipalArn": "string"}
+  },
+  "AWS::ECR::RegistryScanningConfiguration": {
+    "primaryIdentifier": ["RegistryId"],
+    "readOnly": ["RegistryId"],
+    "required": ["Rules", "ScanType"],
+    "types": {"RegistryId": "string", "Rules": "array", "ScanType": "string"}
+  },
+  "AWS::ECR::ReplicationConfiguration": {
+    "primaryIdentifier": ["RegistryId"],
+    "readOnly": ["RegistryId"],
+    "required": ["ReplicationConfiguration"],
+    "types": {"RegistryId": "string", "ReplicationConfiguration": "object"}
   },
   "AWS::ECR::Repository": {
     "primaryIdentifier": ["RepositoryName"],
