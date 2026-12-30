@@ -42,6 +42,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -139,6 +140,14 @@ class EcsContainerManagerAwsBaselineTest {
     @CsvSource({"FARGATE, AWS_ECS_FARGATE", "EC2, AWS_ECS_EC2"})
     void injectsExecutionEnvironmentForTaskLaunchType(LaunchType launchType, String expected) {
         assertEquals(List.of("AWS_EXECUTION_ENV=" + expected), executionEnvEntries(launchType, List.of()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"FARGATE, 1", "EC2, 0"})
+    void onlyAFargateTasksContainersGetFargatesOpenFileLimit(LaunchType launchType, int times) {
+        executionEnvEntries(launchType, List.of());
+
+        verify(builder, times(times)).withUlimit("nofile", 65535, 65535);
     }
 
     @Test

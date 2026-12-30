@@ -165,7 +165,8 @@ namespace the task's containers share.
 
 A container's `ulimits` reach Docker as `--ulimit name=soft:hard`, each replacing the daemon's
 default for the resource it names, with `-1` as unlimited; a resource the definition does not name
-keeps the daemon's default. An entry Docker would refuse, with a name the `Ulimit` reference does
+keeps the daemon's default, except that a Fargate container without a `nofile` limit gets Fargate's
+own, 65535 soft and hard. An entry Docker would refuse, with a name the `Ulimit` reference does
 not list, without both limits as whole numbers of `-1` or more, or with a soft limit above its hard
 limit, is skipped with a warning in the log, so the task still starts.
 
