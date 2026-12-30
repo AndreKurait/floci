@@ -175,8 +175,8 @@ class RedshiftCopyUnloadRoleChainIntegrationTest {
             if (sql.contains("copy_job_for_run")) {
                 return List.of(List.of("1", copyText, bucket, "in/", "0", "job_owner"));
             }
-            if (sql.equals("SELECT current_user")) {
-                return List.of(List.of("admin"));
+            if (sql.equals("SELECT session_user")) {
+                return List.of(List.of("job_owner"));
             }
             if (sql.contains("reserve_copy_job_file")) {
                 return List.of(List.of("t"));

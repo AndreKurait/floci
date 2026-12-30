@@ -471,15 +471,24 @@ class ElbV2Test {
 
     @Test
     @Order(22)
-    @DisplayName("CreateListener - duplicate port throws DuplicateListenerException")
+    @DisplayName("CreateListener - the same settings give the listener again, others on its port throw")
     void createListenerDuplicatePort() {
-        assertThatThrownBy(() -> elb.createListener(CreateListenerRequest.builder()
+        CreateListenerRequest same = CreateListenerRequest.builder()
                 .loadBalancerArn(lbArn)
                 .protocol(ProtocolEnum.HTTP)
                 .port(80)
                 .defaultActions(Action.builder()
                         .type(ActionTypeEnum.FORWARD)
                         .targetGroupArn(tgArn)
+                        .build())
+                .build();
+        assertThat(elb.createListener(same).listeners()).singleElement()
+                .satisfies(listener -> assertThat(listener.listenerArn()).isEqualTo(listenerArn));
+
+        assertThatThrownBy(() -> elb.createListener(same.toBuilder()
+                .defaultActions(Action.builder()
+                        .type(ActionTypeEnum.FIXED_RESPONSE)
+                        .fixedResponseConfig(response -> response.statusCode("200"))
                         .build())
                 .build()))
                 .isInstanceOf(DuplicateListenerException.class);

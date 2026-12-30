@@ -1,6 +1,7 @@
 package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.TrustingPostgres;
@@ -243,6 +244,31 @@ public class Gen3Databases {
         }
     }
 
+    /**
+     * Starts the database of {@code target} with a copy of what {@code source} has now. One that cannot be copied is
+     * removed again.
+     *
+     * @param wanted whether {@code target} still exists
+     */
+    void copy(Gen3Branch source, Gen3Branch target, BooleanSupplier wanted) throws SQLException {
+        synchronized (lock(target.id())) {
+            requireWanted(wanted);
+            try {
+                wake(source);
+                requireWanted(wanted);
+                running.put(target.id(), postgres.startCopy(database(source), database(target),
+                        Gen3Databases::setUp));
+            } catch (SQLException | RuntimeException e) {
+                try {
+                    remove(target);
+                } catch (RuntimeException removal) {
+                    e.addSuppressed(removal);
+                }
+                throw e;
+            }
+        }
+    }
+
     private static void requireWanted(BooleanSupplier wanted) throws SQLException {
         if (!wanted.getAsBoolean()) {
             throw new SQLException("The branch was deleted.");
@@ -282,6 +308,7 @@ public class Gen3Databases {
         String url = JdbcConnections.postgresUrl(endpoint.host(), endpoint.port(), DATABASE, null);
         try (Connection connection = JdbcConnections.open(url, SUPERUSER, "");
              Statement statement = connection.createStatement()) {
+            PostgresSuperuserSession.useCatalogOnly(connection);
             statement.execute(SETUP);
         }
     }

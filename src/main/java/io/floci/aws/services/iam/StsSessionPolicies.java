@@ -1,8 +1,6 @@
 package io.floci.aws.services.iam;
 
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -39,54 +37,23 @@ final class StsSessionPolicies {
         }
     }
 
-    static Resolved resolve(MultivaluedMap<String, String> params, String accountId, String partition,
-                          IamService iamService) {
+    /**
+     * The session policies of a request whose ARNs {@link StsPolicyArnAnswers} does not refuse. Every policy a session
+     * of the role or user {@code ownerArn} can be given has to be readable. An ARN of no such policy is kept, and
+     * allows the session nothing.
+     */
+    static Resolved resolve(MultivaluedMap<String, String> params, String ownerArn, IamService iamService) {
         String inline = params.getFirst("Policy");
         List<String> arns = StsQueryHandler.managedSessionPolicyArns(params);
-        int length = inline == null ? 0 : inline.length();
-        for (String arn : arns) {
-            if (arn.isBlank()) {
-                throw new AwsException("ValidationError", "Session policy ARN must not be empty.", 400);
-            }
-            length += arn.length();
-        }
+        int length = (inline == null ? 0 : inline.length()) + arns.stream().mapToInt(String::length).sum();
         if (arns.size() > 10 || length > 2048) {
             throw new AwsException("ValidationError", "Session policies exceed the request size limit.", 400);
         }
         checkInline(inline);
-        if (arns.isEmpty()) {
-            return new Resolved(inline, List.of());
-        }
         for (String arn : arns) {
-            AwsArnUtils.Arn parsed;
-            try {
-                parsed = AwsArnUtils.parse(arn);
-            } catch (IllegalArgumentException malformed) {
-                throw notAPolicyArn();
-            }
-            if (!"iam".equals(parsed.service()) || !parsed.region().isEmpty()
-                    || !parsed.resource().startsWith(IamResourceType.POLICY.prefix())) {
-                throw notAPolicyArn();
-            }
-            if (!partition.equals(parsed.partition())
-                    || (!accountId.equals(parsed.accountId()) && !AwsManagedPolicies.isManagedPolicyArn(arn))) {
-                throw noExistingPolicy();
-            }
-            statements(read(iamService.sessionPolicyDocument(accountId, arn)));
+            iamService.sessionPolicyDocument(ownerArn, arn).ifPresent(document -> statements(read(document)));
         }
         return new Resolved(inline, arns);
-    }
-
-    /** AWS's recorded answer to an ARN of something else than a policy. */
-    private static AwsException notAPolicyArn() {
-        return new AwsException("ValidationError", "At least one ARN in the request is not an IAM Managed Policy ARN.",
-                400);
-    }
-
-    /** AWS's recorded answer to a policy ARN that no policy has. */
-    static AwsException noExistingPolicy() {
-        return new AwsException("ValidationError", "At least one Policy ARN in the PolicyArns parameter does not match "
-                + "an existing IAM Managed Policy ARN.", 400);
     }
 
     /**

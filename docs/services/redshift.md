@@ -370,7 +370,10 @@ and cannot use `MANIFEST`, access keys, `MAXERROR` or `IGNOREALLERRORS`. Names c
 must fit in 127 UTF-8 bytes. A database holds at most 200 jobs, including when jobs are created concurrently.
 Simple Query, Extended Query and the Redshift Data API are supported. Transaction restrictions are checked when a job
 command executes, including when a prepared statement is reused. Regular users can manage their own jobs
-and see their own rows in `sys_copy_job`; superusers can see all rows.
+and see their own rows in `sys_copy_job`; superusers can see all rows. A job loads in a session of its owner:
+an S3 event integration signs in as the owner of each job it runs, with the owner's permissions and settings,
+and `COPY JOB RUN` of another user's job is refused with SQLSTATE `42501`, to a superuser too, whom AWS lets
+run it.
 
 COPY options are stored for execution time, including formats the ordinary COPY simulator does not yet
 implement. The COPY JOB restrictions above are checked at creation time.

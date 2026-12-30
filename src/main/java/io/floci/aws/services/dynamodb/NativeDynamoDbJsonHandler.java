@@ -2090,13 +2090,6 @@ public class NativeDynamoDbJsonHandler {
                 .flatMap(JsonNode::valueStream);
     }
 
-    private void requireReadableBatchValues(JsonNode attributes) {
-        for (Map.Entry<String, JsonNode> attribute : attributes.properties()) {
-            DynamoDbAttributeValueValidator.requireName(attribute.getKey());
-            requirePartiQLParameter(attribute.getValue(), 1);
-        }
-    }
-
     private Response handleBatchWriteItem(JsonNode request, String region) {
         JsonNode requestItems = request.get("RequestItems");
         DynamoDbBatchRequestItems.requireValid(request, region, dynamoDbService.partitionOf(region), true);
@@ -2118,8 +2111,8 @@ public class NativeDynamoDbJsonHandler {
         // BatchWriteItem still reads a value the way a PartiQL parameter is read.
         for (List<JsonNode> writes : items.values()) {
             for (JsonNode writeReq : writes) {
-                requireReadableBatchValues(writeReq.path("PutRequest").path("Item"));
-                requireReadableBatchValues(writeReq.path("DeleteRequest").path("Key"));
+                requirePartiQLMembers(writeReq.path("PutRequest").path("Item"), 1);
+                requirePartiQLMembers(writeReq.path("DeleteRequest").path("Key"), 1);
             }
         }
 
@@ -2188,8 +2181,10 @@ public class NativeDynamoDbJsonHandler {
     private Response handleBatchGetItem(JsonNode request, String region) {
         JsonNode requestItems = request.get("RequestItems");
         DynamoDbBatchRequestItems.requireValid(request, region, dynamoDbService.partitionOf(region), false);
-        requestItems.valueStream().flatMap(table -> table.path("Keys").valueStream())
-                .flatMap(JsonNode::valueStream).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
+        List<JsonNode> keyValues = requestItems.valueStream().flatMap(table -> table.path("Keys").valueStream())
+                .flatMap(JsonNode::valueStream).toList();
+        boolean older = keyValues.stream().anyMatch(DynamoDbAttributeValueValidator::needsOlderValidator);
+        keyValues.forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
         Map<String, JsonNode> items = new HashMap<>();
         Iterator<Map.Entry<String, JsonNode>> tables = requestItems.properties().iterator();
         while (tables.hasNext()) {
@@ -2230,21 +2225,23 @@ public class NativeDynamoDbJsonHandler {
 
             DynamoDbAccessPathValidator.requireEachAttributeOnce(tableRequest.get("AttributesToGet"));
 
-            // DynamoDB looks at each key as sent before it reads the values in the keys.
+            // The older validator reads the values of a key before it compares that key with the ones before it.
+            // The newer one compares all keys as sent before it reads a value, and refuses NULL while it does.
             Set<JsonNode> sent = new HashSet<>();
             for (JsonNode key : tableRequest.path("Keys")) {
-                for (JsonNode value : key) {
-                    if (value.has("NULL")) {
-                        throw new AwsException("ValidationException",
-                                "The supplied Item contains a null AttributeValue", 400);
-                    }
+                if (older) {
+                    DynamoDbAttributeValueValidator.requireAttributesInReadOrder(key);
+                } else if (key.valueStream().anyMatch(value -> value.has("NULL"))) {
+                    throw new AwsException("ValidationException", DynamoDbAttributeValueValidator.NULL_VALUE, 400);
                 }
                 if (!sent.add(key)) {
                     throw new AwsException("ValidationException",
                             "Provided list of item keys contains duplicates", 400);
                 }
             }
-            tableRequest.path("Keys").forEach(DynamoDbAttributeValueValidator::requireAttributesInReadOrder);
+            if (!older) {
+                tableRequest.path("Keys").forEach(DynamoDbAttributeValueValidator::requireAttributesInReadOrder);
+            }
         }
 
         DynamoDbBatchRequestItems.requireCount(
@@ -3727,6 +3724,9 @@ public class NativeDynamoDbJsonHandler {
         boolean manyOperations = false;
         for (int i = 0; i < transactItems.size(); i++) {
             JsonNode txItem = transactItems.get(i);
+            if (txItem.isNull()) {
+                continue;
+            }
             List<String> types = ops.stream().filter(txItem::hasNonNull).toList();
             noOperation |= types.isEmpty();
             manyOperations |= types.size() > 1;
@@ -3752,14 +3752,18 @@ public class NativeDynamoDbJsonHandler {
                 addPartiQLReturnValuesError(action.op(), action.path("ReturnValuesOnConditionCheckFailure"), required);
             }
         }
-        boolean older = transactDepth(transactItems, ops) >= OLDER_VALIDATOR_DEPTH
+        boolean nullItem = transactItems.valueStream().anyMatch(JsonNode::isNull);
+        boolean older = nullItem || transactDepth(transactItems, ops) >= OLDER_VALIDATOR_DEPTH
                 || transactItems.valueStream().anyMatch(txItem -> ops.stream().anyMatch(op -> needsOlderValidator(
                         txItem.path(op).get("ExpressionAttributeNames"), txItem.path(op).get("ExpressionAttributeValues"),
                         attributeValues(txItem.path(op), TRANSACT_VALUE_MEMBERS.get(op), List.of()))));
         transactValues(transactItems, ops).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
         if (missing || older) {
-            for (TransactAction action : actions) {
-                dynamoDbService.requireTableCallAccount(textOrNull(action.op(), "TableName"));
+            // DynamoDB refuses a null item before it looks at the account of a table.
+            if (!nullItem) {
+                for (TransactAction action : actions) {
+                    dynamoDbService.requireTableCallAccount(textOrNull(action.op(), "TableName"));
+                }
             }
         } else {
             requireTransactLengths(transactItems.size(), actions, token);
@@ -3794,9 +3798,14 @@ public class NativeDynamoDbJsonHandler {
         // A request too deep for the newer validator also gets an older answer for an empty action.
         if (older) {
             throwValidationErrors(memberErrors);
-            if (refuseNoOperation) {
-                throw new AwsException("ValidationException",
-                        "Invalid Request: TransactWriteRequest should contain Delete or Put or Update request", 400);
+            for (JsonNode txItem : transactItems) {
+                if (txItem.isNull()) {
+                    throw new AwsException("ValidationException", "TransactItems can't be null", 400);
+                }
+                if (ops.stream().noneMatch(txItem::hasNonNull)) {
+                    throw new AwsException("ValidationException",
+                            "Invalid Request: TransactWriteRequest should contain Delete or Put or Update request", 400);
+                }
             }
             throwValidationErrors(tableNames);
         } else {
@@ -3931,10 +3940,6 @@ public class NativeDynamoDbJsonHandler {
         }
         for (Map.Entry<String, JsonNode> entry : inReadOrder(exprAttrValues).entrySet()) {
             try {
-                if (entry.getValue().isNull()) {
-                    throw new AwsException("ValidationException",
-                            "The supplied Item contains a null AttributeValue", 400);
-                }
                 DynamoDbAttributeValueValidator.requireReadableInReadOrder(entry.getValue());
             } catch (AwsException e) {
                 throw new AwsException("ValidationException", "ExpressionAttributeValues contains invalid value: "
@@ -4346,26 +4351,17 @@ public class NativeDynamoDbJsonHandler {
         return Response.ok(response).build();
     }
 
-    private static void requireNoNullMember(JsonNode attr) {
-        for (String setType : List.of("SS", "NS", "BS")) {
-            String problem = DynamoDbAttributeValueValidator.nullMemberProblem(setType, attr.path(setType));
-            if (problem != null) {
-                throw new AwsException("ValidationException", problem, 400);
-            }
-        }
-    }
-
     private void checkAttrSets(JsonNode attr) {
         if (attr == null) return;
         if (DynamoDbAttributeValueValidator.hasFalseNull(attr)) {
             throw new AwsException("ValidationException",
                     DynamoDbAttributeValueValidator.FALSE_NULL, 400);
         }
-        requireNoNullMember(attr);
         if (attr.has("SS")) {
             JsonNode ss = attr.get("SS");
             if (ss.isEmpty()) throw new AwsException("ValidationException",
                     DynamoDbAttributeValueValidator.emptySetProblem("SS"), 400);
+            DynamoDbAttributeValueValidator.requireNoNullMember("SS", ss);
             Set<String> seen = new HashSet<>();
             for (JsonNode e : ss) {
                 if (!seen.add(JsonNodes.asText(e))) throw new AwsException("ValidationException",
@@ -4384,6 +4380,7 @@ public class NativeDynamoDbJsonHandler {
             JsonNode bs = attr.get("BS");
             if (bs.isEmpty()) throw new AwsException("ValidationException",
                     DynamoDbAttributeValueValidator.emptySetProblem("BS"), 400);
+            DynamoDbAttributeValueValidator.requireNoNullMember("BS", bs);
             Set<String> seen = new HashSet<>();
             for (JsonNode e : bs) {
                 // A binary set names its type, and AWS leaves out the space before "of".
@@ -5122,7 +5119,8 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleImportTable(JsonNode request, String region, Caller caller) {
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("ImportTableDescription", objectMapper.valueToTree(findOrStartImport(request, region, caller)));
+        response.set("ImportTableDescription", objectMapper.valueToTree(
+                findOrStartImport(DynamoDbRequestShapes.withKnownTableParameters(request), region, caller)));
         return Response.ok(response).build();
     }
 
@@ -5280,6 +5278,9 @@ public class NativeDynamoDbJsonHandler {
         }
         for (int i = 0; i < statements.size(); i++) {
             JsonNode member = statements.get(i);
+            if (member.isNull()) {
+                continue;
+            }
             String memberPath = path + "." + (i + 1) + ".member.";
             addPartiQLReturnValuesError(member, memberPath + "returnValuesOnConditionCheckFailure", validationErrors);
             addStatementError(member, memberPath + "statement", validationErrors);
@@ -5334,6 +5335,10 @@ public class NativeDynamoDbJsonHandler {
             List<DynamoDbPartiQLParser.Stmt> statements = new ArrayList<>();
             for (int i = 0; i < stmts.size(); i++) {
                 JsonNode s = stmts.get(i);
+                if (s.isNull()) {
+                    throw new AwsException("ValidationException",
+                            "ExecuteTransaction can not have empty statement.", 400);
+                }
                 List<JsonNode> parameters = toPartiQLParams(s.path("Parameters"));
                 statements.add(inTransactStatement(i,
                         () -> DynamoDbPartiQLParser.parse(JsonNodes.asText(s.path("Statement")), parameters, true,
@@ -5481,6 +5486,10 @@ public class NativeDynamoDbJsonHandler {
         addReturnConsumedCapacityError(request, validationErrors);
         addStatementListErrors(stmts, "statements", validationErrors);
         throwPartiQLValidationErrors(validationErrors);
+        if (stmts.valueStream().anyMatch(JsonNode::isNull)) {
+            // AWS answers a null statement with InternalFailure.
+            throw new AwsException("InternalFailure", null, 500);
+        }
         List<BatchStatement> statements = new ArrayList<>();
         for (JsonNode s : stmts) {
             statements.add(batchStatement(s, region));
@@ -5640,22 +5649,15 @@ public class NativeDynamoDbJsonHandler {
     // DynamoDB reads the parameters in order and refuses the first value it cannot take. It reads the
     // members of a map in the order of a HashMap sized for them, and a number before the type count.
     private void requirePartiQLParameter(JsonNode value, int level) {
+        DynamoDbAttributeValueValidator.requireValue(value);
         DynamoDbAttributeValueValidator.requireParameterLevelWithinLimit(level);
         if (value.has("N")) {
             DynamoDbNumberUtils.requirePartiQLParameterNumber(JsonNodes.asText(value.get("N")));
         } else if (value.has("NS")) {
-            requireNoNullMember(value);
-            DynamoDbNumberUtils.requirePartiQLParameterNumberSet(value.get("NS"));
+            DynamoDbNumberUtils.requireNumberSetInReadOrder(value.get("NS"));
         }
         switch (DynamoDbAttributeValueValidator.typeOf(value)) {
-            case "M" -> {
-                Map<String, JsonNode> members = HashMap.newHashMap(value.get("M").size());
-                value.get("M").properties().forEach(member -> members.put(member.getKey(), member.getValue()));
-                members.forEach((name, member) -> {
-                    DynamoDbAttributeValueValidator.requireName(name);
-                    requirePartiQLParameter(member, level + 1);
-                });
-            }
+            case "M" -> requirePartiQLMembers(value.get("M"), level + 1);
             case "L" -> {
                 for (JsonNode member : value.get("L")) {
                     requirePartiQLParameter(member, level + 1);
@@ -5663,5 +5665,15 @@ public class NativeDynamoDbJsonHandler {
             }
             default -> checkAttrSets(value);
         }
+    }
+
+    private void requirePartiQLMembers(JsonNode map, int level) {
+        Map<String, JsonNode> members = HashMap.newHashMap(map.size());
+        map.properties().forEach(member -> members.put(member.getKey(), member.getValue()));
+        members.forEach((name, member) -> {
+            DynamoDbAttributeValueValidator.requireNamedValue(name, member);
+            DynamoDbAttributeValueValidator.requireName(name);
+            requirePartiQLParameter(member, level);
+        });
     }
 }

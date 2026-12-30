@@ -60,7 +60,7 @@ public class EcrResourcePolicyProvider implements ResourcePolicyProvider {
             return List.of();
         }
         String selected = JsonNodes.asText(
-                RequestBodyReader.objectDocument(request, objectMapper).path("registryId"), null);
+                RequestBodyReader.objectDocument(request).path("registryId"), null);
         String owner = ecr.registryIdFor(selected);
         if (!AccountResolver.isAccountId(owner)) {
             if (selected != null && !selected.isBlank()) {

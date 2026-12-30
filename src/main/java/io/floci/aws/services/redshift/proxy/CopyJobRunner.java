@@ -43,6 +43,10 @@ final class CopyJobRunner {
             throw new S3TransferException("42704", "Copy job does not exist: " + name, null);
         }
         List<String> job = jobs.getFirst();
+        // Loading runs what is defined on the target table, so it runs in no session but the owner's.
+        if (!job.get(5).equals(backend.query("SELECT session_user").getFirst().getFirst())) {
+            throw new S3TransferException("42501", "Copy job " + name + " is run by its owner, " + job.get(5), null);
+        }
         CopyStatementParser.S3Statement parsed = CopyStatementParser.parse(job.get(1));
         if (!(parsed instanceof CopyStatementParser.S3CopyFrom copy)) {
             throw new S3TransferException("0A000", "Unsupported COPY options in job " + name, null);
@@ -52,11 +56,7 @@ final class CopyJobRunner {
         try {
             RequestScopes.runAs(caller.accountId(), () -> RedshiftRoleAccess.authorizeRoleList(s3, iam, session,
                     copy.iamRoleArn(), copy.bucket(), copy.keyOrPrefix()));
-            String currentUser = backend.query("SELECT current_user").getFirst().getFirst();
-            backend.execute("SET LOCAL ROLE " + identifier(job.get(5)));
-            long count = loadFiles(backend, job, copy, s3, iam, caller, parquetWriter);
-            backend.execute("SET LOCAL ROLE " + identifier(currentUser));
-            return count;
+            return loadFiles(backend, job, copy, s3, iam, caller, parquetWriter);
         } finally {
             RedshiftRoleAccess.releaseRoleSession(session, copy.iamRoleArn(), iam);
         }
@@ -164,9 +164,5 @@ final class CopyJobRunner {
 
     private static String literal(String value) {
         return value == null ? "NULL" : PostgresWire.quoteLiteral(value);
-    }
-
-    private static String identifier(String value) {
-        return "\"" + value.replace("\"", "\"\"") + "\"";
     }
 }

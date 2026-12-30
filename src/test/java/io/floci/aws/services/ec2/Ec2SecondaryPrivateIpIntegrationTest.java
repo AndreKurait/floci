@@ -1,7 +1,6 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -30,16 +29,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** Secondary private IPv4 addresses given to and taken from network interfaces. */
 @QuarkusTest
 class Ec2SecondaryPrivateIpIntegrationTest {
-    private static final String ACCOUNT = "555566668170";
     private static final Region REGION = Region.US_WEST_2;
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
     @Inject
     Ec2Service service;
 
-    private Ec2Client ec2;
+    private final Ec2Client ec2 = account.client(Ec2Client.builder(), REGION);
     private String subnet;
 
     @Test
@@ -169,7 +167,7 @@ class Ec2SecondaryPrivateIpIntegrationTest {
                 held.stream().map(InstancePrivateIpAddress::privateIpAddress).toList());
         assertEquals(List.of(true, false), held.stream().map(InstancePrivateIpAddress::primary).toList());
         Map<String, String> metadata = service.networkMetadata(
-                service.findInstanceForAccount(ACCOUNT, REGION.id(), launched.instanceId()).orElseThrow())
+                service.findInstanceForAccount(account.id(), REGION.id(), launched.instanceId()).orElseThrow())
                 .get(described.macAddress());
         assertEquals(primary + "\n" + secondary, metadata.get("local-ipv4s"));
 
@@ -214,45 +212,28 @@ class Ec2SecondaryPrivateIpIntegrationTest {
     }
 
     private void network(String subnetBlock) {
-        ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, REGION);
-        cleanup.register(ec2::close);
         String vpc = ec2.createVpc(request -> request.cidrBlock("10.171.0.0/16")).vpc().vpcId();
-        cleanup.register(() -> ec2.deleteVpc(request -> request.vpcId(vpc)));
         subnet = ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock(subnetBlock)).subnet().subnetId();
-        String made = subnet;
-        cleanup.register(() -> ec2.deleteSubnet(request -> request.subnetId(made)));
     }
 
     private String create(Consumer<CreateNetworkInterfaceRequest.Builder> extra) {
-        String eni = ec2.createNetworkInterface(request -> {
+        return ec2.createNetworkInterface(request -> {
             request.subnetId(subnet);
             extra.accept(request);
         }).networkInterface().networkInterfaceId();
-        cleanup.register(() -> ec2.deleteNetworkInterface(request -> request.networkInterfaceId(eni)));
-        return eni;
     }
 
     private Instance launch() {
         // A t2.micro interface holds two private addresses.
-        Instance instance = ec2.runInstances(request -> request.imageId("ami-amazonlinux2023")
+        return ec2.runInstances(request -> request.imageId("ami-amazonlinux2023")
                 .instanceType("t2.micro").minCount(1).maxCount(1).subnetId(subnet)).instances().getFirst();
-        cleanup.register(() -> ec2.terminateInstances(request -> request.instanceIds(instance.instanceId())));
-        return instance;
     }
 
     private Address elasticIp(String eni, String privateIp) {
         String allocation = ec2.allocateAddress(request -> request.domain(DomainType.VPC)).allocationId();
-        cleanup.register(() -> ec2.releaseAddress(request -> request.allocationId(allocation)));
         ec2.associateAddress(request -> request.allocationId(allocation).networkInterfaceId(eni)
                 .privateIpAddress(privateIp));
-        Address address = ec2.describeAddresses(request -> request.allocationIds(allocation)).addresses().getFirst();
-        cleanup.register(() -> {
-            String association = address(address).associationId();
-            if (association != null) {
-                ec2.disassociateAddress(request -> request.associationId(association));
-            }
-        });
-        return address;
+        return ec2.describeAddresses(request -> request.allocationIds(allocation)).addresses().getFirst();
     }
 
     private Address address(Address address) {

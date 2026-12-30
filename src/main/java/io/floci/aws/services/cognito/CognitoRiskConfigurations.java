@@ -43,8 +43,8 @@ public final class CognitoRiskConfigurations {
     }
 
     /**
-     * Replaces the settings whole; a request that names none removes them. The user pool needs threat protection on,
-     * as the model gives the operation {@code UserPoolAddOnNotEnabledException}.
+     * Replaces the settings whole; a request that names none removes them. AWS takes them of a user pool without
+     * threat protection too, where they have no effect.
      */
     public RiskConfiguration set(JsonNode request) {
         CognitoRequestShapes.check("SetRiskConfiguration", request);
@@ -52,7 +52,6 @@ public final class CognitoRiskConfigurations {
         String clientId = JsonNodes.asText(request.path("ClientId"), null);
         JsonNode modeled = CognitoRequestShapes.modeled("SetRiskConfigurationRequest", request);
         UserPool pool = service.describeUserPool(poolId);
-        CognitoService.requireThreatProtection(pool);
         if (clientId != null) {
             service.describeUserPoolClient(poolId, clientId);
         }
@@ -84,11 +83,14 @@ public final class CognitoRiskConfigurations {
         }
     }
 
-    /** The settings of the request's client or user pool itself, empty for a client that uses the user pool's. */
+    /**
+     * The settings of the request's client or user pool itself, empty for a client that uses the user pool's. They can
+     * be read without threat protection.
+     */
     Optional<RiskConfiguration> describe(JsonNode request) {
         CognitoRequestShapes.check("DescribeRiskConfiguration", request);
         String poolId = JsonNodes.asText(request.path("UserPoolId"));
-        CognitoService.requireThreatProtection(service.describeUserPool(poolId));
+        service.describeUserPool(poolId);
         return find(poolId, JsonNodes.asText(request.path("ClientId"), null));
     }
 

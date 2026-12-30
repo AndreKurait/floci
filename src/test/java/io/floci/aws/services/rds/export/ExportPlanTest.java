@@ -96,7 +96,8 @@ class ExportPlanTest {
         assertThat(column.parquetType(), equalTo("VARCHAR"));
         assertThat(column.stagedType(), equalTo("VARCHAR"));
         assertThat(column.parquetTypeName(), equalTo("STRING"));
-        assertThat(column.extractExpression(), equalTo("\"c\"::text"));
+        assertThat("a cast to text could be one the type's owner made", column.extractExpression(),
+                equalTo("CASE WHEN num_nulls(\"c\") = 0 THEN format('%s', \"c\") END"));
         assertThat(column.writeExpression(), equalTo("\"c\""));
     }
 

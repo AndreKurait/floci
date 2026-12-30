@@ -575,16 +575,17 @@ final class CognitoAuthFlowHandler {
                     || !isSessionUser(pool, username, pending.username())) {
                 throw new AwsException("NotAuthorizedException", "Invalid session for the user.", 400);
             }
-            requireSessionOfUser(pool.getId(), pending.username(), pending.subject());
+            requirePasswordChangeSession(pending);
             validateSecretHash(client, responses, username);
             synchronized (pending) {
                 if (passwordChangeSessions.get(session) != pending || sessionExpired(pending.expiresAt())) {
                     throw new AwsException("NotAuthorizedException", "Session not found", 400);
                 }
                 CognitoUser pendingUser = service.userNamed(pool.getId(), pending.username());
-                if (pendingUser != null) {
-                    requirePasswordlessEligible(pendingUser);
+                if (pendingUser == null || !pendingUser.isEnabled()) {
+                    throw new AwsException("NotAuthorizedException", "Invalid session for the user.", 400);
                 }
+                requireNoPasswordReset(pendingUser);
                 changePassword(pool, client, responses);
                 passwordChangeSessions.remove(session, pending);
             }
@@ -982,6 +983,18 @@ final class CognitoAuthFlowHandler {
     private void requireSessionOfUser(String userPoolId, String username, String subject) {
         if (service.issuedToAnotherUser(userPoolId, username, subject, null)) {
             throw new AwsException("NotAuthorizedException", "Invalid session for the user.", 400);
+        }
+    }
+
+    /**
+     * A {@code NEW_PASSWORD_REQUIRED} session answers, as on AWS, for a user who was made again under the deleted
+     * user's username and has to choose a password too. Any other user is refused like with the other sessions.
+     */
+    private void requirePasswordChangeSession(PasswordChangeSession pending) {
+        CognitoUser user = service.userNamed(pending.userPoolId(), pending.username());
+        if (user == null || !user.getUsername().equals(pending.username())
+                || !CognitoService.hasTemporaryPassword(user)) {
+            requireSessionOfUser(pending.userPoolId(), pending.username(), pending.subject());
         }
     }
 

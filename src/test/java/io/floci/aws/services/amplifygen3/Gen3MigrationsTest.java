@@ -22,7 +22,6 @@ import java.util.TreeMap;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.inOrder;
@@ -37,7 +36,7 @@ class Gen3MigrationsTest {
     private static final Migration SECOND = new Migration("20260102000000_second", "create table b ()");
 
     private final Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn",
-            "b1", "dev", 0, Gen3Branch.READY, null, List.of(), null, null, null);
+            "b1", "dev", 0, Gen3Branch.READY, null, List.of(), null, null, null, null);
     private final Gen3Branches branches = mock(Gen3Branches.class);
     private final Connection connection = mock(Connection.class);
     private final Statement statement = mock(Statement.class);

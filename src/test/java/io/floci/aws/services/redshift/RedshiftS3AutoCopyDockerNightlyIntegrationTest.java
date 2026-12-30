@@ -85,6 +85,7 @@ class RedshiftS3AutoCopyDockerNightlyIntegrationTest {
                 consumer.pollOnce();
                 assertEquals(1, count(statement, "events"));
                 assertEquals(1, count(statement, "floci_internal.copy_job_detail"));
+                anAutomaticJobLoadsInASessionOfItsOwner(statement, s3, id, role);
             } finally {
                 redshift.deleteIntegration(request -> request.integrationArn(integration));
             }
@@ -130,6 +131,31 @@ class RedshiftS3AutoCopyDockerNightlyIntegrationTest {
         } finally {
             service.deleteCluster(id);
         }
+    }
+
+    /** What is defined on the table of an ordinary user's job sees that user, under every name a session has. */
+    private void anAutomaticJobLoadsInASessionOfItsOwner(Statement statement, S3Client s3, String bucket, String role)
+            throws SQLException {
+        statement.execute("CREATE USER job_owner PASSWORD 'Secret123'");
+        statement.execute("CREATE SCHEMA owned AUTHORIZATION job_owner");
+        statement.execute("SET SESSION AUTHORIZATION job_owner");
+        statement.execute("CREATE TABLE owned.events (id integer, loaded_by name DEFAULT session_user, "
+                + "after_reset text DEFAULT set_config('role', 'none', false) || current_user)");
+        statement.execute("COPY owned.events (id) FROM 's3://" + bucket + "/owned/' IAM_ROLE '" + role
+                + "' JOB CREATE owned_ingest");
+        statement.execute("RESET SESSION AUTHORIZATION");
+        put(s3, bucket, "owned/first", "7\n");
+        consumer.pollOnce();
+        try (ResultSet loaded = statement.executeQuery("SELECT id, loaded_by, after_reset FROM owned.events")) {
+            assertTrue(loaded.next());
+            assertEquals(7, loaded.getInt(1));
+            assertEquals("job_owner", loaded.getString(2));
+            assertEquals("nonejob_owner", loaded.getString(3));
+            assertFalse(loaded.next());
+        }
+        SQLException refused = assertThrows(SQLException.class, () -> statement.execute("COPY JOB RUN owned_ingest"));
+        assertEquals("42501", refused.getSQLState());
+        statement.execute("COPY JOB DROP owned_ingest");
     }
 
     private static void put(S3Client client, String bucket, String key, String body) {

@@ -47,7 +47,21 @@ class CopyJobRunnerTest {
     }
 
     @Test
-    void skipsOldAndCheckpointedFilesAndLoadsOnlyTheUnseenObjectAcrossPagesAsItsOwner() throws Exception {
+    void aJobOfAnotherUserFailsBeforeReadingS3() throws Exception {
+        S3Service s3 = mock(S3Service.class);
+        IamService iam = mock(IamService.class);
+        withBackend(new ByteArrayOutputStream(), new ArrayList<>(), sql -> sql.equals("SELECT session_user")
+                ? List.of(List.of("admin")) : jobRows(sql, List.of()), backend -> {
+            S3CopySimulator.S3TransferException error =
+                    assertThrows(S3CopySimulator.S3TransferException.class, () -> runJob(backend, s3, iam));
+            assertEquals("42501", error.sqlState());
+            assertEquals("Copy job job is run by its owner, job_owner", error.getMessage());
+        });
+        verifyNoInteractions(s3, iam);
+    }
+
+    @Test
+    void skipsOldAndCheckpointedFilesAndLoadsOnlyTheUnseenObjectAcrossPagesInTheSessionOfItsOwner() throws Exception {
         S3Service s3 = mock(S3Service.class);
         IamService iam = jobIam();
         S3Object old = object("prefix/old", 10);
@@ -65,8 +79,7 @@ class CopyJobRunnerTest {
                 backend -> assertEquals(1, runJob(backend, s3, iam)));
         assertEquals("1\n", copied.toString(StandardCharsets.UTF_8));
         assertEquals(1, statements.stream().filter(sql -> sql.contains("reserve_copy_job_file")).count());
-        assertTrue(statements.contains("SET LOCAL ROLE \"job_owner\""));
-        assertTrue(statements.contains("SET LOCAL ROLE \"admin\""));
+        assertEquals(List.of(), statements.stream().filter(sql -> sql.contains(" ROLE ")).toList());
     }
 
     @Test
@@ -195,8 +208,8 @@ class CopyJobRunnerTest {
         if (sql.contains("copy_job_for_run")) {
             return List.of(List.of("1", COPY, "bucket", "prefix/", "20", "job_owner"));
         }
-        if (sql.equals("SELECT current_user")) {
-            return List.of(List.of("admin"));
+        if (sql.equals("SELECT session_user")) {
+            return List.of(List.of("job_owner"));
         }
         if (sql.contains("copy_job_loaded_keys")) {
             return checkpoints;

@@ -17,6 +17,7 @@ import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
@@ -48,6 +49,7 @@ import org.mockito.InOrder;
 import org.mockito.MockMakers;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
+import org.mockito.invocation.Invocation;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -88,9 +90,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
@@ -451,7 +455,8 @@ class RdsContainerManagerTest {
 
             assertTrue(execCommandLines(execs).getLast().contains("-U rdsadmin -d postgres"),
                     execCommandLines(execs).getLast());
-            assertEquals(ExecInput.environment(RdsContainerManager.postgresMasterLoginSql("admin", iam)),
+            assertEquals(PostgresSuperuserSession.ENVIRONMENT + "\n"
+                    + ExecInput.environment(RdsContainerManager.postgresMasterLoginSql("admin", iam)),
                     execEnvironments(execs).getLast());
         }
     }
@@ -613,7 +618,7 @@ class RdsContainerManagerTest {
                 mock(ContainerLogStreamer.class), mock(ContainerDetector.class), mock(EmulatorConfig.class),
                 new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class)));
         Mockito.doReturn(new ContainerExec.Result(127, "", "sh: pg_config: not found", false))
-                .when(manager).execInContainer(eq("container-id"), any(), ArgumentMatchers.anyInt());
+                .when(manager).execInContainer(eq("container-id"), any(), anyList(), anyInt());
         List<String> warnings = new ArrayList<>();
         Logger logger = Logger.getLogger(RdsContainerManager.class.getName());
         Handler handler = new Handler() {
@@ -639,7 +644,7 @@ class RdsContainerManagerTest {
             logger.removeHandler(handler);
         }
 
-        verify(manager, times(1)).execInContainer(eq("container-id"), any(), ArgumentMatchers.anyInt());
+        verify(manager, times(1)).execInContainer(eq("container-id"), any(), anyList(), anyInt());
         assertEquals(1, warnings.size(), warnings.toString());
         assertTrue(warnings.getFirst().contains("floci-rds-db1") && warnings.getFirst().contains("pg_config: not found"),
                 warnings.getFirst());
@@ -652,11 +657,11 @@ class RdsContainerManagerTest {
                 mock(ContainerLogStreamer.class), mock(ContainerDetector.class), mock(EmulatorConfig.class),
                 new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class)));
         Mockito.doThrow(new IllegalStateException("exec refused"))
-                .when(manager).execInContainer(eq("container-id"), any(), ArgumentMatchers.anyInt());
+                .when(manager).execInContainer(eq("container-id"), any(), anyList(), anyInt());
 
         assertDoesNotThrow(() -> manager.prepareUntrustedExtensionControls("floci-rds-db1", "container-id", "admin"));
 
-        verify(manager, times(1)).execInContainer(eq("container-id"), any(), ArgumentMatchers.anyInt());
+        verify(manager, times(1)).execInContainer(eq("container-id"), any(), anyList(), anyInt());
     }
 
     @Test
@@ -760,8 +765,8 @@ class RdsContainerManagerTest {
                 DatabaseEngine.POSTGRES, "admin", "old-pass", "new-pass");
         assertEquals(List.of("psql", "-X", "-q", "-1", "-v", "ON_ERROR_STOP=1", "-U", "admin", "-d", "postgres",
                 "-f", "-"), client(postgres));
-        assertEquals(List.of(ExecInput.environment("ALTER ROLE \"admin\" WITH PASSWORD E'new-pass';")),
-                postgres.env());
+        assertEquals(List.of(PostgresSuperuserSession.ENVIRONMENT,
+                ExecInput.environment("ALTER ROLE \"admin\" WITH PASSWORD E'new-pass';")), postgres.env());
 
         RdsContainerManager.ExecCommand sqlServer = RdsContainerManager.passwordRotationCommand(
                 DatabaseEngine.SQLSERVER, "admin", "old-pass", "new-pass");
@@ -1590,8 +1595,8 @@ class RdsContainerManagerTest {
             assertTrue(List.of(calls.get(0)).contains("psql"));
             assertEquals(List.of(ExecInput.command("psql", "-h", "127.0.0.1", "-X", "-q", "-1", "-v",
                     "ON_ERROR_STOP=1", "-U", "admin", "-d", "postgres", "-f", "-")), List.of(calls.get(1)));
-            assertTrue(execEnvironments(docker.execCreateCmd(containerId)).contains(
-                    ExecInput.environment(RdsContainerManager.postgresIamRoleInitSql())));
+            assertTrue(execEnvironments(docker.execCreateCmd(containerId)).contains(PostgresSuperuserSession.ENVIRONMENT
+                    + "\n" + ExecInput.environment(RdsContainerManager.postgresIamRoleInitSql())));
             assertEquals(List.of("sh", "-c", RdsContainerManager.postgresDatabaseFunctionsScript(), "sh", "admin"),
                     List.of(calls.get(2)));
             assertEquals(List.of("sh", "-c", RdsContainerManager.postgresUntrustedExtensionControlsScript(),
@@ -1600,6 +1605,70 @@ class RdsContainerManagerTest {
         } finally {
             manager.stop(handle);
         }
+    }
+
+    /** A database's owner may give each session in it settings, a search path of its own among them. */
+    @Test
+    void everyPostgresClientOfFlociStartsWithItsOwnSettings() {
+        String containerId = "postgres-settings";
+        ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
+        DockerClient docker = recordingDockerClient(execs, "");
+        stubContainerState(docker, containerId, true);
+        RdsContainerManager manager = postgresStartupManager(docker, mock(ContainerLifecycleManager.class), containerId);
+        RdsContainerHandle handle = manager.start("pg-settings", "vol-pg-settings", DatabaseEngine.POSTGRES,
+                "postgres:16-alpine", "admin", "password", "appdb");
+        try {
+            manager.rotateMasterPassword("pg-settings", containerId, DatabaseEngine.POSTGRES, "admin", "old", "new");
+            manager.changeMasterLogin("pg-settings", containerId, "admin", true);
+            manager.createPostgresSnapshot(containerId, "admin");
+            manager.restorePostgresSnapshot(containerId, "admin", "");
+            manager.queryPostgres(containerId, "admin", "appdb", "SELECT 1");
+            manager.renamePostgresDatabase(containerId, "admin", "appdb", "renamed");
+        } finally {
+            manager.stop(handle);
+        }
+
+        List<String> withoutSettings = new ArrayList<>();
+        int clients = 0;
+        String command = "";
+        String environment = "";
+        for (Invocation call : Mockito.mockingDetails(execs).getInvocations()) {
+            switch (call.getMethod().getName()) {
+                case "withCmd" -> command = String.join(" ", (String[]) call.getRawArguments()[0]);
+                case "withEnv" -> environment = String.join(" ", call.<List<String>>getArgument(0));
+                case "exec" -> {
+                    if (command.contains("psql") || command.contains("pg_dumpall") || command.contains("restore.sh")) {
+                        clients++;
+                        if (!(environment + " " + command).contains(PostgresSuperuserSession.ENVIRONMENT)) {
+                            withoutSettings.add(command);
+                        }
+                    }
+                    environment = "";
+                }
+                default -> { }
+            }
+        }
+        assertEquals(List.of(), withoutSettings);
+        assertEquals(10, clients, "the start runs four, each of the calls one");
+    }
+
+    /** psql takes a -d with an equals sign for a connection string, whose options replace Floci's own. */
+    @Test
+    void aQueryNamesItsDatabaseInTheEnvironment() {
+        String containerId = "postgres-query";
+        ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
+        DockerClient docker = recordingDockerClient(execs, "");
+        stubContainerState(docker, containerId, true);
+        RdsContainerManager manager = postgresStartupManager(docker, mock(ContainerLifecycleManager.class), containerId);
+
+        manager.queryPostgres(containerId, "admin", "options=-csearch_path=x", "SELECT 1");
+
+        ArgumentCaptor<String[]> command = ArgumentCaptor.forClass(String[].class);
+        verify(execs, atLeastOnce()).withCmd(command.capture());
+        List<String> query = List.of(command.getValue());
+        assertTrue(query.contains("PGDATABASE=options=-csearch_path=x"), query.toString());
+        assertFalse(query.contains("-d"), query.toString());
+        assertEquals("SELECT 1", query.getLast());
     }
 
     @Test

@@ -130,12 +130,14 @@ class SamlSourceIdentityWireIntegrationTest {
         assertSource(session, SOURCE);
     }
 
+    /** Also once a policy is created under its ARN. */
     @Test
-    void missingManagedPolicyDoesNotRegisterCredentials() {
-        clearInvocations(iam);
-        AwsSdkErrors.assertAwsError("ValidationError", 400, () -> assume("present", null,
-                List.of(managed("arn:aws:iam::" + account.id() + ":policy/missing"))));
-        assertNoSessionIssued();
+    void aManagedPolicyThatDoesNotExistAllowsTheSessionNothing() {
+        Credentials session = assume("present", null,
+                List.of(managed("arn:aws:iam::" + account.id() + ":policy/later")));
+        assertReads(session, false);
+        admin.createPolicy(request -> request.policyName("later").policyDocument(policy("Allow iam:ListRoles")));
+        assertReads(session, false);
     }
 
     private static PolicyDescriptorType managed(String arn) {

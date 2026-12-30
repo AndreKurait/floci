@@ -122,6 +122,7 @@ import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Business logic for Lambda function management and invocation.
@@ -305,6 +306,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final LambdaExecutionRoleTrust executionRoleTrust;
     /** Null where the service is built without IAM, as in unit tests. */
     private final DestinationConfigurationAccess destinationAccess;
+    private final FunctionNetworkAccess networkAccess;
     // null in unit tests, which check no key the variables of a function are kept under
     private final LambdaEnvironmentKeyAuthorizer environmentKeys;
     // null in unit tests, which read no code from S3
@@ -388,6 +390,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         this.readAccess = null;
         this.executionRoleTrust = null;
         this.destinationAccess = null;
+        this.networkAccess = null;
         this.environmentKeys = null;
         this.packageAccess = null;
         this.filterKeys = null;
@@ -569,7 +572,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 regionResolver, esmStore, aliasStore, targetResolver, s3Service, sqsService, poller,
                 kinesisPoller, dynamodbStreamsPoller, storageFactory, layerService, ec2Service,
                 customResourceLiveness, durableExecutionService, objectMapper, codeSigningConfigService, ecrService,
-                readAccess, executionRoleTrust, null, null, null, null, null);
+                readAccess, executionRoleTrust, null, null, null, null, null, null);
     }
 
     @Inject
@@ -603,8 +606,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                          LambdaPackageAccess packageAccess,
                          EventSourceMappingKeyAuthorizer filterKeys,
                          EventSourceLookup sourceLookup,
-                         DestinationConfigurationAccess destinationAccess) {
+                         DestinationConfigurationAccess destinationAccess,
+                         FunctionNetworkAccess networkAccess) {
         this.destinationAccess = destinationAccess;
+        this.networkAccess = networkAccess;
         this.readAccess = readAccess;
         this.executionRoleTrust = executionRoleTrust;
         this.environmentKeys = environmentKeys;
@@ -954,6 +959,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (vpcConfig != null) {
             fn.setVpcConfig(vpcConfig);
             fn.setVpcId(resolveVpcId(region, vpcConfig));
+            requireConnectableRole(role, fn.getFunctionArn(), vpcConfig);
         }
 
         fn.setTenantIsolationMode(tenantIsolationMode(tenancyConfig));
@@ -1612,7 +1618,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     /**
      * Puts the former configuration of a function back on behalf of {@code caller}, for a stack whose update failed.
-     * The role is not asked for the dead-letter target again: the stack may not have put the role's policy back yet.
+     * The role is not asked for the dead-letter target or the VPC again: the stack may not have put the role's policy
+     * back yet.
      */
     public LambdaFunction restoreFunctionConfiguration(String region, String functionName, Map<String, Object> request,
                                                        Caller caller) {
@@ -1710,10 +1717,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             validateRoleArn((String) request.get("Role"));
             requireAssumableRole((String) request.get("Role"), fn.getFunctionArn());
         }
+        String requestedRole = request.containsKey("Role") ? (String) request.get("Role") : fn.getRole();
         if (!restores) {
-            requireAllowedTarget(Setting.DEAD_LETTER_CONFIG,
-                    request.containsKey("Role") ? (String) request.get("Role") : fn.getRole(), deadLetterTargetArn,
-                    fn.getFunctionArn());
+            requireAllowedTarget(Setting.DEAD_LETTER_CONFIG, requestedRole, deadLetterTargetArn, fn.getFunctionArn());
         }
         if (request.containsKey("Handler")) {
             validateHandler((String) request.get("Handler"));
@@ -1729,6 +1735,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (requestedVpcConfigUpdate != null) {
             requestedVpcConfig = new HashMap<>(requestedVpcConfigUpdate);
             requestedVpcId = resolveVpcId(region, requestedVpcConfig);
+        }
+        if (!restores && !(Objects.equals(requestedRole, fn.getRole()) && (requestedVpcConfigUpdate == null
+                || sameNetwork(requestedVpcConfig, fn.getVpcConfig())))) {
+            requireConnectableRole(requestedRole, fn.getFunctionArn(), requestedVpcConfig);
         }
         List<LambdaFileSystemConfig> requestedFileSystemConfigs = fn.getFileSystemConfigs();
         if (request.containsKey("FileSystemConfigs")) {
@@ -4793,6 +4803,20 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (enforcesIam()) {
             destinationAccess.requireAllowed(setting, role, targetArn, functionArn);
         }
+    }
+
+    /** Under IAM enforcement, refuses a VPC the function's execution role may not make network interfaces in. */
+    private void requireConnectableRole(String role, String functionArn, Map<String, Object> vpcConfig) {
+        if (enforcesIam()) {
+            networkAccess.requireConnectable(role, functionArn, vpcResourceIds(vpcConfig, "SubnetIds"),
+                    vpcResourceIds(vpcConfig, "SecurityGroupIds"));
+        }
+    }
+
+    /** Whether two VPC configurations have the same subnets and security groups, so the same network interfaces. */
+    private static boolean sameNetwork(Map<String, Object> one, Map<String, Object> other) {
+        return Stream.of("SubnetIds", "SecurityGroupIds").allMatch(member ->
+                Set.copyOf(vpcResourceIds(one, member)).equals(Set.copyOf(vpcResourceIds(other, member))));
     }
 
     /** Under IAM enforcement, refuses to map a source the function's execution role may not read or look up. */
