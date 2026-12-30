@@ -108,6 +108,7 @@ class ApiGatewayV2CredentialsIntegrationTest {
             Integration integration = service.getIntegrations("us-east-1", api).getFirst();
             assertEquals(ROLE, integration.getCredentialsArn());
             Integration copy = new Integration(integration);
+            service.deleteRoute("us-east-1", api, service.getRoutes("us-east-1", api).getFirst().getRouteId());
             service.deleteIntegration("us-east-1", api, integration.getIntegrationId());
             service.restoreIntegration("us-east-1", api, copy);
             assertEquals(ROLE, service.getIntegration("us-east-1", api, copy.getIntegrationId()).getCredentialsArn());

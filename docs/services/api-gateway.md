@@ -1494,6 +1494,10 @@ A route keeps the `requestParameters` it declares, and `UpdateRoute` adds to the
 `DeleteRouteRequestParameter` removes one. Floci does not refuse a request that lacks a required one.
 A stage without access log settings answers `DeleteAccessLogSettings` with `204`, as on AWS.
 
+What is still in use is not deleted, as on AWS: `DeleteIntegration` answers `409` `ConflictException` with the IDs of the
+routes that target the integration, and `DeleteDeployment` answers `400` `BadRequestException` while a stage serves the
+deployment.
+
 `GetApis` pages with `MaxResults` and `NextToken`: a page holds at most `MaxResults` APIs and
 carries a `NextToken` unless it is the last. Without `MaxResults` every API comes back on one page.
 A `MaxResults` below 1 or an unreadable `NextToken` is refused with `BadRequestException`.

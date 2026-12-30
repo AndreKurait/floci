@@ -557,7 +557,7 @@ public class ApiGatewayV2Service {
 
     // ──────────────────────────── Route CRUD ────────────────────────────
 
-    public Route createRoute(String region, String apiId, Map<String, Object> request) {
+    public synchronized Route createRoute(String region, String apiId, Map<String, Object> request) {
         getApi(region, apiId);
         String requestedRouteKey = (String) request.get("routeKey");
         ensureRouteKeyAvailable(region, apiId, requestedRouteKey, null);
@@ -631,7 +631,7 @@ public class ApiGatewayV2Service {
         routeStore.put(routeKey(region, apiId, restored.getRouteId()), restored);
     }
 
-    public Route updateRoute(String region, String apiId, String routeId, Map<String, Object> request) {
+    public synchronized Route updateRoute(String region, String apiId, String routeId, Map<String, Object> request) {
         Route route = getRoute(region, apiId, routeId);
         Map<String, Route.ParameterConstraints> parameters = toRouteParameters(request.get("requestParameters"));
 
@@ -926,8 +926,16 @@ public class ApiGatewayV2Service {
         return integrationStore.scan(k -> k.startsWith(prefix));
     }
 
-    public void deleteIntegration(String region, String apiId, String integrationId) {
+    /** An integration that a route targets stays, as on AWS: without it the route would answer no request. */
+    public synchronized void deleteIntegration(String region, String apiId, String integrationId) {
         getIntegration(region, apiId, integrationId);
+        List<String> routeIds = getRoutes(region, apiId).stream()
+                .filter(route -> ("integrations/" + integrationId).equals(route.getTarget()))
+                .map(Route::getRouteId).sorted().toList();
+        if (!routeIds.isEmpty()) {
+            throw new AwsException("ConflictException", "Cannot delete Integration because it is referenced by the "
+                    + "following Routes with Ids: " + routeIds, 409);
+        }
         integrationStore.delete(integrationKey(region, apiId, integrationId));
     }
 
@@ -1302,7 +1310,7 @@ public class ApiGatewayV2Service {
 
     // ──────────────────────────── Stage CRUD ────────────────────────────
 
-    public Stage createStage(String region, String apiId, Map<String, Object> request) {
+    public synchronized Stage createStage(String region, String apiId, Map<String, Object> request) {
         getApi(region, apiId);
         Stage stage = new Stage();
         stage.setStageName((String) request.getOrDefault("stageName", "$default"));
@@ -1395,8 +1403,8 @@ public class ApiGatewayV2Service {
         }
     }
 
-    public Stage updateStage(String region, String apiId, String stageName,
-                             Map<String, Object> request) {
+    public synchronized Stage updateStage(String region, String apiId, String stageName,
+                                          Map<String, Object> request) {
         Stage stage = getStage(region, apiId, stageName);
 
         if (request.containsKey("deploymentId") && request.get("deploymentId") != null) {
@@ -1430,7 +1438,7 @@ public class ApiGatewayV2Service {
 
     // ──────────────────────────── Deployment CRUD ────────────────────────────
 
-    public Deployment createDeployment(String region, String apiId, Map<String, Object> request) {
+    public synchronized Deployment createDeployment(String region, String apiId, Map<String, Object> request) {
         getApi(region, apiId);
 
         // Validate stage exists before creating deployment to avoid orphans
@@ -1470,8 +1478,13 @@ public class ApiGatewayV2Service {
         return deploymentStore.scan(k -> k.startsWith(prefix));
     }
 
-    public void deleteDeployment(String region, String apiId, String deploymentId) {
+    /** A deployment that a stage serves stays, as on AWS. */
+    public synchronized void deleteDeployment(String region, String apiId, String deploymentId) {
         getDeployment(region, apiId, deploymentId);
+        if (getStages(region, apiId).stream().anyMatch(stage -> deploymentId.equals(stage.getDeploymentId()))) {
+            throw new AwsException("BadRequestException",
+                    "Active stages pointing to this deployment must be moved or deleted", 400);
+        }
         deploymentStore.delete(deploymentKey(region, apiId, deploymentId));
     }
 
