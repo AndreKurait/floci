@@ -19,15 +19,20 @@ OUTPUT = request_shapes.REPO_ROOT / "src/main/resources/aws/cognito-request-shap
 MODEL = Path("cognito-idp/2016-04-18")
 
 OPERATIONS = (
+    "ConfirmForgotPassword",
+    "ConfirmSignUp",
     "CreateTerms",
     "DeleteTerms",
     "DescribeRiskConfiguration",
     "DescribeTerms",
     "DescribeTermsByClient",
+    "ForgotPassword",
     "GetUICustomization",
     "ListTerms",
+    "ResendConfirmationCode",
     "SetRiskConfiguration",
     "SetUICustomization",
+    "SignUp",
     "UpdateTerms",
 )
 
