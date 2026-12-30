@@ -339,7 +339,8 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             }
         } catch (RuntimeException failure) {
             if (made != null) {
-                CfnRollback.removeCreated(r, ctx, id, failure, () -> redshiftService.deleteCreated(made));
+                CfnRollback.removeCreated(r, ctx, id, failure, () -> redshiftService.hasGone(made),
+                        () -> redshiftService.deleteCreated(made));
             }
             throw failure;
         }

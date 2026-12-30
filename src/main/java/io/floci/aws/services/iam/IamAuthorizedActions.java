@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -170,7 +171,7 @@ public final class IamAuthorizedActions {
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
                  Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry,
                  Map<String, List<Precondition>> preconditions, Map<String, List<ReturnedOnlyIf>> returnedOnlyIf,
-                 WebIdentityClaims webIdentityClaims, WebIdentitySession webIdentitySession,
+                 SamlClaims samlClaims, WebIdentityClaims webIdentityClaims, WebIdentitySession webIdentitySession,
                  Map<String, String> scopeNamespaces,
                  List<UrlInvocationAction> functionUrlInvocation, ExecuteApiInvocation executeApiInvocation,
                  Map<String, Map<String, List<String>>> eventSourceMappingRoleActions,
@@ -1225,6 +1226,20 @@ public final class IamAuthorizedActions {
      */
     public record SessionRoleClaim(String claim, String member, String invalid, String key, String authorized,
                                    String unclaimed, String delimiter) {
+    }
+
+    /**
+     * How a SAML assertion is read as the {@code saml:} condition keys of a role's trust policy, as the IAM User Guide
+     * gives them: the key of each attribute by the attribute's name ({@code attributes}), those an attribute's object
+     * identifier stands for, without its {@code urn:oid:} ({@code identifiers}), the keys holding another part
+     * of the assertion or its provider ({@code claims}), those of an attribute it names no attribute for
+     * ({@code unmapped}), those of an attribute it lists as holding one value ({@code single}), the ones a session
+     * keeps for its later requests ({@code session}), and the prefix the AWS STS API reference has a subject type
+     * written without ({@code subjectTypePrefix}).
+     */
+    public record SamlClaims(Map<String, String> attributes, Map<String, List<String>> identifiers,
+                             List<String> claims, List<String> unmapped, List<String> single, List<String> session,
+                             String subjectTypePrefix) {
     }
 
     /**
@@ -3183,6 +3198,11 @@ public final class IamAuthorizedActions {
         return namespace == null ? Optional.empty() : Optional.ofNullable(Holder.TABLE.bearerTokens().get(namespace));
     }
 
+    /** How a SAML assertion is read as condition keys; no keys where the file gives none. */
+    public static SamlClaims samlClaims() {
+        return Holder.TABLE.samlClaims();
+    }
+
     /** How a web identity token's claims are read as condition keys; no keys where the file gives none. */
     public static WebIdentityClaims webIdentityClaims() {
         return Holder.TABLE.webIdentityClaims();
@@ -3284,7 +3304,7 @@ public final class IamAuthorizedActions {
                 versioned(document.path("versioned")), spellings(document.path("spellings")),
                 companions(document.path("companions")), perEntry(document.path("perEntry")),
                 preconditions(document.path("preconditions")), returnedOnlyIf(document.path("returnedOnlyIf")),
-                webIdentityClaims(document.path("webIdentityClaims")),
+                samlClaims(document.path("samlClaims")), webIdentityClaims(document.path("webIdentityClaims")),
                 webIdentitySession(document.path("webIdentitySession")),
                 scopeNamespaces(document.path("scopeNamespaces")),
                 functionUrlInvocation(document.path("functionUrlInvocation")),
@@ -5189,6 +5209,38 @@ public final class IamAuthorizedActions {
                     + ", which is not a claim authorizing the role with its member, code, key, values and delimiter");
         }
         return new WebIdentitySession(naming, limiting, authorizing);
+    }
+
+    /** The {@code saml:} keys of an assertion, each held one way alone, in any case. */
+    private static SamlClaims samlClaims(JsonNode claims) {
+        if (claims.isMissingNode()) {
+            return new SamlClaims(Map.of(), Map.of(), List.of(), List.of(), List.of(), List.of(), "");
+        }
+        Map<String, String> attributes = new LinkedHashMap<>();
+        claims.path("attributes").properties().forEach(row ->
+                attributes.put(row.getKey(), JsonNodes.asText(row.getValue(), "")));
+        Map<String, List<String>> identifiers = new LinkedHashMap<>();
+        claims.path("identifiers").properties().forEach(row ->
+                identifiers.put(row.getKey(), samlKeys(claims.path("identifiers"), row.getKey())));
+        SamlClaims read = new SamlClaims(Collections.unmodifiableMap(attributes),
+                Collections.unmodifiableMap(identifiers), samlKeys(claims, "claims"), samlKeys(claims, "unmapped"),
+                samlKeys(claims, "single"), samlKeys(claims, "session"),
+                JsonNodes.asText(claims.path("subjectTypePrefix"), ""));
+        List<String> keys = Stream.of(Set.copyOf(attributes.values()), read.claims(), read.unmapped())
+                .flatMap(Collection::stream).toList();
+        if (attributes.isEmpty() || read.claims().isEmpty() || read.subjectTypePrefix().isBlank()
+                || !read.claims().containsAll(read.session()) || !attributes.values().containsAll(read.single())
+                || keys.stream().anyMatch(String::isBlank)
+                || keys.stream().map(key -> key.toLowerCase(Locale.ROOT)).distinct().count() != keys.size()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives samlClaims " + claims
+                    + ", which are not keys each held one way, those of one value an attribute's and those a session "
+                    + "keeps none's");
+        }
+        return read;
+    }
+
+    private static List<String> samlKeys(JsonNode claims, String member) {
+        return claims.path(member).valueStream().map(key -> JsonNodes.asText(key, "")).toList();
     }
 
     /** The condition keys a web identity token's claims are read as, and the claims its audience is read from. */

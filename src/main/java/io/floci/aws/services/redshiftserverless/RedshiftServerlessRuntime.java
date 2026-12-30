@@ -114,16 +114,13 @@ public class RedshiftServerlessRuntime {
     /**
      * Replaces the workgroup's database contents with the dump in {@code dumpFile}. The current
      * contents are dumped first, and when the replay fails they are put back, so a bad dump never
-     * leaves the workgroup empty or half restored.
+     * leaves the workgroup empty or half restored. That dump is kept until {@code afterRestore} has
+     * committed the namespace's credentials and metadata too, and for good where it could not be put back.
+     *
+     * @param dumpedBy see {@link RedshiftContainerManager#readContents}
      */
     public void restoreSnapshot(String accountId, String region, String workgroupName, String masterUsername,
-                                String dbName, Path dumpFile) {
-        restoreSnapshot(accountId, region, workgroupName, masterUsername, dbName, dumpFile, () -> { });
-    }
-
-    /** Keeps the safety dump until the namespace's credentials and metadata have also committed. */
-    public void restoreSnapshot(String accountId, String region, String workgroupName, String masterUsername,
-                                String dbName, Path dumpFile, Runnable afterRestore) {
+                                String dbName, Path dumpFile, String dumpedBy, Runnable afterRestore) {
         String backendId = backendId(region, workgroupName);
         Path safety;
         try {
@@ -132,34 +129,45 @@ public class RedshiftServerlessRuntime {
             throw new AwsException("InternalServerException",
                     "Failed to prepare the restore of workgroup " + workgroupName + ": " + e.getMessage(), 500);
         }
+        boolean needed = false;
         try {
             containerManager.takeSnapshot(accountId, backendId, masterUsername, dbName, safety, true);
+            RedshiftContainerManager.Contents contents = containerManager.readContents(accountId, backendId,
+                    masterUsername, dbName, dumpFile, dumpedBy);
+            List<Long> broughtRoles = List.of();
             try {
-                containerManager.resetUserSchemas(accountId, backendId, masterUsername, dbName);
-                containerManager.restoreSnapshot(accountId, backendId, masterUsername, dbName, dumpFile, true);
+                containerManager.resetUserSchemas(accountId, backendId, masterUsername, dbName, List.of());
+                broughtRoles = containerManager.replaceData(accountId, backendId, masterUsername, dbName, contents);
                 afterRestore.run();
-            } catch (RuntimeException e) {
-                rollBackRestore(accountId, backendId, masterUsername, dbName, safety, e);
+            } catch (RuntimeException | Error e) {
+                needed = !putBack(accountId, backendId, masterUsername, dbName, safety, broughtRoles, e);
                 throw e;
             }
         } finally {
-            try {
-                Files.deleteIfExists(safety);
-            } catch (IOException e) {
-                LOG.warnv(e, "Could not delete the pre-restore dump {0}", safety);
+            if (!needed) {
+                try {
+                    Files.deleteIfExists(safety);
+                } catch (IOException e) {
+                    LOG.warnv(e, "Could not delete the pre-restore dump {0}", safety);
+                }
             }
         }
     }
 
-    private void rollBackRestore(String accountId, String backendId, String masterUsername, String dbName,
-                                 Path safety, RuntimeException failure) {
+    /** Whether the workgroup has its former contents and users again. */
+    private boolean putBack(String accountId, String backendId, String masterUsername, String dbName, Path safety,
+                            List<Long> broughtRoles, Throwable failure) {
         try {
-            containerManager.resetUserSchemas(accountId, backendId, masterUsername, dbName);
-            containerManager.restoreSnapshot(accountId, backendId, masterUsername, dbName, safety, true);
-        } catch (RuntimeException rollbackFailure) {
-            LOG.errorv(rollbackFailure, "Could not put back the previous contents of {0} after a failed restore",
-                    backendId);
+            containerManager.resetUserSchemas(accountId, backendId, masterUsername, dbName, broughtRoles);
+            containerManager.replaceData(accountId, backendId, masterUsername, dbName,
+                    containerManager.readContents(accountId, backendId, masterUsername, dbName, safety,
+                            masterUsername));
+            return true;
+        } catch (RuntimeException | Error rollbackFailure) {
+            LOG.errorv(rollbackFailure, "Could not put back the previous contents of {0} after a failed restore."
+                    + " They are in {1}", backendId, safety);
             failure.addSuppressed(rollbackFailure);
+            return false;
         }
     }
 

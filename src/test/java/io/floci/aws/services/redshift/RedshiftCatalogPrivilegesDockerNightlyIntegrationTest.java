@@ -16,6 +16,9 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
@@ -26,7 +29,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** What a user who is no superuser reads of PostgreSQL's own catalog in a cluster, which holds password hashes. */
+/**
+ * What a user who is no superuser reads of PostgreSQL's own catalog in a cluster, which holds password hashes, and how
+ * the users of a cluster come back from its snapshot.
+ */
 @QuarkusTest
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
 class RedshiftCatalogPrivilegesDockerNightlyIntegrationTest {
@@ -47,6 +53,9 @@ class RedshiftCatalogPrivilegesDockerNightlyIntegrationTest {
 
     @Inject
     RedshiftContainerManager containers;
+
+    @Inject
+    RedshiftCredentialBroker credentials;
 
     @Inject
     DockerClient docker;
@@ -153,6 +162,53 @@ class RedshiftCatalogPrivilegesDockerNightlyIntegrationTest {
             assertEquals(fresh, master(database, PRIVILEGES), database);
         }
         assertEquals("1", master("dev", "SELECT count(*) FROM seen").trim());
+    }
+
+    /** A snapshot of an earlier version names the users as owners and grantees, and has nothing else of them. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRestoredClusterHasTheUsersOfItsSnapshot(boolean ofAnEarlierVersion) throws Exception {
+        String own = "SET SESSION AUTHORIZATION " + READER;
+        master("dev", "CREATE GROUP staff WITH USER " + READER, "GRANT ALL ON SCHEMA public TO " + READER, own,
+                "CREATE FUNCTION doubled(a integer) RETURNS integer IMMUTABLE LANGUAGE plpgsql AS $$ BEGIN"
+                        + " IF current_setting('is_superuser') = 'on' THEN RAISE EXCEPTION 'as the superuser'; END IF;"
+                        + " RETURN 2 * a; END $$",
+                "CREATE TABLE own (a integer)", "INSERT INTO own VALUES (4), (5)",
+                "CREATE INDEX of_own ON own (doubled(a))");
+        master("dev", "CREATE GROUP guests");
+        String snapshot = cluster.identifier() + "-users";
+        Path dump;
+        // A group that a session has for its own time is not the user's.
+        TempCredential visit = credentials.issue(ACCOUNT, cluster.identifier(), READER, List.of("guests"), 900);
+        try (Connection session = RedshiftConnections.waitForConnection(cluster.jdbcUrl(), READER, visit.password())) {
+            assertEquals("guests\nstaff", master("dev", "SELECT groname FROM pg_group JOIN pg_user"
+                    + " ON usesysid = ANY (grolist) WHERE usename = '" + READER + "' ORDER BY 1").trim());
+            dump = Path.of(service.createSnapshot(snapshot, cluster.identifier()).getSqlDump());
+        }
+        if (ofAnEarlierVersion) {
+            String text = Files.readString(dump, StandardCharsets.ISO_8859_1);
+            Files.writeString(dump, text.substring(text.indexOf('\n') + 1), StandardCharsets.ISO_8859_1);
+        }
+        service.deleteCluster(cluster.identifier());
+        service.restoreFromClusterSnapshot(cluster.identifier(), snapshot);
+        service.deleteSnapshot(snapshot);
+
+        assertEquals(READER + "|of_own|9|1", master("dev", "SELECT tableowner,"
+                + " (SELECT indexname FROM pg_indexes WHERE tablename = 'own'), (SELECT sum(a) FROM own),"
+                + " (SELECT count(*) FROM seen) FROM pg_tables WHERE tablename = 'own'").trim());
+        assertEquals(ofAnEarlierVersion ? "f|f|" : "f|t|staff", master("dev", "SELECT rolsuper,"
+                + " rolpassword IS NOT NULL, (SELECT groname FROM pg_group WHERE pg_authid.oid = ANY (grolist))"
+                + " FROM pg_authid WHERE rolname = '" + READER + "'").trim());
+        assertEquals("", master("dev", "SELECT nspname FROM pg_namespace WHERE nspname LIKE 'floci\\_%\\_roles'"
+                + " UNION SELECT rolname FROM pg_roles WHERE rolname LIKE 'floci\\_%'").trim());
+        if (ofAnEarlierVersion) {
+            master("dev", "ALTER USER " + READER + " PASSWORD '" + RedshiftTestCluster.PASSWORD + "'");
+        }
+        try (Connection connection = cluster.connect(READER);
+                ResultSet seen = connection.createStatement().executeQuery("SELECT count(*) FROM seen")) {
+            assertTrue(seen.next());
+            assertEquals(1, seen.getInt(1));
+        }
     }
 
     private static List<String> names(ResultSet rows, String column) throws Exception {

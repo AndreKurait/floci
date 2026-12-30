@@ -3,6 +3,8 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.services.cloudformation.model.StackEvent;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -19,6 +21,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.describeStackResource;
 import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.missingStackResourceMessage;
@@ -251,6 +254,28 @@ class CloudFormationParallelCreateServiceTest {
         assertEquals(stack.getResources().get(failures.getFirst()).getStatusReason(),
                 CloudFormationService.failureCause(stack));
         assertEquals(2, stack.getResources().size());
+    }
+
+    @Test
+    void failuresAreNamedInTheOrderOfTheirEvents() {
+        Stack stack = new Stack();
+        stack.getEvents().addAll(List.of(event("Second", "UPDATE_FAILED"), event("First", "UPDATE_IN_PROGRESS"),
+                event("First", "UPDATE_FAILED"), event("Second", "UPDATE_FAILED"), event("First", "DELETE_FAILED")));
+        List<StackResource> collected = Stream.of("Unrecorded", "Second", "First").map(id -> {
+            StackResource resource = new StackResource();
+            resource.setLogicalId(id);
+            return resource;
+        }).toList();
+        assertEquals(List.of("First", "Second", "Unrecorded"),
+                CloudFormationService.inOrderOfTheirEvents(stack, collected).stream()
+                        .map(StackResource::getLogicalId).toList());
+    }
+
+    private static StackEvent event(String logicalId, String status) {
+        StackEvent event = new StackEvent();
+        event.setLogicalResourceId(logicalId);
+        event.setResourceStatus(status);
+        return event;
     }
 
     @Test

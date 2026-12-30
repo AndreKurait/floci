@@ -17,21 +17,21 @@ import java.util.regex.Pattern;
  * <p>The text has one character for each byte (ISO 8859-1): a dump may hold databases of several encodings, and all of
  * PostgreSQL's server encodings keep the ASCII characters to themselves.
  */
-final class PostgresDumpReader {
+public final class PostgresDumpReader {
 
     /** What {@code \connect} opened, null for the part before the first one, with its statements. */
-    record Section(String database, List<Statement> statements) {}
+    public record Section(String database, List<Statement> statements) {}
 
     /** A statement without its comments, with its semicolon, and the rows a {@code COPY} takes from the text. */
-    record Statement(String sql, int rowsFrom, int rowsTo) {
+    public record Statement(String sql, int rowsFrom, int rowsTo) {
 
-        boolean hasRows() {
+        public boolean hasRows() {
             return rowsFrom >= 0;
         }
     }
 
     /** An identifier as {@code pg_dump} writes it. */
-    static final String IDENTIFIER = "(?:\"(?:[^\"]|\"\")*+\"|[A-Za-z_\\x80-\\xff][A-Za-z0-9_$\\x80-\\xff]*+)";
+    public static final String IDENTIFIER = "(?:\"(?:[^\"]|\"\")*+\"|[A-Za-z_\\x80-\\xff][A-Za-z0-9_$\\x80-\\xff]*+)";
 
     private static final Pattern WORD = Pattern.compile("[A-Za-z_\\x80-\\xff][A-Za-z0-9_$\\x80-\\xff]*+");
     private static final Pattern DOLLAR_QUOTE = Pattern.compile(
@@ -57,7 +57,7 @@ final class PostgresDumpReader {
         this.text = text;
     }
 
-    static List<Section> read(String text) {
+    public static List<Section> read(String text) {
         return new PostgresDumpReader(text).sections();
     }
 
@@ -287,7 +287,7 @@ final class PostgresDumpReader {
         return index;
     }
 
-    static String unquote(String identifier) {
+    public static String unquote(String identifier) {
         return identifier.startsWith("\"")
                 ? identifier.substring(1, identifier.length() - 1).replace("\"\"", "\"") : identifier;
     }

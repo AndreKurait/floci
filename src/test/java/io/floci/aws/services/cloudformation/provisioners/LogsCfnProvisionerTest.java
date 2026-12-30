@@ -529,21 +529,7 @@ class LogsCfnProvisionerTest {
         AwsException e = assertThrows(AwsException.class, () -> provision(WITH_POLICY, null, Map.of()));
 
         assertEquals("bad policy", e.getMessage());
-        verify(logs).deleteLogGroup("g", REGION);
-    }
-
-    @Test
-    void aRefusedResourcePolicyOnAProtectedGroupSwitchesTheProtectionOffBeforeRemovingIt() {
-        when(logs.putResourcePolicy(isNull(), anyString(), eq(GROUP_ARN), isNull(), eq(REGION)))
-                .thenThrow(new AwsException("InvalidParameterException", "bad policy", 400));
-
-        assertThrows(AwsException.class, () -> provision("{\"LogGroupName\": \"g\", "
-                + "\"DeletionProtectionEnabled\": true, \"ResourcePolicyDocument\": " + POLICY + "}", null, Map.of()));
-
-        InOrder order = inOrder(logs);
-        order.verify(logs).createLogGroup(eq("g"), isNull(), anyMap(), eq(true), isNull(), isNull(), eq(REGION));
-        order.verify(logs).putLogGroupDeletionProtection("g", false, REGION);
-        order.verify(logs).deleteLogGroup("g", REGION);
+        verify(logs).deleteCreated(any(), eq(REGION));
     }
 
     @Test
@@ -966,7 +952,7 @@ class LogsCfnProvisionerTest {
         AwsException e = assertThrows(AwsException.class, () -> provision(WITH_INDEX, null, Map.of()));
 
         assertEquals("bad index", e.getMessage());
-        verify(logs).deleteLogGroup("g", REGION);
+        verify(logs).deleteCreated(any(), eq(REGION));
     }
 
     @Test

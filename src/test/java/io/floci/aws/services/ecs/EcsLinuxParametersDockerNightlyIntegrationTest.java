@@ -12,6 +12,7 @@ import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.ScopedServiceSettingsProfile;
@@ -26,6 +27,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ecs.EcsClient;
+import software.amazon.awssdk.services.ecs.model.Task;
 
 import java.time.Duration;
 import java.util.Arrays;
@@ -35,6 +39,7 @@ import java.util.UUID;
 
 import static io.floci.aws.testing.EcsTaskWaits.awaitLastStatus;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -79,6 +84,61 @@ class EcsLinuxParametersDockerNightlyIntegrationTest {
         if (taskArn != null) {
             ecsService.stopTask(clusterName, taskArn, "test teardown", REGION);
         }
+    }
+
+    @Test
+    void fargateRunTaskAndSpotServiceGetTheDefaultOpenFileLimits() {
+        String name = "nofile-" + UUID.randomUUID();
+        String subnet = Ec2Service.defaultSubnetId(REGION, "a", "000000000000");
+        try (EcsClient ecs = AwsTestClients.create(EcsClient.builder(), "test", Region.US_EAST_1)) {
+            ecs.createCluster(request -> request.clusterName(name).capacityProviders("FARGATE_SPOT"));
+            try {
+                String definition = ecs.registerTaskDefinition(request -> request.family(name)
+                        .networkMode("awsvpc").requiresCompatibilitiesWithStrings("FARGATE").cpu("256").memory("512")
+                        .containerDefinitions(app -> app.name("worker").image(TestImages.BUSYBOX)
+                                .command("sleep", "120").stopTimeout(2)))
+                        .taskDefinition().taskDefinitionArn();
+                try {
+                    String task = ecs.runTask(request -> request.cluster(name).taskDefinition(definition)
+                            .launchType("FARGATE").networkConfiguration(
+                                    network -> network.awsvpcConfiguration(vpc -> vpc.subnets(subnet)))).tasks().getFirst().taskArn();
+                    try {
+                        assertFargateLimits(ecs, name, task, null);
+                    } finally {
+                        ecs.stopTask(request -> request.cluster(name).task(task));
+                    }
+                    ecs.createService(request -> request.cluster(name).serviceName(name).taskDefinition(definition)
+                            .desiredCount(1)
+                            .networkConfiguration(network -> network.awsvpcConfiguration(vpc -> vpc.subnets(subnet)))
+                            .capacityProviderStrategy(item -> item.capacityProvider("FARGATE_SPOT").weight(1)));
+                    try {
+                        List<String> tasks = await().atMost(Duration.ofMinutes(2)).until(
+                                () -> ecs.listTasks(request -> request.cluster(name).serviceName(name)).taskArns(),
+                                arns -> arns.size() == 1);
+                        assertFargateLimits(ecs, name, tasks.getFirst(), "FARGATE_SPOT");
+                    } finally {
+                        ecs.deleteService(request -> request.cluster(name).service(name).force(true));
+                    }
+                } finally {
+                    ecs.deregisterTaskDefinition(request -> request.taskDefinition(definition));
+                    ecs.deleteTaskDefinitions(request -> request.taskDefinitions(definition));
+                }
+            } finally {
+                ecs.deleteCluster(request -> request.cluster(name));
+            }
+        }
+    }
+
+    private void assertFargateLimits(EcsClient ecs, String cluster, String arn, String provider) {
+        Task running = awaitLastStatus(
+                () -> ecs.describeTasks(request -> request.cluster(cluster).tasks(arn)).tasks().getFirst(),
+                Task::lastStatus, Duration.ofMinutes(2), "RUNNING", "STOPPED");
+        assertEquals("RUNNING", running.lastStatus(), running.stoppedReason());
+        assertEquals("FARGATE", running.launchTypeAsString());
+        assertEquals(provider, running.capacityProviderName());
+        String id = running.containers().getFirst().runtimeId();
+        assertArrayEquals(new Ulimit[] {new Ulimit("nofile", 65535L, 65535L)},
+                dockerClient.inspectContainerCmd(id).exec().getHostConfig().getUlimits());
     }
 
     @Test

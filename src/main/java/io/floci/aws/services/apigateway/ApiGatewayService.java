@@ -1549,6 +1549,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     private static final String STAGE_METHOD_PATH = "/methodSettings/";
     private static final String STAGE_CANARY_PATH = "/canarySettings/";
     private static final String STAGE_CANARY_OVERRIDES_PATH = STAGE_CANARY_PATH + "stageVariableOverrides/";
+    private static final Set<String> STAGE_CANARY_MEMBERS = Set.of(STAGE_CANARY_PATH + "percentTraffic",
+            STAGE_CANARY_PATH + "deploymentId", STAGE_CANARY_PATH + "useStageCache",
+            STAGE_CANARY_PATH + "stageVariableOverrides");
     private static final String STAGE_VARIABLE_PATH = "/variables/";
     private static final String CLIENT_CERTIFICATE_PATH = "/clientCertificateId";
     private static final String DOCUMENTATION_VERSION_PATH = "/documentationVersion";
@@ -1731,7 +1734,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                     stage.setCacheClusterEnabled(Boolean.parseBoolean(value));
                 } else if ("/cacheClusterSize".equals(path)) {
                     stage.setCacheClusterSize(value);
-                } else if (path.startsWith(STAGE_CANARY_PATH)) {
+                } else if (isCanaryMember(path)) {
                     patchCanarySetting(stage, path.substring(STAGE_CANARY_PATH.length()), value);
                 } else if (path.startsWith(STAGE_VARIABLE_PATH)) {
                     String varKey = path.substring(STAGE_VARIABLE_PATH.length());
@@ -1992,6 +1995,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         }
     }
 
+    private static boolean isCanaryMember(String path) {
+        return STAGE_CANARY_MEMBERS.contains(path) || path.startsWith(STAGE_CANARY_OVERRIDES_PATH)
+                && STAGE_VARIABLE_NAME.matcher(path.substring(STAGE_CANARY_OVERRIDES_PATH.length())).matches();
+    }
+
     /**
      * One {@code /canarySettings/<member>} write of UpdateStage: {@code percentTraffic}, {@code deploymentId},
      * {@code useStageCache} or {@code stageVariableOverrides/<name>}. The first write on a stage with no
@@ -2185,7 +2193,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             if (!path.endsWith(suffix) || path.length() == suffix.length()) continue;
 
             String methodKey = path.substring(1, path.length() - suffix.length());
-            if (methodKey.lastIndexOf('/') < 0) {
+            int methodSeparator = methodKey.lastIndexOf('/');
+            if (methodSeparator < 0 || methodSeparator == methodKey.length() - 1) {
                 break;
             }
 

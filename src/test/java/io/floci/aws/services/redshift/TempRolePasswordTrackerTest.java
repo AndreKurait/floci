@@ -6,13 +6,16 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TempRolePasswordTrackerTest {
 
@@ -117,5 +120,27 @@ class TempRolePasswordTrackerTest {
 
         assertNotEquals(before.password(), after.password());
         assertEquals("second", writes.get(writes.size() - 1));
+    }
+
+    /** While somebody reads the passwords of a backend, a login may begin or end at any time. */
+    @Test
+    void aWatchKnowsTheOwnPasswordOfWhomeverHadATemporaryOneSinceItOpened() throws Exception {
+        tracker.acquire("k", "ended", () -> "hash of ended", writes::add).release(writes::add);
+        TempRolePasswordTracker.Lease held = tracker.acquire("k", "held", () -> "hash of held", writes::add);
+        tracker.acquire("k", "stuck", () -> "hash of stuck", writes::add).release(password -> {
+            throw new SQLException("no connection");
+        });
+
+        try (TempRolePasswordTracker.Watch watch = tracker.watch("k")) {
+            held.release(writes::add);
+            tracker.acquire("k", "begun", () -> null, password -> assertTrue(watch.sawTemporaryPassword("begun")));
+            tracker.acquire("other", "elsewhere", () -> "x", writes::add);
+
+            assertEquals(List.of("held", "stuck", "begun"), Stream.of("ended", "held", "stuck", "begun", "elsewhere")
+                    .filter(watch::sawTemporaryPassword).toList());
+            assertEquals(Optional.of("hash of held"), watch.ownHash("held"));
+            assertEquals(Optional.of("hash of stuck"), watch.ownHash("stuck"));
+            assertEquals(Optional.empty(), watch.ownHash("begun"));
+        }
     }
 }

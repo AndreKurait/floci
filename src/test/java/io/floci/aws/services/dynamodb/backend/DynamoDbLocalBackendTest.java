@@ -626,6 +626,24 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
+    void onlyTheTableThatWasMadeIsDeletedAgain() throws Exception {
+        answer("DescribeTable", 200, "{\"Table\":{\"TableName\":\"orders\",\"TableId\":\"there\"}}");
+        answer("DeleteTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\"}}");
+        TableDefinition made = new TableDefinition();
+        made.setTableName("orders");
+
+        made.setTableId("gone");
+        assertTrue(backend.hasGone(SCOPE, made));
+        backend.deleteCreated(SCOPE, made);
+        neverSent("DeleteTable");
+
+        made.setTableId("there");
+        assertFalse(backend.hasGone(SCOPE, made));
+        backend.deleteCreated(SCOPE, made);
+        assertEquals(json("{\"TableName\":\"orders\"}"), sent("DeleteTable"));
+    }
+
+    @Test
     void wireTagRoundTrip() throws Exception {
         answerOrdersTable();
 
