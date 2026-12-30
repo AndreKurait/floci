@@ -12,6 +12,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * The RunInstances requests Auto Scaling tries for whoever makes a group launch from a launch template, updates it or
  * refreshes its instances: "we issue an Amazon EC2 RunInstances dry run call to validate whether the user has the
@@ -185,9 +187,5 @@ public final class AutoScalingLaunchRequests {
         if (value != null) {
             launch.put(member, value);
         }
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 }

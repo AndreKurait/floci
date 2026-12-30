@@ -51,6 +51,8 @@ import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * Core MemoryDB business logic — clusters, ACLs and users, with parameter and subnet groups in
  * {@link MemoryDbGroupService}.
@@ -322,10 +324,6 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
         to.setSnapshotRetentionLimit(orElse(from.getSnapshotRetentionLimit(), to.getSnapshotRetentionLimit()));
         to.setSnsTopicArn(orElse(from.getSnsTopicArn(), to.getSnsTopicArn()));
         to.setSnsTopicStatus(orElse(from.getSnsTopicStatus(), to.getSnsTopicStatus()));
-    }
-
-    private static String blankToNull(String name) {
-        return name == null || name.isBlank() ? null : name;
     }
 
     private static <V> V orElse(V value, V other) {

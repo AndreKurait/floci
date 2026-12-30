@@ -60,6 +60,7 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 
 @ApplicationScoped
@@ -201,10 +202,6 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
             throw new AwsException("InvalidCloudWatchLogsLogGroupArnException",
                     LOG_GROUP_AND_ROLE, 400);
         }
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     public void deleteTrail(String region, String trailNameOrArn) {

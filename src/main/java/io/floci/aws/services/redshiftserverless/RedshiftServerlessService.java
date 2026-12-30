@@ -66,6 +66,8 @@ import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 @ApplicationScoped
 public class RedshiftServerlessService implements Resettable, AccountPurgeable, StoredResourceArns,
         ManagedSecretRotator {
@@ -2016,10 +2018,6 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
                 .findFirst()
                 .orElseThrow(() -> new AwsException("InvalidRequestException",
                         "The namespace must have an available workgroup to rotate its admin password.", 400));
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private RedshiftServerlessAdminSecrets requireAdminSecrets() {
