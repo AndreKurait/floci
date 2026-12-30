@@ -6,11 +6,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
-import software.amazon.awssdk.services.ec2.Ec2Client;
-import software.amazon.awssdk.services.ec2.model.Subnet;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.Tag;
-import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetTypeEnum;
 
 import java.util.List;
 import java.util.Map;
@@ -61,46 +58,14 @@ class CloudFormationElbV2TagsIntegrationTest {
         }
     }
 
-    @Test
-    void anUpdateLeavesTheTagsOfAnEntityTheStackDidNotCreate() {
-        List<String> subnets = stack.client(Ec2Client.builder())
-                .describeSubnets(r -> r.filters(f -> f.name("default-for-az").values("true"))).subnets().stream()
-                .map(Subnet::subnetId).limit(2).toList();
-        Tag owner = Tag.builder().key("team").value("owner").build();
-        String balancer = elb().createLoadBalancer(r -> r.name("cfn-tags-found").subnets(subnets).tags(owner))
-                .loadBalancers().getFirst().loadBalancerArn();
-        String group = elb().createTargetGroup(r -> r.name("cfn-tags-found").targetType(TargetTypeEnum.LAMBDA)
-                .tags(owner)).targetGroups().getFirst().targetGroupArn();
-        try {
-            assertEquals(List.of(balancer, group), arns(stack.create(foundTemplate(subnets, "a"))));
-
-            stack.update(foundTemplate(subnets, "b"), "UPDATE_COMPLETE");
-
-            assertEquals(Map.of("team", "owner"), tags(balancer));
-            assertEquals(Map.of("team", "owner"), tags(group));
-        } finally {
-            elb().deleteLoadBalancer(r -> r.loadBalancerArn(balancer));
-            elb().deleteTargetGroup(r -> r.targetGroupArn(group));
-        }
-    }
-
-    private static String foundTemplate(List<String> subnets, String team) {
-        return """
-                {"Resources": {
-                  "Lb": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer", "Properties": {
-                    "Name": "cfn-tags-found", "Subnets": ["%1$s", "%2$s"], "Tags": [{"Key": "team", "Value": "%3$s"}]}},
-                  "Tg": {"Type": "AWS::ElasticLoadBalancingV2::TargetGroup", "Properties": {
-                    "Name": "cfn-tags-found", "TargetType": "lambda", "Tags": [{"Key": "team", "Value": "%3$s"}]}}
-                }, "Outputs": {"LbArn": {"Value": {"Ref": "Lb"}}, "TgArn": {"Value": {"Ref": "Tg"}}}}
-                """.formatted(subnets.get(0), subnets.get(1), team);
-    }
-
     private static List<String> arns(Stack created) {
         return List.of(CfnStackWaits.output(created, "LbArn"), CfnStackWaits.output(created, "TgArn"));
     }
 
+    /** The tags without the ones CloudFormation gives each resource of a stack. */
     private Map<String, String> tags(String arn) {
         return elb().describeTags(r -> r.resourceArns(arn)).tagDescriptions().getFirst().tags().stream()
+                .filter(tag -> !tag.key().startsWith("aws:cloudformation:"))
                 .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 

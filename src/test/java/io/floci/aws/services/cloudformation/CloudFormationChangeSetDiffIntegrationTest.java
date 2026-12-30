@@ -10,6 +10,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -17,12 +19,14 @@ import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.SsmParameterTestSupport.putParameter;
 import static io.floci.aws.testing.CfnRequests.cfn;
+import static io.floci.aws.testing.CfnRequests.physicalIdUnauthenticated;
 import static io.floci.aws.testing.CfnRequests.previewUpdate;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * Covers three ways {@code computeChangeSetChanges} previously misreported a change set's diff:
@@ -418,7 +422,7 @@ class CloudFormationChangeSetDiffIntegrationTest {
     }
 
     @Test
-    void resourceTypeChange_reportsReplacementTrue() {
+    void resourceTypeChange_isRefused() {
         String stackName = "cs-diff-replacement-stack";
         stacksToDelete.add(stackName);
 
@@ -432,7 +436,6 @@ class CloudFormationChangeSetDiffIntegrationTest {
               }
             }
             """;
-        // Same logical id, different resource Type: AWS always forces a replacement here.
         String replacedTemplate = """
             {
               "Resources": {
@@ -465,18 +468,10 @@ class CloudFormationChangeSetDiffIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200);
-
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DescribeChangeSet")
-            .formParam("StackName", stackName)
-            .formParam("ChangeSetName", "replacement-cs")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body(containsString("<Replacement>True</Replacement>"));
+            .statusCode(400)
+            .body(containsString("<Code>ValidationError</Code>"))
+            .body(containsString("Update of resource type is not permitted. The new template modifies resource type of "
+                    + "the following resources: [R]"));
     }
 
     /**
@@ -1086,6 +1081,11 @@ class CloudFormationChangeSetDiffIntegrationTest {
         }
     }
 
+    /** An SSM parameter, the value of which a transit gateway reads its create-only ASN from. */
+    private static final String ASN =
+            ",\"Asn\":{\"Type\":\"AWS::SSM::Parameter\",\"Properties\":{\"Type\":\"String\",\"Value\":\"%s\"}}";
+    private static final String READS_ASN = "\"AmazonSideAsn\":{\"Fn::GetAtt\":[\"Asn\",\"Value\"]}";
+
     /** Details are "Attribute|Name|RequiresRecreation|ChangeSource|Evaluation|CausingEntity", empty when absent. */
     private static String template(String type, String props, String... extraResources) {
         return "{\"Parameters\":{\"P\":{\"Type\":\"String\",\"Default\":\"v1\"},\"Env\":{\"Type\":\"String\",\"Default\":\"prod\"}},\"Conditions\":{\"C\":{\"Fn::Equals\":[{\"Ref\":\"Env\"},\"prod\"]}},\"Resources\":{\"R\":{\"Type\":\""
@@ -1170,7 +1170,8 @@ class CloudFormationChangeSetDiffIntegrationTest {
             """;
         putParameter(locationUriParamName, "hosted");
         given().when().put("/cs-det-nested-tpl");
-        given().contentType("application/json").body("{\"Parameters\":{\"K\":{\"Type\":\"String\",\"Default\":\"d\"}},\"Resources\":{}}")
+        given().contentType("application/json").body("{\"Parameters\":{\"K\":{\"Type\":\"String\",\"Default\":\"d\"}},"
+                    + "\"Resources\":{\"Handle\":{\"Type\":\"AWS::CloudFormation::WaitConditionHandle\"}}}")
             .when().put("/cs-det-nested-tpl/child.json").then().statusCode(200);
         List<DetailsRow> rows = List.of(
             new DetailsRow("changed", "AWS::SNS::Topic", "\"DisplayName\":\"a\"", "\"DisplayName\":\"b\"", null,
@@ -1226,6 +1227,15 @@ class CloudFormationChangeSetDiffIntegrationTest {
                 List.of("Properties"), List.of("Properties|LaunchTemplate|Never|ResourceAttribute|Dynamic|Lt.LatestVersionNumber"),
                 "False", true, "R", launchTemplate.formatted("ami-12345678").replace("cs-det-lt", "cs-det-lt-sub"),
                 launchTemplate.formatted("ami-87654321").replace("cs-det-lt", "cs-det-lt-sub")),
+            new DetailsRow("create-only-get-att-of-a-changed-resource", "AWS::EC2::TransitGateway",
+                "\"AmazonSideAsn\":\"64512\"", READS_ASN, null, List.of("Properties"),
+                List.of("Properties|AmazonSideAsn|Conditionally" + direct,
+                        "Properties|AmazonSideAsn|Always|ResourceAttribute|Dynamic|Asn.Value"),
+                "Conditional", true, "R", ASN.formatted("64513"), ASN.formatted("64512")),
+            new DetailsRow("create-only-get-att-of-an-unchanged-resource", "AWS::EC2::TransitGateway",
+                "\"AmazonSideAsn\":\"64512\"", READS_ASN, null, List.of("Properties"),
+                List.of("Properties|AmazonSideAsn|Always" + direct),
+                "True", true, "R", ASN.formatted("64513"), ASN.formatted("64513")),
             new DetailsRow("name-derived-create-only", "AWS::IAM::Group", "\"GroupName\":\"cs-det-g-a\"",
                 "\"GroupName\":\"cs-det-g-b\"", null, List.of("Properties"), List.of("Properties|GroupName|Always" + direct),
                 "True", true),
@@ -1258,7 +1268,7 @@ class CloudFormationChangeSetDiffIntegrationTest {
             }
             List<String> scope = rc.child("Scope").children().stream().map(XmlParser.XmlElement::text).sorted().toList();
             List<String> details = detailsOf(rc);
-            boolean recreates = row.details().stream().anyMatch(d -> d.contains("|Always|"));
+            boolean recreates = row.details().stream().anyMatch(d -> d.contains("|Always|") && d.contains("|Static|"));
             boolean staticDirect = details.stream().anyMatch(d -> d.endsWith("|DirectModification|Static|"));
             boolean detailsOk = row.exact() ? details.equals(row.details().stream().sorted().toList())
                     : details.containsAll(row.details()) && !staticDirect;
@@ -1268,6 +1278,57 @@ class CloudFormationChangeSetDiffIntegrationTest {
             }
         }
         assertEquals(List.of(), failures);
+    }
+
+    /**
+     * The value is known only once the update changed the parameter, so it decides during the update.
+     *
+     * @param before the ASN the gateway is created with, or null where it has no properties at all
+     */
+    @ParameterizedTest
+    @CsvSource({"64512, 64512, true", "64512, 64514, false", ", 64514, false"})
+    void aCreateOnlyValueReadFromAChangedResourceReplacesOnlyWhereItDiffers(String before, String asn, boolean kept) {
+        String stackName = "cs-diff-changed-asn-" + before + "-" + asn;
+        stacksToDelete.add(stackName);
+        String type = "AWS::EC2::TransitGateway";
+        createStack(stackName, template(type, READS_ASN, ASN.formatted("64513"))
+                .replace(",\"Properties\":{" + READS_ASN + "}", before == null ? ""
+                        : ",\"Properties\":{\"AmazonSideAsn\":\"" + before + "\"}"));
+        String gateway = physicalIdUnauthenticated(stackName, "R");
+
+        cfn("UpdateStack", stackName)
+                .formParam("TemplateBody", template(type, READS_ASN, ASN.formatted(asn)))
+                .when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+
+        assertEquals(kept, gateway.equals(physicalIdUnauthenticated(stackName, "R")));
+    }
+
+    /** The stack keeps what a parameter in Parameter Store had, and nothing of a secret. */
+    @Test
+    void aCreateOnlyValueReplacesAlsoWhereAnotherPropertyReadASecretThatIsGone() {
+        String stackName = "cs-diff-gone-description";
+        stacksToDelete.add(stackName);
+        String type = "AWS::EC2::TransitGateway";
+        secret("CreateSecret", "{\"Name\":\"" + stackName + "\",\"SecretString\":\"old\"}");
+        String description = ",\"Description\":\"{{resolve:secretsmanager:" + stackName + "}}\"";
+        createStack(stackName, template(type, READS_ASN + description, ASN.formatted("64512")));
+        String gateway = physicalIdUnauthenticated(stackName, "R");
+        secret("DeleteSecret", "{\"SecretId\":\"" + stackName + "\",\"ForceDeleteWithoutRecovery\":true}");
+
+        String next = template(type, READS_ASN + ",\"Description\":\"new\"", ASN.formatted("64514"));
+        cfn("UpdateStack", stackName).formParam("TemplateBody", next).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+
+        assertNotEquals(gateway, physicalIdUnauthenticated(stackName, "R"));
+    }
+
+    private static void secret(String action, String body) {
+        given().contentType("application/x-amz-json-1.1")
+                .header("Authorization",
+                        "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/secretsmanager/aws4_request")
+                .header("X-Amz-Target", "secretsmanager." + action).body(body)
+                .when().post("/").then().statusCode(200);
     }
 
     /** ResourceChange.Scope and Details are documented "for the Modify action" only. */

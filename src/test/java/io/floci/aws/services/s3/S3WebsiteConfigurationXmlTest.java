@@ -24,7 +24,7 @@ class S3WebsiteConfigurationXmlTest {
         String body = document(INDEX + "<ErrorDocument><Key>error.html</Key></ErrorDocument><RoutingRules>"
                 + "<RoutingRule><Condition><KeyPrefixEquals>docs/</KeyPrefixEquals></Condition>"
                 + "<Redirect><ReplaceKeyPrefixWith>documents/</ReplaceKeyPrefixWith></Redirect></RoutingRule>"
-                + "<RoutingRule><Condition><KeyPrefixEquals>a/</KeyPrefixEquals>"
+                + "<RoutingRule><Condition><KeyPrefixEquals>a &amp; b/</KeyPrefixEquals>"
                 + "<HttpErrorCodeReturnedEquals>404</HttpErrorCodeReturnedEquals></Condition>"
                 + "<Redirect><Protocol>https</Protocol><HostName>example.org</HostName>"
                 + "<ReplaceKeyWith>missing.html</ReplaceKeyWith><HttpRedirectCode>302</HttpRedirectCode></Redirect>"
@@ -35,7 +35,7 @@ class S3WebsiteConfigurationXmlTest {
         assertEquals(List.of(
                 new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("docs/", null),
                         new WebsiteRoutingRule.Redirect(null, null, "documents/", null, null)),
-                new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("a/", "404"),
+                new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("a & b/", "404"),
                         new WebsiteRoutingRule.Redirect("https", "example.org", null, "missing.html", "302")),
                 new WebsiteRoutingRule(null, new WebsiteRoutingRule.Redirect(null, null, null, null, null))),
                 parsed.getRoutingRules());
@@ -82,6 +82,8 @@ class S3WebsiteConfigurationXmlTest {
                     + "</RoutingRule></RoutingRules>",
             INDEX + "<RoutingRules><RoutingRule><Condition><HttpErrorCodeReturnedEquals>4xx"
                     + "</HttpErrorCodeReturnedEquals></Condition><Redirect/></RoutingRule></RoutingRules>",
+            INDEX + "<RoutingRules><RoutingRule><Condition><KeyPrefixEqualTo>a/</KeyPrefixEqualTo></Condition>"
+                    + "<Redirect/></RoutingRule></RoutingRules>",
             "<RedirectAllRequestsTo></RedirectAllRequestsTo>",
             "<RedirectAllRequestsTo><Protocol>https</Protocol></RedirectAllRequestsTo>",
             "<RedirectAllRequestsTo><HostName>example.com</HostName></RedirectAllRequestsTo><RoutingRules/>"
@@ -120,6 +122,15 @@ class S3WebsiteConfigurationXmlTest {
         assertEquals(message, refusal.getMessage());
         assertEquals(argument, refusal.getExtendedData().get("ArgumentName"));
         assertEquals(value, refusal.getExtendedData().get("ArgumentValue"));
+    }
+
+    @Test
+    void redirectAllNeedsAHostName() {
+        AwsException refusal = refusalOf("<RedirectAllRequestsTo><HostName/></RedirectAllRequestsTo>");
+
+        assertEquals("InvalidRequest", refusal.getErrorCode());
+        assertEquals("A host name must be provided to redirect all requests (e.g. \"example.com\").",
+                refusal.getMessage());
     }
 
     @Test

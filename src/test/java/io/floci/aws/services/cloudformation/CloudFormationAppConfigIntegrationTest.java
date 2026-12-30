@@ -5,6 +5,7 @@ import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.path.json.JsonPath;
@@ -26,6 +27,7 @@ import java.util.Map;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
 import static io.floci.aws.testing.CfnRequests.previewUpdate;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.unique;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
@@ -91,56 +93,96 @@ class CloudFormationAppConfigIntegrationTest {
     @Test
     void aStackCreatesTheFourTypesAndItsDeleteRemovesThemWithTheirVersionsAndDeployments() throws Exception {
         String stack = unique("cfn-appconfig-create");
+        String monitorArn = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:" + stack;
         Map<String, Object> resources = first();
+        resources.put("Monitor", Map.of("Type", "AWS::CloudWatch::Alarm", "Properties", props(
+                "AlarmName", stack, "ActionsEnabled", false, "Namespace", "AppConfigFixture",
+                "MetricName", "Errors", "Statistic", "Sum", "Period", 60,
+                "EvaluationPeriods", 1, "ComparisonOperator", "GreaterThanThreshold", "Threshold", 1)));
+        properties(resources, "Env").put("Monitors", List.of(
+                Map.of("AlarmArn", Map.of("Fn::GetAtt", List.of("Monitor", "Arn")),
+                        "AlarmRoleArn", "arn:aws:iam::000000000000:role/appconfig-alarm-monitor")));
         resources.put("Untyped", Map.of("Type", "AWS::AppConfig::ConfigurationProfile", "Properties",
                 Map.of("ApplicationId", ref("App"), "Name", "untyped", "LocationUri", "hosted")));
-        deploy("CreateStack", stack, template(resources, false));
-        assertStatus(stack, "CREATE_COMPLETE");
+        try {
+            deploy("CreateStack", stack, template(resources, false));
+            assertStatus(stack, "CREATE_COMPLETE");
 
-        Map<String, String> outputs = outputs(stack);
-        Map<String, String> physicalIds = physicalIds(stack);
-        for (String resource : RESOURCES) {
-            assertEquals(outputs.get(resource + "Ref"), outputs.get(resource + "Id"), resource);
-            assertEquals(physicalIds.get(resource), outputs.get(resource + "Ref"), resource);
+            Map<String, String> outputs = outputs(stack);
+            Map<String, String> physicalIds = physicalIds(stack);
+            for (String resource : RESOURCES) {
+                assertEquals(outputs.get(resource + "Ref"), outputs.get(resource + "Id"), resource);
+                assertEquals(physicalIds.get(resource), outputs.get(resource + "Ref"), resource);
+            }
+            String app = outputs.get("AppRef");
+            String env = outputs.get("EnvRef");
+            String profile = outputs.get("ProfileRef");
+            String strategy = outputs.get("StrategyRef");
+            String envPath = "/applications/" + app + "/environments/" + env;
+            String profilePath = "/applications/" + app + "/configurationprofiles/" + profile;
+
+            appconfig().get("/applications/" + app).then().statusCode(200)
+                    .body("Name", equalTo("orders"), "Description", equalTo("Order service"));
+            assertEquals(Map.of("team", "payments", "tier", "gold"), applicationTags(app));
+            appconfig().get(envPath).then().statusCode(200)
+                    .body("Name", equalTo("beta"), "Monitors[0].AlarmArn", equalTo(monitorArn))
+                    .body("Monitors[0].AlarmRoleArn", equalTo("arn:aws:iam::000000000000:role/appconfig-alarm-monitor"));
+            appconfig().get(profilePath).then().statusCode(200)
+                    .body("Name", equalTo("settings"), "LocationUri", equalTo("hosted"), "Type", equalTo("AWS.Freeform"));
+            appconfig().get("/applications/" + app + "/configurationprofiles/" + physicalIds.get("Untyped"))
+                    .then().statusCode(200).body("Type", equalTo("AWS.Freeform"));
+            appconfig().get("/deploymentstrategies/" + strategy).then().statusCode(200)
+                    .body("Name", equalTo("gradual"), "DeploymentDurationInMinutes", equalTo(0),
+                            "FinalBakeTimeInMinutes", equalTo(0), "GrowthFactor", equalTo(100f),
+                            "GrowthType", equalTo("LINEAR"), "ReplicateTo", equalTo("NONE"));
+
+            // The stack's resources work together: a hosted version deploys with the stack's strategy.
+            appconfig().body("{\"enabled\":true}").post(profilePath + "/hostedconfigurationversions")
+                    .then().statusCode(201).header("Version-Number", equalTo("1"));
+            int deployment = appconfig().body(Map.of("ConfigurationProfileId", profile, "ConfigurationVersion", "1",
+                            "DeploymentStrategyId", strategy))
+                    .post(envPath + "/deployments").then().statusCode(201)
+                    .body("ConfigurationName", equalTo("settings"), "ConfigurationLocationUri", equalTo("hosted"))
+                    .extract().path("DeploymentNumber");
+
+            deleteStack(stack);
+            appconfig().get(envPath + "/deployments/" + deployment).then().statusCode(404);
+            appconfig().get(envPath).then().statusCode(404);
+            appconfig().get(profilePath + "/hostedconfigurationversions/1").then().statusCode(404);
+            appconfig().get(profilePath).then().statusCode(404);
+            appconfig().get("/deploymentstrategies/" + strategy).then().statusCode(404);
+            appconfig().get("/applications/" + app).then().statusCode(404);
+        } finally {
+            deleteStack(stack);
         }
-        String app = outputs.get("AppRef");
-        String env = outputs.get("EnvRef");
-        String profile = outputs.get("ProfileRef");
-        String strategy = outputs.get("StrategyRef");
-        String envPath = "/applications/" + app + "/environments/" + env;
-        String profilePath = "/applications/" + app + "/configurationprofiles/" + profile;
+    }
 
-        appconfig().get("/applications/" + app).then().statusCode(200)
-                .body("Name", equalTo("orders"), "Description", equalTo("Order service"));
-        assertEquals(Map.of("team", "payments", "tier", "gold"), applicationTags(app));
-        appconfig().get(envPath).then().statusCode(200)
-                .body("Name", equalTo("beta"), "Monitors[0].AlarmArn", equalTo(ALARM))
-                .body("Monitors[0]", not(hasKey("AlarmRoleArn")));
-        appconfig().get(profilePath).then().statusCode(200)
-                .body("Name", equalTo("settings"), "LocationUri", equalTo("hosted"), "Type", equalTo("AWS.Freeform"));
-        appconfig().get("/applications/" + app + "/configurationprofiles/" + physicalIds.get("Untyped"))
-                .then().statusCode(200).body("Type", equalTo("AWS.Freeform"));
-        appconfig().get("/deploymentstrategies/" + strategy).then().statusCode(200)
-                .body("Name", equalTo("gradual"), "DeploymentDurationInMinutes", equalTo(0),
-                        "FinalBakeTimeInMinutes", equalTo(0), "GrowthFactor", equalTo(100f),
-                        "GrowthType", equalTo("LINEAR"), "ReplicateTo", equalTo("NONE"));
+    /** The API refuses to delete a resource twice; a stack counts one that is already gone as deleted. */
+    @Test
+    void aStackWhoseResourcesWereDeletedThroughTheApiIsStillDeleted() {
+        String stack = unique("cfn-appconfig-gone");
+        Map<String, Object> resources = first();
+        resources.put("Version", resource("HostedConfigurationVersion", props("ApplicationId", ref("App"),
+                "ConfigurationProfileId", ref("Profile"), "Content", "{\"enabled\":true}",
+                "ContentType", "application/json")));
+        try {
+            deploy("CreateStack", stack, template(resources, false));
+            assertStatus(stack, "CREATE_COMPLETE");
+            Map<String, String> outputs = outputs(stack);
+            String application = "/applications/" + outputs.get("AppRef");
+            String profile = application + "/configurationprofiles/" + outputs.get("ProfileRef");
 
-        // The stack's resources work together: a hosted version deploys with the stack's strategy.
-        appconfig().body("{\"enabled\":true}").post(profilePath + "/hostedconfigurationversions")
-                .then().statusCode(201).header("Version-Number", equalTo("1"));
-        int deployment = appconfig().body(Map.of("ConfigurationProfileId", profile, "ConfigurationVersion", "1",
-                        "DeploymentStrategyId", strategy))
-                .post(envPath + "/deployments").then().statusCode(201)
-                .body("ConfigurationName", equalTo("settings"), "ConfigurationLocationUri", equalTo("hosted"))
-                .extract().path("DeploymentNumber");
-
-        deleteStack(stack);
-        appconfig().get(envPath + "/deployments/" + deployment).then().statusCode(404);
-        appconfig().get(envPath).then().statusCode(404);
-        appconfig().get(profilePath + "/hostedconfigurationversions/1").then().statusCode(404);
-        appconfig().get(profilePath).then().statusCode(404);
-        appconfig().get("/deploymentstrategies/" + strategy).then().statusCode(404);
-        appconfig().get("/applications/" + app).then().statusCode(404);
+            for (String path : List.of(profile + "/hostedconfigurationversions/1", profile,
+                    application + "/environments/" + outputs.get("EnvRef"), application,
+                    "/deployementstrategies/" + outputs.get("StrategyRef"))) {
+                appconfig().delete(path).then().statusCode(204);
+                appconfig().delete(path).then().statusCode(404)
+                        .body("__type", equalTo("ResourceNotFoundException"));
+            }
+        } finally {
+            // Fails on a stack that ends in DELETE_FAILED.
+            deleteStack(stack);
+        }
     }
 
     @Test
@@ -233,13 +275,84 @@ class CloudFormationAppConfigIntegrationTest {
         deleteStack(stack);
     }
 
+    @Test
+    void sdkTagOnlyUpdatesKeepAllFourIdsAndRollbackRestoresTheirTags() throws Exception {
+        String stack = unique("cfn-appconfig-tags");
+        Map<String, Object> resources = first();
+        properties(resources, "Env").remove("Monitors");
+        for (String name : RESOURCES) {
+            properties(resources, name).put("Tags", tags("team", "first", "remove", "yes"));
+        }
+        try (CloudFormationClient client = AwsTestClients.create(
+                CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            try {
+                String originalTemplate = template(resources, false);
+                client.createStack(request -> request.stackName(stack).templateBody(originalTemplate));
+                assertStatus(stack, "CREATE_COMPLETE");
+                Map<String, String> before = outputs(stack);
+                assertResourceTags(stack, before, Map.of("team", "first", "remove", "yes"));
+                for (String name : RESOURCES) {
+                    properties(resources, name).put("Tags", tags("team", "second", "empty", ""));
+                }
+                String updatedTemplate = template(resources, false);
+                client.updateStack(request -> request.stackName(stack).templateBody(updatedTemplate));
+                assertStatus(stack, "UPDATE_COMPLETE");
+                assertEquals(before, outputs(stack));
+                assertResourceTags(stack, before, Map.of("team", "second", "empty", ""));
+
+                for (String name : RESOURCES) {
+                    properties(resources, name).put("Tags", tags("team", "rolled-back"));
+                }
+                String failingTemplate = template(resources, true);
+                client.updateStack(request -> request.stackName(stack).templateBody(failingTemplate));
+                assertStatus(stack, "UPDATE_ROLLBACK_COMPLETE");
+                assertEquals(before, outputs(stack));
+                assertResourceTags(stack, before, Map.of("team", "second", "empty", ""));
+
+                for (String name : RESOURCES) {
+                    properties(resources, name).remove("Tags");
+                }
+                String withoutTags = template(resources, false);
+                client.updateStack(request -> request.stackName(stack).templateBody(withoutTags));
+                assertStatus(stack, "UPDATE_COMPLETE");
+                assertEquals(before, outputs(stack));
+                assertResourceTags(stack, before, Map.of());
+                client.deleteStack(request -> request.stackName(stack));
+                CfnStackWaits.awaitStackDeleted(stack);
+                for (String arn : resourceTagArns(before)) {
+                    appconfig().get("/tags/{arn}", arn).then().statusCode(404);
+                }
+            } finally {
+                deleteStack(stack);
+            }
+        }
+    }
+
+    private static void assertResourceTags(String stack, Map<String, String> outputs, Map<String, String> expected) {
+        List<String> arns = resourceTagArns(outputs);
+        for (int i = 0; i < arns.size(); i++) {
+            assertEquals(expected, StackTags.besideOwn(stack, RESOURCES.get(i),
+                    appconfig().get("/tags/{arn}", arns.get(i)).then().statusCode(200)
+                            .extract().jsonPath().getMap("Tags", String.class, String.class)), arns.get(i));
+        }
+    }
+
+    /** The ARNs of {@link #RESOURCES}, in that order. */
+    private static List<String> resourceTagArns(Map<String, String> outputs) {
+        String prefix = "arn:aws:appconfig:us-east-1:000000000000:";
+        String app = "application/" + outputs.get("AppRef");
+        return List.of(prefix + app, prefix + app + "/environment/" + outputs.get("EnvRef"),
+                prefix + app + "/configurationprofile/" + outputs.get("ProfileRef"),
+                prefix + "deploymentstrategy/" + outputs.get("StrategyRef"));
+    }
+
     /** The first version of the four resources. */
     private static Map<String, Object> first() {
         Map<String, Object> resources = new LinkedHashMap<>();
         resources.put("App", resource("Application", props("Name", "orders", "Description", "Order service",
                 "Tags", tags("team", "payments", "tier", "gold"))));
         resources.put("Env", resource("Environment", props("ApplicationId", ref("App"), "Name", "beta",
-                "Monitors", List.of(Map.of("AlarmArn", ALARM)))));
+                "Monitors", List.of(Map.of("AlarmArn", ALARM, "AlarmRoleArn", "arn:aws:iam::000000000000:role/appconfig-alarm-monitor")))));
         resources.put("Profile", resource("ConfigurationProfile", props("ApplicationId", ref("App"),
                 "Name", "settings", "LocationUri", "hosted", "Type", "AWS.Freeform")));
         resources.put("Strategy", resource("DeploymentStrategy", props("Name", "gradual", "ReplicateTo", "NONE",
@@ -318,10 +431,6 @@ class CloudFormationAppConfigIntegrationTest {
         return Map.of("Ref", logicalId);
     }
 
-    private static String unique(String prefix) {
-        return prefix + "-" + Long.toString(System.nanoTime(), 36);
-    }
-
     private static void deploy(String action, String stack, String template) {
         cfn(action, stack).formParam("TemplateBody", template).post("/").then().statusCode(200);
     }
@@ -364,6 +473,6 @@ class CloudFormationAppConfigIntegrationTest {
         JsonPath body = appconfig().urlEncodingEnabled(false)
                 .get("/tags/" + URLEncoder.encode(arn, StandardCharsets.UTF_8))
                 .then().statusCode(200).extract().jsonPath();
-        return body.getMap("Tags", String.class, String.class);
+        return StackTags.others(body.getMap("Tags", String.class, String.class));
     }
 }

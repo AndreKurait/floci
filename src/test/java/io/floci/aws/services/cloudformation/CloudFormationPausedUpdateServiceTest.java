@@ -11,14 +11,12 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 
-import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -101,7 +99,8 @@ class CloudFormationPausedUpdateServiceTest {
 
         assertEquals("UPDATE_FAILED", stack().getStatus());
         assertEquals("UPDATE_FAILED", stack().getResources().get("Held").getStatus());
-        assertEquals("Not a value", stack().getResources().get("Held").getStatusReason());
+        assertEquals(failing == 0 ? "Not a value" : "Not now",
+                stack().getResources().get("Held").getStatusReason());
         assertEquals(paused, values.get("Held"));
 
         rollBack("UPDATE_ROLLBACK_COMPLETE");
@@ -129,16 +128,18 @@ class CloudFormationPausedUpdateServiceTest {
         assertEquals("stable", values.get("Held"));
     }
 
-    /** The attempt that is still there would only take it back to the state between both updates. */
+    /**
+     * The attempt that is still there would only take it back to the state between both updates, so the rollback gives
+     * it the properties it had before them.
+     */
     @Test
-    void aRollbackReportsWhatTheSecondFailedOnWhenThatIsNotUndone() throws Exception {
+    void aRollbackAlsoTakesBackWhatTheSecondFailedOnWhenThatIsNotUndone() throws Exception {
         pauseWithTheFirstValue();
         failingUndos = 1;
         deploy("UPDATE", REFUSED);
 
-        rollBack("UPDATE_ROLLBACK_FAILED");
-        assertEquals("UPDATE_FAILED", stack().getResources().get("Held").getStatus());
-        assertEquals(REFUSED, values.get("Held"));
+        rollBack("UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("stable", values.get("Held"));
     }
 
     private void pauseWithTheFirstValue() throws Exception {
@@ -158,12 +159,12 @@ class CloudFormationPausedUpdateServiceTest {
         service.createChangeSet(STACK, changeSet, type, """
                 {"Resources": {"Held": {"Type": "%s", "Properties": {"Value": "%s"}}%s}}
                 """.formatted(TYPE, value, more), null, Map.of(), List.of(), Map.of(), REGION);
-        service.executeChangeSetWithToken(STACK, changeSet, REGION, null, null, true).get(30, TimeUnit.SECONDS);
+        service.executeChangeSetWithToken(STACK, changeSet, REGION, true, null).get(30, TimeUnit.SECONDS);
     }
 
-    private void rollBack(String ended) {
-        service.rollbackStack(STACK, false, REGION, null);
-        await().atMost(Duration.ofSeconds(30)).until(() -> ended.equals(stack().getStatus()));
+    private void rollBack(String ended) throws Exception {
+        CloudFormationServiceFixture.rollBack(service, STACK);
+        assertEquals(ended, stack().getStatus());
     }
 
     private Stack stack() {

@@ -1,8 +1,10 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,6 +28,9 @@ class S3WebsiteRoutingRulesIntegrationTest {
             + "<RoutingRule><Condition><HttpErrorCodeReturnedEquals>404</HttpErrorCodeReturnedEquals></Condition>"
             + "<Redirect><ReplaceKeyWith>fallback.html</ReplaceKeyWith><HttpRedirectCode>302</HttpRedirectCode>"
             + "</Redirect></RoutingRule></RoutingRules>";
+
+    @Inject
+    S3Service s3Service;
 
     private String bucket;
 
@@ -104,14 +109,47 @@ class S3WebsiteRoutingRulesIntegrationTest {
         website("GET", "/docs/guide.html").statusCode(200);
     }
 
+    @Test
+    void aConfigurationWithoutAnIndexDocumentIsAnInvalidArgument() {
+        putConfiguration(bucket, RULES).statusCode(400)
+                .body("Error.Code", equalTo("InvalidArgument"))
+                .body("Error.Message", equalTo("A value for IndexDocument Suffix must be provided if "
+                        + "RedirectAllRequestsTo is empty"))
+                .body("Error.ArgumentName", equalTo("IndexDocument"))
+                .body("Error.ArgumentValue", equalTo("null"));
+    }
+
+    @Test
+    void aMissingBucketIsAnsweredBeforeItsConfiguration() {
+        putConfiguration(bucket + "-absent", RULES).statusCode(404).body("Error.Code", equalTo("NoSuchBucket"));
+    }
+
+    /** An earlier version stored a stack's rules without their conditions, so they must not redirect every request. */
+    @Test
+    void theRulesAnEarlierVersionStoredAreAnsweredButNotApplied() {
+        WebsiteConfiguration earlier = new WebsiteConfiguration("index.html", null);
+        earlier.setRoutingRulesXml(RULES);
+        s3Service.putBucketWebsite(bucket, earlier);
+
+        website("GET", "/docs/missing.html").statusCode(404);
+        website("GET", "/docs/guide.html").statusCode(200).body(equalTo("docs/guide.html"));
+        given().queryParam("website", "").when().get("/" + bucket).then()
+                .statusCode(200)
+                .body(containsString("<IndexDocument><Suffix>index.html</Suffix></IndexDocument>" + RULES));
+    }
+
     private void putObject(String key) {
         given().contentType("text/html").body(key).put("/" + bucket + "/" + key).then().statusCode(200);
     }
 
     private ValidatableResponse putWebsite(String rules) {
+        return putConfiguration(bucket, "<IndexDocument><Suffix>index.html</Suffix></IndexDocument>" + rules);
+    }
+
+    private static ValidatableResponse putConfiguration(String bucket, String content) {
         return given().queryParam("website", "").contentType("application/xml")
-                .body("<WebsiteConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><IndexDocument>"
-                        + "<Suffix>index.html</Suffix></IndexDocument>" + rules + "</WebsiteConfiguration>")
+                .body("<WebsiteConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">" + content
+                        + "</WebsiteConfiguration>")
                 .when().put("/" + bucket).then();
     }
 
