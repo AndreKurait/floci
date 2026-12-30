@@ -3,13 +3,22 @@ package io.floci.aws.core.common;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import tools.jackson.databind.JsonNode;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * The service condition keys each action takes that Floci reads from the request or from the resource it acts on,
@@ -28,7 +37,39 @@ final class RequestConditionKeys {
                 return document;
             });
 
+    private static final Pattern WHOLE_NUMBER = Pattern.compile("[+-]?\\d+");
+
+    private static final Map<String, PseudoAction> PSEUDO_ACTIONS = pseudoActions();
+
     private RequestConditionKeys() {}
+
+    /**
+     * An action no request is made for: what another action's request holds, which AWS checks with the policies as if
+     * it were one (Amazon SWF's decisions). {@code members} is the member of its attributes giving each of its keys a
+     * value, and {@code notCarried} the global keys, in any letter case, that are not available for it.
+     */
+    record PseudoAction(Map<String, String> members, Set<String> notCarried) {}
+
+    private static Map<String, PseudoAction> pseudoActions() {
+        Map<String, PseudoAction> found = new HashMap<>();
+        for (JsonNode request : TABLE.path("pseudoActions")) {
+            Set<String> notCarried = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            request.path("notCarried").forEach(key -> notCarried.add(JsonNodes.asText(key)));
+            request.path("actions").properties().forEach(action -> {
+                Map<String, String> members = new LinkedHashMap<>();
+                action.getValue().properties().forEach(member ->
+                        members.put(member.getKey(), JsonNodes.asText(member.getValue())));
+                found.put(action.getKey(), new PseudoAction(Collections.unmodifiableMap(members),
+                        Collections.unmodifiableSet(notCarried)));
+            });
+        }
+        return Map.copyOf(found);
+    }
+
+    /** What the table says of {@code action}, one no request is made for ({@link PseudoAction}); null for another. */
+    static PseudoAction pseudoAction(String action) {
+        return action == null ? null : PSEUDO_ACTIONS.get(action);
+    }
 
     /** The table's section {@code name} as the generator writes it; a missing node when it has none. */
     static JsonNode section(String name) {
@@ -46,8 +87,9 @@ final class RequestConditionKeys {
 
     /**
      * {@code value} as the documentation writes it among the values {@code key} supports, letter case and underscores
-     * aside: Airflow's {@code asset_alias} is the {@code AssetAlias} of {@code airflow:ResourceType}. As it is where
-     * the key's values are not listed, or none is it.
+     * aside: Airflow's {@code asset_alias} is the {@code AssetAlias} of {@code airflow:ResourceType}, and an RDS
+     * {@code Engine} of {@code MySQL}, which RDS reads in any letter case, the {@code mysql} of
+     * {@code rds:DatabaseEngine}. As it is where the key's values are not listed, or none is it.
      */
     static String supportedValue(String key, String value) {
         String plain = value.replace("_", "");
@@ -91,6 +133,16 @@ final class RequestConditionKeys {
         Set<String> values = new HashSet<>();
         TABLE.path("omittedPlaces").path(entry).path(member).forEach(value -> values.add(JsonNodes.asText(value)));
         return values;
+    }
+
+    /**
+     * The separator a request's string value of {@code member} of {@code action} is split on, where AWS documents the
+     * member as a list in one string, its values separated by a comma or a space (the table's
+     * {@code memberSeparators}); null for none.
+     */
+    static String memberSeparator(String action, String member) {
+        JsonNode separator = TABLE.path("memberSeparators").path(action).path(member);
+        return separator.isString() ? JsonNodes.asText(separator) : null;
     }
 
     /** The dotted paths of the request members that carry {@code key} for {@code action}; empty when none. */
@@ -145,9 +197,17 @@ final class RequestConditionKeys {
         return keys;
     }
 
+    /** A wire member's SDK input path, or its own path where its name and layout are unchanged. */
+    static String inputMember(String action, String member) {
+        JsonNode path = TABLE.path("inputMembers").path(action).path(member);
+        return path.isString() ? JsonNodes.asText(path) : member;
+    }
+
     /**
      * The keys {@code action} takes that hold the caller's account, read from no member: the Service Authorization
-     * Reference gives {@code kms:CallerAccount} as "based on the AWS account ID of the caller". Empty when none.
+     * Reference gives {@code kms:CallerAccount} as "based on the AWS account ID of the caller", and the EventBridge
+     * user guide {@code events:creatorAccount} as "the account ID for the account that created the rule", the
+     * caller's on the {@code PutRule} creating one. Empty when none.
      */
     static List<String> callerAccountKeys(String action) {
         List<String> keys = new ArrayList<>();
@@ -162,12 +222,15 @@ final class RequestConditionKeys {
     /**
      * The keys {@code action} takes that hold the value of a global key, each with that key, read from no member:
      * the EC2 user guide has "All Amazon EC2 actions support the aws:RequestedRegion and ec2:Region condition keys".
-     * Empty when none.
+     * So an action of the key's service that the Service Reference does not list yet, and the table with it, such as
+     * {@code ec2:CreateSecondaryNetworkAcl}, takes it too. Empty when none.
      */
     static Map<String, String> equatedKeys(String action) {
         Map<String, String> keys = new LinkedHashMap<>();
+        boolean unlisted = TABLE.path("actions").path(action).isMissingNode();
         TABLE.path("equatedKeys").properties().forEach(key -> {
-            if (takes(action, key.getKey())) {
+            String service = key.getKey().substring(0, key.getKey().indexOf(':') + 1);
+            if (takes(action, key.getKey()) || unlisted && action.startsWith(service)) {
                 keys.put(key.getKey(), JsonNodes.asText(key.getValue()));
             }
         });
@@ -203,6 +266,41 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The member of a request for {@code action} at whose value {@code key} has no value even where the table gives it
+     * one of its own ({@link #defaults}): the IAM user guide gives {@code sts:SubjectMode} {@code AWSIdentity} on a
+     * GetWebIdentityToken without a SubjectMode, and none on one of the {@code TokenType} {@code JWT_SVID}. Empty when
+     * none.
+     */
+    static Map<String, String> defaultExceptions(String action, String key) {
+        Map<String, String> exceptions = new LinkedHashMap<>();
+        TABLE.path("defaultExceptions").path(action).path(key).properties()
+                .forEach(entry -> exceptions.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        return exceptions;
+    }
+
+    /**
+     * A member of a request that takes the value of the resource the request makes another from where it is left out,
+     * and the members that name that source: the {@code Engine} of a restore, and its {@code DBSnapshotIdentifier} and
+     * {@code DBClusterSnapshotIdentifier}.
+     */
+    record SourceMember(String member, List<String> sources) {}
+
+    /**
+     * The keys a request for {@code action} takes from its source where it leaves their member out, as botocore
+     * documents the member: {@code rds:DatabaseEngine} of a RestoreDBInstanceFromDBSnapshot, whose {@code Engine} is by
+     * default "The same as source". Empty when none.
+     */
+    static Map<String, SourceMember> sourceMembers(String action) {
+        Map<String, SourceMember> members = new LinkedHashMap<>();
+        TABLE.path("sourceMembers").path(action).properties().forEach(entry -> {
+            List<String> sources = new ArrayList<>();
+            entry.getValue().path("sources").forEach(source -> sources.add(JsonNodes.asText(source)));
+            members.put(entry.getKey(), new SourceMember(JsonNodes.asText(entry.getValue().path("member")), sources));
+        });
+        return members;
+    }
+
+    /**
      * The value each key {@code entry} takes holds on a request of one API, by key and by API, its protocol and API
      * version as {@link #memberApis} names one, whatever the request's members hold: the SES developer guide gives
      * {@code ses:ApiVersion} {@code 2} on "the SES actions of API version 2", whose client it names {@code sesv2}, so
@@ -216,19 +314,6 @@ final class RequestConditionKeys {
             key.getValue().properties().forEach(api -> byApi.put(api.getKey(), JsonNodes.asText(api.getValue())));
             values.put(key.getKey(), byApi);
         });
-        return values;
-    }
-
-    /**
-     * The value each key {@code action} takes holds on a call an AWS service makes for a principal, and on no call of
-     * the principal's own: the KMS developer guide says {@code kms:GrantIsForAWSResource} "only applies for Forward
-     * access sessions", and its example allows the services integrated with AWS KMS with {@code true}. Empty when
-     * none.
-     */
-    static Map<String, String> forwardedValues(String action) {
-        Map<String, String> values = new LinkedHashMap<>();
-        TABLE.path("forwardedValues").path(action).properties()
-                .forEach(entry -> values.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         return values;
     }
 
@@ -270,6 +355,54 @@ final class RequestConditionKeys {
         TABLE.path("memberValues").path(action).path(key).properties()
                 .forEach(entry -> values.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         return values;
+    }
+
+    /**
+     * A value a boolean key takes by what several members of its request hold together: {@code value} where each member
+     * of {@code when} holds one of those given for it. {@code ""} is a member left out or blank, {@code *} any value,
+     * {@code >1} a whole number above that one, a number that number however it is written, and other text itself, letter
+     * case aside.
+     */
+    record MemberCase(Map<String, List<String>> when, String value) {
+
+        boolean holds(Function<String, List<String>> values) {
+            return when.entrySet().stream().allMatch(member -> {
+                List<String> given = values.apply(member.getKey()).stream()
+                        .filter(value -> value != null && !value.isBlank()).map(String::trim).toList();
+                return given.isEmpty() ? member.getValue().contains("") : given.stream()
+                        .allMatch(value -> member.getValue().stream().anyMatch(accepted -> accepts(accepted, value)));
+            });
+        }
+
+        private static boolean accepts(String accepted, String value) {
+            boolean above = accepted.startsWith(">");
+            String number = above ? accepted.substring(1) : accepted;
+            if (WHOLE_NUMBER.matcher(number).matches() && WHOLE_NUMBER.matcher(value).matches()) {
+                int compared = new BigInteger(value).compareTo(new BigInteger(number));
+                return above ? compared > 0 : compared == 0;
+            }
+            return "*".equals(accepted) || accepted.equalsIgnoreCase(value);
+        }
+    }
+
+    /**
+     * The cases that give {@code key} its value for {@code action}, the first that holds counting, where it is what
+     * several members hold together: the ElastiCache guide gives {@code elasticache:TransitEncryptionEnabled} by a
+     * request's {@code TransitEncryptionEnabled} and its {@code TransitEncryptionMode}. Empty for a key each of its
+     * members gives alone.
+     */
+    static List<MemberCase> memberCases(String action, String key) {
+        List<MemberCase> cases = new ArrayList<>();
+        for (JsonNode each : TABLE.path("memberCases").path(action).path(key)) {
+            Map<String, List<String>> when = new LinkedHashMap<>();
+            each.path("when").properties().forEach(member -> {
+                List<String> accepted = new ArrayList<>();
+                member.getValue().forEach(value -> accepted.add(JsonNodes.asText(value)));
+                when.put(member.getKey(), List.copyOf(accepted));
+            });
+            cases.add(new MemberCase(when, JsonNodes.asText(each.path("value"))));
+        }
+        return cases;
     }
 
     /**
@@ -337,6 +470,67 @@ final class RequestConditionKeys {
     }
 
     /**
+     * A key a request for {@code action} takes as the VPC its subnets are in (lambda:VpcIds): the member holding the
+     * subnets, the member whose absence means the request names no VPC configuration, and whether the key is the
+     * stored function's VPC in that case ({@code stored}, the operations the Lambda guide's tip names).
+     */
+    record VpcOf(String subnets, String absent, boolean stored) {
+    }
+
+    static Map<String, VpcOf> vpcOf(String action) {
+        Map<String, VpcOf> keys = new LinkedHashMap<>();
+        TABLE.path("vpcOf").path(action).properties().forEach(entry -> keys.put(entry.getKey(), new VpcOf(
+                JsonNodes.asText(entry.getValue().path("subnets")), JsonNodes.asText(entry.getValue().path("absent")),
+                entry.getValue().path("stored").asBoolean())));
+        return keys;
+    }
+
+    /**
+     * A key a request for {@code action} takes as what the resources it names are configured with
+     * ({@code glue:SubnetIds}, the subnets of the connections a job names): the member naming them, their type, the
+     * member of their record that is read, whether the key holds the VPC of the subnet there, and whether the service
+     * refuses a request naming none it has.
+     */
+    record NamedRecordKey(String names, String type, String member, boolean vpc, boolean refused) {
+    }
+
+    static Map<String, NamedRecordKey> namedRecordKeys(String action) {
+        Map<String, NamedRecordKey> keys = new LinkedHashMap<>();
+        TABLE.path("namedRecordKeys").path(action).properties().forEach(entry -> keys.put(entry.getKey(),
+                new NamedRecordKey(JsonNodes.asText(entry.getValue().path("names")),
+                        JsonNodes.asText(entry.getValue().path("type")),
+                        JsonNodes.asText(entry.getValue().path("member")),
+                        entry.getValue().path("vpc").asBoolean(), entry.getValue().path("refused").asBoolean())));
+        return keys;
+    }
+
+    /**
+     * The keys {@code action} takes that hold who its caller is, its {@code aws:userid}, as the request is on what the
+     * caller owns ({@code redshift-data:session-owner-iam-userid} on an ExecuteStatement, which opens its session as
+     * the caller). Each comes with the boolean member of the request that has it cover what every session of the
+     * caller's role owns unless it is false (the {@code RoleLevel} of a ListStatements), or an empty name where the
+     * operation has none. Empty for an action taking none.
+     */
+    static Map<String, String> callerUserKeys(String action) {
+        Map<String, String> keys = new LinkedHashMap<>();
+        TABLE.path("callerUserKeys").path(action).properties().forEach(entry ->
+                keys.put(entry.getKey(), JsonNodes.asText(entry.getValue().path("roleLevel"), "")));
+        return keys;
+    }
+
+    /**
+     * The keys {@code action} takes that hold whether its request has a member, each with that member of the body's top
+     * level: {@code secretsmanager:ModifyRotationRules}, "whether the rotation rules of the secret are to be modified",
+     * with a RotateSecret's {@code RotationRules}. Empty for an action taking none.
+     */
+    static Map<String, String> presentMembers(String action) {
+        Map<String, String> members = new LinkedHashMap<>();
+        TABLE.path("presentMembers").path(action).properties()
+                .forEach(entry -> members.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        return members;
+    }
+
+    /**
      * The keys a request for {@code operation}, as {@code <namespace>:<Operation>}, checked as {@code action}, takes
      * from what its upload recorded when it was created rather than from its own request: {@code s3:UploadPart}'s and
      * {@code s3:CompleteMultipartUpload}'s encryption keys for {@code s3:PutObject}, as measured on AWS. Empty for an
@@ -401,7 +595,8 @@ final class RequestConditionKeys {
     /**
      * How each value of {@code key} is read where a vendored source reads it as an address: {@code addrSpec}, the bare
      * address a value names ({@code me@example.com} of {@code "Me" <me@example.com>}), or {@code displayName}, the
-     * display name in front of it ({@code Me}); null for a key read as its members give it.
+     * display name in front of it ({@code Me}); or, for a member that takes an ARN in place of an ID, as that ID
+     * ({@code arnId}); null for a key read as its members give it.
      */
     static String addressForm(String key) {
         JsonNode form = TABLE.path("addressForms").path(key);
@@ -450,6 +645,39 @@ final class RequestConditionKeys {
         return list.isString() ? JsonNodes.asText(list) : null;
     }
 
+    /**
+     * What a request for {@code action} holds in its structures that is checked on its own, as each entry of an
+     * {@link #entryList} is, each a path from the top level with {@code *} for each entry of a list: the containers of
+     * an AWS Batch job definition, {@code containerProperties} and {@code eksProperties.podProperties.containers.*}
+     * among them. Empty for an action of no such entries.
+     */
+    static List<String> nestedEntries(String action) {
+        List<String> entries = new ArrayList<>();
+        TABLE.path("nestedEntries").path(action).forEach(entry -> entries.add(JsonNodes.asText(entry)));
+        return entries;
+    }
+
+    /**
+     * The keys of {@code action} read from a field of each entry of its {@link #entryList} ({@code events:source},
+     * from {@code Entries.*.Source}), which a check of one entry holds that entry's value of alone; every key of one
+     * with {@link #nestedEntries}, each read with what the structures around the entry hold. Empty for an action of
+     * neither.
+     */
+    static Set<String> entryKeys(String action) {
+        String list = entryList(action);
+        if (list == null) {
+            return nestedEntries(action).isEmpty() ? Set.of() : Set.copyOf(requestKeys(action));
+        }
+        String field = list + ".*.";
+        Set<String> keys = new LinkedHashSet<>();
+        for (String key : requestKeys(action)) {
+            if (members(action, key).stream().anyMatch(member -> member.startsWith(field))) {
+                keys.add(key);
+            }
+        }
+        return Collections.unmodifiableSet(keys);
+    }
+
     /** Every API the table reads some member of {@code entry} for alone ({@link #memberApis}). */
     static Set<String> entryApis(String entry) {
         Set<String> apis = new HashSet<>();
@@ -477,8 +705,8 @@ final class RequestConditionKeys {
     }
 
     /**
-     * The botocore type of the request member at {@code member} of {@code action} ({@code boolean}); null when the
-     * table has none.
+     * The botocore type of the request member at {@code member} of {@code action} ({@code boolean}, an entry of a map
+     * of text that holds the text of one included); null when the table has none.
      */
     static String type(String action, String member) {
         JsonNode type = TABLE.path("memberTypes").path(action).path(member);
@@ -499,7 +727,7 @@ final class RequestConditionKeys {
      * request gives it by what that service finds it by: the Cloud Map namespace ECS's {@code ecs:namespace} holds the
      * ARN of, which a Service Connect configuration names by its name, and the KMS key S3's
      * {@code s3:x-amz-server-side-encryption-aws-kms-key-id} holds the ARN of, which a write names by its ID, an alias
-     * or an ARN. Null when the table gives none.
+     * or an ARN, as a CreateSecret or UpdateSecret does {@code secretsmanager:KmsKeyArn}'s. Null when the table gives none.
      */
     static FoundResource foundResource(String action, String key) {
         return ArnResources.FOUND.getOrDefault(action, Map.of()).get(key);
@@ -513,23 +741,122 @@ final class RequestConditionKeys {
 
     /**
      * The resource {@code action}'s {@code key}, whose value is an ARN and whose member is a format of members, is the
-     * ARN of, where the format's place {@link PlacedResource#place} gives it by its ID: the guardrail Bedrock's
+     * ARN of, where the format's place ({@link PlacedResource#places}) gives it by its ID: the guardrail Bedrock's
      * {@code bedrock:GuardrailIdentifier} holds the ARN of, ahead of its version, which a request names by its ID or
-     * its ARN. Null when the table gives none.
+     * its ARN. So is a key whose one member gives the resource by its name alone ({@link PlacedResource#nameAlone}):
+     * the thing {@code iot:thingArn} holds the ARN of, by its {@code thingName}. So is one whose members give the
+     * resource its request is checked on by its ID or its ARN, the first the request gives being the one its service
+     * reads: the namespace {@code servicediscovery:NamespaceArn} holds the ARN of, a CreateService's
+     * {@code NamespaceId} or else its {@code DnsConfig.NamespaceId}. And so is one each of whose members names a
+     * resource of its own ({@link PlacedResource#every}): the models {@code sagemaker:ModelArn} holds the ARNs of, one
+     * for each variant of an endpoint configuration. Null when the table gives none.
      */
     static PlacedResource placedResource(String action, String key) {
         return ArnResources.PLACED.getOrDefault(action, Map.of()).get(key);
     }
 
     /**
-     * A resource of type {@code type} of {@code namespace}, the action's, whose ARN ends in the ID the place
-     * {@code place} of a key's format of members holds ({@link RequestResources#idArn}).
+     * A resource of type {@code type} of {@code namespace}, the action's, whose ARN ends in the ID that the first of
+     * {@code places} the request gives holds, or each of them where {@code every}: a place of a key's format of
+     * members, or the key's members ({@link RequestResources#idArn}).
      */
-    record PlacedResource(String namespace, String type, String place) {}
+    record PlacedResource(String namespace, String type, List<String> places, boolean nameAlone, boolean every) {
+
+        /** The places {@code values} is read at: the first it gives a value, or each of them where {@code every}. */
+        List<String> given(Function<String, List<String>> values) {
+            Stream<String> given = places.stream()
+                    .filter(place -> values.apply(place).stream().anyMatch(value -> !value.isBlank()));
+            return (every ? given : given.limit(1)).toList();
+        }
+    }
+
+    /**
+     * The keys {@code action} takes that hold the ARN of what the resource it acts on is associated with
+     * ({@code associatedKeys}), each with where the action has it beside a member of its request: the function of the
+     * event source mapping {@code lambda:UpdateEventSourceMapping} changes, as {@code lambda:FunctionArn}.
+     */
+    static Map<String, AssociatedKey> associatedKeys(String action) {
+        return AssociatedKeys.BY_ACTION.getOrDefault(action, Map.of());
+    }
+
+    /**
+     * Where an action has a key holding the ARN of what a resource is associated with, beside a member of its request:
+     * the resource it is checked on itself ({@code own}, CreateFunctionUrlConfig's function), or the member
+     * {@code recordMember} of the record of the resource of type {@code recordType} it is checked on (an event source
+     * mapping's {@code FunctionArn}), both null for an action that has it from its request alone.
+     */
+    record AssociatedKey(boolean own, String recordType, String recordMember) {}
+
+    /** The {@code associatedKeys} section, read once. */
+    private static final class AssociatedKeys {
+
+        private static final Map<String, Map<String, AssociatedKey>> BY_ACTION = new LinkedHashMap<>();
+
+        static {
+            TABLE.path("associatedKeys").properties().forEach(action -> action.getValue().properties().forEach(key -> {
+                JsonNode entry = key.getValue();
+                JsonNode kept = entry.path("record");
+                AssociatedKey associated = new AssociatedKey(entry.path("own").asBoolean(false),
+                        JsonNodes.asText(kept.path("type"), null), JsonNodes.asText(kept.path("member"), null));
+                String namespace = action.getKey().substring(0, action.getKey().indexOf(':'));
+                if (!takesArns(key.getKey()) || associated.recordType() != null && !RequestResourceMembers.table()
+                        .formats().getOrDefault(namespace, Map.of()).containsKey(associated.recordType())
+                        || !associated.own() && associated.recordMember() == null
+                        && members(action.getKey(), key.getKey()).isEmpty()) {
+                    throw new IllegalStateException("The request condition key table gives " + key.getKey() + " of "
+                            + action.getKey() + " no value of what its resource is associated with");
+                }
+                BY_ACTION.computeIfAbsent(action.getKey(), named -> new LinkedHashMap<>())
+                        .put(key.getKey(), associated);
+            }));
+        }
+
+        private AssociatedKeys() {}
+    }
+
+    /**
+     * The keys {@code action} takes that hold what the resource it is checked on has and that its request gives no
+     * value of ({@code recordKeys}), or that hold what it has before the call, each with the resources that have it and
+     * the member of their record: the auth type of the function URL {@code lambda:DeleteFunctionUrlConfig} deletes, as
+     * {@code lambda:FunctionUrlAuthType}, and the access log destination of the stage {@code apigateway:PATCH} is on,
+     * a REST or an HTTP API's, as {@code apigateway:Resource/AccessLoggingDestination}.
+     */
+    static Map<String, List<RecordKey>> recordKeys(String action) {
+        return RecordKeys.BY_ACTION.getOrDefault(action, Map.of());
+    }
+
+    /** The member {@code member} of the record of a resource whose ARN fits {@code arn}, which holds a key's value. */
+    record RecordKey(Pattern arn, String member) {}
+
+    /** The {@code recordKeys} section, read once. */
+    private static final class RecordKeys {
+
+        private static final Map<String, Map<String, List<RecordKey>>> BY_ACTION = new LinkedHashMap<>();
+
+        static {
+            TABLE.path("recordKeys").properties().forEach(action -> action.getValue().properties().forEach(key -> {
+                List<RecordKey> held = new ArrayList<>();
+                for (JsonNode entry : key.getValue()) {
+                    String arn = JsonNodes.asText(entry.path("arn"), null);
+                    String member = JsonNodes.asText(entry.path("member"), null);
+                    if (arn == null || member == null) {
+                        throw new IllegalStateException("The request condition key table gives " + key.getKey() + " of "
+                                + action.getKey() + " no member of the record of a resource");
+                    }
+                    held.add(new RecordKey(RequestResourceMembers.segmentPattern(arn), member));
+                }
+                BY_ACTION.computeIfAbsent(action.getKey(), named -> new LinkedHashMap<>())
+                        .put(key.getKey(), List.copyOf(held));
+            }));
+        }
+
+        private RecordKeys() {}
+    }
 
     /**
      * The {@code arnKeyResources} section, read once, each entry as the request resources table reads a resource, as
-     * the type of another service it names, or as a type and the place of a format holding its ID.
+     * the type of another service it names, or as a type and the place of a format holding its ID or the members
+     * giving it.
      */
     private static final class ArnResources {
 
@@ -540,22 +867,31 @@ final class RequestConditionKeys {
 
         static {
             TABLE.path("arnKeyResources").properties().forEach(action -> action.getValue().properties().forEach(key -> {
-                if (!takesArns(key.getKey()) || members(action.getKey(), key.getKey()).size() != 1) {
+                JsonNode entry = key.getValue();
+                List<String> members = members(action.getKey(), key.getKey());
+                if (!takesArns(key.getKey()) || members.isEmpty() || members.size() != 1 && !entry.has("ids")
+                        && !entry.has("each") && !entry.has("namespace")) {
                     throw new IllegalStateException("The request condition key table gives " + key.getKey()
                             + " of " + action.getKey() + " a resource, no key holding an ARN read from one member");
                 }
-                JsonNode entry = key.getValue();
-                if (entry.has("place")) {
+                if (entry.has("place") || entry.has("name") || entry.has("ids") || entry.has("each")) {
+                    boolean placeOfFormat = entry.has("place");
+                    List<String> places = new ArrayList<>();
+                    if (entry.has("ids") || entry.has("each")) {
+                        entry.path(entry.has("each") ? "each" : "ids")
+                                .forEach(member -> places.add(JsonNodes.asText(member)));
+                    } else {
+                        places.add(JsonNodes.asText(entry.path(placeOfFormat ? "place" : "name")));
+                    }
                     PlacedResource placed = new PlacedResource(action.getKey().substring(0,
-                            action.getKey().indexOf(':')), JsonNodes.asText(entry.path("type")),
-                            JsonNodes.asText(entry.path("place")));
-                    String member = members(action.getKey(), key.getKey()).getFirst();
+                            action.getKey().indexOf(':')), JsonNodes.asText(entry.path("type")), List.copyOf(places),
+                            entry.has("name"), entry.has("each"));
                     if (!RequestResourceMembers.table().formats().getOrDefault(placed.namespace(), Map.of())
-                            .containsKey(placed.type()) || !member.contains("{" + placed.place() + "}")) {
+                            .containsKey(placed.type()) || !(placeOfFormat
+                            ? members.getFirst().contains("{" + places.getFirst() + "}") : members.equals(places))) {
                         throw new IllegalStateException("The request condition key table gives " + key.getKey()
-                                + " of " + action.getKey() + " the resource type " + placed.type() + " in the place "
-                                + placed.place() + ", which the request resources table or the key's member does not "
-                                + "give");
+                                + " of " + action.getKey() + " the resource type " + placed.type() + " in "
+                                + places + ", which the request resources table or the key's members do not give");
                     }
                     PLACED.computeIfAbsent(action.getKey(), named -> new LinkedHashMap<>()).put(key.getKey(), placed);
                     return;
@@ -578,6 +914,34 @@ final class RequestConditionKeys {
         }
 
         private ArnResources() {}
+    }
+
+    /**
+     * Whether the Service Reference gives {@code key}, in any letter case, a type of one value ({@code String}), not a
+     * list of them ({@code ArrayOfString}); false for a key the table has no type of, and for one named with a variable.
+     */
+    static boolean holdsOneValue(String key) {
+        return OneValueKeys.NAMES.contains(key.toLowerCase(Locale.ROOT));
+    }
+
+    /** The keys of {@code keyTypes} that hold one value, read once, in lowercase. */
+    private static final class OneValueKeys {
+
+        private static final Set<String> NAMES = new HashSet<>();
+
+        static {
+            TABLE.path("keyTypes").properties().forEach(key -> {
+                boolean list = false;
+                for (JsonNode type : key.getValue()) {
+                    list |= JsonNodes.asText(type).startsWith("ArrayOf");
+                }
+                if (!list && !key.getValue().isEmpty() && !key.getKey().contains("${")) {
+                    NAMES.add(key.getKey().toLowerCase(Locale.ROOT));
+                }
+            });
+        }
+
+        private OneValueKeys() {}
     }
 
     /** Whether the Service Reference gives {@code key} an ARN, or a list of them, as its value. */

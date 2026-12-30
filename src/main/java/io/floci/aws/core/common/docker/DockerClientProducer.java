@@ -620,7 +620,7 @@ public class DockerClientProducer {
             try (FlociDockerHttpClient transport = newPingTransport(clientConfig, PING_TIMEOUT)) {
                 return DockerCircuitBreaker.pingOver(transport).ping();
             } catch (IOException e) {
-                LOG.debugv("Closing the Docker breaker's ping transport failed: {0}", e.getMessage());
+                LOG.debugv("Closing the Docker breaker''s ping transport failed: {0}", e.getMessage());
                 return DockerCircuitBreaker.PingResult.INCONCLUSIVE;
             }
         });
@@ -699,8 +699,9 @@ public class DockerClientProducer {
         }
         Duration launchWait = launchWait(config.docker());
         usePingTransport(clientConfig);
-        return newDockerClient(clientConfig,
-                wrapForRole(transport, role, apiTimeout, breaker, launchSlots, launchWait));
+        DockerHttpClient wrapped = wrapForRole(transport, role, apiTimeout, breaker, launchSlots, launchWait);
+        return newDockerClient(clientConfig, "control-plane".equals(role)
+                ? new LaunchTrackingDockerHttpClient(wrapped, LaunchActivity.PROCESS) : wrapped);
     }
 
     /**

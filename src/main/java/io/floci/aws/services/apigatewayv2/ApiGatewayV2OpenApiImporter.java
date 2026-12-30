@@ -1,14 +1,17 @@
 package io.floci.aws.services.apigatewayv2;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ImportConditions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.apigateway.OpenApiLocalReferences;
 import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.swagger.parser.OpenAPIParser;
+import io.swagger.v3.core.util.Json;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.Operation;
 import io.swagger.v3.oas.models.PathItem;
@@ -17,6 +20,7 @@ import io.swagger.v3.oas.models.security.SecurityScheme;
 import io.swagger.v3.oas.models.servers.Server;
 import io.swagger.v3.oas.models.servers.ServerVariable;
 import io.swagger.v3.parser.core.models.SwaggerParseResult;
+import io.swagger.v3.parser.util.DeserializationUtils;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -32,9 +36,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * OpenAPI import for HTTP APIs (ImportApi / ReimportApi).
@@ -46,29 +54,35 @@ import java.util.stream.Collectors;
  * {@code x-amazon-apigateway-any-method} and {@code x-amazon-apigateway-cors}.
  */
 @ApplicationScoped
-public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
+public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup, ImportConditions {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayV2OpenApiImporter.class);
     private static final ObjectMapper MAP_VALUE_WRITER = JacksonConfig.jsonMapper();
-    /** Reads the envelope of a definition, for the route and for the check of the roles it names. */
-    private static final ObjectMapper ENVELOPE_READER = JacksonConfig.largePayloadMapperBuilder().build();
 
     private static final String EXT_INTEGRATION = "x-amazon-apigateway-integration";
     private static final String EXT_AUTHORIZER = "x-amazon-apigateway-authorizer";
     private static final String EXT_ANY_METHOD = "x-amazon-apigateway-any-method";
-    private static final String EXT_CORS = "x-amazon-apigateway-cors";
+    public static final String EXT_CORS = "x-amazon-apigateway-cors";
+    /** Says on a server of the document whether the API's default endpoint is disabled, and its IP address types. */
+    public static final String EXT_ENDPOINT_CONFIGURATION = "x-amazon-apigateway-endpoint-configuration";
+    /** Names the authorization of a security scheme without an authorizer: {@code awsSigv4} for IAM. */
+    public static final String EXT_AUTH_TYPE = "x-amazon-apigateway-authtype";
 
     private final ApiGatewayV2Service service;
 
     /**
      * The definition the REST import route takes from its body: the restJson1 envelope's text {@code body}, or else
-     * the body itself, a raw YAML or JSON definition, so a hand-rolled curl still works.
+     * the body itself, a raw YAML or JSON definition, so a hand-rolled curl still works. A JSON object that is neither,
+     * such as an envelope whose {@code body} is null, holds none.
      */
     public static String restDefinition(String payload) {
         try {
-            JsonNode root = ENVELOPE_READER.readTree(payload);
+            JsonNode root = JacksonConfig.LARGE_PAYLOAD_MAPPER.readTree(payload);
             if (root != null && root.isObject() && root.hasNonNull("body") && root.get("body").isString()) {
                 return JsonNodes.asText(root.get("body"));
+            }
+            if (root != null && root.isObject() && !root.has("openapi") && !root.has("swagger")) {
+                return "";
             }
         } catch (JacksonException expected) {
             // Not JSON at all: a raw YAML or JSON OpenAPI document, which the import takes as it stands.
@@ -89,7 +103,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
         Set<String> definitions = new LinkedHashSet<>();
         definitions.add(restDefinition(body));
         try {
-            JsonNode root = ENVELOPE_READER.readTree(body);
+            JsonNode root = JacksonConfig.LARGE_PAYLOAD_MAPPER.readTree(body);
             if (root != null && root.path("Body").isString()) {
                 definitions.add(JsonNodes.asText(root.get("Body")));
             }
@@ -102,6 +116,93 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
     @Inject
     public ApiGatewayV2OpenApiImporter(ApiGatewayV2Service service) {
         this.service = service;
+    }
+
+    @Override
+    public List<String> importedHttpApiRoles(String document, String region) {
+        ImportPlan importPlan;
+        try {
+            importPlan = plan(document, null, false);
+        } catch (AwsException expected) {
+            // The normal importer reports invalid definitions before assigning any credentials.
+            LOG.debugv(expected, "Invalid HTTP API import has no role assignments");
+            return List.of();
+        }
+        List<String> roles = new ArrayList<>();
+        for (AuthorizerSpec spec : importPlan.authorizerSpecs()) {
+            if ("CUSTOM".equals(spec.authorizationType()) && spec.request() != null
+                    && spec.request().get("authorizerCredentialsArn") instanceof String role) {
+                roles.add(role);
+            }
+        }
+        forEachImportedOperation(importPlan.openAPI(), (method, path, operation) -> {
+            Map<String, Object> definition = extensionAsMap(
+                    operation == null ? null : operation.getExtensions(), EXT_INTEGRATION);
+            if (definition != null) {
+                Map<String, Object> request = toIntegrationRequest(definition);
+                if (("AWS".equals(request.get("integrationType"))
+                        || "AWS_PROXY".equals(request.get("integrationType")))
+                        && request.get("credentialsArn") instanceof String role) {
+                    roles.add(role);
+                }
+            }
+        });
+        return roles;
+    }
+
+    /**
+     * What each definition the body can carry says ({@link #openApiDefinitions}), as the roles are read: the values of
+     * all of them, whichever is imported. No route of an HTTP API takes an API key, so an import says nothing of one.
+     */
+    @Override
+    public Map<String, List<String>> importConditions(String operation, Supplier<String> body, String region,
+                                                      UnaryOperator<String> parameter) {
+        boolean makes = "apigateway:ImportApi".equals(operation);
+        if (!makes && !"apigateway:ReimportApi".equals(operation)) {
+            return Map.of();
+        }
+        Map<String, List<String>> conditions = new HashMap<>();
+        for (String document : openApiDefinitions(operation, body.get(), region)) {
+            ImportPlan plan;
+            try {
+                plan = plan(document, null, false);
+            } catch (AwsException refused) {
+                LOG.debugv(refused, "An HTTP API definition the import refuses gives no condition keys");
+                continue;
+            }
+            importConditions(plan, makes).forEach((key, values) -> conditions.merge(key, values,
+                    (one, other) -> Stream.concat(one.stream(), other.stream()).distinct().toList()));
+        }
+        conditions.values().removeIf(List::isEmpty);
+        return conditions;
+    }
+
+    /** An import says whether it disables the default endpoint even where its definition does not. */
+    private static Map<String, List<String>> importConditions(ImportPlan plan, boolean makes) {
+        Map<String, List<String>> conditions = new HashMap<>();
+        Object disabled = endpointConfiguration(plan.openAPI())
+                .getOrDefault("disableExecuteApiEndpoint", makes ? false : null);
+        if (disabled != null) {
+            conditions.put("apigateway:Request/DisableExecuteApiEndpoint", List.of(disabled.toString()));
+        }
+        conditions.put("apigateway:Request/AuthorizerType", authorizerMembers(plan, "authorizerType"));
+        conditions.put("apigateway:Request/AuthorizerUri", authorizerMembers(plan, "authorizerUri"));
+        Map<String, SchemeBinding> schemes = new HashMap<>();
+        plan.authorizerSpecs().forEach(spec -> schemes.put(spec.schemeName(),
+                new SchemeBinding(spec.authorizationType(), null)));
+        Set<String> routes = new LinkedHashSet<>();
+        forEachImportedOperation(plan.openAPI(), (method, path, operation) -> {
+            RouteSecurity security = resolveSecurity(securityOf(operation, plan.openAPI()), schemes);
+            routes.add(security == null ? "NONE" : security.binding().authorizationType());
+        });
+        conditions.put("apigateway:Request/RouteAuthorizationType", List.copyOf(routes));
+        return conditions;
+    }
+
+    /** What the CreateAuthorizer request of each authorizer the import makes gives {@code member}. */
+    private static List<String> authorizerMembers(ImportPlan plan, String member) {
+        return plan.authorizerSpecs().stream().map(AuthorizerSpec::request).filter(Objects::nonNull)
+                .map(request -> stringValue(request.get(member))).filter(Objects::nonNull).distinct().toList();
     }
 
     // ──────────────────────────── Entry points ────────────────────────────
@@ -126,6 +227,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
         if (cors != null) {
             request.put("corsConfiguration", cors);
         }
+        request.putAll(endpointConfiguration(openAPI));
 
         Api api = service.createApi(region, request);
         applySpec(region, api.getApiId(), plan);
@@ -139,7 +241,8 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
      *
      * <p>AWS replaces the whole definition, so every route, integration and authorizer is dropped
      * before the spec is applied. API-level settings that an OpenAPI document cannot express (CORS
-     * when the spec carries no {@code x-amazon-apigateway-cors}, tags, the execute-api toggle) are
+     * when the spec carries no {@code x-amazon-apigateway-cors}, tags, the execute-api toggle of a spec
+     * without {@code x-amazon-apigateway-endpoint-configuration}) are
      * left untouched, which is what keeps a Terraform {@code aws_apigatewayv2_api} whose
      * {@code cors_configuration} lives on the resource rather than in {@code body} from flapping.
      */
@@ -183,6 +286,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
         if (cors != null) {
             update.put("corsConfiguration", cors);
         }
+        update.putAll(endpointConfiguration(openAPI));
         if (!update.isEmpty()) {
             service.updateApi(region, apiId, update);
         }
@@ -202,7 +306,15 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
     private record ImportPlan(OpenAPI openAPI, String pathPrefix, List<AuthorizerSpec> authorizerSpecs,
                               List<String> warnings, List<String> importInfo) {}
 
-    private ImportPlan plan(String specBody, String basePathMode, boolean failOnWarnings) {
+    /**
+     * What an import with {@code basePathMode} puts before the path of each route of the definition. A definition the
+     * import refuses is refused here too, with {@code failOnWarnings} one that has a warning.
+     */
+    public static String routePrefix(String specBody, String basePathMode, boolean failOnWarnings) {
+        return plan(specBody, basePathMode, failOnWarnings).pathPrefix();
+    }
+
+    private static ImportPlan plan(String specBody, String basePathMode, boolean failOnWarnings) {
         if (specBody == null || specBody.isBlank()) {
             throw new AwsException("BadRequestException", "Body is required for OpenAPI import", 400);
         }
@@ -214,12 +326,14 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
                     "Invalid basepath '" + basePathMode + "'; valid values are ignore, prepend and split", 400);
         }
 
+        OpenApiLocalReferences.require(specBody);
         SwaggerParseResult result = new OpenAPIParser().readContents(specBody, null, null);
         if (result.getOpenAPI() == null) {
             String errors = result.getMessages() != null ? String.join(", ", result.getMessages()) : "unknown error";
             throw new AwsException("BadRequestException", "Failed to parse OpenAPI spec: " + errors, 400);
         }
         OpenAPI openAPI = result.getOpenAPI();
+        requireReadableSecurity(specBody);
 
         List<String> warnings = new ArrayList<>();
         if (result.getMessages() != null) {
@@ -234,6 +348,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
         // rejected reimport leave the previous definition intact.
         List<AuthorizerSpec> authorizerSpecs = authorizerSpecs(openAPI);
         collectUnresolvedSecurity(openAPI, authorizerSpecs, warnings);
+        validateSecurity(openAPI, authorizerSpecs);
         validateIntegrations(openAPI);
 
         if (failOnWarnings && !warnings.isEmpty()) {
@@ -241,6 +356,97 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
                     "Warnings found during import: " + String.join(", ", warnings), 400);
         }
         return new ImportPlan(openAPI, pathPrefix, authorizerSpecs, warnings, importInfo);
+    }
+
+    /**
+     * Refuses a document whose {@code security} is not a list of requirements, each a map of scheme names to lists of
+     * scopes. The parser leaves out what it cannot read there without a message, and an operation left without its
+     * requirement would be imported as a public route.
+     */
+    private static void requireReadableSecurity(String specBody) {
+        // The parser's own reader, so that this sees the document the parser saw.
+        Object document = Json.mapper().convertValue(DeserializationUtils.deserializeIntoTree(specBody, null),
+                Object.class);
+        if (!(document instanceof Map<?, ?> root)) {
+            return;
+        }
+        requireReadableSecurity("the document", root);
+        if (root.get("paths") instanceof Map<?, ?> paths) {
+            paths.forEach((path, pathItem) -> {
+                if (pathItem instanceof Map<?, ?> operations) {
+                    operations.forEach((method, operation) -> {
+                        String name = String.valueOf(method);
+                        if (operation instanceof Map<?, ?> members
+                                && (!name.startsWith("x-") || EXT_ANY_METHOD.equals(name))) {
+                            requireReadableSecurity(name + " " + path, members);
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    private static void requireReadableSecurity(String owner, Map<?, ?> members) {
+        if (!members.containsKey("security")) {
+            return;
+        }
+        Object security = members.get("security");
+        boolean readable = security instanceof List<?> requirements && requirements.stream()
+                .allMatch(requirement -> requirement instanceof Map<?, ?> schemes && schemes.values().stream()
+                        .allMatch(scopes -> scopes instanceof List<?> names
+                                && names.stream().allMatch(String.class::isInstance)));
+        if (!readable) {
+            throw importError("The security of " + owner + " must be an array of objects that map the name of a "
+                    + "security scheme to an array of strings");
+        }
+    }
+
+    /**
+     * Refuses what an HTTP API route cannot carry while planning, so that a rejected import or reimport leaves the API as
+     * it was: several security requirements on one operation, and several schemes in one requirement. AWS's import page
+     * says that "attempting to model multiple security requirements results in an error". Scopes are refused as
+     * CreateRoute refuses them.
+     */
+    private static void validateSecurity(OpenAPI openAPI, List<AuthorizerSpec> specs) {
+        Map<String, SchemeBinding> schemes = new LinkedHashMap<>();
+        specs.forEach(spec -> schemes.put(spec.schemeName(), new SchemeBinding(spec.authorizationType(), null)));
+        forEachImportedOperation(openAPI, (method, path, operation) -> {
+            List<SecurityRequirement> security = securityOf(operation, openAPI);
+            if (security == null || security.isEmpty()) {
+                return;
+            }
+            String route = routeKey(method, path);
+            if (security.size() > 1) {
+                throw securityError(route, "HTTP API routes do not support OR security requirements with multiple "
+                        + "alternatives");
+            }
+            SecurityRequirement requirement = security.get(0);
+            if (requirement.size() > 1) {
+                throw securityError(route, "HTTP API routes do not support AND security requirements with multiple "
+                        + "schemes");
+            }
+            if (requirement.isEmpty()) {
+                return;
+            }
+            String scheme = requirement.keySet().iterator().next();
+            SchemeBinding binding = schemes.get(scheme);
+            if (binding == null) {
+                return;
+            }
+            try {
+                ApiGatewayV2Service.requireScopesAllowed(binding.authorizationType(), requirement.get(scheme));
+            } catch (AwsException e) {
+                throw securityError(route, e.getMessage());
+            }
+        });
+    }
+
+    private static AwsException securityError(String routeKey, String reason) {
+        return importError("Unable to create route for resource at path '" + routeKey + "': " + reason);
+    }
+
+    private static AwsException importError(String reason) {
+        return new AwsException("BadRequestException", "Errors found during import:\n\t" + reason, 400);
     }
 
     /**
@@ -273,37 +479,14 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
                         + " and will accept unauthenticated requests");
                 return;
             }
-            // Several schemes inside one SecurityRequirement is OpenAPI's AND: the caller must
-            // satisfy all of them. A route carries exactly one authorizer, so only the first
-            // resolvable scheme is enforced and the rest are dropped.
-            security.stream()
-                    .filter(requirement -> requirement.keySet().size() > 1)
-                    .findFirst()
-                    .ifPresent(requirement -> {
-                        String enforced = requirement.keySet().stream()
-                                .filter(bindable::containsKey)
-                                .findFirst()
-                                .orElse(null);
-                        reported.add("Security requirement on " + routeKey + " combines ("
-                                + String.join(", ", requirement.keySet())
-                                + "); HTTP API routes carry a single authorizer, so only "
-                                + enforced + " is enforced and the remaining schemes are dropped");
-                    });
-
             // An awsSigv4 scheme used to warn here, because dispatch recorded AWS_IAM without
             // enforcing it. Dispatch now verifies the caller's SigV4 signature before the
             // integration runs, so the document's guarantee holds locally and a
             // warning would only make failOnWarnings reject a document Floci honours.
         };
 
-        List<SecurityRequirement> globalSecurity = openAPI.getSecurity();
-        forEachImportedOperation(openAPI, (method, path, operation) -> {
-            List<SecurityRequirement> security =
-                    operation != null && operation.getSecurity() != null
-                            ? operation.getSecurity()
-                            : globalSecurity;
-            check.accept(method + " " + path, security);
-        });
+        forEachImportedOperation(openAPI, (method, path, operation) ->
+                check.accept(method + " " + path, securityOf(operation, openAPI)));
         warnings.addAll(reported);
     }
 
@@ -428,16 +611,14 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
     private void applySpec(String region, String apiId, ImportPlan plan) {
         OpenAPI openAPI = plan.openAPI();
         Map<String, SchemeBinding> schemes = createAuthorizers(region, apiId, plan);
-        List<SecurityRequirement> globalSecurity = openAPI.getSecurity();
 
         forEachImportedOperation(openAPI, (method, path, operation) ->
                 createRouteForOperation(region, apiId, method, plan.pathPrefix() + path,
-                        operation, schemes, globalSecurity));
+                        operation, resolveSecurity(securityOf(operation, openAPI), schemes)));
     }
 
     private void createRouteForOperation(String region, String apiId, String method, String path,
-                                         Operation operation, Map<String, SchemeBinding> schemes,
-                                         List<SecurityRequirement> globalSecurity) {
+                                         Operation operation, RouteSecurity security) {
         Map<String, Object> routeRequest = new HashMap<>();
         routeRequest.put("routeKey", routeKey(method, path));
 
@@ -449,15 +630,15 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
             routeRequest.put("target", "integrations/" + integration.getIntegrationId());
         }
 
-        List<SecurityRequirement> security =
-                operation != null && operation.getSecurity() != null ? operation.getSecurity() : globalSecurity;
-        SchemeBinding binding = resolveSecurity(security, schemes);
-        if (binding == null) {
+        if (security == null) {
             routeRequest.put("authorizationType", "NONE");
         } else {
-            routeRequest.put("authorizationType", binding.authorizationType());
-            if (binding.authorizerId() != null) {
-                routeRequest.put("authorizerId", binding.authorizerId());
+            routeRequest.put("authorizationType", security.binding().authorizationType());
+            if (security.binding().authorizerId() != null) {
+                routeRequest.put("authorizerId", security.binding().authorizerId());
+            }
+            if (!security.scopes().isEmpty()) {
+                routeRequest.put("authorizationScopes", security.scopes());
             }
         }
 
@@ -518,6 +699,9 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
     /** What a security scheme name resolves to once its authorizer (if any) has been created. */
     private record SchemeBinding(String authorizationType, String authorizerId) {}
 
+    /** What the requirement of an operation asks of its route: the scheme it names and the scopes it lists for it. */
+    private record RouteSecurity(SchemeBinding binding, List<String> scopes) {}
+
     /**
      * A security scheme resolved to the CreateAuthorizer call it implies. {@code request} is null
      * for schemes that select an authorization type without an authorizer of their own — sigv4,
@@ -548,7 +732,9 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
             if (authDef == null) {
                 // A scheme with no AWS authorizer extension still selects an authorization type:
                 // sigv4 means IAM, everything else is unauthenticated as far as HTTP APIs go.
-                if ("awsSigv4".equalsIgnoreCase(scheme.getName())
+                if (scheme.getExtensions() != null
+                        && "awsSigv4".equalsIgnoreCase(stringValue(scheme.getExtensions().get(EXT_AUTH_TYPE)))
+                        || "awsSigv4".equalsIgnoreCase(scheme.getName())
                         || SecurityScheme.Type.HTTP.equals(scheme.getType())
                         && "aws.v4".equalsIgnoreCase(scheme.getScheme())) {
                     specs.add(new AuthorizerSpec(schemeName, "AWS_IAM", null));
@@ -691,7 +877,12 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
         return List.of();
     }
 
-    private static SchemeBinding resolveSecurity(List<SecurityRequirement> security,
+    /** The requirements of an operation, or those of the document for one that states none. */
+    private static List<SecurityRequirement> securityOf(Operation operation, OpenAPI openAPI) {
+        return operation != null && operation.getSecurity() != null ? operation.getSecurity() : openAPI.getSecurity();
+    }
+
+    private static RouteSecurity resolveSecurity(List<SecurityRequirement> security,
                                                  Map<String, SchemeBinding> schemes) {
         if (security == null || security.isEmpty()) {
             return null;
@@ -700,7 +891,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
             for (String schemeName : requirement.keySet()) {
                 SchemeBinding binding = schemes.get(schemeName);
                 if (binding != null) {
-                    return binding;
+                    return new RouteSecurity(binding, requirement.get(schemeName));
                 }
             }
         }
@@ -786,6 +977,24 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
             configuration.put("allowCredentials", cors.get("allowCredentials"));
         }
         return configuration.isEmpty() ? null : configuration;
+    }
+
+    /** The endpoint settings of the document's servers. One server that disables the endpoint disables it. */
+    private static Map<String, Object> endpointConfiguration(OpenAPI openAPI) {
+        Map<String, Object> settings = new HashMap<>();
+        for (Server server : openAPI.getServers() == null ? List.<Server>of() : openAPI.getServers()) {
+            Map<String, Object> configuration = extensionAsMap(server.getExtensions(), EXT_ENDPOINT_CONFIGURATION);
+            if (configuration == null) {
+                continue;
+            }
+            if (configuration.get("disableExecuteApiEndpoint") != null) {
+                settings.merge("disableExecuteApiEndpoint",
+                        Boolean.parseBoolean(String.valueOf(configuration.get("disableExecuteApiEndpoint"))),
+                        (one, other) -> (Boolean) one || (Boolean) other);
+            }
+            putIfPresent(settings, "ipAddressType", stringValue(configuration.get("ipAddressType")));
+        }
+        return settings;
     }
 
     // ──────────────────────────── Helpers ────────────────────────────

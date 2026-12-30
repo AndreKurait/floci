@@ -59,10 +59,13 @@ import java.util.regex.Pattern;
  *        containers there reach it by that name (null = Docker's own)
  * @param joinedNetworks Further user-defined networks the container joins before it starts, with no alias of its own
  *        there (empty = none)
+ * @param ulimits Explicit process resource limits by name (empty = daemon defaults)
  * @param healthCheck Health check that replaces the image's HEALTHCHECK; a test of {@code NONE} turns it off
  *        (null = the image's own)
  * @param httpsFlociEndpoint Floci's base URL over https, which replaces its http form in {@code AWS_ENDPOINT_URL}
  *        and {@code FLOCI_ENDPOINT} when, with TLS on, the container trusts Floci's CA (null = they stay http)
+ * @param endpointIpv4Address The IPv4 address of the container's endpoint on its user-defined network, given
+ *        before the container starts, so it never holds another one there (null = the network's IPAM picks)
  */
 public record ContainerSpec(
         String image,
@@ -98,22 +101,218 @@ public record ContainerSpec(
         boolean javaTrustStore,
         String dnsName,
         List<String> joinedNetworks,
+        Map<String, ResourceLimit> ulimits,
         HealthCheck healthCheck,
-        String httpsFlociEndpoint
+        String httpsFlociEndpoint,
+        String endpointIpv4Address
 ) {
+    /** Preserves the constructor with resource limits before the process options. */
+    public ContainerSpec(
+            String image,
+            String name,
+            List<String> env,
+            List<String> cmd,
+            List<String> entrypoint,
+            Long memoryBytes,
+            Map<Integer, Integer> portBindings,
+            List<Integer> loopbackPortBindings,
+            List<Integer> exposedPorts,
+            String networkMode,
+            List<Mount> mounts,
+            List<Bind> binds,
+            List<VolumesFrom> volumesFrom,
+            List<String> extraHosts,
+            Map<String, String> labels,
+            LogConfig logConfig,
+            boolean privileged,
+            String cgroupnsMode,
+            List<String> dnsServers,
+            String workingDir,
+            String user,
+            List<String> groupAdd,
+            List<DeviceRequest> deviceRequests,
+            Long nanoCpus,
+            Integer cpuShares,
+            boolean readonlyRootfs,
+            List<String> linkLocalIps,
+            Map<Integer, String> portBindingHostIps
+    ) {
+        this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, loopbackPortBindings, exposedPorts,
+                networkMode, mounts, binds, volumesFrom, extraHosts, labels, logConfig, privileged, cgroupnsMode,
+                dnsServers, workingDir, user, groupAdd, deviceRequests, nanoCpus, cpuShares, readonlyRootfs,
+                linkLocalIps, portBindingHostIps, false, LinuxOptions.NONE, false, null, List.of(), Map.of());
+    }
+
+    /** Preserves the constructor with resource limits before the process options. */
+    public ContainerSpec(
+            String image,
+            String name,
+            List<String> env,
+            List<String> cmd,
+            List<String> entrypoint,
+            Long memoryBytes,
+            Map<Integer, Integer> portBindings,
+            List<Integer> loopbackPortBindings,
+            List<Integer> exposedPorts,
+            String networkMode,
+            List<Mount> mounts,
+            List<Bind> binds,
+            List<VolumesFrom> volumesFrom,
+            List<String> extraHosts,
+            Map<String, String> labels,
+            LogConfig logConfig,
+            boolean privileged,
+            String cgroupnsMode,
+            List<String> dnsServers,
+            String workingDir,
+            String user,
+            List<String> groupAdd,
+            List<DeviceRequest> deviceRequests,
+            Long nanoCpus,
+            Integer cpuShares,
+            boolean readonlyRootfs,
+            List<String> linkLocalIps,
+            Map<Integer, String> portBindingHostIps,
+            Map<String, ResourceLimit> ulimits,
+            boolean init
+    ) {
+        this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, loopbackPortBindings, exposedPorts,
+                networkMode, mounts, binds, volumesFrom, extraHosts, labels, logConfig, privileged, cgroupnsMode,
+                dnsServers, workingDir, user, groupAdd, deviceRequests, nanoCpus, cpuShares, readonlyRootfs,
+                linkLocalIps, portBindingHostIps, init, LinuxOptions.NONE, false, null, List.of(), ulimits);
+    }
+
+    /** Preserves the constructor with resource limits before the process options. */
+    public ContainerSpec(
+            String image,
+            String name,
+            List<String> env,
+            List<String> cmd,
+            List<String> entrypoint,
+            Long memoryBytes,
+            Map<Integer, Integer> portBindings,
+            List<Integer> loopbackPortBindings,
+            List<Integer> exposedPorts,
+            String networkMode,
+            List<Mount> mounts,
+            List<Bind> binds,
+            List<VolumesFrom> volumesFrom,
+            List<String> extraHosts,
+            Map<String, String> labels,
+            LogConfig logConfig,
+            boolean privileged,
+            String cgroupnsMode,
+            List<String> dnsServers,
+            String workingDir,
+            String user,
+            List<String> groupAdd,
+            List<DeviceRequest> deviceRequests,
+            Long nanoCpus,
+            Integer cpuShares,
+            boolean readonlyRootfs,
+            List<String> linkLocalIps,
+            Map<Integer, String> portBindingHostIps,
+            Map<String, ResourceLimit> ulimits,
+            boolean init,
+            LinuxOptions linuxOptions
+    ) {
+        this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, loopbackPortBindings, exposedPorts,
+                networkMode, mounts, binds, volumesFrom, extraHosts, labels, logConfig, privileged, cgroupnsMode,
+                dnsServers, workingDir, user, groupAdd, deviceRequests, nanoCpus, cpuShares, readonlyRootfs,
+                linkLocalIps, portBindingHostIps, init, linuxOptions, false, null, List.of(), ulimits);
+    }
+
+    /** Preserves the constructor with resource limits before the process options. */
+    public ContainerSpec(
+            String image,
+            String name,
+            List<String> env,
+            List<String> cmd,
+            List<String> entrypoint,
+            Long memoryBytes,
+            Map<Integer, Integer> portBindings,
+            List<Integer> loopbackPortBindings,
+            List<Integer> exposedPorts,
+            String networkMode,
+            List<Mount> mounts,
+            List<Bind> binds,
+            List<VolumesFrom> volumesFrom,
+            List<String> extraHosts,
+            Map<String, String> labels,
+            LogConfig logConfig,
+            boolean privileged,
+            String cgroupnsMode,
+            List<String> dnsServers,
+            String workingDir,
+            String user,
+            List<String> groupAdd,
+            List<DeviceRequest> deviceRequests,
+            Long nanoCpus,
+            Integer cpuShares,
+            boolean readonlyRootfs,
+            List<String> linkLocalIps,
+            Map<Integer, String> portBindingHostIps,
+            Map<String, ResourceLimit> ulimits,
+            boolean init,
+            LinuxOptions linuxOptions,
+            boolean javaTrustStore
+    ) {
+        this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, loopbackPortBindings, exposedPorts,
+                networkMode, mounts, binds, volumesFrom, extraHosts, labels, logConfig, privileged, cgroupnsMode,
+                dnsServers, workingDir, user, groupAdd, deviceRequests, nanoCpus, cpuShares, readonlyRootfs,
+                linkLocalIps, portBindingHostIps, init, linuxOptions, javaTrustStore, null, List.of(), ulimits);
+    }
+
+    /** Preserves explicit process resource limits without overriding the image health check. */
+    public ContainerSpec(
+            String image,
+            String name,
+            List<String> env,
+            List<String> cmd,
+            List<String> entrypoint,
+            Long memoryBytes,
+            Map<Integer, Integer> portBindings,
+            List<Integer> loopbackPortBindings,
+            List<Integer> exposedPorts,
+            String networkMode,
+            List<Mount> mounts,
+            List<Bind> binds,
+            List<VolumesFrom> volumesFrom,
+            List<String> extraHosts,
+            Map<String, String> labels,
+            LogConfig logConfig,
+            boolean privileged,
+            String cgroupnsMode,
+            List<String> dnsServers,
+            String workingDir,
+            String user,
+            List<String> groupAdd,
+            List<DeviceRequest> deviceRequests,
+            Long nanoCpus,
+            Integer cpuShares,
+            boolean readonlyRootfs,
+            List<String> linkLocalIps,
+            Map<Integer, String> portBindingHostIps,
+            boolean init,
+            LinuxOptions linuxOptions,
+            boolean javaTrustStore,
+            String dnsName,
+            List<String> joinedNetworks,
+            Map<String, ResourceLimit> ulimits
+    ) {
+        this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, loopbackPortBindings, exposedPorts,
+                networkMode, mounts, binds, volumesFrom, extraHosts, labels, logConfig, privileged, cgroupnsMode,
+                dnsServers, workingDir, user, groupAdd, deviceRequests, nanoCpus, cpuShares, readonlyRootfs,
+                linkLocalIps, portBindingHostIps, init, linuxOptions, javaTrustStore, dnsName, joinedNetworks,
+                ulimits, null);
+    }
+
     private static final Pattern LINK_LOCAL_IPV4 = Pattern.compile("^169\\.254\\.(\\d{1,3})\\.(\\d{1,3})$");
     private static final Set<String> NETWORKS_WITHOUT_ENDPOINT_IPAM = Set.of("bridge", "default", "host", "none");
     private static final Set<String> NAMESPACE_NETWORK_MODES = Set.of("host", "none");
 
-    public ContainerSpec {
-        if (linuxOptions == null) {
-            linuxOptions = LinuxOptions.NONE;
-        }
-        joinedNetworks = joinedNetworks == null ? List.of() : List.copyOf(joinedNetworks);
-        if (linkLocalIps != null && !linkLocalIps.isEmpty()) {
-            requireUserDefinedNetwork(networkMode);
-            linkLocalIps.forEach(ContainerSpec::requireLinkLocalIpv4);
-        }
+    public ContainerSpec(String image, String name, List<String> env, List<String> cmd, List<String> entrypoint, Long memoryBytes, Map<Integer, Integer> portBindings, List<Integer> loopbackPortBindings, List<Integer> exposedPorts, String networkMode, List<Mount> mounts, List<Bind> binds, List<VolumesFrom> volumesFrom, List<String> extraHosts, Map<String, String> labels, LogConfig logConfig, boolean privileged, String cgroupnsMode, List<String> dnsServers, String workingDir, String user, List<String> groupAdd, List<DeviceRequest> deviceRequests, Long nanoCpus, Integer cpuShares, boolean readonlyRootfs, List<String> linkLocalIps, Map<Integer, String> portBindingHostIps, boolean init, LinuxOptions linuxOptions, boolean javaTrustStore, String dnsName, List<String> joinedNetworks, HealthCheck healthCheck, String httpsFlociEndpoint) {
+        this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, loopbackPortBindings, exposedPorts, networkMode, mounts, binds, volumesFrom, extraHosts, labels, logConfig, privileged, cgroupnsMode, dnsServers, workingDir, user, groupAdd, deviceRequests, nanoCpus, cpuShares, readonlyRootfs, linkLocalIps, portBindingHostIps, init, linuxOptions, javaTrustStore, dnsName, joinedNetworks, Map.of(), healthCheck, httpsFlociEndpoint);
     }
 
     /**
@@ -127,10 +326,7 @@ public record ContainerSpec(
                 false, null, List.of());
     }
 
-    /**
-     * Backward-compatible constructor that leaves {@code AWS_ENDPOINT_URL} and {@code FLOCI_ENDPOINT} as the
-     * caller wrote them, so callers that predate {@code httpsFlociEndpoint} keep their existing behaviour.
-     */
+    /** Preserves image health check overrides with daemon-default process limits. */
     public ContainerSpec(
             String image,
             String name,
@@ -167,17 +363,47 @@ public record ContainerSpec(
             List<String> joinedNetworks,
             HealthCheck healthCheck
     ) {
-        this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, loopbackPortBindings,
-                exposedPorts, networkMode, mounts, binds, volumesFrom, extraHosts, labels, logConfig,
-                privileged, cgroupnsMode, dnsServers, workingDir, user, groupAdd, deviceRequests,
-                nanoCpus, cpuShares, readonlyRootfs, linkLocalIps, portBindingHostIps, init, linuxOptions,
-                javaTrustStore, dnsName, joinedNetworks, healthCheck, null);
+        this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, loopbackPortBindings, exposedPorts,
+                networkMode, mounts, binds, volumesFrom, extraHosts, labels, logConfig, privileged, cgroupnsMode,
+                dnsServers, workingDir, user, groupAdd, deviceRequests, nanoCpus, cpuShares, readonlyRootfs,
+                linkLocalIps, portBindingHostIps, init, linuxOptions, javaTrustStore, dnsName, joinedNetworks,
+                Map.of(), healthCheck);
     }
 
-    /**
-     * Backward-compatible constructor that leaves the health check to the image, so callers that predate
-     * {@code healthCheck} keep their existing behaviour.
-     */
+    public ContainerSpec {
+        ulimits = Map.copyOf(ulimits);
+        for (String limitName : ulimits.keySet()) {
+            if (!limitName.matches("[a-z][a-z0-9]*")) {
+                throw new IllegalArgumentException("Invalid container resource limit name: " + limitName);
+            }
+        }
+        if (linuxOptions == null) {
+            linuxOptions = LinuxOptions.NONE;
+        }
+        joinedNetworks = joinedNetworks == null ? List.of() : List.copyOf(joinedNetworks);
+        if (!linuxOptions.networkSysctls().isEmpty()
+                && ("host".equals(networkMode) || networkMode != null && networkMode.startsWith("container:"))) {
+            throw new IllegalArgumentException("Network sysctls require a container-owned network namespace");
+        }
+        if (linkLocalIps != null && !linkLocalIps.isEmpty()) {
+            requireUserDefinedNetwork(networkMode);
+            linkLocalIps.forEach(ContainerSpec::requireLinkLocalIpv4);
+        }
+        if (endpointIpv4Address != null) {
+            requireEndpointAddress(networkMode, endpointIpv4Address);
+        }
+    }
+
+    /** Soft and hard process limits; -1 means unlimited. */
+    public record ResourceLimit(long soft, long hard) {
+        public ResourceLimit {
+            if (soft < -1 || hard < -1 || (hard != -1 && (soft == -1 || soft > hard))) {
+                throw new IllegalArgumentException("Invalid container resource limit: " + soft + ":" + hard);
+            }
+        }
+    }
+
+    /** Keeps existing callers on daemon-default process limits. */
     public ContainerSpec(
             String image,
             String name,
@@ -213,11 +439,11 @@ public record ContainerSpec(
             String dnsName,
             List<String> joinedNetworks
     ) {
-        this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, loopbackPortBindings,
-                exposedPorts, networkMode, mounts, binds, volumesFrom, extraHosts, labels, logConfig,
-                privileged, cgroupnsMode, dnsServers, workingDir, user, groupAdd, deviceRequests,
-                nanoCpus, cpuShares, readonlyRootfs, linkLocalIps, portBindingHostIps, init, linuxOptions,
-                javaTrustStore, dnsName, joinedNetworks, null);
+        this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, loopbackPortBindings, exposedPorts,
+                networkMode, mounts, binds, volumesFrom, extraHosts, labels, logConfig, privileged,
+                cgroupnsMode, dnsServers, workingDir, user, groupAdd, deviceRequests, nanoCpus, cpuShares,
+                readonlyRootfs, linkLocalIps, portBindingHostIps, init, linuxOptions, javaTrustStore, dnsName,
+                joinedNetworks, Map.of());
     }
 
     /**
@@ -506,6 +732,10 @@ public record ContainerSpec(
      * network. Docker applies these modes at creation only and publishes no ports through them.
      */
     public boolean sharesNetworkNamespace() {
+        return sharesNetworkNamespace(networkMode);
+    }
+
+    static boolean sharesNetworkNamespace(String networkMode) {
         return networkMode != null
                 && (NAMESPACE_NETWORK_MODES.contains(networkMode) || networkMode.startsWith("container:"));
     }
@@ -556,6 +786,24 @@ public record ContainerSpec(
         }
     }
 
+    private static final Pattern DOTTED_IPV4 = Pattern.compile("(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})");
+
+    /** An endpoint address is an IPv4 address on a user-defined network, whose IPAM can give it. */
+    private static void requireEndpointAddress(String networkMode, String ip) {
+        if (!acceptsLinkLocalIps(networkMode)) {
+            throw new IllegalArgumentException("An endpoint address needs a user-defined Docker network, but the "
+                    + "network is '" + networkMode + "'");
+        }
+        Matcher matcher = DOTTED_IPV4.matcher(ip);
+        boolean valid = matcher.matches();
+        for (int group = 1; valid && group <= 4; group++) {
+            valid = Integer.parseInt(matcher.group(group)) <= 255;
+        }
+        if (!valid) {
+            throw new IllegalArgumentException("'" + ip + "' is not an IPv4 address");
+        }
+    }
+
     private static void requireLinkLocalIpv4(String ip) {
         Matcher matcher = ip == null ? null : LINK_LOCAL_IPV4.matcher(ip);
         if (matcher == null || !matcher.matches()
@@ -572,9 +820,26 @@ public record ContainerSpec(
     }
 
     /**
+     * Returns true when the container's interface on a user-defined network takes settings of its own
+     * ({@link LinuxOptions#endpointSysctls()}). Docker's default bridge and the namespace modes take none.
+     */
+    public boolean hasEndpointSysctls() {
+        return !linuxOptions.endpointSysctls().isEmpty() && acceptsLinkLocalIps(networkMode);
+    }
+
+    /**
      * Returns true when the configured network must be attached with endpoint settings before start.
      */
     public boolean hasNetworkConfiguration() {
-        return networkMode != null && !networkMode.isBlank() && hasLinkLocalIps();
+        return networkMode != null && !networkMode.isBlank()
+                && (hasLinkLocalIps() || hasEndpointSysctls() || endpointIpv4Address != null);
+    }
+
+    public ContainerSpec(String image, String name, List<String> env, List<String> cmd, List<String> entrypoint, Long memoryBytes, Map<Integer, Integer> portBindings, List<Integer> loopbackPortBindings, List<Integer> exposedPorts, String networkMode, List<Mount> mounts, List<Bind> binds, List<VolumesFrom> volumesFrom, List<String> extraHosts, Map<String, String> labels, LogConfig logConfig, boolean privileged, String cgroupnsMode, List<String> dnsServers, String workingDir, String user, List<String> groupAdd, List<DeviceRequest> deviceRequests, Long nanoCpus, Integer cpuShares, boolean readonlyRootfs, List<String> linkLocalIps, Map<Integer, String> portBindingHostIps, boolean init, LinuxOptions linuxOptions, boolean javaTrustStore, String dnsName, List<String> joinedNetworks, Map<String, ResourceLimit> ulimits, HealthCheck healthCheck) {
+        this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, loopbackPortBindings, exposedPorts, networkMode, mounts, binds, volumesFrom, extraHosts, labels, logConfig, privileged, cgroupnsMode, dnsServers, workingDir, user, groupAdd, deviceRequests, nanoCpus, cpuShares, readonlyRootfs, linkLocalIps, portBindingHostIps, init, linuxOptions, javaTrustStore, dnsName, joinedNetworks, ulimits, healthCheck, null);
+    }
+
+    public ContainerSpec(String image, String name, List<String> env, List<String> cmd, List<String> entrypoint, Long memoryBytes, Map<Integer, Integer> portBindings, List<Integer> loopbackPortBindings, List<Integer> exposedPorts, String networkMode, List<Mount> mounts, List<Bind> binds, List<VolumesFrom> volumesFrom, List<String> extraHosts, Map<String, String> labels, LogConfig logConfig, boolean privileged, String cgroupnsMode, List<String> dnsServers, String workingDir, String user, List<String> groupAdd, List<DeviceRequest> deviceRequests, Long nanoCpus, Integer cpuShares, boolean readonlyRootfs, List<String> linkLocalIps, Map<Integer, String> portBindingHostIps, boolean init, LinuxOptions linuxOptions, boolean javaTrustStore, String dnsName, List<String> joinedNetworks, Map<String, ResourceLimit> ulimits, HealthCheck healthCheck, String httpsFlociEndpoint) {
+        this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, loopbackPortBindings, exposedPorts, networkMode, mounts, binds, volumesFrom, extraHosts, labels, logConfig, privileged, cgroupnsMode, dnsServers, workingDir, user, groupAdd, deviceRequests, nanoCpus, cpuShares, readonlyRootfs, linkLocalIps, portBindingHostIps, init, linuxOptions, javaTrustStore, dnsName, joinedNetworks, ulimits, healthCheck, httpsFlociEndpoint, null);
     }
 }
