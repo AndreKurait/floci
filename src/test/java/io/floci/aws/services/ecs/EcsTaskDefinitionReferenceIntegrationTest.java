@@ -86,12 +86,16 @@ class EcsTaskDefinitionReferenceIntegrationTest {
     @Test
     void runTaskSkipsTheInactiveRevisionForARevisionlessArn() {
         cluster = client.createCluster(request -> request.clusterName(family)).cluster().clusterArn();
+        String instance = client.registerContainerInstance(request -> request.cluster(cluster)).containerInstance()
+                .containerInstanceArn();
         Task task = client.runTask(request -> request.cluster(cluster)
                 .taskDefinition(revisionless(revisions.getFirst()))).tasks().getFirst();
         try {
             assertEquals(revisions.getFirst(), task.taskDefinitionArn());
         } finally {
             client.stopTask(request -> request.cluster(cluster).task(task.taskArn()));
+            client.deregisterContainerInstance(request -> request.cluster(cluster).containerInstance(instance)
+                    .force(true));
         }
     }
 

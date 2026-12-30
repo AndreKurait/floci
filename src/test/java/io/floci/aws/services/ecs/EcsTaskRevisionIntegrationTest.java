@@ -23,6 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class EcsTaskRevisionIntegrationTest {
 
+    private static final String FIRST = "arn:aws:iam::000000000000:role/first";
+    private static final String SECOND = "arn:aws:iam::000000000000:role/second";
+
     private final EcsService ecs = EcsServiceFixtures.mockModeService();
 
     @Inject
@@ -34,12 +37,12 @@ class EcsTaskRevisionIntegrationTest {
     void launchesTheRevisionCheckedBeforeAnotherRegistration(boolean start) {
         ecs.createCluster("main", REGION);
         String instance = ecs.registerContainerInstance("main", null, List.of(), REGION).getContainerInstanceArn();
-        String first = register("first");
+        String first = register(FIRST);
         String reference = start ? first.substring(0, first.lastIndexOf(':')) : "app";
         context.setApiRequest(true);
         assertEquals(first, ecs.findByMembers("task-definition", List.of(reference), REGION).orElseThrow());
 
-        String second = RequestScopes.callAs(null, () -> register("second"));
+        String second = RequestScopes.callAs(null, () -> register(SECOND));
         List<String> roles = ecs.taskDefinitionRoles("task-definition", reference, REGION);
         RunTaskRequest request = new RunTaskRequest();
         request.setCluster("main");
@@ -48,29 +51,29 @@ class EcsTaskRevisionIntegrationTest {
         List<EcsTask> tasks = start ? ecs.startTaskDetailed(request, REGION).tasks()
                 : ecs.runTask(request, REGION);
         assertEquals(List.of(first), tasks.stream().map(EcsTask::getTaskDefinitionArn).toList());
-        assertEquals(List.of("first"), roles);
+        assertEquals(List.of(FIRST), roles);
         assertEquals(second, RequestScopes.callAs(null, () -> ecs.taskDefinitionArn(reference, REGION).orElseThrow()));
     }
 
     @Test
     @ActivateRequestContext
     void aRoleLookupWithoutATaskResourceCheckDoesNotPinTheFamily() {
-        register("first");
+        register(FIRST);
         context.setApiRequest(true);
-        assertEquals(List.of("first"), ecs.taskDefinitionRoles("task-definition", "app", REGION));
-        RequestScopes.runAs(null, () -> register("second"));
-        assertEquals(List.of("second"), ecs.taskDefinitionRoles("task-definition", "app", REGION));
+        assertEquals(List.of(FIRST), ecs.taskDefinitionRoles("task-definition", "app", REGION));
+        RequestScopes.runAs(null, () -> register(SECOND));
+        assertEquals(List.of(SECOND), ecs.taskDefinitionRoles("task-definition", "app", REGION));
     }
 
     @Test
     @ActivateRequestContext
     void deregistrationDoesNotRedirectTheLaunchToAnOlderRevision() {
-        register("first");
-        String second = register("second");
+        register(FIRST);
+        String second = register(SECOND);
         context.setApiRequest(true);
         assertEquals(second, ecs.findByMembers("task-definition", List.of("app"), REGION).orElseThrow());
         RequestScopes.runAs(null, () -> ecs.deregisterTaskDefinition(second, REGION));
-        assertEquals(List.of("second"), ecs.taskDefinitionRoles("task-definition", "app", REGION));
+        assertEquals(List.of(SECOND), ecs.taskDefinitionRoles("task-definition", "app", REGION));
         assertLaunchMiss("app");
     }
 
@@ -80,7 +83,7 @@ class EcsTaskRevisionIntegrationTest {
     void aMissingDefinitionCannotAppearBetweenAuthorizationAndLaunch(String reference) {
         context.setApiRequest(true);
         assertTrue(ecs.findByMembers("task-definition", List.of(reference), REGION).isEmpty());
-        RequestScopes.runAs(null, () -> register("first"));
+        RequestScopes.runAs(null, () -> register(FIRST));
         assertLaunchMiss(reference);
     }
 

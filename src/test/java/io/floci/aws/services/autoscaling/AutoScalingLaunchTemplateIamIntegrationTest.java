@@ -326,7 +326,7 @@ class AutoScalingLaunchTemplateIamIntegrationTest {
         create(admin, r -> r.launchTemplate(from -> from.launchTemplateId(template).version("1"))
                 .vpcZoneIdentifier(subnet + "," + otherSubnet));
 
-        assertNotAuthorized(read, "*", launchAtOnce(caller(allow(fleet, "*")), "us-east-1a"));
+        assertNotAuthorized(read, "\"*\"", launchAtOnce(caller(allow(fleet, "*")), "us-east-1a"));
         assertNotAuthorized(fleet, "arn:aws:ec2:us-east-1:", launchAtOnce(caller(allow(read, "*")), "us-east-1a"));
         AutoScalingClient first = caller(allow(read, "*"), allow(fleet, "*"),
                 deny(fleet, arn("subnet/" + otherSubnet)));
