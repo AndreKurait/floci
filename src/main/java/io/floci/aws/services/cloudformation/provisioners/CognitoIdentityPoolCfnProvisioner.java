@@ -120,8 +120,10 @@ public class CognitoIdentityPoolCfnProvisioner implements CfnResourceProvisioner
             throw invalid("AllowUnauthenticatedIdentities is required.");
         }
         request.put("AllowUnauthenticatedIdentities", guests);
-        request.put("AllowClassicFlow", Boolean.TRUE.equals(
-                flag(ctx.resolveOptional(props, "AllowClassicFlow"), "AllowClassicFlow")));
+        Boolean classicFlow = flag(ctx.resolveOptional(props, "AllowClassicFlow"), "AllowClassicFlow");
+        if (classicFlow != null) {
+            request.put("AllowClassicFlow", classicFlow);
+        }
 
         JsonNode logins = ctx.engine().resolveNodeOmittingNoValue(props.path("SupportedLoginProviders"));
         if (logins.isObject()) {

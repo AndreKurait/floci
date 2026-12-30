@@ -9,7 +9,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentity;
-import io.floci.aws.services.cognitoidentity.model.CognitoIdentityKey;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentityProvider;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
 import io.floci.aws.services.iam.IamService;
@@ -54,22 +53,19 @@ class CognitoIdentitySigningInteropTest {
     private static final String USER_POOL = "cognito-idp.us-east-1.amazonaws.com/us-east-1_members";
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final AccountAwareStorageBackend<IdentityPool> pools = AccountAwareStorageBackend.inMemory(ACCOUNT);
-    private final AccountAwareStorageBackend<CognitoIdentityKey> guestKeys =
-            AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final InMemoryStorageFactory factory = new InMemoryStorageFactory(ACCOUNT)
-            .withStore("cognitoidentity-pools.json", pools)
-            .withStore("cognitoidentity-token-keys.json", guestKeys);
+            .withStore("cognitoidentity-pools.json", pools);
     private final CognitoIdentityService service = new CognitoIdentityService(factory,
             new RegionResolver(REGION, ACCOUNT), mapper, null, Clock.systemUTC(),
             deleted -> this.tokens.onPoolDeleted(deleted));
     private final CognitoIdentityTokens tokens = new CognitoIdentityTokens(
-            factory, mapper, new WebIdentityTokenVerifier(mapper), service);
+            mapper, new WebIdentityTokenVerifier(mapper), service);
 
     @ParameterizedTest
     @ValueSource(strings = {"us-east-1", "eu-south-1", "cn-north-1", "us-gov-west-1"})
     void verifiesPoolSigningKeysWithTheirOwnIssuerPoolAccountAndRegion(String region) {
         IdentityPool pool = pool(region);
-        CognitoIdentityService.DeveloperOpenIdToken issued = issue(pool, region);
+        CognitoIdentityService.OpenIdToken issued = issue(pool, region);
 
         assertTrue(tokens.recognizes(issued.token()));
         CognitoIdentityTokens.Verified verified = tokens.verify(issued.token());
@@ -163,14 +159,14 @@ class CognitoIdentitySigningInteropTest {
     }
 
     // Catches: a deleted pool's guest refused at STS, which takes a token of before as AWS's evaluation suite records
-    // it (deleted-pool-mints-nothing-new-yet-an-earlier-token-still-assumes-its-role); and a key left to sign with.
+    // it (deleted-pool-mints-nothing-new-yet-an-earlier-token-still-assumes-its-role).
     @Test
-    void aGuestsTokenOutlivesItsPoolAtStsAloneAndTheKeyLosesItsPrivateHalf() {
+    void aGuestsTokenOutlivesItsPoolAtStsAlone() {
         IdentityPool pool = guestPool();
         CognitoIdentity guest = service.getId(pool.getIdentityPoolId(), ACCOUNT, Map.of(), REGION);
         CognitoIdentity deletedBefore = service.getId(pool.getIdentityPoolId(), ACCOUNT, Map.of(), REGION);
-        String token = tokens.mint(pool, guest, 600);
-        String ofDeletedIdentity = tokens.mint(pool, deletedBefore, 600);
+        String token = guestToken(guest);
+        String ofDeletedIdentity = guestToken(deletedBefore);
         service.deleteIdentities(List.of(deletedBefore.identityId()), REGION);
         CognitoIdentityTokens.Verified before = tokens.verify(token);
         CognitoIdentityCredentials credentials = credentials(pool);
@@ -182,9 +178,8 @@ class CognitoIdentitySigningInteropTest {
         assertEquals(Optional.of(before), tokens.verifyOfDeletedPool(token));
         assertEquals(guest.identityId(),
                 credentials.assumeRole(token, ROLE_ARN, "after", 900, null, 0, Map.of()).identityId());
-        assertEquals(List.of(), guestKeys.scan(value -> true));
         assertEquals(1, tokens.listSigningKeys().size());
-        refused("ResourceNotFoundException", () -> tokens.mint(pool, guest, 600));
+        refused("ResourceNotFoundException", () -> guestToken(guest));
         refused("ResourceNotFoundException", () -> credentials.enhanced(guest.identityId(), Map.of(), null, REGION));
         refused("InvalidIdentityToken",
                 () -> credentials.assumeRole(ofDeletedIdentity, ROLE_ARN, "deleted", 900, null, 0, Map.of()));
@@ -198,13 +193,12 @@ class CognitoIdentitySigningInteropTest {
     void whatIsKeptOfADeletedPoolEndsWithItsTokensARestartAResetAndItsAccount() {
         IdentityPool pool = guestPool();
         CognitoIdentity guest = service.getId(pool.getIdentityPoolId(), ACCOUNT, Map.of(), REGION);
-        String token = tokens.mint(pool, guest, 900);
-        CognitoIdentityKey key = guestKeys.scan(value -> true).getFirst();
+        String token = guestToken(guest);
         service.deleteIdentityPool(pool.getIdentityPoolId(), REGION);
         assertTrue(tokens.verifyOfDeletedPool(token).isPresent());
 
-        CognitoIdentityTokens restarted = new CognitoIdentityTokens(factory, mapper,
-                new WebIdentityTokenVerifier(mapper), service);
+        CognitoIdentityTokens restarted = new CognitoIdentityTokens(mapper, new WebIdentityTokenVerifier(mapper),
+                service);
         assertEquals(Optional.empty(), restarted.verifyOfDeletedPool(token));
         tokens.purgeAccount("999999999999");
         assertTrue(tokens.verifyOfDeletedPool(token).isPresent());
@@ -212,14 +206,12 @@ class CognitoIdentitySigningInteropTest {
         assertEquals(Optional.empty(), tokens.verifyOfDeletedPool(token));
 
         for (long secondsAgo : new long[] {590, 600}) {
-            guestKeys.put(key.keyId(), key);
             tokens.onPoolDeleted(new CognitoIdentityService.IdentityPoolDeleted(pool, Set.of(guest.identityId()),
                     Instant.now().minusSeconds(secondsAgo)));
             assertEquals(secondsAgo < 600, tokens.verifyOfDeletedPool(token).isPresent());
         }
         assertEquals(List.of(), tokens.listSigningKeys());
 
-        guestKeys.put(key.keyId(), key);
         tokens.onPoolDeleted(new CognitoIdentityService.IdentityPoolDeleted(pool, Set.of(guest.identityId()),
                 Instant.now()));
         tokens.clear();
@@ -230,7 +222,7 @@ class CognitoIdentitySigningInteropTest {
     void nothingIsKeptOfADeletedPoolThatHadTurnedTheBasicFlowOff() {
         IdentityPool pool = guestPool();
         CognitoIdentity guest = service.getId(pool.getIdentityPoolId(), ACCOUNT, Map.of(), REGION);
-        String token = tokens.mint(pool, guest, 600);
+        String token = guestToken(guest);
         IdentityPool turnedOff = guestPoolSettings(false);
         turnedOff.setIdentityPoolId(pool.getIdentityPoolId());
         service.updateIdentityPool(turnedOff, REGION);
@@ -238,7 +230,6 @@ class CognitoIdentitySigningInteropTest {
         service.deleteIdentityPool(pool.getIdentityPoolId(), REGION);
 
         assertEquals(Optional.empty(), tokens.verifyOfDeletedPool(token));
-        assertEquals(List.of(), guestKeys.scan(value -> true));
         assertEquals(List.of(), tokens.listSigningKeys());
     }
 
@@ -248,7 +239,7 @@ class CognitoIdentitySigningInteropTest {
         CognitoIdentity original = service.developerIdentity(pool.getIdentityPoolId(), null,
                 Map.of(DEVELOPER, "developer-user"), REGION);
 
-        CognitoIdentityService.DeveloperOpenIdToken issued = issue(pool, REGION);
+        CognitoIdentityService.OpenIdToken issued = issue(pool, REGION);
         assertEquals(original.identityId(), issued.identityId());
         assertEquals(original.identityId(), tokens.verify(issued.token()).identityId());
         assertEquals(original.identityId(), service.developerIdentity(pool.getIdentityPoolId(), null,
@@ -261,7 +252,7 @@ class CognitoIdentitySigningInteropTest {
     @Test
     void poolSignedDeveloperTokensCreateManagementVisibleIdentityRecords() {
         IdentityPool pool = pool(REGION);
-        CognitoIdentityService.DeveloperOpenIdToken issued = issue(pool, REGION);
+        CognitoIdentityService.OpenIdToken issued = issue(pool, REGION);
 
         assertEquals(issued.identityId(), service.describeIdentity(issued.identityId(), REGION).identityId());
         assertEquals(issued.identityId(), service.developerIdentity(pool.getIdentityPoolId(), null,
@@ -273,7 +264,7 @@ class CognitoIdentitySigningInteropTest {
     @Test
     void deletingAnIdentityRemovesBothRepresentationsOfItsDeveloperLinks() {
         IdentityPool pool = pool(REGION);
-        CognitoIdentityService.DeveloperOpenIdToken issued = issue(pool, REGION);
+        CognitoIdentityService.OpenIdToken issued = issue(pool, REGION);
 
         service.deleteIdentities(List.of(issued.identityId()), REGION);
         assertThrows(AwsException.class, () -> service.publicIdentity(issued.identityId(), REGION));
@@ -284,7 +275,7 @@ class CognitoIdentitySigningInteropTest {
     @Test
     void unlinkingTheLastDeveloperUserCannotResurrectTheDisabledIdentity() {
         IdentityPool pool = pool(REGION);
-        CognitoIdentityService.DeveloperOpenIdToken issued = issue(pool, REGION);
+        CognitoIdentityService.OpenIdToken issued = issue(pool, REGION);
 
         service.unlinkDeveloperIdentity(issued.identityId(), pool.getIdentityPoolId(), DEVELOPER, "developer-user", REGION);
         CognitoIdentity disabled = service.publicIdentity(issued.identityId(), REGION);
@@ -305,10 +296,10 @@ class CognitoIdentitySigningInteropTest {
         userPool.setProviderName(USER_POOL);
         pool.setCognitoIdentityProviders(new ArrayList<>(List.of(userPool)));
         CognitoIdentityCredentials credentials = credentials(pool);
-        CognitoIdentityService.DeveloperOpenIdToken alice = service.getOpenIdTokenForDeveloperIdentity(
+        CognitoIdentityService.OpenIdToken alice = service.getOpenIdTokenForDeveloperIdentity(
                 pool.getIdentityPoolId(), null, Map.of(DEVELOPER, "alice", USER_POOL, "alice-login"),
                 Map.of(), 900L, REGION);
-        CognitoIdentityService.DeveloperOpenIdToken bob = linked(pool, alice.identityId(), "bob");
+        CognitoIdentityService.OpenIdToken bob = linked(pool, alice.identityId(), "bob");
         requireCredentials(credentials, alice);
 
         service.unlinkDeveloperIdentity(alice.identityId(), pool.getIdentityPoolId(), DEVELOPER, "alice", REGION);
@@ -320,7 +311,7 @@ class CognitoIdentitySigningInteropTest {
         requireOnlyTheRoleAtSts(credentials, alice);
         requireOnlyTheRoleAtSts(credentials, bob);
 
-        CognitoIdentityService.DeveloperOpenIdToken carol = linked(pool, alice.identityId(), "carol");
+        CognitoIdentityService.OpenIdToken carol = linked(pool, alice.identityId(), "carol");
         requireOnlyTheRoleAtSts(credentials, alice);
         requireOnlyTheRoleAtSts(credentials, bob);
         requireCredentials(credentials, carol);
@@ -356,7 +347,7 @@ class CognitoIdentitySigningInteropTest {
     @Test
     void taggedDeveloperTokensRequireTagSessionAndPreserveVerifiedSessionTags() {
         IdentityPool pool = pool(REGION);
-        CognitoIdentityService.DeveloperOpenIdToken issued = service.getOpenIdTokenForDeveloperIdentity(
+        CognitoIdentityService.OpenIdToken issued = service.getOpenIdTokenForDeveloperIdentity(
                 pool.getIdentityPoolId(), null, Map.of(DEVELOPER, "developer-user"),
                 Map.of("environment", "test"), 900L, REGION);
         assertEquals(Map.of("environment", "test"), tokens.verify(issued.token()).principalTags());
@@ -463,11 +454,11 @@ class CognitoIdentitySigningInteropTest {
     }
 
     @Test
-    void discoveryPublishesOnlyPublicKeysForBothRetainedTokenFormats() {
+    void discoveryPublishesOnlyThePublicKeyThatSignsThePoolsTokens() {
         IdentityPool pool = pool(REGION);
         pool.setAllowUnauthenticatedIdentities(true);
         CognitoIdentity guest = service.getId(pool.getIdentityPoolId(), ACCOUNT, Map.of(), REGION);
-        String guestToken = tokens.mint(pool, guest, 600);
+        String guestToken = guestToken(guest);
         String developerToken = issue(pool, REGION).token();
         String guestKey = mapper.readTree(Base64Url.decode(guestToken.split("\\.")[0])).path("kid").asString();
         String developerKey = mapper.readTree(Base64Url.decode(developerToken.split("\\.")[0])).path("kid").asString();
@@ -476,7 +467,7 @@ class CognitoIdentitySigningInteropTest {
 
         try (Response response = controller.keys()) {
             JsonNode keys = mapper.valueToTree(response.getEntity()).path("keys");
-            assertEquals(2, keys.size());
+            assertEquals(1, keys.size());
             List<String> keyIds = new ArrayList<>();
             for (JsonNode key : keys) {
                 keyIds.add(key.path("kid").asString());
@@ -487,15 +478,20 @@ class CognitoIdentitySigningInteropTest {
                 assertFalse(key.path("n").asString().isBlank());
                 assertFalse(key.path("e").asString().isBlank());
             }
-            assertTrue(keyIds.containsAll(List.of(guestKey, developerKey)));
+            assertEquals(List.of(guestKey), keyIds);
+            assertEquals(guestKey, developerKey);
         }
     }
 
-    private CognitoIdentityService.DeveloperOpenIdToken linked(IdentityPool pool, String identityId, String user) {
-        CognitoIdentityService.DeveloperOpenIdToken token = service.getOpenIdTokenForDeveloperIdentity(
+    private CognitoIdentityService.OpenIdToken linked(IdentityPool pool, String identityId, String user) {
+        CognitoIdentityService.OpenIdToken token = service.getOpenIdTokenForDeveloperIdentity(
                 pool.getIdentityPoolId(), identityId, Map.of(DEVELOPER, user), Map.of(), 900L, REGION);
         assertEquals(identityId, token.identityId());
         return token;
+    }
+
+    private String guestToken(CognitoIdentity guest) {
+        return service.getOpenIdToken(guest.identityId(), null, REGION).token();
     }
 
     private IdentityPool guestPool() {
@@ -527,14 +523,14 @@ class CognitoIdentitySigningInteropTest {
 
     /** Exchanges the token in the enhanced and in the basic flow. */
     private static void requireCredentials(CognitoIdentityCredentials credentials,
-                                           CognitoIdentityService.DeveloperOpenIdToken token) {
+                                           CognitoIdentityService.OpenIdToken token) {
         credentials.enhanced(token.identityId(), Map.of("cognito-identity.amazonaws.com", token.token()), null, REGION);
         credentials.assumeRole(token.token(), ROLE_ARN, "basic", 900, null, 0, Map.of());
     }
 
     /** The enhanced flow refuses the token, and STS assumes the role for its identity. */
     private static void requireOnlyTheRoleAtSts(CognitoIdentityCredentials credentials,
-                                                CognitoIdentityService.DeveloperOpenIdToken token) {
+                                                CognitoIdentityService.OpenIdToken token) {
         assertEquals("NotAuthorizedException", assertThrows(AwsException.class, () -> credentials.enhanced(
                 token.identityId(), Map.of("cognito-identity.amazonaws.com", token.token()), null, REGION))
                 .getErrorCode());
@@ -543,7 +539,7 @@ class CognitoIdentitySigningInteropTest {
     }
 
     private CognitoIdentityJsonHandler handler() {
-        return new CognitoIdentityJsonHandler(service, mapper, tokens, mock(CognitoIdentityCredentials.class));
+        return new CognitoIdentityJsonHandler(service, mapper, mock(CognitoIdentityCredentials.class));
     }
 
     private JsonNode entity(Response response) {
@@ -570,7 +566,7 @@ class CognitoIdentitySigningInteropTest {
         return service.createIdentityPool(pool, region);
     }
 
-    private CognitoIdentityService.DeveloperOpenIdToken issue(IdentityPool pool, String region) {
+    private CognitoIdentityService.OpenIdToken issue(IdentityPool pool, String region) {
         return service.getOpenIdTokenForDeveloperIdentity(pool.getIdentityPoolId(), null,
                 Map.of(DEVELOPER, "developer-user"), Map.of(), 900L, region);
     }

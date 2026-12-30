@@ -26,6 +26,7 @@ import static io.floci.aws.services.cloudformation.provisioners.ProvisionContext
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.standalone;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -97,7 +98,7 @@ class CognitoIdentityPoolCfnProvisionerTest {
         IdentityPool pool = pool(updated);
         assertEquals("before", pool.getIdentityPoolName());
         assertFalse(pool.isAllowUnauthenticatedIdentities());
-        assertFalse(pool.isAllowClassicFlow());
+        assertNull(pool.getAllowClassicFlow());
         assertEquals(Map.of(), pool.getSupportedLoginProviders());
         assertEquals(List.of(), pool.getOpenIdConnectProviderArns());
         assertEquals(List.of(), pool.getCognitoIdentityProviders());
