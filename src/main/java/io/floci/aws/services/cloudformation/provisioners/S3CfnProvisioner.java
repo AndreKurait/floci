@@ -21,7 +21,6 @@ import io.floci.aws.services.s3.model.QueueNotification;
 import io.floci.aws.services.s3.model.RedirectAllRequestsTo;
 import io.floci.aws.services.s3.model.TopicNotification;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
-import io.floci.aws.services.s3.model.WebsiteRoutingRule;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
@@ -51,17 +50,18 @@ import java.util.regex.Pattern;
  * <p>A property this class covers is translated into the XML its own S3 API call takes and handed
  * to the same S3 service method used by a direct {@code PutBucket*} request. Ownership controls
  * are validated here before the service stores their XML. A property the template does not declare is left alone, except that
- * an update removing {@code NotificationConfiguration}, {@code LoggingConfiguration} or
- * {@code OwnershipControls} clears it, and one removing {@code AccessControl} puts the bucket's ACL back to private.
+ * an update removing {@code NotificationConfiguration}, {@code LoggingConfiguration},
+ * {@code OwnershipControls} or {@code WebsiteConfiguration} clears it, and one removing {@code AccessControl} puts the
+ * bucket's ACL back to private.
  *
  * <p>Covered on {@code AWS::S3::Bucket}: {@code BucketName}, {@code BucketNamePrefix} in the
  * {@code account-regional} {@code BucketNamespace}, {@code CorsConfiguration},
  * {@code VersioningConfiguration}, {@code PublicAccessBlockConfiguration},
  * {@code BucketEncryption}, {@code LifecycleConfiguration}, {@code LoggingConfiguration},
  * {@code OwnershipControls}, {@code AccessControl}, {@code NotificationConfiguration}, {@code ObjectLockEnabled},
- * {@code ObjectLockConfiguration} and {@code Tags}. {@code NotificationConfiguration} is the
- * exception to the XML translation: its service method takes the parsed model, so the provisioner
- * builds that model instead.
+ * {@code ObjectLockConfiguration}, {@code WebsiteConfiguration} and {@code Tags}.
+ * {@code NotificationConfiguration} is the exception to the XML translation: its service method
+ * takes the parsed model, so the provisioner builds that model instead.
  *
  * <p>{@code WebsiteConfiguration} takes an index document, an error document or a redirect of every request;
  * {@code RoutingRules} redirect the requests they name on the website endpoint, as those of the S3 API do.
@@ -210,6 +210,9 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         // name and still creates, hence reusesPriorEntity rather than isUpdate.
         boolean created = false;
         r.getAttributes().remove(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR);
+        // CloudFormation changes only what the template changed. Any other setting stays as it is on the bucket,
+        // though it was changed outside the stack: nobody was asked whether they may write that one.
+        Predicate<String> left = property -> ctx.reusesPriorEntity(bucketName) && ctx.leaves(BUCKET, props, property);
         try {
             // Built before anything is created, so a configuration that fails validation creates nothing.
             NotificationConfiguration notifications = notificationConfiguration(props, ctx);
@@ -227,6 +230,8 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             JsonNode replication = replicationNode == null
                     ? null : ctx.engine().resolveNodeOmittingNoValue(replicationNode);
             String abacStatus = ctx.resolveOptional(props, "AbacStatus");
+            WebsiteConfiguration website = left.test("WebsiteConfiguration")
+                    ? null : websiteToPut(bucketName, props, ctx);
             boolean objectLockEnabledOnCreate = objectLockEnabled(props, ctx);
             requireAcl(r, bucketName, cannedAcl, props, ctx);
             // After an update of the tags alone the rollback puts back the tags, and leaves the rest as it is by then.
@@ -247,10 +252,6 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                     s3Service.enableObjectLockOnCreate(bucketName);
                 }
             }
-            // CloudFormation changes only what the template changed. Any other setting stays as it is on the bucket,
-            // though it was changed outside the stack: nobody was asked whether they may write that one.
-            Predicate<String> left = property -> ctx.reusesPriorEntity(bucketName)
-                    && ctx.leaves(BUCKET, props, property);
             BiConsumer<String, Runnable> settle = (property, write) -> {
                 if (!left.test(property)) {
                     write.run();
@@ -293,7 +294,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             if (!aclReset && !leavesAcl) {
                 applyBucketAccessControl(bucketName, cannedAcl, ctx);
             }
-            settle.accept("WebsiteConfiguration", () -> applyBucketWebsiteConfiguration(bucketName, props, ctx));
+            settle.accept("WebsiteConfiguration", () -> applyWebsiteConfiguration(bucketName, website, ctx));
             settle.accept("AccelerateConfiguration",
                     () -> applyBucketAccelerateConfiguration(bucketName, props, ctx));
             settle.accept("DefaultStorageClass", () -> applyBucketDefaultStorageClass(bucketName, props, ctx));
@@ -525,12 +526,8 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private String bucketLoggingXml(String bucketName, JsonNode props, ProvisionContext ctx) {
-        JsonNode node = declared(props, "LoggingConfiguration");
-        if (node == null) {
-            return null;
-        }
-        JsonNode logging = ctx.engine().resolveNodeOmittingNoValue(node);
-        if (logging == null || logging.isMissingNode() || logging.isNull()) {
+        JsonNode logging = ctx.resolvedProperty(props, "LoggingConfiguration");
+        if (logging == null) {
             return null;
         }
         String path = "#/LoggingConfiguration";
@@ -579,106 +576,6 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     private static AwsException loggingKeyFormatMismatch(String path, int matches) {
         return new AwsException("InvalidRequest",
                 "Model validation failed (" + path + ": #: " + matches + " subschemas matched instead of one)", 400);
-    }
-
-    private void applyBucketWebsiteConfiguration(String bucketName, JsonNode props, ProvisionContext ctx) {
-        JsonNode website = props != null ? props.get("WebsiteConfiguration") : null;
-        if (website == null || website.isNull()) {
-            if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("WebsiteConfiguration")) {
-                s3Service.deleteBucketWebsite(bucketName);
-            }
-            return;
-        }
-        JsonNode rules = declared(website, "RoutingRules");
-        try {
-            s3Service.putBucketWebsite(bucketName, websiteConfiguration(website, rules, ctx));
-        } catch (AwsException refused) {
-            // An earlier version took rules for a stack that S3 does not, and redirected nothing by them. A stack that
-            // goes back to them gets the website as it was served then.
-            if (rules == null || !ctx.takesFormerValues()) {
-                throw refused;
-            }
-            LOG.warnv("The website of bucket {0} goes back without the RoutingRules of stack {1}, which S3 does not "
-                    + "take: {2}", bucketName, ctx.stackName(), refused.getMessage());
-            s3Service.putBucketWebsite(bucketName, websiteConfiguration(website, null, ctx));
-        }
-    }
-
-    private static WebsiteConfiguration websiteConfiguration(JsonNode website, JsonNode declaredRules,
-                                                             ProvisionContext ctx) {
-        JsonNode redirect = website.get("RedirectAllRequestsTo");
-        List<WebsiteRoutingRule> rules = declaredRules == null
-                ? null : routingRules(ctx.engine().resolveNodeOmittingNoValue(declaredRules));
-        if (redirect != null && !redirect.isNull()) {
-            if (rules != null) {
-                throw new AwsException("ValidationError",
-                        "WebsiteConfiguration RedirectAllRequestsTo cannot be combined with RoutingRules.", 400);
-            }
-            return new WebsiteConfiguration(new RedirectAllRequestsTo(
-                    ctx.resolveOptional(redirect, "HostName"), ctx.resolveOptional(redirect, "Protocol")));
-        }
-        // CloudFormation gives both documents by name alone, unlike the S3 API's Suffix and Key.
-        String suffix = ctx.resolveOptional(website, "IndexDocument");
-        if (suffix == null || suffix.isBlank()) {
-            throw new AwsException("ValidationError",
-                    "WebsiteConfiguration needs an IndexDocument unless it redirects every request.", 400);
-        }
-        String errorKey = ctx.resolveOptional(website, "ErrorDocument");
-        WebsiteConfiguration config = new WebsiteConfiguration(suffix, errorKey);
-        config.setRoutingRules(rules);
-        return config;
-    }
-
-    /** The rules of a template, which names their members otherwise than the S3 API. Null when it lists none. */
-    private static List<WebsiteRoutingRule> routingRules(JsonNode rules) {
-        String path = "#/WebsiteConfiguration/RoutingRules";
-        if (rules == null || rules.isMissingNode() || rules.isNull()) {
-            return null;
-        }
-        if (!rules.isArray()) {
-            throw typeMismatch(path, "JSONArray", rules);
-        }
-        List<WebsiteRoutingRule> read = new ArrayList<>();
-        for (JsonNode rule : rules) {
-            read.add(routingRule(rule, path + "/" + read.size()));
-        }
-        return read.isEmpty() ? null : read;
-    }
-
-    private static WebsiteRoutingRule routingRule(JsonNode rule, String path) {
-        requireOnly(requireObject(rule, path), path, "RedirectRule", "RoutingRuleCondition");
-        String redirectPath = path + "/RedirectRule";
-        JsonNode redirect = requireOnly(requireObject(requiredNode(rule, "RedirectRule", path), redirectPath),
-                redirectPath, "HostName", "HttpRedirectCode", "Protocol", "ReplaceKeyPrefixWith", "ReplaceKeyWith");
-        JsonNode condition = declared(rule, "RoutingRuleCondition");
-        String conditionPath = path + "/RoutingRuleCondition";
-        if (condition != null) {
-            requireOnly(requireObject(condition, conditionPath), conditionPath,
-                    "HttpErrorCodeReturnedEquals", "KeyPrefixEquals");
-        }
-        return new WebsiteRoutingRule(
-                condition == null ? null : new WebsiteRoutingRule.Condition(
-                        optionalText(condition, "KeyPrefixEquals", conditionPath),
-                        statusCode(optionalText(condition, "HttpErrorCodeReturnedEquals", conditionPath))),
-                new WebsiteRoutingRule.Redirect(optionalText(redirect, "Protocol", redirectPath),
-                        optionalText(redirect, "HostName", redirectPath),
-                        optionalText(redirect, "ReplaceKeyPrefixWith", redirectPath),
-                        optionalText(redirect, "ReplaceKeyWith", redirectPath),
-                        statusCode(optionalText(redirect, "HttpRedirectCode", redirectPath))));
-    }
-
-    private static String optionalText(JsonNode props, String name, String path) {
-        return declared(props, name) == null ? null : required(props, name, path);
-    }
-
-    /** A status code, which the schema has as text. S3 reads an empty one as 0 and refuses what is no number. */
-    private static Integer statusCode(String code) {
-        try {
-            return code == null ? null : code.isEmpty() ? Integer.valueOf(0) : Integer.valueOf(code);
-        } catch (NumberFormatException expected) {
-            throw new AwsException("MalformedXML", "The XML you provided was not well-formed or did not validate "
-                    + "against our published schema", 400);
-        }
     }
 
     private void applyBucketAccelerateConfiguration(String bucketName, JsonNode props, ProvisionContext ctx) {
@@ -830,6 +727,109 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
+     * The website a stack puts on the bucket. An earlier version took configurations for a stack that S3 does not. A
+     * stack that goes back to one gets the website as it was served then: its documents or its redirect, and no rules.
+     */
+    private static WebsiteConfiguration websiteToPut(String bucketName, JsonNode props, ProvisionContext ctx) {
+        try {
+            return websiteConfiguration(props, ctx);
+        } catch (AwsException refused) {
+            if (!ctx.takesFormerValues()) {
+                throw refused;
+            }
+            LOG.warnv("The website of bucket {0} goes back without what S3 does not take of stack {1}''s "
+                    + "WebsiteConfiguration: {2}", bucketName, ctx.stackName(), refused.getMessage());
+            JsonNode former = ctx.resolvedProperty(props, "WebsiteConfiguration");
+            String redirectHost = ctx.resolveOptional(former.get("RedirectAllRequestsTo"), "HostName");
+            if (isSet(redirectHost)) {
+                return new WebsiteConfiguration(new RedirectAllRequestsTo(redirectHost,
+                        ctx.resolveOptional(former.get("RedirectAllRequestsTo"), "Protocol")));
+            }
+            String index = ctx.resolveOptional(former, "IndexDocument");
+            return isSet(index)
+                    ? new WebsiteConfiguration(index, ctx.resolveOptional(former, "ErrorDocument")) : null;
+        }
+    }
+
+    /**
+     * The website configuration the template declares, or null when it declares none. What the registry schema refuses
+     * fails in the class's {@code Model validation failed} form. The rest is written as the PutBucketWebsite body and
+     * read by S3's own check, so a value S3 refuses fails with S3's message.
+     */
+    private static WebsiteConfiguration websiteConfiguration(JsonNode props, ProvisionContext ctx) {
+        JsonNode website = ctx.resolvedProperty(props, "WebsiteConfiguration");
+        if (website == null) {
+            return null;
+        }
+        String path = "#/WebsiteConfiguration";
+        requireOnly(requireObject(website, path), path,
+                "IndexDocument", "ErrorDocument", "RedirectAllRequestsTo", "RoutingRules");
+        XmlBuilder xml = new XmlBuilder().start("WebsiteConfiguration", AwsNamespaces.S3);
+        if (declared(website, "IndexDocument") != null) {
+            xml.start("IndexDocument").elem("Suffix", required(website, "IndexDocument", path)).end("IndexDocument");
+        }
+        if (declared(website, "ErrorDocument") != null) {
+            xml.start("ErrorDocument").elem("Key", required(website, "ErrorDocument", path)).end("ErrorDocument");
+        }
+        JsonNode redirectAll = declared(website, "RedirectAllRequestsTo");
+        if (redirectAll != null) {
+            String redirectPath = path + "/RedirectAllRequestsTo";
+            requiredNode(requireObject(redirectAll, redirectPath), "HostName", redirectPath);
+            appendWebsiteMembers(xml, "RedirectAllRequestsTo", redirectAll, redirectPath, "HostName", "Protocol");
+        }
+        JsonNode rules = declaredArray(website, "RoutingRules", path);
+        if (rules != null && !rules.isEmpty()) {
+            xml.start("RoutingRules");
+            for (int index = 0; index < rules.size(); index++) {
+                appendRoutingRule(xml, rules.get(index), path + "/RoutingRules/" + index);
+            }
+            xml.end("RoutingRules");
+        }
+        return S3Service.parseWebsiteConfiguration(xml.end("WebsiteConfiguration").build());
+    }
+
+    private static void appendRoutingRule(XmlBuilder xml, JsonNode rule, String path) {
+        requireOnly(requireObject(rule, path), path, "RedirectRule", "RoutingRuleCondition");
+        JsonNode redirect = requiredNode(rule, "RedirectRule", path);
+        JsonNode condition = declared(rule, "RoutingRuleCondition");
+        xml.start("RoutingRule");
+        if (condition != null) {
+            appendWebsiteMembers(xml, "Condition", condition, path + "/RoutingRuleCondition",
+                    "KeyPrefixEquals", "HttpErrorCodeReturnedEquals");
+        }
+        appendWebsiteMembers(xml, "Redirect", redirect, path + "/RedirectRule",
+                "Protocol", "HostName", "ReplaceKeyPrefixWith", "ReplaceKeyWith", "HttpRedirectCode");
+        xml.end("RoutingRule");
+    }
+
+    /** Writes {@code object}, whose members are the strings {@code names} and go by the same names in S3's XML. */
+    private static void appendWebsiteMembers(XmlBuilder xml, String element, JsonNode object, String path,
+                                             String... names) {
+        requireOnly(requireObject(object, path), path, names);
+        xml.start(element);
+        for (String name : names) {
+            if (declared(object, name) == null) {
+                continue;
+            }
+            String value = required(object, name, path);
+            if ("Protocol".equals(name) && !Set.of("http", "https").contains(value)) {
+                throw CfnPropertyTypes.modelValidation(
+                        path + "/Protocol: " + value + " is not a valid enum value)");
+            }
+            xml.elem(name, value);
+        }
+        xml.end(element);
+    }
+
+    private void applyWebsiteConfiguration(String bucketName, WebsiteConfiguration website, ProvisionContext ctx) {
+        if (website != null) {
+            s3Service.putBucketWebsite(bucketName, website);
+        } else if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("WebsiteConfiguration")) {
+            s3Service.deleteBucketWebsite(bucketName);
+        }
+    }
+
+    /**
      * The document the template declares, or null when it declares none. A key the registry schema
      * does not define, a value of the wrong type, a rule without {@code ObjectOwnership} or a rule
      * listed twice fails in the class's {@code Model validation failed} form. The repeat is checked
@@ -838,12 +838,8 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      * for no rule, more than one, or an unknown mode.
      */
     private String ownershipControlsXml(JsonNode props, ProvisionContext ctx) {
-        JsonNode declaredNode = declared(props, "OwnershipControls");
-        if (declaredNode == null) {
-            return null;
-        }
-        JsonNode controls = ctx.engine().resolveNodeOmittingNoValue(declaredNode);
-        if (controls == null || controls.isMissingNode() || controls.isNull()) {
+        JsonNode controls = ctx.resolvedProperty(props, "OwnershipControls");
+        if (controls == null) {
             return null;
         }
         String path = "#/OwnershipControls";
@@ -1169,10 +1165,8 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      * service stores for an API request that omits {@code Id}.
      */
     private NotificationConfiguration notificationConfiguration(JsonNode props, ProvisionContext ctx) {
-        JsonNode declaredNode = declared(props, "NotificationConfiguration");
-        JsonNode notifications = declaredNode == null
-                ? null : ctx.engine().resolveNodeOmittingNoValue(declaredNode);
-        if (notifications == null || notifications.isMissingNode() || notifications.isNull()) {
+        JsonNode notifications = ctx.resolvedProperty(props, "NotificationConfiguration");
+        if (notifications == null) {
             return ctx.previouslyDeclared("NotificationConfiguration") ? new NotificationConfiguration() : null;
         }
         String path = "#/NotificationConfiguration";

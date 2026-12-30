@@ -1152,13 +1152,14 @@ public class MwaaEnvironmentManager {
     /**
      * Stops and removes both containers and all three named volumes for the given environment, under either naming
      * scheme: the containers by the IDs it holds, and any left under its names, which a restart may not have taken
-     * over. A container Docker will not remove is logged, and the delete goes on, as it always has.
+     * over. A container Docker will not remove is logged, and the delete goes on, as it always has. A Floci in memory
+     * keeps the volumes of an environment whose record it loaded at its start.
      */
     public void stopEnvironment(Environment environment) {
         stopContainers(environment);
         executionRole.revoke(environment);
         for (String volume : allVolumeNames(environment)) {
-            lifecycleManager.removeOwnedVolume(volume);
+            ContainerStorageHelper.removeOwnedVolumeNotSeeded(config, lifecycleManager, volume);
         }
         LOG.infov("Stopped MWAA containers for environment {0}", environment.getName());
     }

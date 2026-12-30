@@ -8,7 +8,9 @@ import com.github.dockerjava.api.command.CreateNetworkResponse;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.ContainerNetworkSettings;
 import com.github.dockerjava.api.model.DockerObjectAccessor;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
@@ -52,6 +54,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Owns per-VPC Docker bridges and subnet IPv4 leases.
@@ -143,6 +146,9 @@ public class VpcNetworkManager implements AccountPurgeable {
     /** So a misconfigured fallback prefix is reported once, not once per VPC. */
     private final AtomicBoolean warnedPrefixClamp =
             new AtomicBoolean();
+
+    /** The instances that seed files name ({@link #seeded}). */
+    private volatile Set<String> seededInstances = Set.of();
 
     /** Runs the retries of a network removal that Docker refused, each NETWORK_REMOVAL_RETRY_DELAY after the last. */
     private final ScheduledExecutorService retries;
@@ -408,6 +414,9 @@ public class VpcNetworkManager implements AccountPurgeable {
         }
         vpc.effective = effective;
         vpc.substituted = rejection != null;
+        if (effective != null) {
+            vpc.ofOtherStates.addAll(addressesOfOtherStates(vpc.networkName));
+        }
     }
 
     /**
@@ -454,7 +463,7 @@ public class VpcNetworkManager implements AccountPurgeable {
         List<Cidr4> siblings = vpc.subnets.values().stream().map(s -> s.effective).filter(c -> c != null).toList();
 
         if (vpc.effective == null) {
-            return new SubnetBinding(subnetId, declared.orElse(null), null, true, vpc.held);
+            return new SubnetBinding(subnetId, declared.orElse(null), null, true, vpc);
         }
         // The common, quiet path: the VPC kept its declared CIDR and the subnet sits inside it.
         if (!vpc.substituted && declared.isPresent()
@@ -473,7 +482,7 @@ public class VpcNetworkManager implements AccountPurgeable {
             LOG.warnv("Subnet {0} in VPC {1}: no free /{2} slice remains inside {3}; instances in this "
                             + "subnet fall back to synthesised private addresses.",
                     subnetId, vpc.vpcId, String.valueOf(desiredPrefix), vpc.effective);
-            return new SubnetBinding(subnetId, declared.orElse(null), null, true, vpc.held);
+            return new SubnetBinding(subnetId, declared.orElse(null), null, true, vpc);
         }
         LOG.warnv("Subnet {0} in VPC {1}: declared CIDR {2} cannot be used ({3}). Substituting {4}: "
                         + "reported private IPs for this subnet will NOT match the declared CIDR.",
@@ -500,9 +509,9 @@ public class VpcNetworkManager implements AccountPurgeable {
                             + "broadcast address are already spoken for). Instances in this subnet fall "
                             + "back to synthesised private addresses.",
                     subnetId, vpc.vpcId, effective, String.valueOf(effective.size()));
-            return new SubnetBinding(subnetId, declared, null, true, vpc.held);
+            return new SubnetBinding(subnetId, declared, null, true, vpc);
         }
-        return new SubnetBinding(subnetId, declared, effective, substituted, vpc.held);
+        return new SubnetBinding(subnetId, declared, effective, substituted, vpc);
     }
 
     /**
@@ -675,7 +684,8 @@ public class VpcNetworkManager implements AccountPurgeable {
             return false;
         }
         synchronized (subnet) {
-            if (subnet.held.contains(address) || !subnet.leased.add(address)) {
+            if (subnet.held.contains(address) || !restoring && subnet.ofOtherStates.contains(address)
+                    || !subnet.leased.add(address)) {
                 if (restoring) {
                     LOG.warnv("Address {0} in subnet {1} is claimed by more than one instance; the later "
                             + "claim is ignored.", address, subnetId);
@@ -683,8 +693,10 @@ public class VpcNetworkManager implements AccountPurgeable {
                 return false;
             }
             long offset = parsed.get().network() - subnet.effective.network();
-            if (restoring && offset >= subnet.nextOffset) {
-                subnet.nextOffset = offset + 1;
+            if (restoring) {
+                // Its recorded holder is this Floci's, whatever state directory made the container.
+                subnet.ofOtherStates.remove(address);
+                subnet.nextOffset = Math.max(subnet.nextOffset, offset + 1);
             }
             return true;
         }
@@ -815,6 +827,7 @@ public class VpcNetworkManager implements AccountPurgeable {
      */
     private static Optional<String> unleasedAddress(VpcBinding vpc, Set<String> attached) {
         Set<String> leased = new HashSet<>(vpc.held);
+        leased.addAll(vpc.ofOtherStates);
         vpc.subnets.values().forEach(subnet -> leased.addAll(subnet.leased));
         for (long offset = MIN_HOST_OFFSET; offset < vpc.effective.size() - 1; offset++) {
             String address = Cidr4.format(vpc.effective.network() + offset);
@@ -1724,6 +1737,13 @@ public class VpcNetworkManager implements AccountPurgeable {
                     attachCurrentContainer(vpc, existing);
                     return vpc.networkName;
                 }
+                if (holdsInstanceOfAnotherState(existing.getId())) {
+                    LOG.warnv("Docker network {0} for VPC {1} has the range {2}, not {3}, and a container that another "
+                                    + "state directory keeps, so it is left alone. Instances in this VPC stay on the "
+                                    + "shared bridge. Give this Floci another port or floci.docker.resource-namespace.",
+                            vpc.networkName, vpc.vpcId, actual, vpc.effective);
+                    return null;
+                }
                 // A leftover under this VPC's own name, routing a range this VPC does not plan
                 // from. Adopting it would hand out addresses from vpc.effective on a bridge that
                 // routes something else: the exact quiet lie this class exists to remove.
@@ -1969,6 +1989,11 @@ public class VpcNetworkManager implements AccountPurgeable {
 
     // ─── Teardown ────────────────────────────────────────────────────────────
 
+    /** Names the instances that seed files name, whose guests stay for a later start on these with their networks. */
+    public void seeded(Set<String> instanceIds) {
+        seededInstances = Set.copyOf(instanceIds);
+    }
+
     /**
      * Removes this deployment's networks before reset discards their records.
      * The caller must first stop guest admission and finish guest teardown.
@@ -1977,7 +2002,8 @@ public class VpcNetworkManager implements AccountPurgeable {
         if (enabled()) {
             for (Network network : networksToReset()) {
                 Map<String, String> labels = network.getLabels() == null ? Map.of() : network.getLabels();
-                if (!ALIASES.consistent(network.getName(), labels) || !ownedByThisDeployment(labels)) {
+                if (!ALIASES.consistent(network.getName(), labels) || !ownedByThisDeployment(labels)
+                        || holdsInstanceOfAnotherState(network.getId())) {
                     continue;
                 }
                 disconnectAll(network);
@@ -2137,7 +2163,8 @@ public class VpcNetworkManager implements AccountPurgeable {
 
     /**
      * Removes the network {@code name}, which Docker knows by {@code network} too: its id, or the same name. Throws
-     * when Docker refuses, as it does while a container is on it.
+     * when Docker refuses, as it does while a running container is on it. The network of the default VPC has the same
+     * name for every state directory, and stays while another one keeps an instance on it.
      */
     private void removeNetwork(String network, String name, String flociContainerId) {
         if (flociContainerId != null && disconnect(network, flociContainerId) == Disconnect.DISCONNECTED
@@ -2149,6 +2176,10 @@ public class VpcNetworkManager implements AccountPurgeable {
             disconnect(network, router);
         }
         try {
+            if (holdsInstanceOfAnotherState(network)) {
+                DockerNetworkSubnets.PROCESS.unregisterOwned(name);
+                return;
+            }
             dockerClient.removeNetworkCmd(network).exec();
             LOG.infov("Removed Docker network {0}", name);
         } catch (NotFoundException alreadyGone) {
@@ -2276,7 +2307,7 @@ public class VpcNetworkManager implements AccountPurgeable {
                             new VpcNetworkOwner(accountId, region, vpcId), BridgeGatewayRelay.subnetsOfCreated(network));
                     continue;
                 }
-                if (!reap) {
+                if (!reap || holdsInstanceOfAnotherState(network.getId())) {
                     continue;
                 }
                 disconnectAll(network);
@@ -2308,6 +2339,56 @@ public class VpcNetworkManager implements AccountPurgeable {
                                 .toList())
                         .exec(),
                 Network::getId);
+    }
+
+    /**
+     * Whether a container is on the network, running or not, that {@link FlociOwnership#keptByAnotherState another
+     * state directory keeps}, such as a stopped instance, or one of a {@link #seeded} instance: Docker does not start a
+     * container again whose network is gone. Without one the network goes, as the other Floci makes it again when it
+     * needs it, and its range is free.
+     */
+    private boolean holdsInstanceOfAnotherState(String network) {
+        return dockerClient.listContainersCmd().withShowAll(true).withNetworkFilter(List.of(network)).exec()
+                .stream().anyMatch(container -> isSeeded(container.getLabels())
+                        || FlociOwnership.keptByAnotherState(config, container.getLabels()));
+    }
+
+    private boolean isSeeded(Map<String, String> labels) {
+        String instanceId = labels == null ? null : labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL);
+        return instanceId != null && seededInstances.contains(instanceId);
+    }
+
+    /**
+     * The addresses on the network {@code networkName} of the containers there that were created on another state
+     * directory or are a {@link #seeded} instance's, none when there is no such network or Docker can't say. The default
+     * VPC's network has one name for every state directory, so this Floci's instances join it beside them. Docker refuses
+     * an address that a running container has, such as a stopped instance's network helper, and starts no container whose
+     * address another one has by then. That one the network's own inspection leaves out while it is stopped, so the
+     * containers are asked.
+     */
+    private Set<String> addressesOfOtherStates(String networkName) {
+        Set<String> addresses = new HashSet<>();
+        try {
+            for (Container container : dockerClient.listContainersCmd().withShowAll(true)
+                    .withNetworkFilter(List.of(networkName)).exec()) {
+                if (!isSeeded(container.getLabels())
+                        && !FlociOwnership.ofAnotherState(config, container.getLabels())) {
+                    continue;
+                }
+                ContainerNetworkSettings settings = container.getNetworkSettings();
+                ContainerNetwork endpoint = settings == null || settings.getNetworks() == null
+                        ? null : settings.getNetworks().get(networkName);
+                if (endpoint != null) {
+                    Stream.of(Optional.ofNullable(endpoint.getIpamConfig()).map(ContainerNetwork.Ipam::getIpv4Address),
+                                    Optional.ofNullable(endpoint.getIpAddress()))
+                            .flatMap(Optional::stream).filter(address -> !address.isBlank()).forEach(addresses::add);
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.debugv("Could not list the containers of other state directories on Docker network {0}: {1}",
+                    networkName, e.getMessage());
+        }
+        return addresses;
     }
 
     /**
@@ -2554,6 +2635,11 @@ public class VpcNetworkManager implements AccountPurgeable {
          * no subnet hands out, a subnet planned later included, until {@link #releaseAddress}.
          */
         final Set<String> held = ConcurrentHashMap.newKeySet();
+        /**
+         * The {@link #addressesOfOtherStates}, which nothing new gets. A state directory that was moved finds its own
+         * containers' among them, so {@link #reservePrivateIp} gives a recorded holder its address all the same.
+         */
+        final Set<String> ofOtherStates = ConcurrentHashMap.newKeySet();
         volatile boolean planned;
         volatile boolean created;
         volatile String createdNetworkId;
@@ -2578,13 +2664,16 @@ public class VpcNetworkManager implements AccountPurgeable {
         final Set<String> leased = ConcurrentHashMap.newKeySet();
         /** Its VPC's {@link VpcBinding#held}. */
         final Set<String> held;
+        /** Its VPC's {@link VpcBinding#ofOtherStates}. */
+        final Set<String> ofOtherStates;
         /** Scaled to the block: a /29 cannot spare the ten addresses a /24 hands over freely. */
         final long firstOffset;
         long nextOffset;
 
-        SubnetBinding(String subnetId, Cidr4 declared, Cidr4 effective, boolean substituted, Set<String> held) {
+        SubnetBinding(String subnetId, Cidr4 declared, Cidr4 effective, boolean substituted, VpcBinding vpc) {
             this.subnetId = subnetId;
-            this.held = held;
+            this.held = vpc.held;
+            this.ofOtherStates = vpc.ofOtherStates;
             this.declared = declared;
             this.effective = effective;
             this.substituted = substituted;
@@ -2592,9 +2681,9 @@ public class VpcNetworkManager implements AccountPurgeable {
             this.nextOffset = this.firstOffset;
         }
 
-        /** Whether the subnet must not hand out {@code address}: leased, or held by a container of its VPC. */
+        /** Whether the subnet must not hand out {@code address}: leased, or a container of its VPC's network has it. */
         boolean taken(String address) {
-            return leased.contains(address) || held.contains(address);
+            return leased.contains(address) || held.contains(address) || ofOtherStates.contains(address);
         }
     }
 }

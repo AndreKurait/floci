@@ -913,6 +913,32 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void queuedLaunchLeavesTerminationToTeardownWhenNoPortIsFree() {
+        ExecutorService executor = mock(ExecutorService.class);
+        LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(5));
+        when(harness.portAllocator().allocate(anyInt(), anyInt()))
+                .thenThrow(new RuntimeException("No free port available in range 2200-2299"));
+        Instance instance = instance("i-queued-launch");
+        try {
+            harness.manager().launch(instance, "ubuntu:24.04", null, "us-west-2");
+            ArgumentCaptor<Runnable> launch = ArgumentCaptor.forClass(Runnable.class);
+            verify(executor).execute(launch.capture());
+
+            harness.manager().terminate(instance);
+            launch.getValue().run();
+
+            assertEquals("shutting-down", instance.getState().getName());
+            verify(harness.portAllocator(), never()).allocate(anyInt(), anyInt());
+            ArgumentCaptor<Runnable> workers = ArgumentCaptor.forClass(Runnable.class);
+            verify(executor, times(2)).execute(workers.capture());
+            workers.getValue().run();
+            assertEquals("terminated", instance.getState().getName());
+        } finally {
+            harness.manager().stop();
+        }
+    }
+
+    @Test
     void queuedStartDoesNotRestartTheGuestAfterTerminationBegins() {
         ExecutorService executor = mock(ExecutorService.class);
         LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(5));
@@ -962,6 +988,24 @@ class Ec2ContainerManagerTest {
         } finally {
             harness.manager().stop();
         }
+    }
+
+    @Test
+    void aContainerThatDoesNotStartRunsTheFailedStartHookOnceTheInstanceIsStopped() throws Exception {
+        DockerClient dockerClient = mock(DockerClient.class);
+        when(dockerClient.startContainerCmd(TEST_CONTAINER_ID)).thenThrow(new IllegalStateException("daemon refused"));
+        Ec2ContainerManager manager = managerWith(mock(ContainerLifecycleManager.class), dockerClient,
+                mock(Ec2MetadataServer.class));
+        Instance instance = new Instance();
+        instance.setInstanceId("i-start-refused");
+        instance.setDockerContainerId(TEST_CONTAINER_ID);
+        List<String> events = new CopyOnWriteArrayList<>();
+
+        manager.start(instance, null, () -> events.add("postStart"),
+                () -> events.add("failed while " + instance.getState().getName()));
+
+        awaitUntil(() -> !events.isEmpty(), Duration.ofSeconds(5));
+        assertEquals(List.of("failed while stopped"), events);
     }
 
     @Test
@@ -7773,6 +7817,30 @@ class Ec2ContainerManagerTest {
         verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-moved");
     }
 
+    // Catches: a start on the same port that removes the instances, with their root disks, of another state directory.
+    @Test
+    void reconcileOrphanedContainersLeavesTheInstancesOfAnotherStateDirectoryOnThisPort(@TempDir Path directory)
+            throws IOException {
+        DockerClient volumes = StateDirectories.docker(new HashMap<>());
+        Path other = Files.createDirectory(directory.resolve("other"));
+        Map<String, String> others = FlociOwnership.labels(StateDirectories.start(other, null, 4680, volumes));
+        Path own = Files.createDirectory(directory.resolve("own"));
+        Map<String, String> ours = FlociOwnership.labels(StateDirectories.start(own, null, 4680, volumes));
+        LaunchHarness harness = reconcileHarness(true, 4680);
+        EmulatorConfig.StorageConfig storage = mock(EmulatorConfig.StorageConfig.class);
+        when(storage.persistentPath()).thenReturn(own.toString());
+        when(harness.config.storage()).thenReturn(storage);
+        stubContainerListing(harness.dockerClient, withOwners("c-other", others, "i-other"),
+                withOwners("c-orphan", ours, "i-orphan"), withOwners("c-kept", ours, "i-kept"));
+
+        int removed = harness.manager.reconcileOrphanedContainers((region, instanceId) -> "i-kept".equals(instanceId));
+
+        assertEquals(1, removed);
+        verify(harness.lifecycleManager).removeIfExistsStrict("c-orphan");
+        verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-other");
+        verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-kept");
+    }
+
     @Test
     void reconcileOrphanedContainersFindsOwnersUnderTheLegacyKeyOrBoth() {
         LaunchHarness harness = reconcileHarness(true, 4680);
@@ -9725,7 +9793,7 @@ class Ec2ContainerManagerTest {
         manager.start(instance, () -> {
             verified.set(true);
             throw new IllegalStateException("retained mount missing");
-        }, completed);
+        }, completed, null);
         assertEquals(1, tasks.size());
         tasks.getFirst().run();
 
@@ -9745,7 +9813,7 @@ class Ec2ContainerManagerTest {
         List<String> events = new ArrayList<>();
 
         manager.start(instance, () -> events.add("verify " + instance.getState().getName()),
-                () -> events.add("complete " + instance.getState().getName()));
+                () -> events.add("complete " + instance.getState().getName()), null);
 
         assertEquals(List.of("verify stopped", "complete running"), events);
     }
@@ -9760,7 +9828,7 @@ class Ec2ContainerManagerTest {
         IllegalStateException failure = new IllegalStateException("mount missing");
 
         assertSame(failure, assertThrows(IllegalStateException.class, () -> manager.start(instance,
-                () -> { throw failure; }, completed)));
+                () -> { throw failure; }, completed, null)));
         assertEquals("stopped", instance.getState().getName());
         verify(completed, never()).run();
     }
@@ -9853,6 +9921,33 @@ class Ec2ContainerManagerTest {
                 Arrays.equals(command, Ec2ContainerManager.sshdInstallProbeCommand())
                         || Arrays.equals(command, new String[]{"/usr/sbin/sshd"})),
                 "the workload may repair sshd, but must never host the helper's IMDS setup");
+    }
+
+    // Catches: an instance stopped before a restart of Floci that never starts again on an internal VPC network, as its
+    // helper asks for metadata from its address on the control network, which only the launch registered.
+    @Test
+    void aStartedInstancesMetadataIsServedOnEveryNetworkOfItsHelperBeforeItIsAskedFor() throws Exception {
+        Ec2MetadataServer metadataServer = new Ec2MetadataServer(null, null, null, (InstanceConnectKeys) null);
+        DockerClient docker = mock(DockerClient.class);
+        recordExecs(docker, TEST_CONTAINER_ID);
+        ContainerExecStubs.completeEveryExec(docker, "helper-1", 0, "", "");
+        List<Optional<Instance>> asTheGuestStarts = new CopyOnWriteArrayList<>();
+        Instance instance = startProtectedInstance(metadataServer, metadataHelperLabels(), docker,
+                () -> asTheGuestStarts.addAll(List.of(metadataServer.registeredContainer("10.0.1.10"),
+                        metadataServer.registeredContainer("172.18.0.2"))),
+                existing -> existing.setContainerBridgeIp("10.0.1.10"), (hostResolver, networks) -> {
+                    InspectContainerResponse helper = docker.inspectContainerCmd("helper-1").exec();
+                    NetworkSettings settings = helper.getNetworkSettings();
+                    when(settings.getNetworks()).thenReturn(Map.of(
+                            "vpc", new ContainerNetwork().withIpv4Address("10.0.1.10"),
+                            CONTROL_NETWORK, new ContainerNetwork().withIpv4Address("172.18.0.2")));
+                    HostConfig onControlNetwork = mock(HostConfig.class);
+                    when(onControlNetwork.getNetworkMode()).thenReturn(CONTROL_NETWORK);
+                    when(helper.getHostConfig()).thenReturn(onControlNetwork);
+                });
+
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(5));
+        assertEquals(List.of(Optional.of(instance), Optional.of(instance)), asTheGuestStarts);
     }
 
     /**
@@ -11262,7 +11357,7 @@ class Ec2ContainerManagerTest {
             harness.manager.pauseAndDrainLaunches(Duration.ZERO);
             assertThrows(IllegalStateException.class, () -> {
                 switch (operation) {
-                    case "start" -> harness.manager.start(instance, callback, callback);
+                    case "start" -> harness.manager.start(instance, callback, callback, null);
                     case "stop" -> harness.manager.stop(instance);
                     case "reboot" -> harness.manager.reboot(instance);
                     default -> throw new AssertionError(operation);
@@ -11271,7 +11366,7 @@ class Ec2ContainerManagerTest {
             assertEquals("stopped", instance.getState().getName());
             verifyNoInteractions(callback);
             harness.manager.resumeLaunchesAfterReset();
-            harness.manager.start(instance, callback, callback);
+            harness.manager.start(instance, callback, callback, null);
             verify(callback, times(2)).run();
             harness.manager.pauseAndDrainLaunches(Duration.ZERO);
         } finally {
@@ -11329,7 +11424,7 @@ class Ec2ContainerManagerTest {
         StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
         when(harness.dockerClient.stopContainerCmd(TEST_CONTAINER_ID)).thenReturn(stop);
         harness.manager.stop(instance);
-        harness.manager.start(instance, () -> { throw new IllegalStateException("test refuses restart"); }, null);
+        harness.manager.start(instance, () -> { throw new IllegalStateException("test refuses restart"); }, null, null);
         assertEquals(1, tasks.size());
         assertThrows(IllegalStateException.class, () -> harness.manager.pauseAndDrainLaunches(Duration.ZERO));
         tasks.getFirst().run();
@@ -11384,7 +11479,7 @@ class Ec2ContainerManagerTest {
             if (reboot) {
                 harness.manager.reboot(instance);
             } else {
-                harness.manager.start(instance, callback, callback);
+                harness.manager.start(instance, callback, callback, null);
             }
             harness.manager.stop(Duration.ZERO);
             harness.manager.pauseAndDrainLaunches(Duration.ZERO);

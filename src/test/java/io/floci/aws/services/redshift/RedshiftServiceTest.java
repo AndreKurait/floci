@@ -9,6 +9,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.docker.ContainerRejectedException;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -94,6 +95,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 
 class RedshiftServiceTest {
 
@@ -588,9 +590,9 @@ class RedshiftServiceTest {
         assertEquals(List.of(cluster), service.describeClusters("analytics"));
         assertEquals(List.of(new RedshiftService.TaggedResource(
                         "arn:aws:redshift:us-east-1:111111111111:cluster:analytics", "cluster", "team", "data")),
-                service.describeTags(null, "cluster", null));
+                service.describeTags(null, "cluster", null, null));
         assertEquals(List.of(), west.describeClusters(null));
-        assertEquals(List.of(), west.describeTags(null, "cluster", null));
+        assertEquals(List.of(), west.describeTags(null, "cluster", null, null));
         assertEquals(Optional.empty(), west.findClusterByArn("arn:aws:redshift:eu-west-1:111111111111:cluster:analytics"));
         for (Executable call : List.<Executable>of(
                 () -> west.describeClusters("analytics"),
@@ -683,7 +685,8 @@ class RedshiftServiceTest {
         cluster.setClusterStatus("available");
         when(clusterBackend.get("warehouse")).thenReturn(Optional.of(cluster));
         ObjectMapper mapper = JacksonConfig.jsonMapper();
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.storage().persistentPath()).thenReturn("target/test-data");
         RedshiftService original = new RedshiftService(sf, cm, config,
                 new RegionResolver("us-west-2", "111111111111"), proxyManager, dockerHostResolver,
                 credentialBroker, secretsManagerService, mapper, null, null,
@@ -1266,6 +1269,83 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void createClusterPersistsTags() {
+        Map<String, String> tags = new LinkedHashMap<>();
+        tags.put("env", "dev");
+        tags.put("team", "platform");
+        when(cm.start("111111111111", "c1", "admin", "pw"))
+                .thenReturn(new RedshiftContainerHandle("container", "c1", "localhost", 5432));
+
+        Cluster cluster = service.createCluster("c1", "dc2.large", "admin", "pw",
+                null, List.of(), List.of(), null, null, tags);
+
+        assertEquals(tags, cluster.getTags());
+        verify(clusterBackend, atLeastOnce()).flush();
+    }
+
+    @Test
+    void createClusterWithManagedMasterPasswordPersistsTags() {
+        Map<String, String> tags = Map.of("env", "prod");
+        Secret secret = new Secret();
+        secret.setArn("arn:aws:secretsmanager:us-east-1:111111111111:secret:redshift/c1-abc");
+        when(cm.start(eq("111111111111"), eq("c1"), eq("admin"), anyString()))
+                .thenReturn(new RedshiftContainerHandle("container", "c1", "localhost", 5432));
+        when(secretsManagerService.createSecret(anyString(), anyString(), isNull(), anyString(), isNull(),
+                anyList(), eq("redshift"), eq("us-east-1"))).thenReturn(secret);
+
+        Cluster cluster = service.createClusterWithManagedMasterPassword("c1", "dc2.large", "admin",
+                null, List.of(), List.of(), null, "us-east-1", null, null, tags, null);
+
+        assertEquals(tags, cluster.getTags());
+        verify(clusterBackend, atLeastOnce()).flush();
+    }
+
+    @Test
+    void createClusterRejectsInvalidTagsBeforeStartingContainer() {
+        Map<String, String> blankKey = Map.of(" ", "v");
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createCluster("c1", "dc2.large", "admin", "pw",
+                        null, List.of(), List.of(), null, null, blankKey)).getErrorCode());
+
+        Map<String, String> reservedKey = Map.of("AWS:stack", "v");
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createCluster("c1", "dc2.large", "admin", "pw",
+                        null, List.of(), List.of(), null, null, reservedKey)).getErrorCode());
+
+        Map<String, String> nullKey = new HashMap<>();
+        nullKey.put(null, "v");
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createCluster("c1", "dc2.large", "admin", "pw",
+                        null, List.of(), List.of(), null, null, nullKey)).getErrorCode());
+
+        Map<String, String> nullValue = new HashMap<>();
+        nullValue.put("k", null);
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createClusterWithManagedMasterPassword("c1", "dc2.large", "admin",
+                        null, List.of(), List.of(), null, "us-east-1", null, null, nullValue, null)).getErrorCode());
+
+        Map<String, String> longKey = Map.of("k".repeat(129), "v");
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createCluster("c1", "dc2.large", "admin", "pw",
+                        null, List.of(), List.of(), null, null, longKey)).getErrorCode());
+
+        Map<String, String> longValue = Map.of("k", "v".repeat(257));
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createClusterWithManagedMasterPassword("c1", "dc2.large", "admin",
+                        null, List.of(), List.of(), null, "us-east-1", null, null, longValue, null)).getErrorCode());
+
+        Map<String, String> tooMany = new LinkedHashMap<>();
+        for (int i = 0; i < 51; i++) {
+            tooMany.put("k" + i, "v" + i);
+        }
+        assertEquals("TagLimitExceededFault", assertThrows(AwsException.class,
+                () -> service.createCluster("c1", "dc2.large", "admin", "pw",
+                        null, List.of(), List.of(), null, null, tooMany)).getErrorCode());
+
+        verifyNoInteractions(cm);
+    }
+
+    @Test
     void createClusterPassesNodeTypeToContainerManager() {
         when(cm.start("111111111111", "c-ra3", "admin", "pw"))
                 .thenReturn(new RedshiftContainerHandle("c-ra3", "c-ra3", "localhost", 5432));
@@ -1331,6 +1411,9 @@ class RedshiftServiceTest {
         EmulatorConfig.StorageConfig storageConfig = mock(EmulatorConfig.StorageConfig.class);
         when(config.storage()).thenReturn(storageConfig);
         when(storageConfig.persistentPath()).thenReturn("target/test-data");
+        EmulatorConfig.ServiceStorageOverrides overrides =
+                mock(EmulatorConfig.ServiceStorageOverrides.class, RETURNS_DEEP_STUBS);
+        when(storageConfig.services()).thenReturn(overrides);
 
         EmulatorConfig.ServicesConfig servicesConfig =
                 mock(EmulatorConfig.ServicesConfig.class);
@@ -1563,9 +1646,9 @@ class RedshiftServiceTest {
 
         assertEquals(Map.of("env", "dev"), service.listTagsForResource(arn));
         assertEquals(List.of(new RedshiftService.TaggedResource(arn, "integration", "env", "dev")),
-                service.describeTags(null, "integration", null));
+                service.describeTags(null, "integration", null, null));
         assertEquals(List.of(new RedshiftService.TaggedResource(arn, "integration", "env", "dev")),
-                service.describeTags(arn, null, null));
+                service.describeTags(arn, null, null, null));
         AwsException missing = assertThrows(AwsException.class,
                 () -> service.createTags(INTEGRATION_ARN_PREFIX + "missing", Map.of("k", "v")));
         assertEquals("ResourceNotFoundFault", missing.getErrorCode());
@@ -4556,9 +4639,9 @@ class RedshiftServiceTest {
 
         assertEquals(Map.of("team", "data"), stored.get("limit-1"));
         assertEquals(List.of(new RedshiftService.TaggedResource(arn, "usagelimit", "team", "data")),
-                service.describeTags(arn, null, null));
+                service.describeTags(arn, null, null, null));
         assertEquals(List.of(new RedshiftService.TaggedResource(arn, "usagelimit", "team", "data")),
-                service.describeTags(null, "usagelimit", null));
+                service.describeTags(null, "usagelimit", null, null));
         assertEquals(Map.of("team", "data"), service.storedTags(arn));
         assertEquals(Map.of(), service.storedTags("arn:aws:redshift:eu-west-1:111111111111:usagelimit:limit-1"));
     }
@@ -4566,7 +4649,7 @@ class RedshiftServiceTest {
     @Test
     void describeTagsRejectsEventSubscriptionArnWithoutName() {
         AwsException e = assertThrows(AwsException.class, () ->
-                service.describeTags("arn:aws:redshift:us-east-1:111111111111:eventsubscription:", null, null));
+                service.describeTags("arn:aws:redshift:us-east-1:111111111111:eventsubscription:", null, null, null));
 
         assertEquals("InvalidParameterValue", e.getErrorCode());
     }
@@ -4579,12 +4662,42 @@ class RedshiftServiceTest {
         when(clusterBackend.get("my-cluster")).thenReturn(Optional.of(cluster));
 
         List<RedshiftService.TaggedResource> tagged =
-                service.describeTags("arn:aws:redshift:us-east-1:111111111111:cluster:my-cluster", null, null);
+                service.describeTags("arn:aws:redshift:us-east-1:111111111111:cluster:my-cluster", null, null, null);
 
         assertEquals(1, tagged.size());
         assertEquals("cluster", tagged.get(0).resourceType());
         assertEquals("env", tagged.get(0).tagKey());
         assertEquals("test", tagged.get(0).tagValue());
+    }
+
+    @Test
+    void describeTagsFiltersIndividualTagsWhenScanningClusters() {
+        Map<String, String> tags = Map.of("env", "prod", "team", "data");
+        assertEquals(Map.of(), describeClusterTags(tags, Map.of("TagValues.member.1", "staging")));
+        assertEquals(Map.of("env", "prod"), describeClusterTags(tags, Map.of(
+                "TagValues.member.1", "staging", "TagValues.member.2", "prod", "TagKeys.member.1", "env")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " "})
+    void describeTagsMatchesExplicitBlankValues(String value) {
+        Map<String, String> tags = Map.of("note", value, "env", "prod", "team", "data");
+        assertEquals(Map.of("note", value), describeClusterTags(tags, Map.of("TagValues.member.1", value)));
+        assertEquals(Map.of("note", value, "env", "prod"), describeClusterTags(tags, Map.of(
+                "TagValues.member.1", value, "TagValues.member.2", "prod")));
+    }
+
+    private Map<String, String> describeClusterTags(Map<String, String> tags, Map<String, String> filters) {
+        Cluster cluster = new Cluster();
+        cluster.setClusterIdentifier("analytics");
+        cluster.setTags(tags);
+        when(clusterBackend.scan(any())).thenReturn(List.of(cluster));
+        RedshiftQueryHandler query = new RedshiftQueryHandlerBuilder().service(service)
+                .regionResolver(regionResolver).build();
+        MultivaluedMap<String, String> params = RedshiftCalls.params("ResourceType", "cluster");
+        filters.forEach(params::putSingle);
+        String xml = RedshiftCalls.body(query.handle("DescribeTags", params));
+        return XmlParser.extractPairs(xml, "Tag", "Key", "Value");
     }
 
     @Test
@@ -4600,7 +4713,7 @@ class RedshiftServiceTest {
         when(parameterGroupBackend.scan(any())).thenReturn(List.of());
         when(subnetGroupBackend.scan(any())).thenReturn(List.of());
 
-        List<RedshiftService.TaggedResource> tagged = service.describeTags(null, "cluster", null);
+        List<RedshiftService.TaggedResource> tagged = service.describeTags(null, "cluster", null, null);
 
         assertEquals(1, tagged.size());
         assertEquals("cluster-a", extractResourceId(tagged.get(0).resourceName()));
@@ -4619,7 +4732,7 @@ class RedshiftServiceTest {
         when(snapshotCopyGrantBackend.scan(any())).thenReturn(List.of(grant));
 
         RedshiftService caller = region.equals("us-east-1") ? service : serviceIn(region);
-        List<RedshiftService.TaggedResource> tagged = caller.describeTags(null, "snapshotcopygrant", null);
+        List<RedshiftService.TaggedResource> tagged = caller.describeTags(null, "snapshotcopygrant", null, null);
 
         assertEquals(List.of(new RedshiftService.TaggedResource(
                 "arn:aws:redshift:" + region + ":111111111111:snapshotcopygrant:my-grant",
@@ -4635,7 +4748,7 @@ class RedshiftServiceTest {
         when(snapshotScheduleBackend.scan(any())).thenReturn(List.of(schedule));
 
         RedshiftService caller = region.equals("us-east-1") ? service : serviceIn(region);
-        List<RedshiftService.TaggedResource> tagged = caller.describeTags(null, "snapshotschedule", null);
+        List<RedshiftService.TaggedResource> tagged = caller.describeTags(null, "snapshotschedule", null, null);
 
         assertEquals(List.of(new RedshiftService.TaggedResource(
                 "arn:aws:redshift:" + region + ":111111111111:snapshotschedule:nightly-1",
@@ -4654,10 +4767,10 @@ class RedshiftServiceTest {
 
         assertEquals(List.of(new RedshiftService.TaggedResource(
                         "arn:aws:redshift:us-east-1:111111111111:snapshotcopygrant:my-grant", "snapshotcopygrant", "a", "1")),
-                service.describeTags("arn:aws:redshift:us-east-1:111111111111:snapshotcopygrant:my-grant", null, null));
+                service.describeTags("arn:aws:redshift:us-east-1:111111111111:snapshotcopygrant:my-grant", null, null, null));
         assertEquals(List.of(new RedshiftService.TaggedResource(
                         "arn:aws:redshift:us-east-1:111111111111:snapshotschedule:nightly-1", "snapshotschedule", "b", "2")),
-                service.describeTags("arn:aws:redshift:us-east-1:111111111111:snapshotschedule:nightly-1", null, null));
+                service.describeTags("arn:aws:redshift:us-east-1:111111111111:snapshotschedule:nightly-1", null, null, null));
     }
 
     /**
@@ -5123,7 +5236,7 @@ class RedshiftServiceTest {
             assertEquals(404, create.getHttpStatus());
             assertThrows(AwsException.class, () -> service.deleteTags(foreign, List.of("keep")), foreign);
             assertThrows(AwsException.class, () -> service.listTagsForResource(foreign), foreign);
-            assertThrows(AwsException.class, () -> service.describeTags(foreign, null, null), foreign);
+            assertThrows(AwsException.class, () -> service.describeTags(foreign, null, null, null), foreign);
         }
         assertEquals(Map.of("keep", "me"), service.listTagsForResource(local),
                 "a foreign ARN changed the local resource's tags");

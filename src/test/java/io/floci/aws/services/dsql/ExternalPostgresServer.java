@@ -115,7 +115,7 @@ public final class ExternalPostgresServer implements AutoCloseable {
      * Pulls {@code image} only when the daemon does not have it, so a lane with pre-seeded, pinned images and
      * pulls refused still runs the fixture; an absent image is pulled, waiting up to 120 seconds.
      */
-    static void ensureImageCached(DockerClient dockerClient, String image) throws InterruptedException {
+    public static void ensureImageCached(DockerClient dockerClient, String image) throws InterruptedException {
         try {
             dockerClient.inspectImageCmd(image).exec();
             return;

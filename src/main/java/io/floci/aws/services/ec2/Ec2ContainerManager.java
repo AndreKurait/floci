@@ -287,6 +287,9 @@ public class Ec2ContainerManager {
      * write would restore it as {@code pending} or {@code shutting-down} for good.
      */
     private volatile Consumer<Instance> persister = instance -> { };
+    /** The guest container of each instance that seed files name, and the images of the AMIs they do ({@link #seeded}). */
+    private volatile Map<String, String> seededGuests = Map.of();
+    private volatile Set<String> seededImages = Set.of();
     /** API reboots queued or running per container, distinct from guest reboot observation. */
     private final Map<String, Integer> apiReboots = new ConcurrentHashMap<>();
     private final Clock clock;
@@ -1179,6 +1182,9 @@ public class Ec2ContainerManager {
         try {
             executor.execute(new WorkerTask(() -> RequestScopes.runAs(accountId, region, () -> {
                 try {
+                    if (isLaunchCancelled(instance)) {
+                        return;
+                    }
                     String instanceId = instance.getInstanceId();
                 // IMDS endpoint that this container should use
                 String flociHost = dockerHostResolver.resolve();
@@ -2361,6 +2367,17 @@ public class Ec2ContainerManager {
     /** Called when an instance's guest could not be kept running, so that the instance stops. */
     void setGuestGivenUpHandler(Consumer<Instance> guestGivenUpHandler) {
         this.guestGivenUpHandler = guestGivenUpHandler;
+    }
+
+    /**
+     * Names what the records say that EC2 keeps in memory but read from seed files
+     * ({@code floci.storage.memory.load-on-start}) at its start: the guest container by instance, with its root disk, and
+     * the images that AMIs were captured in. The files still name them when the process ends, for the next one that reads
+     * them, so this one never removes them. An instance that ends is stopped.
+     */
+    public void seeded(Map<String, String> guests, Set<String> images) {
+        seededGuests = Map.copyOf(guests);
+        seededImages = Set.copyOf(images);
     }
 
     void setPersister(Consumer<Instance> persister) {
@@ -3936,20 +3953,25 @@ public class Ec2ContainerManager {
      * Starts a previously stopped container, executing postStart once the container is running.
      */
     public void start(Instance instance, Runnable postStart) {
-        start(instance, null, postStart);
+        start(instance, null, postStart, null);
     }
 
-    public void start(Instance instance, Runnable beforeStart, Runnable postStart) {
+    /**
+     * As above; {@code beforeStart} runs before the container is started, and {@code onFailedStart} when it does not
+     * start and the instance is back to stopped, before that is stored, so the caller can take back what it changed for
+     * the start.
+     */
+    public void start(Instance instance, Runnable beforeStart, Runnable postStart, Runnable onFailedStart) {
         Runnable callbackCompleted = admitCallback(true);
         try {
-            startTracked(instance, beforeStart, postStart, callbackCompleted);
+            startTracked(instance, beforeStart, postStart, onFailedStart, callbackCompleted);
         } catch (RuntimeException | Error failure) {
             callbackCompleted.run();
             throw failure;
         }
     }
 
-    private void startTracked(Instance instance, Runnable beforeStart, Runnable postStart,
+    private void startTracked(Instance instance, Runnable beforeStart, Runnable postStart, Runnable onFailedStart,
                               Runnable callbackCompleted) {
         InstanceState pending = InstanceState.pending();
         if (leftToLaunch(instance, pending)) {
@@ -3992,9 +4014,14 @@ public class Ec2ContainerManager {
                     if (firewallManager != null && firewallManager.enabled() && !namespace.securityGroupsEnforced()) {
                         throw new IllegalStateException("Recreate the EC2 instance to enable security-group enforcement");
                     }
-                    registerProtectedStartAddress(instance, namespace.privateAddress(), addedMetadataAddresses);
-                    if (!Objects.equals(namespace.privateAddress(), namespace.transportAddress())) {
-                        registerProtectedStartAddress(instance, namespace.transportAddress(), addedMetadataAddresses);
+                    Set<String> addresses = new LinkedHashSet<>();
+                    addresses.add(namespace.privateAddress());
+                    addresses.add(namespace.transportAddress());
+                    // The helper asks for metadata from its address on the EC2 control network where it is on that one,
+                    // which a Floci started since the launch does not know.
+                    attachments(namespace.helperId()).values().forEach(network -> addresses.add(network.getIpAddress()));
+                    for (String address : addresses) {
+                        registerProtectedStartAddress(instance, address, addedMetadataAddresses);
                     }
                     configureLinkLocalMetadataEndpoint(namespace.helperId(), instance,
                             metadataHost(instance, namespace.helperId(), true), config.services().ec2().imdsPort(),
@@ -4019,17 +4046,13 @@ public class Ec2ContainerManager {
                 confirmedRunning = running;
                 setUpMetadataEndpoint = refreshStartedContainerAddresses(instance, containerId, namespace);
             } catch (InterruptedException e) {
-                if (instance.compareAndSetState(pending, InstanceState.stopped())) {
-                    persist(instance);
-                }
+                settleFailedStart(instance, pending, onFailedStart);
                 rollbackProtectedMetadataRegistration(instance, addedMetadataAddresses);
                 Thread.currentThread().interrupt();
                 return;
             } catch (Exception e) {
                 LOG.warnv("Error starting EC2 container {0}: {1}", containerId, e.getMessage());
-                if (instance.compareAndSetState(pending, InstanceState.stopped())) {
-                    persist(instance);
-                }
+                settleFailedStart(instance, pending, onFailedStart);
                 rollbackProtectedMetadataRegistration(instance, addedMetadataAddresses);
                 return;
             }
@@ -4060,6 +4083,16 @@ public class Ec2ContainerManager {
             }
             setUpGuestWhileRunning(instance, containerId, running, setUpMetadataEndpoint);
         }), callbackCompleted);
+    }
+
+    /** Leaves an instance whose container did not start stopped, unless something moved it on meanwhile. */
+    private void settleFailedStart(Instance instance, InstanceState pending, Runnable onFailedStart) {
+        if (instance.compareAndSetState(pending, InstanceState.stopped())) {
+            if (onFailedStart != null) {
+                onFailedStart.run();
+            }
+            persist(instance);
+        }
     }
 
     private void registerProtectedStartAddress(Instance instance, String address, Set<String> addedAddresses) {
@@ -4305,6 +4338,9 @@ public class Ec2ContainerManager {
                 String nbdInstance = labels.get(Ec2GuestVmVolumes.NBD_INSTANCE_LABEL);
                 if (nbdInstance != null && !nbdInstance.isBlank() && region != null && !region.isBlank()
                         && stillDeclared.test(region, nbdInstance)) {
+                    continue;
+                }
+                if (FlociOwnership.keptByAnotherState(config, labels)) {
                     continue;
                 }
                 try {
@@ -4970,6 +5006,10 @@ public class Ec2ContainerManager {
             unpublishedSshWarnings.remove(instance.getInstanceId());
             sharedNetworkNotices.remove(instance.getInstanceId());
         }
+        if (seededGuests.containsKey(instance.getInstanceId())) {
+            return registerTermination(new TerminationCleanup(instance, accountId, region, capturedHelperId, afterTeardown,
+                    task -> leaveSeededGuest(task, containerId, containerIp, imdsSourceIp)));
+        }
         // Capture ownership before asynchronous Docker cleanup permits a replacement registration.
         Runnable firewallCleanup = firewallManager != null && firewallManager.enabled() && firewallEniId != null
                 ? firewallManager.captureUnregister(firewallEniId) : null;
@@ -5087,8 +5127,46 @@ public class Ec2ContainerManager {
                 task.callbackReady = containerGone;
             }
         });
-        TerminationCleanup existing = pendingTerminations.putIfAbsent(instance.getInstanceId(), cleanup);
+        return registerTermination(cleanup);
+    }
+
+    private TerminationCleanup registerTermination(TerminationCleanup cleanup) {
+        TerminationCleanup existing = pendingTerminations.putIfAbsent(cleanup.instance.getInstanceId(), cleanup);
         return existing == null ? cleanup : existing;
+    }
+
+    /**
+     * Ends a {@link #seeded} instance for this run alone: its guest is stopped as at a shutdown, so it keeps its root
+     * disk and its network helper, which holds its address, its firewall and its SSH port. A guest that this run put in
+     * its place, with another root volume, is removed.
+     */
+    private void leaveSeededGuest(TerminationCleanup task, String containerId, String containerIp, String imdsSourceIp) {
+        Instance instance = task.instance;
+        boolean guestEnded = containerId == null
+                || (seededGuests.containsValue(containerId) ? stopAndConfirm(instance) : removeContainer(containerId));
+        synchronized (instance) {
+            instance.markTerminated(clock.millis());
+            instance.setInterfacesFreed(guestEnded);
+            if (guestEnded) {
+                instance.setGpuDevices(null);
+                instance.setGpuDevicesUnidentified(false);
+            }
+        }
+        persist(instance);
+        if (!guestEnded) {
+            return;
+        }
+        cleanupStep(task, "port forwards", () -> portForwardManager.unpublishAll(instance));
+        cleanupStep(task, "own usage", () -> {
+            if (ownUsage != null) {
+                ownUsage.forget(instance.getInstanceId());
+            }
+        });
+        cleanupStep(task, "bridge metadata", () -> metadataServer.unregisterContainer(containerIp, instance));
+        cleanupStep(task, "IMDS metadata", () -> metadataServer.unregisterContainer(imdsSourceIp, instance));
+        cleanupStep(task, "instance metadata", () -> metadataServer.unregisterInstance(instance));
+        task.callbackReady = true;
+        task.complete = task.completedSteps.size() == 5;
     }
 
     private static final class TerminationCleanup {
@@ -5261,7 +5339,8 @@ public class Ec2ContainerManager {
                 return true;
             }
         }
-        if (!removeContainer(ContainerStorageHelper.resourceName(config, "ec2", null, instance.getInstanceId()))) {
+        if (!seededGuests.containsKey(instance.getInstanceId())
+                && !removeContainer(ContainerStorageHelper.resourceName(config, "ec2", null, instance.getInstanceId()))) {
             return false;
         }
         synchronized (instance) {
@@ -5694,7 +5773,9 @@ public class Ec2ContainerManager {
             uncountNew.run();
         }
         try {
-            lifecycleManager.removeIfExists(oldId);
+            if (!seededGuests.containsValue(oldId)) {
+                lifecycleManager.removeIfExists(oldId);
+            }
         } catch (RuntimeException e) {
             LOG.warnv("Could not remove the replaced guest {0} of EC2 instance {1}: {2}",
                     oldId, instanceId, e.getMessage());
@@ -5928,14 +6009,15 @@ public class Ec2ContainerManager {
 
     /**
      * Removes an image previously produced by {@link #commitInstance}. Called when the AMI that
-     * owns it is deregistered, so captures do not accumulate on disk indefinitely.
+     * owns it is deregistered, so captures do not accumulate on disk indefinitely. A {@link #seeded}
+     * one stays, and the caller drops its reference all the same.
      *
      * @return true when the layer is known to be gone, either removed now or already absent;
      *         false when the daemon refused, in which case the caller must keep the reference
      *         so the layer can still be found and removed later
      */
     public boolean removeCommittedImage(String tag) {
-        if (tag == null) {
+        if (tag == null || seededImages.contains(tag)) {
             return true;
         }
         try {

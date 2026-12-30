@@ -121,6 +121,19 @@ class S3ServiceTest {
         assertEquals(logging, s3Service.getBucketLogging("bucket"));
     }
 
+    @Test
+    void restoringABucketSnapshotFromBeforeWebsitesWereInItKeepsTheWebsite() {
+        s3Service.createBucket("bucket", "us-east-1");
+        ObjectNode snapshot = (ObjectNode) JacksonConfig.jsonMapper()
+                .readTree(s3Service.snapshotBucketConfiguration("bucket"));
+        snapshot.remove("websiteConfiguration");
+        s3Service.putBucketWebsite("bucket", new WebsiteConfiguration("index.html", null));
+
+        s3Service.restoreBucketConfiguration("bucket", snapshot.toString());
+
+        assertEquals("index.html", s3Service.getBucketWebsite("bucket").getIndexDocument());
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
             <LoggingEnabled/> | MalformedXML | The XML you provided was not well-formed or did not validate against our published schema
@@ -2096,13 +2109,14 @@ class S3ServiceTest {
         websiteBucket("index.html", "error.html");
         s3Service.putObject("site", "error.html", "missing".getBytes(), "text/html", null);
         WebsiteConfiguration configuration = s3Service.getBucketWebsite("site");
-        configuration.setRoutingRules(List.of(new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("app/", 404),
-                new WebsiteRoutingRule.Redirect(null, null, null, "app.html", 302))));
+        WebsiteRoutingRule rule = new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("app/", "404"),
+                new WebsiteRoutingRule.Redirect(null, null, null, "app.html", "302"));
+        configuration.setRoutingRules(List.of(rule));
         s3Service.putBucketWebsite("site", configuration);
 
         assertInstanceOf(S3Service.WebsiteResolution.NotAWebsite.class,
                 s3Service.resolveWebsiteRequest("site", "app/route", false, UNSIGNED));
-        assertEquals(new S3Service.WebsiteResolution.RedirectByRule(null, null, "app.html", 302),
+        assertEquals(new S3Service.WebsiteResolution.RedirectByRule(rule),
                 s3Service.resolveWebsiteError("site", "app/route", UNSIGNED, 404));
         assertInstanceOf(S3Service.WebsiteResolution.ErrorDocument.class,
                 s3Service.resolveWebsiteError("site", "other", UNSIGNED, 404));
@@ -2128,6 +2142,21 @@ class S3ServiceTest {
         assertEquals(404,
                 assertInstanceOf(S3Service.WebsiteResolution.ErrorDocument.class,
                         s3Service.resolveWebsiteError("site", "missing", UNSIGNED, 500)).status());
+    }
+
+    @Test
+    void routingRuleWinsOverTheRedirectLocationOfTheObject() {
+        s3Service.createBucket("site", "us-east-1");
+        s3Service.putObject("site", "old/page.html", "x".getBytes(), "text/html", null,
+                new PutObjectOptions().withWebsiteRedirectLocation("/elsewhere.html"));
+        WebsiteRoutingRule rule = new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("old/", null),
+                new WebsiteRoutingRule.Redirect(null, null, "new/", null, null));
+        WebsiteConfiguration configuration = new WebsiteConfiguration("index.html", null);
+        configuration.setRoutingRules(List.of(rule));
+        s3Service.putBucketWebsite("site", configuration);
+
+        assertEquals(new S3Service.WebsiteResolution.RedirectByRule(rule),
+                s3Service.resolveWebsiteRequest("site", "old/page.html", false, UNSIGNED));
     }
 
     @Test
@@ -2239,6 +2268,41 @@ class S3ServiceTest {
         Bucket reloaded = mapper.readValue(mapper.writeValueAsString(bucket), Bucket.class);
         assertEquals("<Id>a</Id>", reloaded.getAnalyticsConfigurations().get("a"));
         assertEquals("<Id>i</Id>", reloaded.getInventoryConfigurations().get("i"));
+    }
+
+    @Test
+    void websiteRoutingRulesSurviveAJacksonRoundTrip() throws Exception {
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
+        WebsiteConfiguration configuration = new WebsiteConfiguration("index.html", null);
+        configuration.setRoutingRules(List.of(
+                new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("docs/", "404"),
+                        new WebsiteRoutingRule.Redirect("https", "example.com", "documents/", null, "302")),
+                new WebsiteRoutingRule(null, new WebsiteRoutingRule.Redirect(null, null, null, "a.html", null))));
+        Bucket bucket = new Bucket("persisted-website");
+        bucket.setWebsiteConfiguration(configuration);
+
+        Bucket reloaded = mapper.readValue(mapper.writeValueAsString(bucket), Bucket.class);
+
+        assertEquals(configuration.getRoutingRules(), reloaded.getWebsiteConfiguration().getRoutingRules());
+    }
+
+    /** An earlier version stored the codes of the rules as numbers. */
+    @Test
+    void websiteRoutingRulesStoredWithNumericCodesAreRead() throws Exception {
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
+
+        WebsiteConfiguration stored = mapper.readValue("""
+                {"indexDocument":"index.html","routingRules":[{
+                 "condition":{"keyPrefixEquals":"docs/","httpErrorCodeReturnedEquals":404},
+                 "redirect":{"replaceKeyWith":"gone.html","httpRedirectCode":302}}]}
+                """, WebsiteConfiguration.class);
+
+        assertEquals(List.of(new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("docs/", "404"),
+                new WebsiteRoutingRule.Redirect(null, null, null, "gone.html", "302"))), stored.getRoutingRules());
     }
 
     @Test

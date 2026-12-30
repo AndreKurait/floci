@@ -19,9 +19,12 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -71,6 +74,17 @@ public final class SharedDaemon {
     public static ContainerLifecycleManager lifecycleOn(DockerClient docker) {
         return new ContainerLifecycleManager(docker, docker, mock(ImageCacheService.class),
                 mock(ContainerDetector.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
+    }
+
+    /** Has the mock {@code lifecycle} ask {@code docker} whose container a name is, as a real one does. */
+    public static void asks(ContainerLifecycleManager lifecycle, DockerClient docker) {
+        ContainerLifecycleManager real = lifecycleOn(docker);
+        doAnswer(removal -> {
+            real.removeIfFlociCreatedExistsStrict(removal.getArgument(0), true, removal.getArgument(2));
+            return null;
+        }).when(lifecycle).removeIfFlociCreatedExistsStrict(anyString(), eq(true), any());
+        lenient().when(lifecycle.ownContainerId(anyString(), any())).thenAnswer(
+                look -> real.ownContainerId(look.getArgument(0), look.getArgument(1)));
     }
 
     /** Runs {@code start}, which must fail because another's container has {@code name}, and leave that container. */

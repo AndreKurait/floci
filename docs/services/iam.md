@@ -3401,12 +3401,12 @@ for the request beside those the request names: EC2's `RunInstances`, whose scen
 `EC2-VPC-EBS-Subnet`, `EC2-VPC-InstanceStore` and the others) require a security group in every one, a network
 interface in every VPC one, a volume in each EBS one and a subnet only in the `-Subnet` ones, is checked on
 `volume/*` for each volume it makes, the root every Floci launch makes among them, on `network-interface/*` for the
-interface it makes unless
-it is placed on an existing one, and on the `default` security group of the VPC it is placed in (by its subnet, else
-its zone or its dedicated host's) where it has no group of its own, of its launch template's or of an existing
-interface; a launch naming no subnet is not checked on the default subnet it takes, and is placed in the subnet the
-check took for it, refused if that subnet is gone by then. The EC2 User Guide's policy that "allows users to launch
-instances using only the specified AMIs" lists `volume/*`, `security-group/*` and `network-interface/*` beside the
+interface it makes unless it is placed on an existing one, on the `default` security group of the VPC it is placed in
+(by its subnet, else its zone or its dedicated host's) where it has no group of its own, of its launch template's or of
+an existing interface, and on the subnet it is placed in, the one it names, its existing interface's, or the one it
+takes naming none, as the guide's Subnets example checks it ("The group can't launch instances into any another
+subnet"). A launch naming no subnet is placed in the subnet its check took for it, refused if that subnet is gone by
+then. The EC2 User Guide's policy that "allows users to launch instances using only the specified AMIs" lists `volume/*`, `security-group/*` and `network-interface/*` beside the
 images, so it lets a launch through, a policy leaving out either made resource refuses every launch, and one allowing a
 single group refuses a launch taking the VPC's default. `tools/aws/fetch_required_resource_types.py` copies each
 scenario's starred types from the reference's page, `used` in `iam-request-resources.json` marks each type a scenario
@@ -6168,7 +6168,11 @@ floci populates:
   changing it: a share the caller may see, an invitation sent to it, an application of its account, a deployment or
   revision of its account and the request's Region. A key whose member the record does not hold stays absent: Floci's
   resource shares hold no `resourceShareConfiguration`, so their `ram:RetainSharingOnAccountLeaveOrganization` is
-  absent, and its ElastiCache snapshots no `KmsKeyId`, so their `elasticache:KmsKeyId` is absent.
+  absent, and its ElastiCache snapshots no `KmsKeyId`, so their `elasticache:KmsKeyId` is absent. A key is read for
+  the actions of a service the Service Reference lists it for (`policyConditionKeys`), whatever service the request is
+  of: an EC2 resource's keys for EC2's own actions, but not for `ssm:SendCommand` on the instance it runs on or
+  `ebs:StartSnapshot` on a snapshot, and a KMS key's not for `kinesis:StartStreamEncryption`, whose services list none
+  of them.
 - A VPC peering connection's `ec2:AccepterVpc` and `ec2:RequesterVpc`: the ARN of each VPC it joins, in
   that VPC's own Region and account, from the `AccepterVpcInfo` and `RequesterVpcInfo` it holds, for
   `AcceptVpcPeeringConnection`, `RejectVpcPeeringConnection`, `DeleteVpcPeeringConnection` and
@@ -6299,6 +6303,14 @@ floci populates:
   A launch configuration needs none of this, nor do the launches the group makes later, which use the
   service-linked role. A stack's `AWS::AutoScaling::AutoScalingGroup` is checked for the launch templates its template
   names, also by an update that changes only its sizes.
+- `LaunchInstances`: the EC2 Auto Scaling User Guide's
+  [page](https://docs.aws.amazon.com/autoscaling/ec2/userguide/launching-instances-synchronous-provisioning.html) says
+  "You must have permissions for the following IAM actions" and lists `autoscaling:LaunchInstances`, `ec2:CreateFleet`
+  and `ec2:DescribeLaunchTemplateVersions`. So the caller also needs `ec2:DescribeLaunchTemplateVersions`, and
+  `ec2:CreateFleet` on what a fleet from the group's launch template names (the fleet, the instances, the template)
+  and on each subnet the request may launch in: the one it names, or those of the group in the zone it names. The list
+  has neither `ec2:RunInstances` nor `iam:PassRole`, which are not asked. Both calls are made for the caller, so
+  `aws:ViaAWSService` is true.
 - A launch template named by its name: botocore documents a `LaunchTemplateId` and a `LaunchTemplateName` beside it in
   one structure as given instead of each other ("You must specify either the launch template ID or the launch template
   name, but not both"), so `RunInstances` naming its template by `LaunchTemplate.LaunchTemplateName` is checked on the
@@ -6315,6 +6327,13 @@ floci populates:
   that id, and so are the other requests taking an `EnvironmentId` beside an `EnvironmentName`. A name given names the
   environment, the id beside it read no more. Kinesis's `StreamId`, "Not Implemented. Reserved for future use", names
   nothing.
+- A member taking one type by its name or its ARN and another by its ARN alone: botocore documents
+  `RestoreDBClusterFromSnapshot`'s `SnapshotIdentifier` so ("You can use either the name or the Amazon Resource Name
+  (ARN) to specify a DB cluster snapshot. However, you can use only the ARN to specify a DB snapshot."), so the restore
+  is checked on the DB cluster snapshot a name or a cluster snapshot's ARN gives, `cluster-snapshot:<name>` for RDS's
+  and DocumentDB's alike, and on the DB snapshot a DB snapshot's ARN gives, with no cluster snapshot of that ARN read
+  as a name. Floci's restore then refuses the DB snapshot, restoring a cluster from a cluster snapshot alone. The rows are
+  generated by `tools/aws/regen_iam_request_resources.py` from that documentation.
 - A fleet's launch templates and overrides: botocore documents the `Overrides` of each of CreateFleet's
   `LaunchTemplateConfigs` as "Any parameters that you specify override the same parameters in the launch template.", so
   `CreateFleet` is checked on each config's launch template, by its `LaunchTemplateId`, and on each override's subnet,
@@ -7588,7 +7607,8 @@ floci populates:
   documents those members as "Default: The same as source", "Default: The same DB instance class as the original DB
   instance" and "Default: Inherits the value from the source DB instance", and the request condition key table reads
   that as its `sourceMembers`. A `RestoreDBInstanceFromDBSnapshot` leaving its `Iops` out has the snapshot's for
-  `rds:Piops`, `0` where it has none: "If this parameter isn't specified, the IOPS value is taken from the backup." The
+  `rds:Piops`, `0` where it has none: "If this parameter isn't specified, the IOPS value is taken from the backup." One
+  on `io1` or `io2` whose IOPS were not kept gives no `rds:Piops`. The
   snapshot of a cluster has no class to give, and no IOPS here. A restore that gives an `Engine` is
   checked with its source's all the same, as the DB instance it makes is of that engine. Any other member left out gives no key,
   except on a `RestoreDBInstanceToPointInTime` naming its source by `SourceDBInstanceIdentifier`, which is checked on

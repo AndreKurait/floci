@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import jakarta.ws.rs.HttpMethod;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -27,8 +26,8 @@ public final class S3ConflictingParameters {
         List<String> subresources = S3BucketSubresources.ofObjects().names();
         List<String> named = query.stream().filter(name -> SELECTORS.contains(name) || subresources.contains(name))
                 .sorted().toList();
-        return PAIRS.contains(named) ? Optional.of(new AwsException("InvalidArgument",
-                "Conflicting query string parameters: " + String.join(", ", named), 400,
-                Map.of("ArgumentName", "ResourceType", "ArgumentValue", named.getFirst()))) : Optional.empty();
+        return PAIRS.contains(named) ? Optional.of(S3ArgumentRefusals.invalidArgument(
+                "Conflicting query string parameters: " + String.join(", ", named), "ResourceType",
+                named.getFirst())) : Optional.empty();
     }
 }

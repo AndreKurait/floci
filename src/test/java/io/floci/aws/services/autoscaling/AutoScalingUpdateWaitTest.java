@@ -66,7 +66,8 @@ class AutoScalingUpdateWaitTest {
         MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
         parameters.putSingle("AutoScalingGroupName", GROUP);
         parameters.putSingle("DesiredCapacity", String.valueOf(desired));
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class));
         return CompletableFuture.supplyAsync(() -> handler.handle("UpdateAutoScalingGroup", parameters, REGION).getStatus());
     }
 

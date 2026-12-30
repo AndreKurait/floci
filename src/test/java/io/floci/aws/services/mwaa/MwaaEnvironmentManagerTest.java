@@ -121,6 +121,9 @@ class MwaaEnvironmentManagerTest {
         config = Mockito.mock(EmulatorConfig.class);
         when(config.docker()).thenReturn(dockerConfig);
         when(config.services()).thenReturn(servicesConfig);
+        EmulatorConfig.StorageConfig storage = Mockito.mock(EmulatorConfig.StorageConfig.class);
+        when(storage.mode()).thenReturn("memory");
+        when(config.storage()).thenReturn(storage);
         when(config.defaultRegion()).thenReturn("us-east-1");
         when(config.port()).thenReturn(4566);
 
@@ -2047,6 +2050,18 @@ class MwaaEnvironmentManagerTest {
                 verify(lifecycleManager).removeOwnedVolume(volume);
                 verify(lifecycleManager).removeOwnedVolume(legacy(volume));
             }
+        }
+
+        /** A Floci started on the state directory again brings the environment back on them. */
+        @Test
+        void aRunInMemoryKeepsTheVolumesOfAnEnvironmentThatASeedFileNames() {
+            when(lifecycleManager.volumeLabelsStrict(dbName()))
+                    .thenReturn(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
+
+            manager.stopEnvironment(environment);
+
+            verify(lifecycleManager, never()).removeOwnedVolume(dbName());
+            verify(lifecycleManager).removeOwnedVolume(airflowName() + "-dags");
         }
 
         @Test

@@ -8,7 +8,7 @@ import java.util.Map;
 import java.util.Set;
 
 /** The limits of a queue's tags, with the answers AWS was recorded giving (wire/sqs of its evaluation suite). */
-final class SqsQueueTags {
+public final class SqsQueueTags {
 
     private static final String AWS_PREFIX = "aws:";
     private static final int MAX_TAGS = 50;
@@ -31,7 +31,7 @@ final class SqsQueueTags {
      *
      * @param held what the queue has, empty for one that is created
      */
-    static void checkAdded(String queueName, Map<String, String> held, Map<String, String> added) {
+    public static void checkAdded(String queueName, Map<String, String> held, Map<String, String> added) {
         if (added == null || added.isEmpty()) {
             return;
         }

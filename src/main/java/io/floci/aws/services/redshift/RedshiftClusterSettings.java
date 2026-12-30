@@ -6,6 +6,8 @@ import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * Settings of a provisioned cluster that Floci stores and reports without acting on them: encryption, the
  * maintenance window and track, version upgrades, enhanced VPC routing, the Availability Zone and its
@@ -93,10 +95,6 @@ public record RedshiftClusterSettings(Boolean encrypted, String kmsKeyId, String
             default -> throw new AwsException("InvalidParameterValue",
                     "Invalid cluster type. Cluster type can be one of multi-node or single-node", 400);
         }
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private static String normalizedWindow(String window) {

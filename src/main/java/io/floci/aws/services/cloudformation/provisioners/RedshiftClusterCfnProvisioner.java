@@ -35,6 +35,8 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * Provisions AWS::Redshift::Cluster and its metadata companion types, replacing the generic
  * unsupported-type stub for AWS::Redshift::*. Injects only RedshiftService; discovered by
@@ -303,7 +305,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         } else if (manageMasterPassword) {
             String kmsKeyId = ctx.resolveOptional(props, "MasterPasswordSecretKmsKeyId");
             cluster = redshiftService.createClusterWithManagedMasterPassword(id, nodeType, masterUsername,
-                    subnetGroup, securityGroups, List.of(), kmsKeyId, ctx.region(), null, null,
+                    subnetGroup, securityGroups, List.of(), kmsKeyId, ctx.region(), null, null, null,
                     operationCaller.caller(ctx.region()));
         } else {
             cluster = redshiftService.createCluster(id, nodeType, masterUsername, masterUserPassword,
@@ -379,10 +381,6 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().remove("MasterPasswordSecretArn");
         }
         r.getAttributes().put("ClusterNamespaceArn", namespaceArn(ctx, id));
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     /**

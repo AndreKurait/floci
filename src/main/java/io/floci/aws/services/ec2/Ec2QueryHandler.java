@@ -141,6 +141,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.anyParamStartsWith;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.boolParam;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.booleanResponse;
@@ -1959,10 +1960,6 @@ public class Ec2QueryHandler {
         }
         xml.elem("deleteReplacedRootVolume", String.valueOf(Boolean.TRUE.equals(task.getDeleteReplacedRootVolume())));
         return xml.build();
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private Response handleDescribeInstanceStatus(MultivaluedMap<String, String> p, String region) {
@@ -7450,8 +7447,7 @@ public class Ec2QueryHandler {
             throw new AwsException("MissingParameter", "The request must contain the parameter Attribute", 400);
         }
         checkDryRun(p);
-        NetworkInterface ni = service.describeNetworkInterfaces(region, List.of(networkInterfaceId), Map.of())
-                .networkInterfaces().getFirst();
+        NetworkInterface ni = service.networkInterfaceForAttribute(region, networkInterfaceId);
         XmlBuilder xml = startResponse("DescribeNetworkInterfaceAttribute")
                 .elem("networkInterfaceId", ni.getNetworkInterfaceId());
         switch (attribute) {

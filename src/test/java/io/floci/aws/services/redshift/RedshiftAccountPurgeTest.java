@@ -177,6 +177,65 @@ class RedshiftAccountPurgeTest {
         assertTrue(service.reserveProxyPort(stuck.getProxyPort()));
     }
 
+    // Catches: a run in memory that deletes the dumps another run keeps, or that no longer reads those of its seeds.
+    @Test
+    void aRunInMemoryReadsTheDumpsAnotherRunKeptAndLeavesThem() throws Exception {
+        service.createCluster("warehouse", "dc2.large", "admin", "Secret123");
+        Path kept = Path.of(service.createSnapshot("nightly", "warehouse").getSqlDump());
+        assertEquals(dumps(CLOSED).toAbsolutePath(), kept.getParent());
+        Snapshot automated = service.createSnapshot("automated", "warehouse");
+        automated.setSnapshotType("automated");
+        snapshots.putForAccount(CLOSED, "automated", automated);
+        openInMemory();
+
+        assertEquals(kept, service.tableRestoreSource("warehouse", "nightly").dump());
+        service.restoreFromClusterSnapshot("restored", "nightly");
+        verify(containers).restoreSnapshot(CLOSED, "restored", "admin", kept);
+        Path copied = Path.of(service.copyClusterSnapshot("automated", "copied", null, null).getSqlDump());
+        assertEquals("-- dump", Files.readString(copied));
+        Path taken = Path.of(service.createSnapshot("taken", "warehouse").getSqlDump());
+        assertFalse(copied.startsWith(dumps(CLOSED)) || taken.startsWith(dumps(CLOSED)));
+        service.deleteSnapshot("nightly");
+        service.deleteSnapshot("taken");
+        assertTrue(Files.exists(kept));
+        assertFalse(Files.exists(taken));
+
+        service.purgeAccount(CLOSED);
+        assertFalse(Files.exists(copied));
+        service.clear();
+        service.onStop(null);
+        assertEquals("-- dump", Files.readString(kept));
+        assertEquals("-- dump", Files.readString(Path.of(automated.getSqlDump())));
+    }
+
+    // Catches: a run in memory leaving data on disk that no record names any more.
+    @Test
+    void theDumpsOfARunInMemoryGoWithItOrAtTheNextStart() throws Exception {
+        openInMemory();
+        service.onStart(null);
+        service.clear();
+        service.purgeAccount(OTHER);
+        service.onStop(null);
+        assertFalse(Files.exists(directory.resolve("@memory")), "a run without snapshots leaves nothing behind");
+        service.createCluster("warehouse", "dc2.large", "admin", "Secret123");
+        Path dump = Path.of(service.createSnapshot("nightly", "warehouse").getSqlDump());
+        assertTrue(Files.exists(dump));
+
+        service.onStop(null);
+        assertFalse(Files.exists(dump));
+
+        Files.writeString(Files.createDirectories(dump.getParent()).resolve("killed.sql"), "-- dump");
+        service.onStart(null);
+        assertFalse(Files.exists(dump.getParent()));
+    }
+
+    private void openInMemory() {
+        when(config.storage().mode()).thenReturn("memory");
+        when(config.storage().memory().loadOnStart()).thenReturn(true);
+        when(access.storageMode("redshift")).thenReturn("memory");
+        open();
+    }
+
     // Catches: a container a failed create could not remove running on, for which no cluster is on record.
     @Test
     void aBackendWithoutARecordIsStoppedAndAWorkgroupsLeftToServerless() {

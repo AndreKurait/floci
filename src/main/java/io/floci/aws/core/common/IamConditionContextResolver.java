@@ -501,7 +501,7 @@ public class IamConditionContextResolver {
         Map<String, IamConditionKeys.Resource> keys = IamConditionKeys.resources(action);
         Map<String, String> recordKeys = new LinkedHashMap<>();
         Map<String, String> unset = new HashMap<>();
-        recordKeys(namespace, resource).forEach((key, spec) -> {
+        recordKeys(action, namespace, resource).forEach((key, spec) -> {
             recordKeys.put(key, spec.member());
             if (spec.unset() != null) {
                 unset.put(key, spec.unset());
@@ -662,13 +662,18 @@ public class IamConditionContextResolver {
      * The keys the request-resource table reads from the record of a resource of the type whose format the ARN
      * {@code resource} fits, each with the member it takes its value from as it stands (an EKS access entry's
      * {@code eks:username}, its {@code username}); not one the ARN of another type gives, which EC2's own reading
-     * builds.
+     * builds. Those alone that the Service Reference lists among the condition keys of the service of {@code action}
+     * ({@link RequestResources#listsConditionKey}): {@code kinesis:StartStreamEncryption} reads no {@code kms:KeySpec}
+     * of the key it names.
      */
-    private static Map<String, RequestResourceMembers.ResourceKey> recordKeys(String namespace, String resource) {
+    private static Map<String, RequestResourceMembers.ResourceKey> recordKeys(String action, String namespace,
+                                                                             String resource) {
         String partition = AwsArnUtils.parse(resource).partition();
+        String reading = action.substring(0, action.indexOf(':'));
         Map<String, RequestResourceMembers.ResourceKey> keys = new LinkedHashMap<>();
         typeKeys(namespace, resource).forEach((key, spec) -> {
-            if (spec.member() != null && spec.arn() == null && spec.fill().isEmpty() && spec.readIn(partition)) {
+            if (spec.member() != null && spec.arn() == null && spec.fill().isEmpty() && spec.readIn(partition)
+                    && RequestResources.listsConditionKey(reading, key)) {
                 keys.put(key, spec);
             }
         });

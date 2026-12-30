@@ -383,6 +383,12 @@ public class EksClusterManager
      * executed in it. A restart during the poller's finalize has a new number, so finalizing the earlier one keeps it.
      */
     private final Map<String, Long> restartedNodes = new ConcurrentHashMap<>();
+    /**
+     * k3s containers that hand their pods Floci's embedded DNS, decided as each is started (with the resolver file
+     * naming it) or adopted (started with it, and its node still resolving through the server's address), as the
+     * pod identity webhook's URL is: a container keeps what it was created with.
+     */
+    private final Set<String> podsResolvingThroughFloci = ConcurrentHashMap.newKeySet();
     private final AtomicLong nodeRestartNumbers = new AtomicLong();
     /**
      * Takes a node container's exit that Floci didn't cause. {@link EksService} handles it under the cluster's
@@ -1211,16 +1217,20 @@ public class EksClusterManager
     }
 
     /**
-     * Attempts {@link #startCluster} and reports the k3s backend as unavailable instead of
+     * Attempts {@link #startCluster} for a new cluster and reports the k3s backend as unavailable instead of
      * propagating the failure, when the cause is that no Docker daemon is reachable from Floci:
      * Floci running inside Docker without a mounted socket, or a stopped daemon on the host. A
      * failure raised while the daemon <em>is</em> reachable is a genuine provisioning error and
      * still propagates, so a cluster only reaches FAILED for a reason AWS would also fail on.
      *
+     * <p>What {@link FlociOwnership#keptByAnotherState another state directory} keeps under the cluster's name fails it
+     * too: the new node would start on the data of that directory's cluster.
+     *
      * @return true when the k3s container was created and started
      */
     public boolean tryStartCluster(Cluster cluster) {
         try {
+            requireNotKeptByAnotherState(clusterResourceName(cluster));
             startCluster(cluster);
             return true;
         } catch (RuntimeException e) {
@@ -1233,6 +1243,22 @@ public class EksClusterManager
                     + "to the endpoint it reports.", e.getMessage(), cluster.getName());
             return false;
         }
+    }
+
+    /**
+     * Fails where another state directory keeps the data volume or the node under {@code name}, for a cluster that has
+     * neither yet. Docker says whose they are, or it fails too.
+     */
+    private void requireNotKeptByAnotherState(String name) {
+        Optional<Map<String, String>> volume = lifecycleManager.tryVolumeLabels(name);
+        if (volume.isEmpty() && !Optional.of(false).equals(lifecycleManager.tryVolumePresent(name))) {
+            throw new IllegalStateException("Could not read the labels of volume " + name + "; it is kept");
+        }
+        if (volume.isPresent() && FlociOwnership.keptByAnotherState(config, volume.get())) {
+            throw new IllegalStateException("The volume " + name + " has the data of another cluster"
+                    + FlociOwnership.usedAgain(volume.get(), "docker rm -f -v " + name + "; docker volume rm " + name));
+        }
+        lifecycleManager.flociCreatedContainerId(name, labels -> !FlociOwnership.keptByAnotherState(config, labels));
     }
 
     /**
@@ -1691,6 +1717,9 @@ public class EksClusterManager
                         RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, archiveRetryBackoffMillis);
             }
             info = lifecycleManager.startCreated(containerId, spec);
+            if (podResolvConf != null) {
+                podsResolvingThroughFloci.add(containerId);
+            }
         } catch (Exception e) {
             abandonGuestSetup(containerId, "its container could not be started");
             forgetContainerStart(containerId);
@@ -1737,7 +1766,8 @@ public class EksClusterManager
      * as they were. A survivor whose node capacity changed, or that is not on the Docker network
      * Floci now uses, is replaced on the same volume. When the container is gone, the cluster is
      * recreated via {@link #startCluster}, on the API server port its endpoint names if that port is
-     * still free; the named k3s data volume is reused if it survived.
+     * still free; the named k3s data volume is reused if it survived. A cluster that was never ready, such as one
+     * created while no Docker answered, takes neither from another state directory, as {@link #tryStartCluster} says.
      * Callers should put the cluster back into CREATING so the readiness poller re-verifies the API
      * server and re-extracts the certificate authority before marking it ACTIVE again.
      */
@@ -1747,6 +1777,9 @@ public class EksClusterManager
             cluster.setDockerName(resolveRestoredDockerName(cluster));
         }
         String containerName = cluster.getDockerName();
+        if (cluster.getContainerId() == null && neverReady(cluster)) {
+            requireNotKeptByAnotherState(containerName);
+        }
         Optional<Container> existing = lifecycleManager.findByName(containerName);
         if (existing.isEmpty()) {
             LOG.infov("No surviving k3s container for EKS cluster {0}; recreating it "
@@ -1903,6 +1936,13 @@ public class EksClusterManager
             acquireClusterVpcLease(cluster, resolveClusterAccountId(cluster), clusterRegion(cluster), false);
         }
         recordClusterNodeInstance(cluster, info.containerId());
+        // Before the webhook is registered, which the API server may call at once.
+        // Decided again at every adoption, a rolled-back replacement's included.
+        if (survivingPodsResolveThroughFloci(info.containerId())) {
+            podsResolvingThroughFloci.add(info.containerId());
+        } else {
+            podsResolvingThroughFloci.remove(info.containerId());
+        }
         // The manifest written at creation names the address and certificate Floci had then.
         registerPodIdentityWebhook(info.containerId(), cluster,
                 () -> survivingNodeResolvesThroughFloci(info.containerId()));
@@ -1992,6 +2032,8 @@ public class EksClusterManager
             }
             return false;
         }
+        // The replaced container is not the cluster's any more.
+        podsResolvingThroughFloci.remove(oldId);
         try {
             // The backup is the old node this call renamed, so it goes by that ID.
             lifecycleManager.removeIfExistsStrict(oldId, true);
@@ -2358,6 +2400,7 @@ public class EksClusterManager
         // From the stop on, none of the routes programmed in it are known to be there, even if the delete fails.
         forgetContainerStart(containerId);
         lifecycleManager.stopAndRemoveStrict(containerId, logStream, 5, true);
+        podsResolvingThroughFloci.remove(containerId);
         releaseClusterVpcLease(cluster, resourceName);
         unregisterMetadataEndpoint(cluster);
         // Again once the node isn't the cluster's running one: a driver start that minted meanwhile is undone.
@@ -3331,6 +3374,20 @@ public class EksClusterManager
      */
     public boolean privateEndpointResolves() {
         return nodeDnsServerIp().isPresent();
+    }
+
+    /**
+     * Whether the cluster's pods resolve names through Floci's embedded DNS: its k3s container hands them the
+     * resolver file naming it ({@link #podResolvConf}), as decided when the container was started or adopted. A pod
+     * admission asks, so nothing is read here. A container not adopted yet after a restart, or one adopted while the
+     * server was not up, answers no, as the webhook's URL then names the Docker host.
+     */
+    public boolean podsResolveThroughFloci(Cluster cluster) {
+        String containerId = cluster == null ? null : cluster.getContainerId();
+        if (containerId == null) {
+            return false;
+        }
+        return podsResolvingThroughFloci.contains(containerId);
     }
 
     /**
@@ -4889,6 +4946,27 @@ public class EksClusterManager
         return resolves.orElse(false);
     }
 
+    /**
+     * Whether an adopted node's pods resolve through Floci's DNS server: k3s was started handing them the resolver
+     * file, which names the server's address the node was created with, and the node still resolves through it.
+     * A container that can't be read counts as not.
+     */
+    private boolean survivingPodsResolveThroughFloci(String containerId) {
+        if (!nodeResolvesThroughFloci(containerId).orElse(false)) {
+            return false;
+        }
+        try {
+            InspectContainerResponse inspect =
+                    lifecycleManager.getDockerClient().inspectContainerCmd(containerId).exec();
+            String[] cmd = inspect.getConfig() == null ? null : inspect.getConfig().getCmd();
+            return cmd != null && Arrays.asList(cmd).contains("--resolv-conf=" + POD_RESOLV_CONF_PATH);
+        } catch (Exception e) {
+            LOG.warnv("Could not read the command of k3s container {0}, so its pods are not given Floci''s hostname "
+                    + "as their endpoint: {1}", containerId, e.getMessage());
+            return false;
+        }
+    }
+
     /** Whether the node resolves through Floci's embedded DNS server; empty when its resolvers can't be read. */
     private Optional<Boolean> nodeResolvesThroughFloci(String containerId) {
         Optional<String> dnsServerIp = nodeDnsServerIp();
@@ -5331,8 +5409,8 @@ public class EksClusterManager
     /**
      * Removes the cluster's k3s data volume, after checking that it is the one this Floci made for this cluster: the
      * cluster's exact Docker name, carrying this Floci's owner label and the cluster's identity labels (service, name,
-     * account and Region). A volume under the name with any other labels is kept, and the removal fails, so the node
-     * isn't made again on data it might not own. One already gone needs nothing removed.
+     * account and Region). A volume under the name with any other labels, or that another state directory keeps, stays,
+     * and the removal fails, so the node isn't made again on data it might not own. One already gone needs nothing removed.
      */
     void removeClusterDataVolume(Cluster cluster) {
         String volumeName = cluster.getDockerName();
@@ -5347,6 +5425,9 @@ public class EksClusterManager
                 return;
             }
             throw new IllegalStateException("Could not read the labels of volume " + volumeName + "; it is kept");
+        }
+        if (FlociOwnership.keptByAnotherState(config, labels.get())) {
+            throw new IllegalStateException("Volume " + volumeName + " belongs to another state directory; it is kept");
         }
         if (FlociOwnership.owns(config, labels.get())) {
             expected.remove(ContainerStorageHelper.OWNER_LABEL);

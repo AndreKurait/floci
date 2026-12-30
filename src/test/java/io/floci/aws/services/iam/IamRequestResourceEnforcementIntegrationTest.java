@@ -2468,12 +2468,7 @@ class IamRequestResourceEnforcementIntegrationTest {
         runInstancesDryRun(oneGroup).formParam("SecurityGroupId.1", other)
                 .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
         // A launch onto an existing interface makes none and takes that interface's groups, not the default.
-        String eni = admin("ec2").formParam("Action", "CreateNetworkInterface").formParam("Version", "2016-11-15")
-                .formParam("SubnetId", Ec2Service.defaultSubnetId(REGION, "a", ACCOUNT)).post("/").then()
-                .statusCode(200).extract().path("CreateNetworkInterfaceResponse.networkInterface.networkInterfaceId");
-        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteNetworkInterface")
-                .formParam("Version", "2016-11-15").formParam("NetworkInterfaceId", eni).post("/").then()
-                .statusCode(200));
+        String eni = networkInterface(Ec2Service.defaultSubnetId(REGION, "a", ACCOUNT));
         User onto = user("res-used-eni");
         onto.policy(allowOn("ec2:RunInstances", guide.stream()
                 .map(arn -> arn.equals(own + "security-group/*") ? own + "security-group/" + other
@@ -2482,6 +2477,34 @@ class IamRequestResourceEnforcementIntegrationTest {
         runInstancesDryRun(onto).formParam("NetworkInterface.1.DeviceIndex", "0")
                 .formParam("NetworkInterface.1.NetworkInterfaceId", eni)
                 .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+    }
+
+    /**
+     * The EC2 User Guide's policy that "allows users to launch instances using only the specified subnet" lists that
+     * subnet beside the other resources of a launch, and with it "the group can't launch instances into any another
+     * subnet": one naming no subnet is checked on the one it is placed in, its zone's or its existing interface's.
+     */
+    @Test
+    void theGuidesPolicyKeepingLaunchesToOneSubnetChecksTheSubnetTheLaunchIsPlacedIn() {
+        String own = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":";
+        String allowed = Ec2Service.defaultSubnetId(REGION, "b", ACCOUNT);
+        User user = user("res-placed-subnet");
+        user.policy(allowOn("ec2:RunInstances", List.of("arn:aws:ec2:" + REGION + "::image/ami-*",
+                own + "network-interface/*", own + "instance/*", own + "subnet/" + allowed, own + "volume/*",
+                own + "key-pair/*", own + "security-group/*")));
+        for (Map<String, String> into : List.of(Map.of("SubnetId", allowed),
+                Map.of("Placement.AvailabilityZone", REGION + "b"),
+                Map.of("NetworkInterface.1.DeviceIndex", "0", "NetworkInterface.1.NetworkInterfaceId",
+                        networkInterface(allowed)))) {
+            runInstancesDryRun(user).formParams(into).post("/").then().statusCode(412)
+                    .body(containsString("DryRunOperation"));
+        }
+        for (Map<String, String> into : List.of(Map.<String, String>of(),
+                Map.of("Placement.AvailabilityZone", REGION + "a"),
+                Map.of("NetworkInterface.1.DeviceIndex", "0", "NetworkInterface.1.NetworkInterfaceId",
+                        networkInterface(Ec2Service.defaultSubnetId(REGION, "a", ACCOUNT))))) {
+            refused(runInstancesDryRun(user).formParams(into).post("/").then(), "ec2:RunInstances");
+        }
     }
 
     /**

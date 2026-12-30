@@ -11,6 +11,7 @@ import io.floci.aws.services.s3.model.FilterRule;
 import io.floci.aws.services.s3.model.LambdaNotification;
 import io.floci.aws.services.s3.model.NotificationConfiguration;
 import io.floci.aws.services.s3.model.QueueNotification;
+import io.floci.aws.services.s3.model.RedirectAllRequestsTo;
 import io.floci.aws.services.s3.model.TopicNotification;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import io.floci.aws.services.s3.model.WebsiteRoutingRule;
@@ -154,6 +155,65 @@ class S3CfnProvisionerTest {
         verify(s3, never()).putBucketLogging(anyString(), anyString());
     }
 
+    @Test
+    void websiteConfigurationReachesTheBucketWithEveryMember() {
+        provisionBucket("""
+                {"BucketName":"source","WebsiteConfiguration":{"IndexDocument":"index.html","ErrorDocument":"a&b.html",
+                  "RoutingRules":[
+                    {"RoutingRuleCondition":{"KeyPrefixEquals":"docs/"},"RedirectRule":{"ReplaceKeyPrefixWith":""}},
+                    {"RoutingRuleCondition":{"HttpErrorCodeReturnedEquals":404},"RedirectRule":{"Protocol":"https",
+                      "HostName":"example.com","ReplaceKeyWith":"missing.html","HttpRedirectCode":302}}]}}
+                """);
+
+        WebsiteConfiguration website = websitePutOn("source");
+        assertEquals("index.html", website.getIndexDocument());
+        assertEquals("a&b.html", website.getErrorDocument());
+        assertEquals(List.of(
+                new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("docs/", null),
+                        new WebsiteRoutingRule.Redirect(null, null, "", null, null)),
+                new WebsiteRoutingRule(new WebsiteRoutingRule.Condition(null, "404"),
+                        new WebsiteRoutingRule.Redirect("https", "example.com", null, "missing.html", "302"))),
+                website.getRoutingRules());
+    }
+
+    @Test
+    void redirectAllRequestsReachesTheBucket() {
+        provisionBucket("""
+                {"BucketName":"source","WebsiteConfiguration":{"RedirectAllRequestsTo":{"HostName":"example.com",
+                  "Protocol":"https"}}}
+                """);
+
+        RedirectAllRequestsTo redirect = websitePutOn("source").getRedirectAllRequestsTo();
+        assertEquals("example.com", redirect.getHostName());
+        assertEquals("https", redirect.getProtocol());
+    }
+
+    private WebsiteConfiguration websitePutOn(String bucket) {
+        ArgumentCaptor<WebsiteConfiguration> website = ArgumentCaptor.forClass(WebsiteConfiguration.class);
+        verify(s3).putBucketWebsite(eq(bucket), website.capture());
+        return website.getValue();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {}                                                                       | A value for IndexDocument Suffix must be provided if RedirectAllRequestsTo is empty
+            {"IndexDocument":"a/index.html"}                                         | The IndexDocument Suffix is not well formed
+            {"IndexDocument":["index.html"]}                                         | Model validation failed (#/WebsiteConfiguration/IndexDocument: expected type: String, found: JSONArray)
+            {"IndexDocument":"i","Suffix":"x"}                                       | Model validation failed (#/WebsiteConfiguration: extraneous key [Suffix] is not permitted)
+            {"RedirectAllRequestsTo":{"Protocol":"https"}}                           | Model validation failed (#/WebsiteConfiguration/RedirectAllRequestsTo: required key [HostName] not found)
+            {"IndexDocument":"i","RoutingRules":{}}                                  | Model validation failed (#/WebsiteConfiguration/RoutingRules: expected type: JSONArray, found: JSONObject)
+            {"IndexDocument":"i","RoutingRules":[{}]}                                | Model validation failed (#/WebsiteConfiguration/RoutingRules/0: required key [RedirectRule] not found)
+            {"IndexDocument":"i","RoutingRules":[{"RedirectRule":{"Protocol":"ftp"}}]} | Model validation failed (#/WebsiteConfiguration/RoutingRules/0/RedirectRule/Protocol: ftp is not a valid enum value)
+            {"IndexDocument":"i","RoutingRules":[{"RedirectRule":{"HttpRedirectCode":"200"}}]} | The provided HTTP redirect code (200) is not valid. Valid codes are 3XX except 300.
+            """)
+    void invalidWebsiteConfigurationFailsBeforeCreatingTheBucket(String website, String message) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisionBucket("{\"BucketName\":\"my-bucket\",\"WebsiteConfiguration\":" + website + "}"));
+
+        assertEquals(message, error.getMessage());
+        verify(s3, never()).createBucket(anyString(), anyString());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"BucketOwnerEnforced", "BucketOwnerPreferred", "ObjectWriter"})
     void ownershipControlsUseTheSameBucketConfigurationAsTheS3Api(String ownership) {
@@ -165,32 +225,6 @@ class S3CfnProvisionerTest {
         verify(s3).putBucketOwnershipControls("my-bucket",
                 "<OwnershipControls xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
                         + "<Rule><ObjectOwnership>" + ownership + "</ObjectOwnership></Rule></OwnershipControls>");
-    }
-
-    @Test
-    void websiteIndexAndErrorDocumentsAreSetOnCreate() {
-        provisionBucket("""
-                {"BucketName":"site","WebsiteConfiguration":{"IndexDocument":"index.html",
-                 "ErrorDocument":"error.html"}}
-                """);
-
-        ArgumentCaptor<WebsiteConfiguration> website = ArgumentCaptor.forClass(WebsiteConfiguration.class);
-        verify(s3).putBucketWebsite(eq("site"), website.capture());
-        assertEquals("index.html", website.getValue().getIndexDocument());
-        assertEquals("error.html", website.getValue().getErrorDocument());
-    }
-
-    @Test
-    void websiteRedirectOfEveryRequestIsSet() {
-        provisionBucket("""
-                {"BucketName":"site","WebsiteConfiguration":{"RedirectAllRequestsTo":
-                 {"HostName":"example.com","Protocol":"https"}}}
-                """);
-
-        ArgumentCaptor<WebsiteConfiguration> website = ArgumentCaptor.forClass(WebsiteConfiguration.class);
-        verify(s3).putBucketWebsite(eq("site"), website.capture());
-        assertEquals("example.com", website.getValue().getRedirectAllRequestsTo().getHostName());
-        assertEquals("https", website.getValue().getRedirectAllRequestsTo().getProtocol());
     }
 
     @Test
@@ -207,8 +241,8 @@ class S3CfnProvisionerTest {
         ArgumentCaptor<WebsiteConfiguration> website = ArgumentCaptor.forClass(WebsiteConfiguration.class);
         verify(s3).putBucketWebsite(eq("site"), website.capture());
         assertEquals(List.of(
-                new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("docs/", 404),
-                        new WebsiteRoutingRule.Redirect("https", "example.com", "", null, 302)),
+                new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("docs/", "404"),
+                        new WebsiteRoutingRule.Redirect("https", "example.com", "", null, "302")),
                 new WebsiteRoutingRule(null,
                         new WebsiteRoutingRule.Redirect(null, null, null, "moved.html", null))),
                 website.getValue().getRoutingRules());
@@ -234,8 +268,6 @@ class S3CfnProvisionerTest {
     /** An earlier version took them for a stack and redirected nothing by them, so the website is as it was served. */
     @Test
     void aStackThatGoesBackToRoutingRulesS3DoesNotTakeGetsItsWebsiteWithoutThem() {
-        doThrow(new AwsException("InvalidRequest", "The rules are refused.", 400))
-                .when(s3).putBucketWebsite(eq("b"), argThat(website -> website.getRoutingRules() != null));
         for (String rule : List.of("{\"Condition\":{},\"RedirectRule\":{\"HostName\":\"b\"}}",
                 "{\"RedirectRule\":{\"HttpRedirectCode\":\"200\"}}")) {
             JsonNode former = props("""
@@ -256,8 +288,52 @@ class S3CfnProvisionerTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "none", textBlock = """
+            {"IndexDocument":"a/index.html","ErrorDocument":"e.html"} | a/index.html | e.html | none
+            {"IndexDocument":"i.html","Suffix":"x"} | i.html | none | none
+            {"RedirectAllRequestsTo":{"HostName":"example.com","Protocol":"ftp"}} | none | none | example.com
+            """)
+    void aStackThatGoesBackToAWebsiteS3DoesNotTakeGetsItsDocumentsOrRedirect(String website, String index,
+                                                                             String error, String redirectHost) {
+        JsonNode former = props("{\"BucketName\":\"b\",\"WebsiteConfiguration\":" + website + "}");
+        StackResource r = resource("Bucket", "AWS::S3::Bucket");
+        r.setPhysicalId("b");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, former, websiteUpdate(former, false)));
+        verify(s3, never()).putBucketWebsite(anyString(), any());
+        provisioner.provision(r, former, websiteUpdate(former, true));
+
+        WebsiteConfiguration put = websitePutOn("b");
+        assertEquals(index, put.getIndexDocument());
+        assertEquals(error, put.getErrorDocument());
+        assertEquals(redirectHost,
+                put.getRedirectAllRequestsTo() == null ? null : put.getRedirectAllRequestsTo().getHostName());
+    }
+
+    @Test
+    void anUnchangedWebsiteS3DoesNotTakeDoesNotStopAnUpdateOfTheTags() {
+        JsonNode prior = props("""
+                {"BucketName":"b","WebsiteConfiguration":{"IndexDocument":"a/index.html"}}
+                """);
+        JsonNode tagged = props("""
+                {"BucketName":"b","WebsiteConfiguration":{"IndexDocument":"a/index.html"},
+                 "Tags":[{"Key":"team","Value":"red"}]}
+                """);
+        StackResource r = resource("Bucket", "AWS::S3::Bucket");
+        r.setPhysicalId("b");
+
+        provisioner.provision(r, tagged, bucketUpdate(prior, tagged, false));
+
+        verify(s3, never()).putBucketWebsite(anyString(), any());
+        verify(s3, never()).deleteBucketWebsite(anyString());
+    }
+
     private ProvisionContext websiteUpdate(JsonNode properties, boolean goesBack) {
-        JsonNode prior = props("{\"BucketName\":\"b\"}");
+        return bucketUpdate(props("{\"BucketName\":\"b\"}"), properties, goesBack);
+    }
+
+    private ProvisionContext bucketUpdate(JsonNode prior, JsonNode properties, boolean goesBack) {
         return new ProvisionContext(ctx.engine(), REGION, "000000000000", "my-stack", "b", event -> { }, prior,
                 new PropertyChanges(PropertyChanges.between("AWS::S3::Bucket", true, prior, properties).byName(),
                         false, goesBack));
@@ -270,7 +346,8 @@ class S3CfnProvisionerTest {
                  "RoutingRules":[{"RedirectRule":{"HostName":"other.example.com"}}]}}
                 """));
 
-        assertTrue(failure.getMessage().contains("cannot be combined"), failure.getMessage());
+        assertEquals("RedirectAllRequestsTo cannot be provided in conjunction with other Routing Rules.",
+                failure.getMessage());
         verify(s3, never()).putBucketWebsite(anyString(), any());
     }
 

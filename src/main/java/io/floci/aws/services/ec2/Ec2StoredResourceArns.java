@@ -407,8 +407,9 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
      * one the launch then takes ({@link Ec2Service#authorizationGroupIdByName}); the {@code default} security group of
      * the launch's VPC where it has no group of its own or of its template's and is placed on no existing network
      * interface, which brings its own, and that of the VPC of each further interface it makes without a group; the
-     * network interfaces it makes; and the root volume each launch makes from its EBS-backed image; and the volumes a
-     * CreateFleet request's overrides define ({@link #fleetVolumes}). None for another operation, or another type.
+     * network interfaces it makes; the subnet it is placed in where it names none, its existing interface's or the one
+     * it takes ({@link #placement}); and the root volume each launch makes from its EBS-backed image; and the volumes
+     * a CreateFleet request's overrides define ({@link #fleetVolumes}). None for another operation, or another type.
      */
     @Override
     public List<Used> used(String operation, String type, Map<String, String> request, String region) {
@@ -425,6 +426,9 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
             case NETWORK_INTERFACE -> launch.existingInterface() != null && launch.further().isEmpty() ? List.of()
                     : List.of(Used.made());
             case SECURITY_GROUP -> usedGroups(launch, region).stream().map(Used::new).toList();
+            case SUBNET -> launch.existingInterface() == null && isSet(launch.subnetId()) ? List.of()
+                    : placement(launch, region).map(Ec2Service.LaunchPlacement::subnetId).map(Used::new).stream()
+                            .toList();
             case null, default -> List.of();
         };
     }

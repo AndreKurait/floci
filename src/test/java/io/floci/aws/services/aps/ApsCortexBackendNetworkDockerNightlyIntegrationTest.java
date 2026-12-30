@@ -10,6 +10,7 @@ import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.Ports;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.dsql.ExternalPostgresServer;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.core.docker.ContainerDetector;
 import io.quarkus.test.junit.QuarkusTest;
@@ -62,6 +63,7 @@ class ApsCortexBackendNetworkDockerNightlyIntegrationTest {
         assumeTrue(DockerAvailability.isAvailable(), "Docker daemon must be available");
         // In a container the network is internal and publishes nothing; the nightly runner runs Floci natively.
         assumeFalse(containerDetector.isRunningInContainer(), "checks the native layout");
+        ExternalPostgresServer.ensureImageCached(dockerClient, probeImage);
         // Ready only once Floci's own probe of Cortex answered: over the backend network.
         cortex.ensureReady();
     }

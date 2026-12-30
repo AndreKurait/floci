@@ -44,7 +44,10 @@ public final class AwsQueryLists {
         return sentValues(params, list, member).stream().filter(value -> !value.isBlank()).toList();
     }
 
-    /** As {@link #values}, a blank value included, for a service that refuses one rather than passing over it. */
+    /**
+     * As {@link #values}, but preserves empty and whitespace-only values so services can match them
+     * (as Redshift does for tag values) or reject them during validation.
+     */
     public static List<String> sentValues(MultivaluedMap<String, String> params, String list, String member) {
         return sentValues(params, params.keySet(), list, member);
     }
@@ -169,8 +172,13 @@ public final class AwsQueryLists {
      * holding an empty one; one giving no key is none.
      */
     public static Map<String, String> keyValues(MultivaluedMap<String, String> params, String list) {
+        return keyValues(params, list, null);
+    }
+
+    /** As above, also under {@code member}, the name the list's shape gives its members. */
+    public static Map<String, String> keyValues(MultivaluedMap<String, String> params, String list, String member) {
         Map<String, String> pairs = new LinkedHashMap<>();
-        for (IndexedMember pair : members(params, list, null)) {
+        for (IndexedMember pair : members(params, list, member)) {
             String key = params.getFirst(pair.prefix() + ".Key");
             if (key != null) {
                 pairs.put(key, Objects.requireNonNullElse(params.getFirst(pair.prefix() + ".Value"), ""));

@@ -131,19 +131,15 @@ public class RedshiftQueryHandler {
             Boolean publiclyAccessible = booleanParam(params, "PubliclyAccessible");
             RedshiftClusterSettings settings = clusterSettings(params, true);
             keyAccess.requireForCluster(action, caller, identifier, settings.kmsKeyId(), region);
-            Cluster cluster;
-            if (manageMasterPassword) {
-                cluster = service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
-                        clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
-                        params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn,
-                        automatedRetention, caller);
-            } else {
-                cluster = automatedRetention == null
-                        ? service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
-                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn)
-                        : service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
-                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn, automatedRetention);
-            }
+            Map<String, String> tags = parseTags(params);
+            Cluster cluster = manageMasterPassword
+                    ? service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
+                            clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
+                            params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn,
+                            automatedRetention, tags, caller)
+                    : service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
+                            clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn,
+                            automatedRetention, tags);
             String multiAz = params.getFirst("MultiAZ");
             if (hasParameterGroup || multiAz != null || publiclyAccessible != null || !settings.isEmpty()) {
                 cluster = applyToNewCluster(cluster, parameterGroupName, null,
@@ -556,8 +552,9 @@ public class RedshiftQueryHandler {
         case "DescribeTags" -> {
             String resourceName = params.getFirst("ResourceName");
             String resourceType = params.getFirst("ResourceType");
-            List<String> tagKeys = memberList(params, "TagKeys");
-            List<RedshiftService.TaggedResource> tagged = service.describeTags(resourceName, resourceType, tagKeys);
+            List<String> tagValues = AwsQueryLists.sentValues(params, "TagValues", memberName("TagValues"));
+            List<RedshiftService.TaggedResource> tagged = service.describeTags(resourceName, resourceType,
+                    memberList(params, "TagKeys"), tagValues);
             XmlBuilder xmlBuilder = new XmlBuilder()
                     .start("DescribeTagsResponse")
                       .start("DescribeTagsResult")
@@ -2286,21 +2283,7 @@ public class RedshiftQueryHandler {
     }
 
     private static Map<String, String> parseTags(MultivaluedMap<String, String> params) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        readTags(params, "Tags.member", tags);
-        readTags(params, "Tags.Tag", tags);
-        return tags;
-    }
-
-    private static void readTags(MultivaluedMap<String, String> params, String prefix, Map<String, String> tags) {
-        for (int i = 1; ; i++) {
-            String key = params.getFirst(prefix + "." + i + ".Key");
-            if (key == null) {
-                break;
-            }
-            String value = params.getFirst(prefix + "." + i + ".Value");
-            tags.put(key, value == null ? "" : value);
-        }
+        return AwsQueryLists.keyValues(params, "Tags", "Tag");
     }
 
     private static Integer parseOptionalInteger(MultivaluedMap<String, String> params, String parameterName) {

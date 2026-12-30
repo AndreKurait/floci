@@ -50,6 +50,7 @@ import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -473,6 +474,40 @@ class EmrBootstrapRunnerTest {
 
         verify(lifecycle).removeImage(goneId);
         verify(lifecycle, never()).removeImage(IMAGE_ID);
+    }
+
+    // Catches: a start on the same port that removes the images of the clusters another state directory keeps.
+    @Test
+    void theImagesAnotherStateDirectoryKeepsStay() {
+        Image other = mock(Image.class);
+        when(other.getId()).thenReturn(IMAGE_ID);
+        when(other.getLabels()).thenReturn(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
+        when(docker.listImagesCmd().withLabelFilter(anyMap()).exec()).thenReturn(List.of(other));
+
+        runner.removeImages(Set.of());
+
+        verify(lifecycle, never()).removeImage(anyString());
+    }
+
+    // Catches: a run in memory removes the image that the nodes of a cluster from a state directory's files start from.
+    @Test
+    void aRunInMemoryKeepsTheImageOfAClusterThatASeedFileNames() {
+        String madeId = "sha256:" + "4".repeat(64);
+        String unknownId = "sha256:" + "5".repeat(64);
+        when(config.storage().mode()).thenReturn("memory");
+        when(docker.inspectImageCmd(IMAGE_ID).exec().getConfig().getLabels())
+                .thenReturn(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
+        when(docker.inspectImageCmd(madeId).exec().getConfig().getLabels()).thenReturn(Map.of());
+        when(docker.inspectImageCmd(unknownId).exec()).thenThrow(new IllegalStateException("no answer"));
+        when(lifecycle.removeImage(madeId)).thenReturn(true);
+
+        assertTrue(runner.removeImage(IMAGE_ID));
+        assertTrue(runner.removeImage(madeId));
+        assertFalse(runner.removeImage(unknownId));
+
+        verify(lifecycle).removeImage(madeId);
+        verify(lifecycle, never()).removeImage(IMAGE_ID);
+        verify(lifecycle, never()).removeImage(unknownId);
     }
 
     // Catches: a closed account's bootstrap runs on, or is taken for over while it may still leave its image.

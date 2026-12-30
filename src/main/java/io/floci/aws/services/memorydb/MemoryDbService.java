@@ -51,6 +51,8 @@ import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * Core MemoryDB business logic — clusters, ACLs and users, with parameter and subnet groups in
  * {@link MemoryDbGroupService}.
@@ -282,8 +284,10 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
     }
 
     private Cluster changeCluster(String name, String region, UnaryOperator<Cluster> settings) {
-        Cluster cluster = getCluster(name, region);
-        synchronized (clusterLocks.lockFor(cluster.getAccountId() + "/" + key(region, name))) {
+        String ownerKey = getCluster(name, region).getAccountId() + "/" + key(region, name);
+        synchronized (clusterLocks.lockFor(ownerKey)) {
+            // Read under the lock: a delete may have held it until now, and a removed cluster is not stored again.
+            Cluster cluster = getCluster(name, region);
             Cluster next = settings.apply(cluster);
             boolean newAcl = !Objects.equals(cluster.getAclName(), next.getAclName());
             boolean wasOpen = DEFAULT_ACL.equals(cluster.getAclName());
@@ -322,10 +326,6 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
         to.setSnsTopicStatus(orElse(from.getSnsTopicStatus(), to.getSnsTopicStatus()));
     }
 
-    private static String blankToNull(String name) {
-        return name == null || name.isBlank() ? null : name;
-    }
-
     private static <V> V orElse(V value, V other) {
         return value != null ? value : other;
     }
@@ -354,35 +354,47 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
         return gate.call(regionResolver.getAccountId(), () -> removeCluster(name, region));
     }
 
+    /**
+     * Removes the cluster stored under {@code name} now. Another delete of it can end while this one waits for Docker,
+     * and a new cluster take the name: what goes by the name alone is removed only while this one's record is stored.
+     */
     private Cluster removeCluster(String name, String region) {
         Cluster cluster = getCluster(name, region);
         String ownerKey = cluster.getAccountId() + "/" + key(region, name);
-        boolean pendingBackend;
+        String identity = identityName(cluster.getAccountId(), region, name);
         synchronized (clusterLocks.lockFor(ownerKey)) {
-            pendingBackend = cluster.getStatus() == ClusterStatus.CREATING
+            if (!isStored(cluster, region)) {
+                return cluster;
+            }
+            boolean pendingBackend = cluster.getStatus() == ClusterStatus.CREATING
                     || cluster.getStatus() == ClusterStatus.DELETING;
             cluster.setStatus(ClusterStatus.DELETING);
             clusters.putForAccount(cluster.getAccountId(), key(region, name), cluster);
+            proxyManager.stopProxy(identity);
+            if (cluster.getContainerId() == null && pendingBackend && !config.services().memorydb().mock()) {
+                containerManager.stopByClusterName(identity, cluster.getAccountId(),
+                        cluster.getRegion(), cluster.getName());
+            }
         }
-        String identity = identityName(cluster.getAccountId(), region, name);
-
-        proxyManager.stopProxy(identity);
 
         if (cluster.getContainerId() != null) {
             containerManager.stop(new MemoryDbContainerHandle(
                     cluster.getContainerId(), identity, cluster.getContainerHost(), cluster.getContainerPort()));
-        } else if (pendingBackend && !config.services().memorydb().mock()) {
-            containerManager.stopByClusterName(identity, cluster.getAccountId(),
-                        cluster.getRegion(), cluster.getName());
         }
-
         containerManager.removeStorage(identity, cluster.getVolumeId());
         synchronized (clusterLocks.lockFor(ownerKey)) {
-            releaseOwnedProxyPort(ownerKey, cluster.getProxyPort());
-            clusters.deleteForAccount(cluster.getAccountId(), key(region, name));
+            if (isStored(cluster, region)) {
+                releaseOwnedProxyPort(ownerKey, cluster.getProxyPort());
+                clusters.deleteForAccount(cluster.getAccountId(), key(region, name));
+            }
         }
         LOG.infov("MemoryDB cluster {0} deleted", name);
         return cluster;
+    }
+
+    private boolean isStored(Cluster cluster, String region) {
+        return clusters.getForAccount(cluster.getAccountId(), key(region, cluster.getName()))
+                .filter(stored -> stored == cluster).isPresent();
     }
 
     public CompletableFuture<Void> restorePersistedRuntime() {
@@ -1165,11 +1177,20 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
 
     private Map<String, String> changeTags(String resourceArn, UnaryOperator<Map<String, String>> change) {
         return gate.call(regionResolver.getAccountId(), () -> {
-            synchronized (this) {
-                refuseBuiltIn(resourceArn);
-                return tags(resourceArn, change);
+            synchronized (tagChangeLock(resourceArn)) {
+                synchronized (this) {
+                    refuseBuiltIn(resourceArn);
+                    return tags(resourceArn, change);
+                }
             }
         });
+    }
+
+    /** What a tag change holds before the service's monitor: a cluster's lock, so a deleted one is not stored again. */
+    private Object tagChangeLock(String resourceArn) {
+        String[] resource = ownResource(resourceArn);
+        return "cluster".equals(resource[0])
+                ? clusterLocks.lockFor(regionResolver.getAccountId() + "/" + key(currentRegion(), resource[1])) : this;
     }
 
     /**

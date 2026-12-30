@@ -77,6 +77,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.invocation.Invocation;
@@ -2181,6 +2182,44 @@ class EmrClusterStorageTest {
 
         verify(lifecycle).removeIfExistsStrict(coreName);
         verify(lifecycle, never()).removeIfExistsStrict(otherName);
+    }
+
+    // Catches: a start on the same port that removes the data of the clusters another state directory keeps.
+    @Test
+    void whatAnotherStateDirectoryKeepsStaysWhenThisOneSweepsItsClusters() {
+        Map<String, String> others = Map.of(ContainerStorageHelper.RESOURCE_ID_LABEL, "j-other",
+                ContainerStorageHelper.STATE_LABEL, "0".repeat(32));
+        Container node = nodeOf("j-other", "node-other");
+        when(node.getId()).thenReturn("node-other");
+        when(node.getLabels()).thenReturn(others);
+        ListContainersCmd containers = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(docker.listContainersCmd()).thenReturn(containers);
+        AtomicReference<String> component = new AtomicReference<>();
+        when(containers.withLabelFilter(any(Map.class))).thenAnswer(asked -> {
+            component.set(asked.<Map<String, String>>getArgument(0).get(ContainerStorageHelper.COMPONENT_LABEL));
+            return containers;
+        });
+        when(containers.exec()).thenAnswer(reading ->
+                Set.of("emr-node", "emr-hdfs").contains(component.get()) ? List.of(node) : List.of());
+        Network network = mock(Network.class);
+        when(network.getName()).thenReturn("network-other");
+        when(network.getLabels()).thenReturn(others);
+        ListNetworksCmd networks = mock(ListNetworksCmd.class, RETURNS_SELF);
+        when(docker.listNetworksCmd()).thenReturn(networks);
+        when(networks.exec()).thenReturn(List.of(network));
+        InspectVolumeResponse kept = mock(InspectVolumeResponse.class);
+        when(kept.getName()).thenReturn("volume-other");
+        when(kept.getLabels()).thenReturn(others);
+        InspectVolumeResponse left = nodeVolume("volume-left", HOST, true);
+        nodeVolumes(kept, left);
+
+        storage.removeAllBut(Set.of());
+        storage.removeHistoriesBut(Set.of());
+
+        verify(lifecycle, never()).removeIfExistsStrict("node-other");
+        verify(lifecycle, never()).removeNetwork("network-other");
+        verify(lifecycle, never()).removeOwnedVolumeOutcome("volume-other");
+        verify(lifecycle, times(2)).removeOwnedVolumeOutcome("volume-left");
     }
 
     @Test
@@ -6806,6 +6845,52 @@ class EmrClusterStorageTest {
         verify(lifecycle, never()).removeIfExistsStrict(contains("j-3"));
         verify(lifecycle, never()).removeOwnedVolumeOutcome(contains("j-3"));
         verify(lifecycle, never()).removeNetwork(contains("j-3"));
+    }
+
+    // Catches: a run in memory that ends a cluster whose record it read from a state directory's files removes the data
+    // that directory's next Floci starts the cluster on, or the run leaves the data of a cluster it made itself.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRunInMemoryKeepsTheDataOfAClusterThatASeedFileNames(boolean accountClosed) {
+        when(config.services().emr().runnerMode()).thenReturn("docker");
+        when(config.storage().mode()).thenReturn("memory");
+        when(lifecycle.removeNetwork(anyString())).thenReturn(true);
+        when(lifecycle.volumeLabelsStrict(contains("j-1")))
+                .thenReturn(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
+        String madeName = ContainerStorageHelper.dockerName(config, "emr-j-2-hdfs");
+        dockerHas(List.of(owned(hdfsName, "j-1", "123456789012", "emr-hdfs"),
+                        owned(coreName, "j-1", "123456789012", "emr-node"),
+                        owned(madeName, "j-2", "123456789012", "emr-hdfs")),
+                List.of(ownedVolume(historyName, "j-1", "123456789012", "emr-history")));
+
+        if (accountClosed) {
+            storage.purgeAccount("123456789012");
+        } else {
+            assertTrue(storage.remove("j-1"));
+            assertTrue(storage.remove("j-2"));
+        }
+
+        for (String container : List.of(hdfsName, coreName, madeName)) {
+            verify(lifecycle).removeIfExistsStrict(container);
+        }
+        verify(lifecycle, never()).removeOwnedVolumeOutcome(contains("j-1"));
+        verify(lifecycle).removeOwnedVolumeOutcome(madeName);
+        verify(lifecycle).removeOwnedVolumeOutcome(storage.volumes("j-2").home());
+    }
+
+    // Catches: a volume that may be a state directory's is removed because Docker did not say.
+    @Test
+    void aRunInMemoryTriesAVolumeAgainWhoseLabelsDockerDoesNotSay() {
+        when(config.storage().mode()).thenReturn("memory");
+        when(lifecycle.removeNetwork(anyString())).thenReturn(true);
+        when(lifecycle.volumeLabelsStrict(hdfsName)).thenThrow(new IllegalStateException("no answer"))
+                .thenReturn(Map.of());
+
+        assertFalse(storage.remove("j-1"));
+        verify(lifecycle, never()).removeOwnedVolumeOutcome(hdfsName);
+
+        assertTrue(storage.remove("j-1"));
+        verify(lifecycle).removeOwnedVolumeOutcome(hdfsName);
     }
 
     // Catches: a Hue whose primary node is gone already outlives its account.
