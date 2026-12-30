@@ -439,6 +439,21 @@ class CfnHandlerAccessTest {
         assertTrue(refused.getMessage().contains(arn + "mine"), refused.getMessage());
     }
 
+    /** A stack made earlier may have kept such a property as its template gave it. */
+    @Test
+    void aDeleteIsDecidedOnTheResourcesOwnIdWhateverWasKeptForIt() {
+        String routes = "arn:aws:apigateway:us-east-1::/apis/api1/routes/";
+        Map<String, String> held = Map.of(CfnHandlerAccess.IDENTIFIER_ATTR,
+                "{\"ApiId\":\"api1\",\"RouteId\":\"other\"}");
+
+        for (String route : List.of("mine", "other")) {
+            CfnHandlerAccess access = new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(
+                    on("Allow", "apigateway:DELETE", routes + route))));
+            assertEquals("other".equals(route), access.refusal("AWS::ApiGatewayV2::Route", Work.DELETE, "mine", held,
+                    REGION).isPresent(), route);
+        }
+    }
+
     /** What the stack keeps with a resource whose template is {@code template}. */
     private static Map<String, String> held(String type, String physicalId, Map<String, String> attributes,
                                             ObjectNode template) {
