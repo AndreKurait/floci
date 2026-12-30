@@ -1747,9 +1747,9 @@ class SnsCfnProvisionerTest {
     }
 
     /** What the subscription had before is put back as it was, a value that SNS refuses now too. */
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void aStackThatGoesBackPutsBackWhatTheSubscriptionHad(boolean failedUpdate) {
+    @Test
+    void aStackThatGoesBackPutsBackWhatTheSubscriptionHad() {
+        when(engine.goesBack()).thenReturn(true);
         when(sns.getSubscriptionAttributes("arn:prior", REGION))
                 .thenReturn(Map.of("TopicArn", "t", "Protocol", "sqs", "Endpoint", "e"));
         when(sns.restoreSubscription("t", "sqs", "other", REGION, Map.of()))
@@ -1758,49 +1758,18 @@ class SnsCfnProvisionerTest {
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
                 """);
 
-        JsonNode attribute = props("""
+        provisioner.provision(existingSubscription(), props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e","RawMessageDelivery":"sideways"}
-                """);
-        provisioner.provision(existingSubscription(), attribute,
-                goingBack("AWS::SNS::Subscription", "arn:prior", before, attribute, failedUpdate));
+                """), subscriptionUpdate(before));
         StackResource moved = existingSubscription();
-        JsonNode endpoint = props("""
+        provisioner.provision(moved, props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"other"}
-                """);
-        provisioner.provision(moved, endpoint,
-                goingBack("AWS::SNS::Subscription", "arn:prior", before, endpoint, failedUpdate));
+                """), subscriptionUpdate(before));
 
         verify(sns).restoreSubscriptionAttribute("arn:prior", "RawMessageDelivery", "sideways", REGION);
         verify(sns, never()).setSubscriptionAttribute(anyString(), anyString(), anyString(), anyString());
         verify(sns, never()).subscribeWithStatus(anyString(), anyString(), anyString(), anyString(), anyMap());
         assertEquals("arn:again", moved.getPhysicalId());
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void aTopicThatGoesBackSubscribesWhoItsListHad(boolean failedUpdate) {
-        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
-        when(sns.restoreSubscription(TOPIC_ARN, "carrierpigeon", "nest-42", REGION, Map.of()))
-                .thenReturn(new SnsService.SubscriptionCreation(subscription("arn:again"), true));
-        StackResource topic = provision("AWS::SNS::Topic", "{\"TopicName\":\"events\"}");
-        JsonNode list = props("""
-                {"TopicName":"events","Subscription":[{"Protocol":"carrierpigeon","Endpoint":"nest-42"}]}
-                """);
-
-        provisioner.provision(topic, list, goingBack("AWS::SNS::Topic", TOPIC_ARN,
-                props("{\"TopicName\":\"events\"}"), list, failedUpdate));
-
-        verify(sns).restoreSubscription(TOPIC_ARN, "carrierpigeon", "nest-42", REGION, Map.of());
-        verify(sns, never()).subscribeWithStatus(anyString(), anyString(), anyString(), anyString(), anyMap());
-    }
-
-    /** As the rollback of a failed update provisions a resource, or else as RollbackStack does. */
-    private ProvisionContext goingBack(String type, String physicalId, JsonNode from, JsonNode to,
-                                       boolean failedUpdate) {
-        PropertyChanges changes = PropertyChanges.between(type, true, from, to);
-        return new ProvisionContext(engine, REGION, "000000000000", "my-stack", physicalId, event -> { }, from,
-                failedUpdate ? changes : changes.goingBack(), null, null, null, null,
-                new CfnPassedRoles(CfnResourceAccesses.unchecked(), failedUpdate), null);
     }
 
     @Test

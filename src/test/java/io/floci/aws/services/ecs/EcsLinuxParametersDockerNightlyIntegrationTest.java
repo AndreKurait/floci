@@ -111,7 +111,7 @@ class EcsLinuxParametersDockerNightlyIntegrationTest {
                 .when().post("/").then().statusCode(200)
                 .extract().path("taskDefinition.taskDefinitionArn");
 
-        String containerId = runningContainer(family, taskDefinitionArn, LaunchType.EC2, null);
+        String containerId = runningContainer(family, taskDefinitionArn, LaunchType.FARGATE, null);
 
         InspectContainerResponse inspected = dockerClient.inspectContainerCmd(containerId).exec();
         HostConfig hostConfig = inspected.getHostConfig();
@@ -183,7 +183,7 @@ class EcsLinuxParametersDockerNightlyIntegrationTest {
                 .when().post("/").then().statusCode(200)
                 .extract().path("taskDefinition.taskDefinitionArn");
 
-        String containerId = runningContainer(family, taskDefinitionArn, LaunchType.EC2, null);
+        String containerId = runningContainer(family, taskDefinitionArn, LaunchType.FARGATE, null);
         InspectContainerResponse inspected = dockerClient.inspectContainerCmd(containerId).exec();
         assertEquals(Boolean.TRUE, inspected.getHostConfig().getPrivileged());
     }
@@ -193,9 +193,6 @@ class EcsLinuxParametersDockerNightlyIntegrationTest {
                                     NetworkConfiguration network) {
         clusterName = cluster;
         ecsService.createCluster(clusterName, REGION);
-        if (launchType == LaunchType.EC2) {
-            ecsService.registerContainerInstance(clusterName, null, null, REGION);
-        }
         taskArn = ecsService.runTask(clusterName, taskDefinitionArn, 1, launchType, null, null, null, network, REGION)
                 .getFirst().getTaskArn();
         EcsTask described = awaitLastStatus(

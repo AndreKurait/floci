@@ -25,7 +25,7 @@ class FederatedPostgresTypesTest {
         assertThat(map("c9", "timestamptz", "timestamp with time zone").redshiftType(), equalTo("TIMESTAMPTZ"));
         assertThat(map("c10", "bytea", "bytea").redshiftType(), equalTo("VARCHAR(65535)"));
         assertThat(map("c10", "bytea", "bytea").readAsText(), equalTo(true));
-        assertThat(map("c10", "bytea", "bytea").selectExpression(), equalTo("\"c10\"::text"));
+        assertThat(map("c10", "bytea", "bytea").selectExpression(), equalTo("\"c10\"::pg_catalog.text"));
     }
 
     @Test
@@ -38,7 +38,7 @@ class FederatedPostgresTypesTest {
         FederatedColumn bare = map("amount", "numeric", "numeric");
         assertThat(bare.redshiftType(), equalTo("VARCHAR(65535)"));
         assertThat(bare.readAsText(), equalTo(true));
-        assertThat(bare.selectExpression(), equalTo("\"amount\"::text"));
+        assertThat(bare.selectExpression(), equalTo("\"amount\"::pg_catalog.text"));
 
         FederatedColumn tooWide = map("huge", "numeric", "numeric(50,4)");
         assertThat(tooWide.redshiftType(), equalTo("VARCHAR(65535)"));
@@ -71,7 +71,7 @@ class FederatedPostgresTypesTest {
             FederatedColumn mapped = map("col", typeName, typeName);
             assertThat(typeName, mapped.redshiftType(), equalTo("VARCHAR(65535)"));
             assertThat(typeName, mapped.readAsText(), equalTo(true));
-            assertThat(typeName, mapped.selectExpression(), equalTo("\"col\"::text"));
+            assertThat(typeName, mapped.selectExpression(), equalTo("\"col\"::pg_catalog.text"));
         }
 
         FederatedColumn arrayCol = FederatedPostgresTypes.map(

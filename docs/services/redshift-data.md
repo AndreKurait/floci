@@ -105,6 +105,9 @@ their SQL. The database, cluster or workgroup, database user and secret are inhe
 first request. Optional target fields on a reuse request must match the original session.
 Temporary tables and session settings survive between calls, and Execute and Batch can share
 the same session. Metadata operations such as `ListTables` still open independent connections.
+They look into `pg_catalog` alone, whatever `search_path` the database user has, so a `columnDefault` that
+`DescribeTable` returns names a sequence or function of yours with its schema, for example
+`nextval('public.numbers'::regclass)`. How AWS writes such a default was not measured.
 
 `BEGIN` or `START TRANSACTION` opens an explicit transaction for later Execute calls;
 `COMMIT`/`END` commits it, and `ROLLBACK`/`ABORT` rolls it back. SQL errors and accepted running cancellation

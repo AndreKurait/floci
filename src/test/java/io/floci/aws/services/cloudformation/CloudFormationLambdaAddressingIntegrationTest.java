@@ -364,13 +364,14 @@ class CloudFormationLambdaAddressingIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-alias-rename-" + suffix;
         String fnName = "alias-rename-fn-" + suffix;
-        createWeighted(stackName, fnName, "");
+        String template = aliasTemplate(fnName, "", "0.1");
+        deploy("CreateStack", stackName, template, "CREATE_COMPLETE");
         LambdaAlias live = lambdaService.getAlias("us-east-1", fnName, "live");
 
         // Name requires replacement: CloudFormation creates the new alias, then deletes the old one
         // during UPDATE_COMPLETE_CLEANUP_IN_PROGRESS.
-        deploy("UpdateStack", stackName, aliasTemplate(fnName, "", "0.1")
-                .replace("\"Name\": \"live\"", "\"Name\": \"next\""), "UPDATE_COMPLETE");
+        deploy("UpdateStack", stackName, template.replace("\"Name\": \"live\"", "\"Name\": \"next\""),
+                "UPDATE_COMPLETE");
 
         LambdaAlias next = lambdaService.getAlias("us-east-1", fnName, "next");
         assertEquals(live.getFunctionVersion(), next.getFunctionVersion());

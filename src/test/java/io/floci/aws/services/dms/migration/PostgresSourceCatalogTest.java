@@ -86,11 +86,11 @@ class PostgresSourceCatalogTest {
                 new SourceColumn("price", "money", DmsDataType.numeric(38, 4), true, 0),
                 new SourceColumn("opens", "timetz", DmsDataType.of(Name.TIME), true, 0)));
 
-        assertEquals("COPY (SELECT \"id\", \"paid\"::text, encode(\"blob\", 'hex'), "
-                + "CASE WHEN \"at\" = 'infinity' THEN '9999-12-31 23:59:59' "
-                + "WHEN \"at\" = '-infinity' THEN '4713-01-01 00:00:00 BC' "
-                + "ELSE (\"at\" AT TIME ZONE 'UTC')::text END, \"price\"::numeric, "
-                + "(\"opens\" AT TIME ZONE 'UTC')::time::text "
+        assertEquals("COPY (SELECT \"id\", \"paid\"::pg_catalog.text, pg_catalog.encode(\"blob\", 'hex'), "
+                + "CASE WHEN \"at\" OPERATOR(pg_catalog.=) 'infinity' THEN '9999-12-31 23:59:59' "
+                + "WHEN \"at\" OPERATOR(pg_catalog.=) '-infinity' THEN '4713-01-01 00:00:00 BC' "
+                + "ELSE (\"at\" AT TIME ZONE 'UTC')::pg_catalog.text END, \"price\"::numeric, "
+                + "(\"opens\" AT TIME ZONE 'UTC')::time::pg_catalog.text "
                 + "FROM \"Sales\".\"or\"\"ders\") TO STDOUT WITH (FORMAT csv)", PostgresSourceCatalog.copySql(table));
     }
 }
