@@ -310,6 +310,12 @@ public class IamPolicyEvaluator {
      * value then.
      */
     public static final String OPEN_RESOURCE = "floci-open-resource";
+    /**
+     * Present in the request context of a policy that is no identity-based policy of IAM's though it is evaluated as
+     * one, an IoT policy or a Lambda authorizer's: an ARN of its {@code Resource} or {@code NotResource} that leaves
+     * out fields is matched as it is written, where {@link #completed} is for IAM's own. It is no condition key.
+     */
+    public static final String RESOURCES_AS_WRITTEN = "floci-resources-as-written";
 
     // Parsing is a pure function of the document text, so entries never go stale. The bound
     // only guards against growth from many distinct session policies.
@@ -1802,7 +1808,7 @@ public class IamPolicyEvaluator {
             return false;
         }
         return matchesAction(stmt, action)
-                && matchesResource(stmt, action, resource, ctx)
+                && matchesResource(stmt, false, action, resource, ctx)
                 && matchesConditions(stmt.getConditions(), ctx, policyVariables(stmt), stmt.isDeny());
     }
 
@@ -1839,7 +1845,7 @@ public class IamPolicyEvaluator {
         PrincipalMatch match = principalMatch(stmt, principal, resource, narrowed);
         if (match == PrincipalMatch.NONE
                 || !matchesAction(stmt, action)
-                || !matchesResource(stmt, action, resource, ctx)) {
+                || !matchesResource(stmt, false, action, resource, ctx)) {
             return PrincipalMatch.NONE;
         }
         Map<String, Map<String, List<String>>> services =
@@ -2097,10 +2103,11 @@ public class IamPolicyEvaluator {
         return account.matches("\\d{12}") ? account : null;
     }
 
+    /** Whether a statement of an identity-based policy, a boundary, a session policy or an SCP applies. */
     private boolean matchesStatement(PolicyStatement stmt, String action, String resource,
                                       Map<String, List<String>> ctx) {
         return matchesAction(stmt, action)
-                && matchesResource(stmt, action, resource, ctx)
+                && matchesResource(stmt, !ctx.containsKey(RESOURCES_AS_WRITTEN), action, resource, ctx)
                 && matchesConditions(stmt.getConditions(), ctx, policyVariables(stmt), stmt.isDeny());
     }
 
@@ -2120,12 +2127,18 @@ public class IamPolicyEvaluator {
         return false;
     }
 
-    /** Resource: matches if any Resource pattern matches; NotResource: matches if NO pattern matches. */
-    private boolean matchesResource(PolicyStatement stmt, String action, String resource,
+    /**
+     * Resource: matches if any Resource pattern matches; NotResource: matches if NO pattern matches. The patterns of
+     * an {@code identityBased} policy are {@link #completed} first.
+     */
+    private boolean matchesResource(PolicyStatement stmt, boolean identityBased, String action, String resource,
                                      Map<String, List<String>> ctx) {
         List<String> patterns = stmt.getResources() != null ? stmt.getResources() : stmt.getNotResources();
         if (patterns == null) {
             return false;
+        }
+        if (identityBased) {
+            patterns = completed(patterns);
         }
         ListedKeys unknown = policyVariables(stmt) ? ListedKeys.unknown(ctx) : ListedKeys.NONE;
         if (!unknown.isEmpty()) {
@@ -2157,6 +2170,26 @@ public class IamPolicyEvaluator {
         boolean matched = matchesAnyResource(patterns, resource, ctx, policyVariables(stmt))
                 || other != null && matchesAnyResource(patterns, other, ctx, policyVariables(stmt));
         return stmt.getResources() != null ? matched : !matched;
+    }
+
+    /**
+     * The patterns with each incomplete ARN among them completed: "When you specify an incomplete ARN (one with fewer
+     * than the standard six fields) in an identity-based policy, AWS automatically completes the ARN by adding
+     * wildcard characters (*) to all missing fields" (IAM User Guide, "Identify AWS resources with Amazon Resource
+     * Names (ARNs)"). The pattern as it is written stays beside it, since a {@code *} of its own can span fields.
+     */
+    private static List<String> completed(List<String> patterns) {
+        List<String> completed = patterns;
+        for (String pattern : patterns) {
+            String whole = AwsArnUtils.withEveryField(pattern);
+            if (!whole.equals(pattern)) {
+                if (completed == patterns) {
+                    completed = new ArrayList<>(patterns);
+                }
+                completed.add(whole);
+            }
+        }
+        return completed;
     }
 
     /**

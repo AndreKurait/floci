@@ -785,6 +785,7 @@ public class IotService {
         }
         Map<String, List<String>> conditionContext = new LinkedHashMap<>();
         policies.variables().forEach((key, value) -> conditionContext.put(key, List.of(value)));
+        conditionContext.put(IamPolicyEvaluator.RESOURCES_AS_WRITTEN, List.of());
         IamAuthorizedActions.BrokerAction checked = IamAuthorizedActions.brokerAction("iot", check);
         String arn = AwsArnUtils.Arn.of("iot", policies.region(), policies.accountId(), checked.on(name)).toString();
         return policyEvaluator.evaluate(CallerContext.of(documents), null, checked.action(), arn, conditionContext)

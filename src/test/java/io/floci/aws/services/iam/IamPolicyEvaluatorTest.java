@@ -23,6 +23,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -47,6 +48,8 @@ class IamPolicyEvaluatorTest {
             "{\"Version\":\"2012-10-17\",\"Statement\":["
                     + "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"},"
                     + "{\"Effect\":\"Deny\",\"Action\":\"s3:*\",\"Resource\":\"*\"}]}";
+
+    private static final String QUEUE = "arn:aws:sqs:us-east-1:123456789012:orders";
 
     private static final String MALFORMED = "{\"Version\":\"2012-10-17\",\"Statement\":[";
 
@@ -382,6 +385,84 @@ class IamPolicyEvaluatorTest {
                         .refusal().outcome());
             }
         }
+    }
+
+    /**
+     * "When you specify an incomplete ARN (one with fewer than the standard six fields) in an identity-based policy,
+     * AWS automatically completes the ARN by adding wildcard characters (*) to all missing fields" (IAM User Guide,
+     * "Identify AWS resources with Amazon Resource Names (ARNs)").
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws:sqs", "arn:aws:sqs:us-east-1", "arn:aws:sqs:us-east-1:123456789012",
+            "arn:aws:sq?:*", "arn:*:sqs"})
+    void anIncompleteArnOfAnIdentityPolicyNamesAllThatItsFieldsLeaveOpen(String incomplete) {
+        assertReaches(true, CallerContext.of(List.of(onResource("Allow", "Resource", incomplete))));
+        assertReaches(false, CallerContext.of(List.of(onResource("Allow", "NotResource", incomplete))));
+        assertReaches(false, CallerContext.of(List.of(ALLOW_ALL, onResource("Deny", "Resource", incomplete))));
+        assertReaches(true, CallerContext.of(List.of(ALLOW_ALL, onResource("Deny", "NotResource", incomplete))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws:sqs:eu-west-1", "arn:aws:sqs:us-east-1:999999999999", "arn:aws-cn:sqs",
+            "arn:aws:sq", "arn:aws:sqs:us-east-1:123456789012:"})
+    void anArnWithAnotherFieldNamesNothingOfTheQueue(String other) {
+        assertEquals(Decision.DENY, onTheQueue(CallerContext.of(List.of(onResource("Allow", "Resource", other)))));
+        assertEquals(Decision.ALLOW, onTheQueue(CallerContext.of(
+                List.of(ALLOW_ALL, onResource("Deny", "Resource", other)))));
+    }
+
+    /** A boundary and a managed session policy are identity-based policies too, and an SCP is written like one. */
+    @Test
+    void anIncompleteArnIsCompletedInEveryPolicyThatLimitsTheCaller() {
+        String allowQueues = onResource("Allow", "Resource", "arn:aws:sqs");
+        String denyQueues = onResource("Deny", "Resource", "arn:aws:sqs:us-east-1");
+        CallerContext all = CallerContext.of(List.of(ALLOW_ALL));
+
+        assertReaches(true, all.withBoundaryPolicy(allowQueues));
+        assertReaches(true, all.withManagedSessionPolicies(List.of(allowQueues)));
+        assertReaches(false, all.withManagedSessionPolicies(List.of(ALLOW_ALL, denyQueues)));
+        assertReaches(false, all.withScpLevels(List.of(List.of(ALLOW_ALL, denyQueues))));
+        assertReaches(false, all.withBoundaryPolicy("{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"*\",\"Resource\":\"arn:aws:sqs\"}]}"));
+    }
+
+    /** A * matches colons as well, so a pattern of fewer fields that reaches the queue by its own goes on to. */
+    @Test
+    void aPatternWhoseWildcardSpansFieldsMatchesAsItIsWritten() {
+        assertEquals(Decision.ALLOW, onTheQueue(CallerContext.of(
+                List.of(onResource("Allow", "Resource", "arn:aws:*orders")))));
+        assertEquals(Decision.DENY, onTheQueue(CallerContext.of(
+                List.of(ALLOW_ALL, onResource("Deny", "Resource", "arn:aws:*orders")))));
+    }
+
+    /** The guide completes the ARN of an identity-based policy alone. */
+    @ParameterizedTest
+    @ValueSource(strings = {"Allow", "Deny"})
+    void anIncompleteArnOfAResourcePolicyIsMatchedAsItIsWritten(String effect) {
+        String policy = onResource(effect, "Resource", "arn:aws:sqs")
+                .replace("\"Action\"", "\"Principal\":\"*\",\"Action\"");
+        assertEquals(ResourcePolicyDecision.NEUTRAL, evaluator.evaluateResourcePolicy(List.of(policy),
+                "arn:aws:iam::123456789012:user/alice", "sqs:SendMessage", QUEUE, null));
+        assertNotEquals(ResourcePolicyDecision.NEUTRAL, evaluator.evaluateResourcePolicy(
+                List.of(policy.replace("arn:aws:sqs", QUEUE)), "arn:aws:iam::123456789012:user/alice",
+                "sqs:SendMessage", QUEUE, null));
+    }
+
+    private static String onResource(String effect, String element, String arn) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"" + effect + "\",\"Action\":\"*\",\""
+                + element + "\":\"" + arn + "\"}]}";
+    }
+
+    private Decision onTheQueue(CallerContext caller) {
+        return evaluator.evaluate(caller, List.of(), "sqs:SendMessage", QUEUE, null);
+    }
+
+    /** The caller may use the queue, or else a topic, and not the other. */
+    private void assertReaches(boolean queue, CallerContext caller) {
+        assertEquals(queue ? Decision.ALLOW : Decision.DENY, onTheQueue(caller));
+        assertEquals(queue ? Decision.DENY : Decision.ALLOW, evaluator.evaluate(caller, List.of(), "sns:Publish",
+                "arn:aws:sns:us-east-1:123456789012:orders", null));
     }
 
     @Test
