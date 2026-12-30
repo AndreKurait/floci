@@ -74,8 +74,9 @@ class Ec2TerminationCompletionTest {
         assertEquals(List.of(instance), completed);
     }
 
+    /** Catches: an instance that ended without its notification, as its own part of the request then failed. */
     @Test
-    void teardownCallbackBeforeRejectedRequestDoesNotPublish() {
+    void anInstanceThatEndedIsToldOfOnceAlthoughItsOwnRequestFailed() {
         NativeFixture fixture = new NativeFixture();
         Instance instance = launch(fixture.service);
         fixture.nativeMode();
@@ -89,9 +90,13 @@ class Ec2TerminationCompletionTest {
 
         assertThrows(IllegalStateException.class, () -> fixture.service.terminateInstancesWithCompletion(
                 REGION, List.of(instance.getInstanceId()), completed::add));
-        assertTrue(completed.isEmpty());
+        assertEquals(List.of(instance), completed);
+        doNothing().when(fixture.containers).terminate(eq(instance), any(Runnable.class));
+        fixture.service.terminateInstancesWithCompletion(REGION, List.of(instance.getInstanceId()), completed::add);
+        assertEquals(List.of(instance), completed);
     }
 
+    /** Catches: a notification for an instance that runs on, or a second one from the request that failed for it. */
     @Test
     void failedNativeTeardownDoesNotPublish() {
         NativeFixture fixture = new NativeFixture();
@@ -101,9 +106,86 @@ class Ec2TerminationCompletionTest {
         doThrow(new IllegalStateException("native termination rejected")).when(fixture.containers)
                 .terminate(eq(instance), any(Runnable.class));
 
+        RecordingObserver observer = new RecordingObserver(completed);
         assertThrows(IllegalStateException.class, () -> fixture.service.terminateInstancesWithCompletion(
-                REGION, List.of(instance.getInstanceId()), completed::add));
+                REGION, List.of(instance.getInstanceId()), observer));
+        assertEquals("pending", instance.getState().getName(), "It goes on");
+        assertTrue(observer.states.isEmpty());
         assertTrue(completed.isEmpty());
+
+        doAnswer(call -> {
+            instance.setState(InstanceState.terminated());
+            Runnable callback = call.getArgument(1);
+            callback.run();
+            return null;
+        }).when(fixture.containers).terminate(eq(instance), any(Runnable.class));
+        fixture.service.terminateInstancesWithCompletion(REGION, List.of(instance.getInstanceId()), observer);
+        assertEquals(List.of(instance), completed);
+    }
+
+    /** Catches: an instance that ends without its notification, as EC2 then refused to end the next one. */
+    @Test
+    void anInstanceIsToldOfAlthoughTheCallFailsForTheNext() {
+        NativeFixture fixture = new NativeFixture();
+        Instance first = launch(fixture.service);
+        Instance second = launch(fixture.service);
+        fixture.nativeMode();
+        List<Instance> completed = new ArrayList<>();
+        RecordingObserver observer = new RecordingObserver(completed);
+        AtomicReference<Runnable> afterTeardown = new AtomicReference<>();
+        doAnswer(call -> {
+            first.setState(InstanceState.shuttingDown());
+            // A teardown under way keeps the callback it began with.
+            afterTeardown.compareAndSet(null, call.getArgument(1));
+            return null;
+        }).when(fixture.containers).terminate(eq(first), any(Runnable.class));
+        doThrow(new IllegalStateException("native termination rejected")).when(fixture.containers)
+                .terminate(eq(second), any(Runnable.class));
+
+        assertThrows(IllegalStateException.class, () -> fixture.service.terminateInstancesWithCompletion(REGION,
+                List.of(first.getInstanceId(), second.getInstanceId()), observer));
+        assertEquals(List.of(first.getInstanceId() + " shutting-down"), observer.states);
+        assertTrue(completed.isEmpty(), "Its guest is still there");
+
+        fixture.service.terminateInstancesWithCompletion(REGION, List.of(first.getInstanceId()), observer);
+        first.setState(InstanceState.terminated());
+        afterTeardown.get().run();
+        afterTeardown.get().run();
+        fixture.service.terminateInstancesWithCompletion(REGION, List.of(first.getInstanceId()), observer);
+
+        assertEquals(List.of(first), completed, "Once, whatever ends it again");
+        assertEquals(List.of(first.getInstanceId() + " shutting-down"), observer.states);
+    }
+
+    @Test
+    void anInstanceNamedTwiceIsToldOfOnce() {
+        Ec2Service service = Ec2ServiceFixtures.mockModeService();
+        String id = launch(service).getInstanceId();
+        List<Instance> completed = new ArrayList<>();
+
+        service.terminateInstancesWithCompletion(REGION, List.of(id, id), completed::add);
+
+        assertEquals(1, completed.size());
+    }
+
+    /** Records each instance with the state it had when it was named as ending. */
+    private static final class RecordingObserver implements TerminationObserver {
+        private final List<String> states = new ArrayList<>();
+        private final List<Instance> completed;
+
+        private RecordingObserver(List<Instance> completed) {
+            this.completed = completed;
+        }
+
+        @Override
+        public void ending(Instance instance) {
+            states.add(instance.getInstanceId() + " " + instance.getState().getName());
+        }
+
+        @Override
+        public void accept(Instance instance) {
+            completed.add(instance);
+        }
     }
 
     @Test

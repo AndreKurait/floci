@@ -175,6 +175,17 @@ curl -H "Host: my-app.amplify.app" http://localhost:4566/
   environment's variables of the scope `RUNTIME` or `ALL`. It stops when nothing routes to its deployment any more, and
   its next visitor starts it again. A server that sends nothing for 60 seconds, or a middleware for 10, is given up, and
   the answer is a 500 with an empty body. An answer that has begun is cut off.
+- Builds and servers get credentials of the role of their environment, which the AWS SDKs find by themselves. A
+  deployment keeps the role and the permission mode it was made with.
+    - In the mode `SCOPED`, a session policy limits a server to what its integrations need on their resources, and for
+      an app with a backend to `amplifygen3:Connect` on the branches of the environment. A build gets the whole role.
+      `GetDeployment` answers the policy as `SessionPolicy`. On AWS it also covers writing logs and refreshing the
+      cache, whose actions AWS does not document, so Floci's leaves them out.
+    - A session policy of more than 2,048 bytes fails the deployment with the code `BINDING_RESOLUTION_FAILED`, which is
+      Floci's own choice.
+    - With IAM enforcement on, `CreateDeployment` refuses a role that `amplifygen3.amazonaws.com` cannot assume with a
+      `RoleNotAssumableException`, and a push fails its deployment with `ROLE_NOT_ASSUMABLE`. The `aws:SourceArn` is the
+      ARN of the environment. With it off, a role that does not exist gives the placeholder credentials of the account.
 - A server's output goes to the log group `/aws/amplifygen3/<app>/<environment>/runtime-logs.local`. AWS does not
   document its streams. Floci's are `<deployment ID>/<server>`.
 - Images are served as they are, without the size and format a visitor asks for. For one of another host that the
@@ -269,8 +280,10 @@ aws amplifygen3 create-integration-connection --integration-arn $INTEGRATION_ARN
   lets go of both.
 - A network connector gets a network interface in each of its subnets, and is `ACTIVE` at once. The builds and servers
   of an environment still run in Floci's own network, so its connector has no effect on what they reach.
-- Floci does not check that Amplify can assume the role of a connector, only that it is one of the account. An
-  environment can name a connector that does not exist, which Floci's log tells of.
+- With IAM enforcement on, a connector whose role `network-connectors.amplifygen3.amazonaws.com` cannot assume, or that
+  does not give it the EC2 permissions of the Amplify User Guide, becomes `CREATE_FAILED` or `UPDATE_FAILED`, with the
+  reason. One that failed to change stays as it was. Without enforcement, the role only has to be of the account.
+- An environment can name a connector that does not exist, which Floci's log tells of.
 
 ## Git connections
 
@@ -416,7 +429,8 @@ aws amplifygen3 list-api-keys \
 - The build and the server get the key as `AMPLIFY_BACKEND_PUBLISHABLE_KEY`, the ARN of the branch as
   `AMPLIFY_BACKEND_BRANCH_ARN` and the URL of the backend as `AMPLIFY_BACKEND_URL` and `AMPLIFY_BACKEND_PUBLIC_URL`.
   Outside `preview` they also get `AMPLIFY_APP_URL`, the `amplify.app` address of the environment. The
-  `AMPLIFY_DATABASE_*` variables are not set yet.
+  `AMPLIFY_DATABASE_*` variables are not set: on AWS an app logs in to that address with an AWS Sign-In access token,
+  and Floci does not issue those.
 - A variable of the environment with one of these names fails the deployment with `BINDING_RESOLUTION_FAILED`, unless its
   scope is `BACKEND`.
 - A branch has up to 5 active keys. A deployment that needs a sixth fails with `PUBLISHABLE_KEY_LIMIT_EXCEEDED`.

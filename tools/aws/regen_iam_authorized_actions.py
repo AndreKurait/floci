@@ -520,6 +520,12 @@ RDS_DATA_SECRET_PERMISSIONS = REPO_ROOT / "tools/aws/sources/rds-data-secret-per
 # the Amazon S3 and AWS Context user guides' on the operation and request member it is checked for, as
 # tools/aws/fetch_vended_log_delivery_permissions.py copies them.
 VENDED_LOG_DELIVERY_PERMISSIONS = REPO_ROOT / "tools/aws/sources/vended-log-delivery-permissions.json"
+# What the AWS WAF developer guide says associating a web ACL with a resource of each type needs, and the Amplify
+# Hosting user guide says one with its apps does. tools/aws/fetch_wafv2_association_permissions.py copies them.
+WAFV2_ASSOCIATION_PERMISSIONS = REPO_ROOT / "tools/aws/sources/wafv2-association-permissions.json"
+# What the AWS Amplify user guide says each first-party integration lets an app do, as
+# tools/aws/fetch_amplifygen3_integration_permissions.py copies it.
+AMPLIFYGEN3_INTEGRATION_PERMISSIONS = REPO_ROOT / "tools/aws/sources/amplifygen3-integration-permissions.json"
 # What the Secrets Manager user guide says cross-account replication needs and on which secret, and the resource policy
 # Secrets Manager attaches to the replica, as tools/aws/fetch_secretsmanager_cross_account_replication.py copies them.
 SECRETSMANAGER_CROSS_ACCOUNT = REPO_ROOT / "tools/aws/sources/secretsmanager-cross-account-replication.json"
@@ -827,7 +833,7 @@ QUERY_MEMBER_RE = re.compile(r"^\?[A-Za-z][A-Za-z0-9_-]*$")
 # A key of an OpenAPI definition its specification reserves for extensions (`x-amazon-apigateway-policy`).
 OPENAPI_EXTENSION_RE = re.compile(r"^x-[a-z][a-z0-9-]*$")
 # A resource type of the Service Reference's.
-RESOURCE_TYPE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,127}$")
+RESOURCE_TYPE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9/-]{0,127}$")
 LEVEL_RE = re.compile(r"^([A-Z][A-Za-z0-9]+)(?: \((Bucket|Account)-level\))?$")
 SPECIFYING_RE = re.compile(r"\bspecifying (\w+) in the request")
 _S3_ACTIONS_TABLE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html"
@@ -2265,13 +2271,21 @@ def opt_in_service_principals(source: dict | None, partitions: dict) -> dict[str
 
 def _source_type(by_name: dict[str, dict], arns: list[str]) -> tuple[str, list[str]] | None:
     """The one resource type of the reference whose ARN formats describe every one of `arns`, with those formats;
-    none when they name no namespace the reference has, or fit several types or none."""
+    none when they name no namespace the reference has, or fit several types or none. Of several, a type within all the
+    others is the one: a variable spans slashes, so an Amplify environment's "app/my-app/environment/*" also fits
+    "app/${AppName}", which every environment's format fits too."""
     fits = []
     for arn in arns:
         document = by_name.get(arn.split(":")[2]) if arn.count(":") >= 5 else None
         fits.append({(document["Name"], each.get("Name")) for each in (document or {}).get("Resources") or []
                      if any(_fits(arn, arn_format) for arn_format in each.get("ARNFormats") or [])})
     fitting = set.intersection(*fits) if fits else set()
+    if len(fitting) > 1:
+        formats = {(name, each.get("Name")): each.get("ARNFormats") or [] for name, _ in fitting
+                   for each in by_name[name].get("Resources") or []}
+        fitting = {inner for inner in fitting
+                   if all(any(_fits(narrow, wide) for wide in formats[outer])
+                          for outer in fitting - {inner} for narrow in formats[inner])}
     if len(fitting) != 1:
         return None
     namespace, kind = fitting.pop()
@@ -2343,8 +2357,10 @@ def guide_role_grants(documents: list[dict], source: dict | None) -> dict[str, l
     on none (`anywhere`); on a resource of several of its types, or on `*`, a typed action says no type and gives none,
     as a wildcard gives none, allowing more than it says the role needs ("glue:*").
     Statements on a type each stand for the same need, so what they all allow is given (`_every_statement_allows`):
-    the page has a policy for a stream with a key and one for a stream without. An action the reference does not list
-    fails the generation, as does a vendored file without the policies."""
+    the page has a policy for a stream with a key and one for a stream without. Where the page gives the role's trust
+    too, the services it lets assume the role are given (`trusts`): network-connectors.amplifygen3 for the role of an
+    Amplify network connector. An action the reference does not list fails the generation, as does a vendored file
+    without the policies."""
     if source is None:
         return {}
     if not source.get("guideRolePolicies"):
@@ -2386,9 +2402,12 @@ def guide_role_grants(documents: list[dict], source: dict | None) -> dict[str, l
         anywhere = {namespace: _every_statement_allows(statements)
                     for namespace, statements in sorted(untyped.get((service, page), {}).items())
                     if _every_statement_allows(statements)}
+        trusts = sorted({grant["service"] for grant in source.get("grants") or [] if grant["page"] == page
+                         and any(action.lower() == "sts:assumerole" for action in grant["actions"])})
         if grants:
             found.setdefault(service, []).append({"page": page, "grants": grants,
-                                                  **({"anywhere": anywhere} if anywhere else {})})
+                                                  **({"anywhere": anywhere} if anywhere else {}),
+                                                  **({"trusts": trusts} if trusts else {})})
     return found
 
 
@@ -2573,6 +2592,35 @@ def load_vended_log_delivery_permissions(source: Path = VENDED_LOG_DELIVERY_PERM
     file is required: without it a delivery source would be created from a resource its caller may not send logs
     from."""
     return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_wafv2_association_permissions(source: Path = WAFV2_ASSOCIATION_PERMISSIONS) -> dict:
+    """The vendored guides' statements on what associating a web ACL with a resource of each type needs. The file is
+    required: without it a caller could put a web ACL on a resource it may not change."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_amplifygen3_integration_permissions(source: Path = AMPLIFYGEN3_INTEGRATION_PERMISSIONS) -> dict:
+    """The vendored AWS Amplify user guide's sentences on what each first-party integration lets an app do. The file is
+    required: without it an app in the scoped permission mode would reach none of its integrations."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def integration_grants(documents: list[dict], source: dict) -> dict[str, list[dict]]:
+    """What an AWS Amplify app may do with each integration connected to it, by the service the integration is of
+    (`source`, `load_amplifygen3_integration_permissions`): s3:GetObject on what an integration of a bucket names. The
+    actions of one entry are for the integration's own resource, or for any (`anywhere`), and only when it connects as
+    `user`, or as another (`otherUser`), where the guide says so. An action the reference does not list fails the
+    generation."""
+    by_name = {document.get("Name"): document for document in documents}
+    found = {}
+    for integration in source["integrations"]:
+        grants = [dict(actions=_granted_actions(by_name, grant["actions"], integration["page"]),
+                       **{key: grant[key] for key in ("anywhere", "user", "otherUser") if key in grant})
+                  for grant in integration["grants"]]
+        if all(grant["actions"] for grant in grants):
+            found[integration["service"]] = grants
+    return found
 
 
 def load_elbv2_cognito_permissions(source: Path = ELBV2_COGNITO_PERMISSIONS) -> dict:
@@ -4906,6 +4954,145 @@ def deployment_companions(documents: list[dict], source: dict | None,
             _companion_entry(found, namespace, operation,
                              {"action": first, "held": member, "types": list(kinds), "without": member,
                               "callerPolicyWhenChained": False})
+    return found
+
+
+def _letters(name: str) -> str:
+    """`name` in lowercase, without what separates its words."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def web_acl_companions(documents: list[dict], source: dict | None, models: dict[str, dict] | None = None,
+                       formatted: dict[str, frozenset[str]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions a request of AWS WAF on the association of a web ACL needs beside its own, by the type of the
+    resource the web ACL is for (`source`, `WAFV2_ASSOCIATION_PERMISSIONS`): the statements the AWS WAF developer guide
+    gives an operation for each type, and the list the Amplify Hosting user guide gives the association with its apps.
+
+    A type of the guide is the reference's type of WAF's own resources whose ARN format its statements' resource names,
+    or for one whose statements name none, the one type of the action's service that no other type of the guide is. An
+    action of the resource's service is checked on the resource the request names (`on`) where the statement names it,
+    and on `*` where the statement does, for a request naming a resource of the type (`memberTypes`). One of WAF itself
+    is checked on the web ACL the request names, for the same requests. A request that lists the resources of a web ACL
+    names their type in a value of botocore's enumeration, the longest the guide's name of the type holds, or the name
+    of the reference's.
+
+    A type with an old and a new permission setting takes a caller with either: the action of the new one is needed
+    where the caller lacks that of the old (`or`), and none where the old one names no action of the service. Left out,
+    as the request does not name what they are checked on: an action on the web ACL that a resource has, and one on the
+    resources of a type that a list finds. So is one on a resource Floci's request resources table gives no ARN format
+    of (`formatted`, `resource_types` unless given), which it cannot name. An action the reference does not list fails
+    the generation."""
+    by_name = {document.get("Name"): document for document in documents}
+    if not source or "wafv2" not in by_name:
+        return {}
+    formats = {resource["Name"]: resource["ARNFormats"] for resource in by_name["wafv2"].get("Resources") or []}
+    named = resource_types() if formatted is None else formatted
+
+    def shape(arn: str) -> tuple[str, str]:
+        """The service of an ARN or a format and its resource up to the first part that varies."""
+        parts = arn.split(":", 5)
+        return parts[2], re.split(r"[*$]", parts[5])[0]
+
+    def listed(action: str) -> str:
+        namespace, name = action.split(":", 1)
+        for each in by_name.get(namespace, {}).get("Actions") or []:
+            if each["Name"].lower() == name.lower():
+                return f"{namespace}:{each['Name']}"
+        if namespace in by_name:
+            raise ValueError(f"the web ACL guides name {action}, which the reference does not list")
+        return action
+
+    def needed(setting: dict) -> list[tuple[str, str]]:
+        return [(listed(action), resource) for statement in setting["statements"]
+                for action in statement["actions"] for resource in statement["resources"]]
+
+    kinds: dict[str, str] = {}
+    unnamed: dict[str, str] = {}
+    for types in source["operations"].values():
+        for each in types:
+            for action, resource in (pair for setting in each["settings"] for pair in needed(setting)):
+                namespace = action.split(":", 1)[0]
+                if namespace == "wafv2":
+                    continue
+                if resource == "*":
+                    unnamed[each["type"]] = namespace
+                    continue
+                kind = [name for name, given in formats.items() if shape(resource) in map(shape, given)]
+                if len(kind) != 1 or kinds.setdefault(each["type"], kind[0]) != kind[0]:
+                    raise ValueError(f"the web ACL guide's {each['type']} is {kind}, not one type of WAF's resources")
+    for name, namespace in unnamed.items():
+        if name not in kinds:
+            left = [kind for kind, given in formats.items()
+                    if kind not in kinds.values() and any(shape(arn)[0] == namespace for arn in given)]
+            if len(left) != 1:
+                raise ValueError(f"the web ACL guide's {name} is one of {left}, not one type of WAF's resources")
+            kinds[name] = left[0]
+    model = _client_model("wafv2", models)
+    enumerated = model["shapes"]["ResourceType"]["enum"]
+
+    def value_of(name: str) -> str:
+        held = sorted((value for value in enumerated if _letters(value) in _letters(name)), key=len)
+        same = [value for value in enumerated if _letters(value) == _letters(kinds[name])]
+        if not (held or same):
+            raise ValueError(f"botocore enumerates no type of resource for the web ACL guide's {name}")
+        return (held or same)[-1]
+
+    def types_of(action: str, kind: str) -> list[str]:
+        """The types of the action's own service that are WAF's `kind`, by the resource of their ARN formats."""
+        def resources(given: list[str]) -> set[str]:
+            return {re.sub(r"\$\{[^}]+}", "*", arn.split(":", 5)[5]) for arn in given}
+        namespace = action.split(":", 1)[0]
+        return sorted(resource["Name"] for resource in by_name.get(namespace, {}).get("Resources") or []
+                      if resource["Name"] in named.get(namespace, frozenset())
+                      and resources(resource["ARNFormats"]) & resources(formats[kind]))
+
+    found: dict[str, dict[str, list[dict]]] = {}
+
+    def add(operation: str, action: str, kind: str, resource: str | None, value: str | None, other: list[str]) -> None:
+        members = _shape_members(model, model["operations"][operation]["input"])
+        entry: dict = {"action": action}
+        when = {"member": "ResourceArn", "memberTypes": [kind]} if "ResourceArn" in members \
+            else {"member": "ResourceType", "values": [value]}
+        if action.startswith("wafv2:"):
+            if "WebACLArn" not in members:
+                return
+            entry |= {**when, "on": ["WebACLArn"], "types": ["webacl"]}
+        elif resource == "*":
+            entry |= {**when, "anyResource": True, "keys": {}}
+        elif "ResourceArn" in members:
+            types = types_of(action, kind)
+            if not types:
+                return
+            entry |= {"member": "ResourceArn", "on": ["ResourceArn"], "types": types}
+        else:
+            return
+        _companion_entry(found, "wafv2", operation,
+                         {**entry, **({"or": other} if other else {}), "callerPolicyWhenChained": False})
+
+    for operation, types in source["operations"].items():
+        for each in types:
+            if each["type"] not in kinds:
+                raise ValueError(f"the web ACL guide gives {each['type']} no action of its service")
+            settings = [needed(setting) for setting in each["settings"]]
+            services = [sorted({action for action, _ in pairs if not action.startswith("wafv2:")})
+                        for pairs in settings]
+            if len(settings) > 1 and not all(services):
+                continue
+            other = sorted({action for actions in services[:-1] for action in actions})
+            value = value_of(each["type"])
+            for action, resource in settings[-1]:
+                if action != f"wafv2:{operation}":
+                    add(operation, action, kinds[each["type"]], resource, value,
+                        [] if action.startswith("wafv2:") else other)
+    actions = [listed(action) for action in source["association"]["actions"]]
+    own = [action for action in actions if action.startswith("wafv2:") and action.split(":", 1)[1] in found["wafv2"]]
+    services = {action.split(":", 1)[0] for action in actions} - {"wafv2"}
+    hosted = [kind for kind, given in formats.items() if {shape(arn)[0] for arn in given} == services]
+    if len(own) != 1 or len(hosted) != 1:
+        raise ValueError(f"the Amplify Hosting user guide lists {actions}, not one association of one type of resource")
+    for action in actions:
+        if action != own[0]:
+            add(own[0].split(":", 1)[1], action, hosted[0], None, None, [])
     return found
 
 
@@ -11859,6 +12046,7 @@ def companions(documents: list[dict], page: dict | None,
                secret_keys: dict | None = None,
                sign_in: dict | None = None,
                exports: dict | None = None,
+               web_acls: dict | None = None,
                global_tables: dict | None = None, broker: dict | None = None,
                cross_account: dict | None = None, deployments: dict | None = None,
                blue_green: dict | None = None, vaults: dict | None = None) -> dict[str, dict[str, list[dict]]]:
@@ -11935,6 +12123,7 @@ def companions(documents: list[dict], page: dict | None,
                                   *refused_companions(documents, refusals, models).items(),
                                   *rds_data_companions(documents, data_api, models).items(),
                                   *vended_log_companions(documents, vended, models).items(),
+                                  *web_acl_companions(documents, web_acls, models).items(),
                                   *secret_and_key_companions(documents, secret_keys, models).items(),
                                   *load_balancer_cognito_companions(documents, sign_in, models).items(),
                                   *deployment_companions(documents, deployments, models).items(),
@@ -13031,6 +13220,7 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         deed=load_ses_deed_permissions(), bulk=load_required_permissions(DYNAMODB_REQUIRED_PERMISSIONS),
         vended=load_vended_log_delivery_permissions(), secret_keys=load_secretsmanager_kms_permissions(),
         sign_in=load_elbv2_cognito_permissions(), exports=load_data_exports_permissions(),
+        web_acls=load_wafv2_association_permissions(),
         global_tables=load_dynamodb_global_tables_permissions(), broker=load_iot_broker_permissions(),
         cross_account=load_secretsmanager_cross_account(), deployments=load_codedeploy_deployment_permissions(),
         blue_green=load_rds_blue_green_permissions(), vaults=load_backup_kms_permissions())
@@ -13543,6 +13733,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "regionalServicePrincipals": regional_service_principals(load_service_principal_grants(), load_partitions()),
         "optInServicePrincipals": opt_in_service_principals(load_service_principal_grants(), load_partitions()),
         "guideRoleGrants": guide_role_grants(documents, load_service_principal_grants()),
+        "integrationGrants": integration_grants(documents, load_amplifygen3_integration_permissions()),
         "serviceKeyUses": aps_service_key_uses(documents, load_aps_kms_permissions()),
         "crossAccountReplication": cross_account_replication(documents, load_secretsmanager_cross_account())[1],
         "resourceRequests": resource_requests(documents, load_service_principal_grants()),
@@ -14117,7 +14308,11 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                             f"it assumes the role for, the namespace and resource type")
     for service, roles in (document.get("guideRoleGrants") or {}).items():
         if not NAMESPACE_RE.match(service) or not isinstance(roles, list) or not roles \
-                or not all(isinstance(role, dict) and {"page", "grants"} <= set(role) <= {"page", "grants", "anywhere"}
+                or not all(isinstance(role, dict) and {"page", "grants"} <= set(role)
+                           <= {"page", "grants", "anywhere", "trusts"}
+                           and all(isinstance(trusted, str)
+                                   and re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*", trusted)
+                                   for trusted in role.get("trusts") or [])
                            and str(role["page"]).startswith("https://") and _role_grants(role["grants"])
                            and all(isinstance(actions, list) and actions
                                    and all(ACTION_RE.match(str(action)) and str(action).startswith(namespace + ":")
@@ -14125,7 +14320,14 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                    for namespace, actions in (role.get("anywhere") or {}).items())
                            for role in roles):
             problems.append(f"guideRoleGrants {service} is not what each role its guide gives the policy of needs, by "
-                            f"the page, the namespace and resource type")
+                            f"the page, the namespace and resource type, with the services it trusts")
+    for service, grants in (document.get("integrationGrants") or {}).items():
+        if not NAMESPACE_RE.match(service) or not isinstance(grants, list) or not grants \
+                or not all(isinstance(grant, dict) and grant.get("actions")
+                           and set(grant) <= {"actions", "anywhere", "user", "otherUser"}
+                           and all(ACTION_RE.match(str(action)) and str(action).startswith(service + ":")
+                                   for action in grant["actions"]) for grant in grants):
+            problems.append(f"integrationGrants {service} is not the actions an integration of it grants an app")
     for namespace, types in (document.get("resourceRequests") or {}).items():
         if not NAMESPACE_RE.match(namespace) or not isinstance(types, dict) or not types \
                 or not all(RESOURCE_TYPE_RE.match(kind) and _keyed_request(request)
@@ -14882,6 +15084,33 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
     is checked on `*` (`anyResource`), each condition key the request carries for it, from a member of the request as
     the request carries it or as a value (`keys`)."""
     fields = set(companion) - {"action", "carried", "callerPolicyWhenChained"}
+    # A caller may have another action instead (`or`): AppSync's SetWebACL in place of its AssociateWebACL.
+    if "or" in fields:
+        other = companion["or"]
+        if not isinstance(other, list) or not other or other != sorted(set(map(str, other))) \
+                or not all(ACTION_RE.match(str(action)) and action.split(":", 1)[0]
+                           == str(companion.get("action")).split(":", 1)[0] for action in other):
+            return False
+        fields -= {"or"}
+    # One a member of the request sets by naming a resource of some types of the namespace (`memberTypes`), checked on
+    # `*` or on what another member names: a web ACL put on an Amplify app needs wafv2:PutPermissionPolicy on the web
+    # ACL.
+    if "memberTypes" in fields:
+        kinds = companion["memberTypes"]
+        if not isinstance(kinds, list) or not kinds or kinds != sorted(set(map(str, kinds))) \
+                or not all(RESOURCE_TYPE_RE.fullmatch(str(kind)) for kind in kinds) \
+                or not NAME_RE.match(str(companion.get("member"))):
+            return False
+        fields -= {"memberTypes"}
+        if fields == {"member", "anyResource", "keys"}:
+            return _anywhere_holds(companion)
+    # A value of the member may choose what is checked on what another names: a list of the Amplify apps a web ACL is
+    # for needs wafv2:GetWebACL on it.
+    if fields == {"member", "values", "on", "types"}:
+        values = companion["values"]
+        if not isinstance(values, list) or not values or not all(isinstance(value, str) and value for value in values):
+            return False
+        fields -= {"values"}
     if fields == {"always"}:
         return companion["always"] is True and "carried" not in companion
     # Or on a resource of `types` it makes: DynamoDB's StartBulkPutItems needs dynamodb:StartBulkOperation on a
@@ -15414,6 +15643,7 @@ def main(argv: list[str] | None = None) -> int:
                           f"tools/aws/fetch_stepfunctions_kms_permissions.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_amplifygen3_integration_permissions
                 import fetch_codedeploy_deployment_permissions
                 import fetch_elbv2_cognito_permissions
                 import fetch_emr_serverless_kms_permissions
@@ -15423,6 +15653,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_secretsmanager_cross_account_replication
                 import fetch_stepfunctions_task_permissions
                 import fetch_vended_log_delivery_permissions
+                import fetch_wafv2_association_permissions
                 import fetch_kinesis_kms_permissions
                 import fetch_scheduler_kms_permissions
                 import fetch_xray_kms_permissions
@@ -15439,6 +15670,10 @@ def main(argv: list[str] | None = None) -> int:
                          CODEDEPLOY_DEPLOYMENT_PERMISSIONS, "CodeDeploy user guide"),
                         (load_rds_blue_green_permissions(), fetch_rds_blue_green_permissions,
                          RDS_BLUE_GREEN_PERMISSIONS, "RDS user guide"),
+                        (load_wafv2_association_permissions(), fetch_wafv2_association_permissions,
+                         WAFV2_ASSOCIATION_PERMISSIONS, "AWS WAF developer guide and Amplify Hosting user guide"),
+                        (load_amplifygen3_integration_permissions(), fetch_amplifygen3_integration_permissions,
+                         AMPLIFYGEN3_INTEGRATION_PERMISSIONS, "AWS Amplify user guide"),
                         (load_secretsmanager_cross_account(), fetch_secretsmanager_cross_account_replication,
                          SECRETSMANAGER_CROSS_ACCOUNT, "Secrets Manager user guide"),
                         (load_mwaa_kms_permissions(), fetch_mwaa_kms_permissions, MWAA_KMS_PERMISSIONS,
@@ -15871,6 +16106,7 @@ def main(argv: list[str] | None = None) -> int:
                     "optInServicePrincipals": opt_in_service_principals(load_service_principal_grants(),
                                                                        load_partitions()),
                     "guideRoleGrants": guide_role_grants(documents, load_service_principal_grants()),
+                    "integrationGrants": integration_grants(documents, load_amplifygen3_integration_permissions()),
                     "serviceKeyUses": aps_service_key_uses(documents, aps_permissions),
                     "crossAccountReplication": cross_account_replication(
                         documents, load_secretsmanager_cross_account())[1],

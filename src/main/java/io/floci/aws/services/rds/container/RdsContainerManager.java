@@ -7,6 +7,7 @@ import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.BackendAuthenticator;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.PostgresWire;
@@ -43,6 +44,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -107,6 +109,10 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * backend is initialized as this role, and the master user is created as an ordinary role beside it.
      */
     static final String POSTGRES_ADMIN_ROLE = "rdsadmin";
+
+    /** The event triggers of {@link #postgresExtensionPrivilegeSql}. */
+    static final Set<String> POSTGRES_EVENT_TRIGGERS = Set.of("floci_extension_guard",
+            "floci_extension_privilege_grant", "floci_extension_privilege_revoke");
 
     /** The extensions RDS supports that PostgreSQL does not mark trusted, which the master user may create. */
     static final List<String> UNTRUSTED_EXTENSIONS = List.of("dblink", "pg_cron", "pg_stat_statements", "vector");
@@ -1149,7 +1155,11 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * </ul>
      */
     static String postgresRdsRolesSql(String masterUsername) {
-        String master = quotePostgresIdentifier(effectivePostgresMaster(masterUsername));
+        return postgresRdsRolesAloneSql(masterUsername) + postgresRdsDatabasesSql(masterUsername);
+    }
+
+    /** The roles of {@link #postgresRdsRolesSql}, which may run in a transaction. */
+    private static String postgresRdsRolesAloneSql(String masterUsername) {
         return """
                 DO $floci$
                 DECLARE
@@ -1176,10 +1186,17 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 $floci$;
                 """
                 + postgresServerFileRolesSql()
-                + "ALTER ROLE " + master + " WITH LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE NOREPLICATION"
-                + " NOBYPASSRLS VALID UNTIL 'infinity';\n"
-                + "GRANT rds_superuser TO " + master + " WITH ADMIN OPTION;\n"
-                + "ALTER DATABASE postgres OWNER TO " + master + ";\n"
+                + "ALTER ROLE " + quotePostgresIdentifier(effectivePostgresMaster(masterUsername))
+                + " WITH LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE NOREPLICATION NOBYPASSRLS VALID UNTIL"
+                + " 'infinity';\n"
+                + "GRANT rds_superuser TO " + quotePostgresIdentifier(effectivePostgresMaster(masterUsername))
+                + " WITH ADMIN OPTION;\n";
+    }
+
+    /** The databases of {@link #postgresRdsRolesSql}. */
+    private static String postgresRdsDatabasesSql(String masterUsername) {
+        String master = quotePostgresIdentifier(effectivePostgresMaster(masterUsername));
+        return "ALTER DATABASE postgres OWNER TO " + master + ";\n"
                 + "ALTER DATABASE template1 OWNER TO " + master + ";\n"
                 + "SELECT 'CREATE DATABASE " + POSTGRES_ADMIN_ROLE + "' WHERE NOT EXISTS "
                 + "(SELECT 1 FROM pg_catalog.pg_database WHERE datname = '" + POSTGRES_ADMIN_ROLE + "')\n"
@@ -1884,6 +1901,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         PostgresStartupSignal startup = new PostgresStartupSignal();
         String superuser = master;
         String environment = PostgresSuperuserSession.ENVIRONMENT_WITHOUT_TRIGGERS;
+        boolean scram = true;
         // This path receives a newly created container, so replay cannot include a prior start.
         try (Closeable observation = logStreamer.observe(containerId, startup)) {
             List<String> found = execUntilSuccess(containerName, containerId, lookup, "PostgreSQL superuser lookup",
@@ -1891,10 +1909,15 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             if (!found.isEmpty()) {
                 superuser = found.getFirst();
             }
-            // From PostgreSQL 17 on an event trigger can fire at a sign-in, and one enabled for every session fires at
-            // these too, until the script of the database functions has run. Earlier versions don't know the setting.
-            if (found.size() > 1 && Integer.parseInt(found.get(1)) >= 170000) {
-                environment += " -c event_triggers=off";
+            if (found.size() > 1) {
+                int version = Integer.parseInt(found.get(1));
+                scram = version >= 100000;
+                // From PostgreSQL 17 on an event trigger can fire at a sign-in, and one enabled for every session
+                // fires at these too, until the script of the database functions has run. Earlier versions don't know
+                // the setting.
+                if (version >= 170000) {
+                    environment += " -c event_triggers=off";
+                }
             }
         } catch (IOException e) {
             LOG.warnv(e, "Could not close PostgreSQL startup observation for {0}", containerName);
@@ -1902,9 +1925,9 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         // A backend Floci initialized as rdsadmin gets a password for this start only, which the proxy alone
         // knows; one whose master user is the bootstrap superuser keeps logging in with the master's password.
         String password = superuser.equals(master) ? null : randomPostgresPassword();
+        String verifier = password == null || !scram ? password : postgresVerifier(password);
         String sql = postgresIamRoleInitSql() + (password == null ? ""
-                : postgresServerFileRolesSql() + "ALTER ROLE " + quotePostgresIdentifier(superuser)
-                + " WITH PASSWORD " + postgresLiteral(password) + ";\n");
+                : postgresServerFileRolesSql() + postgresPasswordRotationSql(superuser, verifier) + "\n");
         ExecCommand command = postgresScript(environment, superuser, sql, "-h", "127.0.0.1");
         PostgresIamReadiness.await(lifecycleManager.getDockerClient(), containerName, containerId, command.cmd(),
                 command.env());
@@ -1914,7 +1937,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                         List.of(environment)),
                 "PostgreSQL database functions");
         prepareUntrustedExtensionControls(containerName, containerId, superuser);
-        return new RdsContainerHandle.PostgresSuperuser(superuser, password);
+        return new RdsContainerHandle.PostgresSuperuser(superuser, password, verifier);
     }
 
     /**
@@ -1941,8 +1964,21 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 + " user cannot create them: {1}", containerName, output);
     }
 
+    /** What PostgreSQL 10 and later store for {@code password} as it is, whatever {@code password_encryption} says. */
+    private static String postgresVerifier(String password) {
+        try {
+            return BackendAuthenticator.scramVerifier(password);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("SCRAM-SHA-256 is not available", e);
+        }
+    }
+
     private static String randomPostgresPassword() {
-        byte[] bytes = new byte[24];
+        return randomHex(24);
+    }
+
+    private static String randomHex(int length) {
+        byte[] bytes = new byte[length];
         new SecureRandom().nextBytes(bytes);
         return HexFormat.of().formatHex(bytes);
     }
@@ -2348,30 +2384,28 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     }
 
     /**
-     * Replays a {@link #createPostgresSnapshot} dump as the backend's superuser. In a backend initialized as
-     * {@link #POSTGRES_ADMIN_ROLE}, the roles and ownership RDS gives an instance are applied again afterwards,
-     * so a dump of an older backend, whose master user was the bootstrap superuser, restores with the master
-     * as RDS has it, and that role gets back the password of this start, which the dump replaced. The dump
-     * recreates its databases from {@code template0}, so the functions of {@link #postgresDatabaseFunctionsSql}
-     * are installed in each database as the dump connects to it, before its schema, where a view may name a
-     * renamed built-in.
+     * Replays a {@link #createPostgresSnapshot} dump by a {@link PostgresRestorePlan}, which runs no code of a user as
+     * the backend's superuser and lets no role of the dump sign in before the end. In a backend initialized as
+     * {@link #POSTGRES_ADMIN_ROLE} the roles and databases are as RDS gives them to an instance, so a dump of an older
+     * backend, whose master user was the bootstrap superuser, restores with the master as RDS has it, and that role
+     * gets back the password of this start, which the dump replaced.
      */
     public void restorePostgresSnapshot(String containerId, String masterUsername, String sqlDump) {
         String master = effectivePostgresMaster(masterUsername);
         String superuser = postgresSuperuser(containerId, master);
         boolean adminBackend = !superuser.equals(master);
         Map<String, byte[]> files = new LinkedHashMap<>();
-        files.put("dump.sql", PostgresDumpText.bytes(sqlDump));
-        files.put("restore.sh", utf8(postgresRestoreScript(
-                adminBackend ? postgresRdsRolesSql(master) : postgresIamRoleInitSql())));
+        files.put("dump.sql", PostgresRestorePlan.script(
+                new String(PostgresDumpText.bytes(sqlDump), StandardCharsets.ISO_8859_1), superuser,
+                "floci_" + randomHex(8), postgresRestoreAdditions(master, superuser)));
+        files.put("restore.sh", utf8(postgresRestoreScript()));
         runSnapshotScript(containerId, "postgres-restore", files,
                 new String[]{"sh", "/tmp/restore.sh", superuser},
-                List.of(PostgresSuperuserSession.ENVIRONMENT_WITHOUT_TRIGGERS), 60, 120, "psql restore");
+                List.of(PostgresSuperuserSession.ENVIRONMENT_WITHOUT_TRIGGERS), 60, 300, "psql restore");
         RdsContainerHandle handle = activeHandleOfContainer(containerId);
         RdsContainerHandle.PostgresSuperuser login = handle == null ? null : handle.getPostgresSuperuser();
         if (adminBackend && login != null && login.password() != null) {
-            String sql = "ALTER ROLE " + quotePostgresIdentifier(superuser) + " WITH PASSWORD "
-                    + postgresLiteral(login.password()) + ";";
+            String sql = postgresPasswordRotationSql(superuser, login.verifier());
             try (Lease _ = holdContainer(containerId)) {
                 execUntilSuccess(containerId, containerId, postgresSuperuserScript(superuser, sql),
                         "PostgreSQL superuser password");
@@ -2629,26 +2663,57 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         return "\"" + name.replace("\"", "\"\"") + "\"";
     }
 
-    static String postgresRestoreScript() {
-        return postgresRestoreScript(postgresIamRoleInitSql());
+    /**
+     * What a restore adds to a dump in a backend whose superuser is {@code superuser}. The functions of
+     * {@link #postgresDatabaseFunctionsSql} come before the schema of a database, where a view may name a renamed
+     * built-in. A dump taken before Floci made the predefined roles has none.
+     */
+    static PostgresRestorePlan.Additions postgresRestoreAdditions(String masterUsername, String superuser) {
+        String database = PostgresSuperuserSession.CATALOG_ONLY_SQL + ";\n" + postgresDatabaseFunctionsSql();
+        if (superuser.equals(effectivePostgresMaster(masterUsername))) {
+            return new PostgresRestorePlan.Additions("", database, "", postgresIamRoleInitSql(), true);
+        }
+        return new PostgresRestorePlan.Additions(postgresRdsRolesAloneSql(masterUsername), database,
+                postgresServerFileOwnersSql(), postgresRdsDatabasesSql(masterUsername), false);
     }
 
-    /**
-     * The restore script, run as the backend's superuser, ending with {@code closingSql}, a psql script run once
-     * the dump is replayed.
-     */
-    static String postgresRestoreScript(String closingSql) {
-        String replay = "PGOPTIONS='" + PostgresSuperuserSession.OPTIONS_BUT_SEARCH_PATH + "' psql -v ON_ERROR_STOP=1"
-                + " -U \"$USER\" -d postgres -c '" + PostgresSuperuserSession.CATALOG_ONLY_SQL + "' -f /tmp/dump.sql\n";
+    /** Clears the backend of what the dump makes itself and runs the script that replays it, as the superuser. */
+    static String postgresRestoreScript() {
         return """
                 #!/bin/sh
                 set -e
                 USER="$1"
                 # The dump holds every database; leave none behind. Exit 2 means the server is not up:
                 # the caller retries, and needs it.
-                trap 'rc=$?; [ "$rc" = 2 ] || rm -f /tmp/dump.sql /tmp/dump_filtered.sql /tmp/database-functions.sql' EXIT
+                trap 'rc=$?; [ "$rc" = 2 ] || rm -f /tmp/dump.sql' EXIT
 
                 VERSION=$(psql -v ON_ERROR_STOP=1 -U "$USER" -d postgres -tAc "SHOW server_version_num")
+
+                # Until the end nobody but the superuser signs in
+                psql -v ON_ERROR_STOP=1 -U "$USER" -d postgres <<'SQL'
+                DO $floci$
+                DECLARE
+                    role name;
+                BEGIN
+                    FOR role IN SELECT rolname FROM pg_roles WHERE rolcanlogin AND oid <> 10 LOOP
+                        EXECUTE format('ALTER ROLE %I NOLOGIN', role);
+                    END LOOP;
+                END
+                $floci$;
+                DO $floci$
+                BEGIN
+                    FOR i IN 1..600 LOOP
+                        PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usesysid <> 10;
+                        EXIT WHEN NOT FOUND;
+                        IF i = 600 THEN
+                            RAISE EXCEPTION 'a session of a user does not end';
+                        END IF;
+                        PERFORM pg_sleep(0.05);
+                        PERFORM pg_stat_clear_snapshot();
+                    END LOOP;
+                END
+                $floci$;
+                SQL
 
                 # Drop every database but postgres, template0 and template1, including template
                 # databases an image creates at startup (PostGIS's template_postgis), which the dump
@@ -2668,17 +2733,6 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                       fi
                     done
 
-                cat > /tmp/database-functions.sql <<'SQL'
-                """ + PostgresSuperuserSession.CATALOG_ONLY_SQL + ";\n" + postgresDatabaseFunctionsSql() + """
-                SQL
-
-                # Exclude the master user CREATE ROLE statement to avoid conflicts during restore, and install
-                # Floci's database functions in each database the dump connects to
-                sed -e "s/^CREATE ROLE \\\"\\?$USER\\\"\\?.*;/-- &/" /tmp/dump.sql \\
-                  | awk '{ print } /^\\\\connect / { print "\\\\i /tmp/database-functions.sql" }' > /tmp/dump_filtered.sql
-                mv /tmp/dump_filtered.sql /tmp/dump.sql
-                chmod 600 /tmp/dump.sql
-
                 # The databases kept above may belong to a role dropped below, as postgres and template1
                 # belong to the master user of an instance initialized as rdsadmin
                 psql -v ON_ERROR_STOP=1 -U "$USER" -d postgres -c "ALTER DATABASE postgres OWNER TO CURRENT_USER"
@@ -2692,22 +2746,10 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                       psql -v ON_ERROR_STOP=1 -U "$USER" -d postgres -c "DROP ROLE IF EXISTS \\"$role\\""
                     done
 
-                # Replay the dump connected to postgres. It creates extensions, so its sessions keep the default search
-                # path of each database
-                """ + replay + """
-
-                # From PostgreSQL 17 on an event trigger of the dump can fire at a sign-in, and one enabled for every
-                # session would at these too. Earlier versions do not know the setting
-                [ "$VERSION" -lt 170000 ] || export PGOPTIONS="$PGOPTIONS -c event_triggers=off"
-
-                # What a dump does not bring back: the predefined roles of a dump taken before Floci created
-                # them, and in an instance initialized as rdsadmin the roles and ownership RDS gives it
-                psql -v ON_ERROR_STOP=1 -U "$USER" -d postgres <<'SQL'
-                """ + closingSql + """
-                SQL
-
-                # The master user of a dump taken before that was a superuser and may have event triggers anywhere
-                """ + postgresDatabaseFunctionsScript();
+                # Connected to postgres. It creates extensions, so its sessions keep the default search path of each
+                # database, and its other roles may not ask for the settings only a superuser has
+                """ + "PGOPTIONS='" + PostgresSuperuserSession.OPTIONS_BUT_SEARCH_PATH
+                + "' psql -X -q -v ON_ERROR_STOP=1 -U \"$USER\" -d postgres -f /tmp/dump.sql\n";
     }
 
     private static void addTarEntry(

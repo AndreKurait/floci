@@ -2208,7 +2208,7 @@ public class SecurityGroupFirewallManager
         unnamed.expected.remove(attached.eniId());
         unnamed.devices.remove(device);
         try {
-            reconcileAll();
+            refreshSurvivors();
             if (vpcRouting != null && !vpcRouting.isUnsatisfied()) {
                 vpcRouting.get().attachInterface(primary.endpoint(), attached, device, closedDevices(primary));
             }
@@ -2246,7 +2246,7 @@ public class SecurityGroupFirewallManager
                     .devices.add(removed.device().device());
         }
         try {
-            reconcileAll();
+            refreshSurvivors();
         } finally {
             // Also after a pass that failed: the next device gets this one's name, and must not get its routes.
             if (primary != null && vpcRouting != null && !vpcRouting.isUnsatisfied()) {
@@ -2388,8 +2388,8 @@ public class SecurityGroupFirewallManager
     }
 
     /**
-     * The pass after a retirement or a change of addresses. Not forced: a namespace whose verdicts never depended on what
-     * left keeps its policy, as it does when a peer comes.
+     * The pass after a retirement, a change of addresses or a device attached or detached. Not forced: a namespace whose
+     * verdicts never depended on what changed keeps its policy, as it does when a peer comes.
      */
     synchronized void refreshSurvivors() {
         policyPass(false);

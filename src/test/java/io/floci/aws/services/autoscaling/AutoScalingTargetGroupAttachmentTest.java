@@ -86,7 +86,7 @@ class AutoScalingTargetGroupAttachmentTest {
 
         InOrder order = inOrder(targets, service.ec2Service);
         order.verify(targets).deregisterTargets(eq(REGION), eq("tg-attached"), exactlyTargets(IN_SERVICE, STANDBY));
-        order.verify(service.ec2Service).terminateInstances(REGION, List.of(IN_SERVICE));
+        order.verify(service.ec2Service).terminateInstances(REGION, List.of(IN_SERVICE, STANDBY));
     }
 
     @Test

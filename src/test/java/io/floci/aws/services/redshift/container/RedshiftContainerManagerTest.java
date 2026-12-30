@@ -16,6 +16,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -130,6 +131,40 @@ class RedshiftContainerManagerTest {
         assertEquals("new-host", handle.getHost());
         assertEquals(5433, handle.getPort());
         verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
+        verify(lifecycleManager, never()).createAndStartEphemeral(any());
+    }
+
+    /** The container may be one in which an earlier version let everybody read the password hashes. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anAdoptedContainerIsReadyOnceTheCatalogIsClosed(boolean resumed) {
+        when(lifecycleManager.flociCreatedContainerId(anyString(), any())).thenReturn(Optional.of("original"));
+        when(lifecycleManager.adopt(eq("original"), eq(List.of(5432)), any())).thenReturn(
+                new ContainerInfo("original", Map.of(5432, new EndpointInfo("localhost", 5433))));
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, "original", 0, "", "");
+
+        if (resumed) {
+            manager.resume(ACCOUNT_ID, "warehouse", "admin", "dev");
+        } else {
+            manager.adoptOrStart(ACCOUNT_ID, "warehouse", "admin", "pass");
+        }
+
+        assertEquals(List.of("sh", "-c", RedshiftContainerManager.CATALOG_PRIVILEGES_SCRIPT, "sh", "admin", "dev"),
+                commands.getLast());
+    }
+
+    @Test
+    void aContainerWhoseCatalogStaysOpenIsNotReadyAndIsKept() {
+        when(lifecycleManager.flociCreatedContainerId(anyString(), any())).thenReturn(Optional.of("original"));
+        when(lifecycleManager.adopt(eq("original"), eq(List.of(5432)), any())).thenReturn(
+                new ContainerInfo("original", Map.of(5432, new EndpointInfo("localhost", 5433))));
+        // The first command waits for the server.
+        ContainerExecStubs.completeEveryExec(dockerClient, "original", List.of(0L, 123L), "", "");
+
+        assertThrows(IllegalStateException.class, () -> manager.resume(ACCOUNT_ID, "warehouse", "admin", "dev"));
+
+        manager.rollbackStartup(ACCOUNT_ID, "warehouse");
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString(), eq(true));
         verify(lifecycleManager, never()).createAndStartEphemeral(any());
     }
 

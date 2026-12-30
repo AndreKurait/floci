@@ -94,10 +94,24 @@ class NativeBuildStepsTest(unittest.TestCase):
                 self.assertIn('-Dquarkus.native.native-image-xmx=13g ', run.group(0), where)
                 self.assertIn('-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g', run.group(0), where)
                 self.assertIn('-H:DeadlockWatchdogInterval=20,', run.group(0), where)
-                self.assertIn('run: bash .github/ci/native-build-swap.sh', steps[i - 1], where)
+                swap = '.workflow-ci/.github/ci/native-build-swap.sh' if name == 'release.yml' else '.github/ci/native-build-swap.sh'
+                self.assertIn(f'run: {swap}', steps[i - 1], where)
                 self.assertIn('native-build-report.py', steps[i + 1], where)
                 self.assertIn('if: ${{ !cancelled() }}', steps[i + 1], where)
         self.assertEqual(builds, 8)
+
+    def test_release_runs_the_helpers_from_the_workflow_commit(self):
+        # A backfill checks out an older tag, which may predate the helpers: each Linux build job
+        # takes them from the commit the workflow runs on, and never from the tag's tree.
+        text = (WORKFLOWS / 'release.yml').read_text()
+        jobs = [job for job in re.split(r'\n(?=  [a-z][\w-]*:\n)', text)
+                if re.search(r'run: \./mvnw clean package -Dnative', job)]
+        self.assertEqual(len(jobs), 3)
+        for job in jobs:
+            where = job.splitlines()[0].strip()
+            self.assertIn('path: .workflow-ci', job, where)
+            self.assertIn('sparse-checkout: .github/ci', job, where)
+            self.assertNotRegex(job, r'run: (python3 )?\.github/ci/native-build-', where)
 
 
 if __name__ == '__main__':
