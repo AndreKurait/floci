@@ -1,7 +1,9 @@
 package io.floci.aws.services.cloudformation;
 
+import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.LambdaCodeFixtures;
@@ -13,6 +15,9 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -1445,6 +1450,54 @@ class SamTransformIntegrationTest {
         .then()
             .statusCode(200)
             .body("items.routeKey", hasItems("GET /hello", "POST /widgets"));
+    }
+
+    @Test
+    void samHttpApi_isServedUnderTheStageNameOfTheTemplate() throws IOException {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "sam-http-stage-" + suffix;
+        stacksToDelete.add(stackName);
+        HttpServer backend = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        backend.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(204, -1);
+            exchange.close();
+        });
+        backend.start();
+        try {
+            String template = """
+                AWSTemplateFormatVersion: '2010-09-09'
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  HttpApi:
+                    Type: AWS::Serverless::HttpApi
+                    Properties:
+                      Name: %s
+                      StageName: prod
+                      DefinitionBody:
+                        openapi: 3.0.1
+                        paths:
+                          /hello:
+                            get:
+                              x-amazon-apigateway-integration:
+                                type: http_proxy
+                                httpMethod: GET
+                                payloadFormatVersion: '1.0'
+                                uri: http://127.0.0.1:%d/
+                """;
+            CfnRequests.cfn("CreateStack", stackName)
+                    .formParam("TemplateBody", template.formatted(stackName, backend.getAddress().getPort()))
+                    .when().post("/").then().statusCode(200);
+            waitForStackStatus(stackName, "CREATE_COMPLETE");
+            String apiId = given().when().get("/v2/apis").then().statusCode(200)
+                    .extract().path("items.find { it.name == '" + stackName + "' }.apiId");
+            given().when().get("/v2/apis/" + apiId + "/stages").then().statusCode(200)
+                    .body("items.stageName", equalTo(List.of("prod")));
+            String host = apiId + ".execute-api.localhost.floci.io";
+            given().header("Host", host).when().get("/prod/hello").then().statusCode(204);
+            given().header("Host", host).when().get("/hello").then().statusCode(404);
+        } finally {
+            backend.stop(0);
+        }
     }
 
     @Test

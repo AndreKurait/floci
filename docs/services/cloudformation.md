@@ -759,6 +759,11 @@ supply a map value but not the whole `CodeUri`. Floci does not package local pat
 or expand replica Region groups. The transform uses the existing Lambda Web
 resources and does not implement all SAM property validation.
 
+## SAM HTTP APIs
+
+The stage of an `AWS::Serverless::HttpApi` takes the template's `StageName`, a literal or an intrinsic function, so the
+API is served under `/{stage}`. Without a `StageName` the stage is `$default`, as in SAM.
+
 ## SAM API permissions
 
 As in SAM, each `Api` or `HttpApi` event of a function creates an `AWS::Lambda::Permission` whose `SourceArn` is the

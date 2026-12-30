@@ -550,7 +550,8 @@ class SamTransformProcessor {
         stageDef.put("Type", "AWS::ApiGatewayV2::Stage");
         ObjectNode stageProps = objectMapper.createObjectNode();
         stageProps.set("ApiId", ref(logicalId));
-        stageProps.put("StageName", "$default");
+        JsonNode stageName = properties.path("StageName");
+        stageProps.set("StageName", isTruthy(stageName) ? stageName.deepCopy() : StringNode.valueOf("$default"));
         stageProps.put("AutoDeploy", true);
         stageDef.set("Properties", stageProps);
         resources.set(stageLogicalId, stageDef);

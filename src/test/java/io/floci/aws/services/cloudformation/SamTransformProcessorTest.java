@@ -2805,6 +2805,26 @@ class SamTransformProcessorTest {
         assertEquals(1, permissionResources, "API Gateway still needs permission to invoke the function");
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "\"StageName\":\"prod\"                 | \"prod\"",
+        "\"StageName\":{\"Ref\":\"Stage\"}      | {\"Ref\":\"Stage\"}",
+        "\"StageName\":\"\"                     | \"$default\"",
+        "\"Name\":\"api\"                       | \"$default\"",
+    })
+    void expandSamTemplate_httpApiStageTakesTheNameOfTheTemplate(String properties, String expected)
+            throws Exception {
+        JsonNode resources = processor.expandSamTemplate(objectMapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Parameters":{"Stage":{"Type":"String"}},"Resources":{
+                  "Web":{"Type":"AWS::Serverless::HttpApi","Properties":{%s}}}}
+                """.formatted(properties)), Map.of("Stage", "live")).path("Resources");
+
+        List<JsonNode> stages = resources.valueStream()
+                .filter(resource -> "AWS::ApiGatewayV2::Stage".equals(resource.path("Type").asString())).toList();
+        assertEquals(1, stages.size(), resources::toString);
+        assertEquals(objectMapper.readTree(expected), stages.getFirst().path("Properties").path("StageName"));
+    }
+
     @Test
     void expandSamTemplate_matchingHttpApiEventCanOptOutOfDefaultAuthorizer() throws Exception {
         JsonNode template = objectMapper.readTree("""
