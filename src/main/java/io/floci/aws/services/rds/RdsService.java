@@ -2522,8 +2522,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      */
     private synchronized PointInTimeSource resolvePointInTimeSource(String byId, String byResourceId,
                                                                     String byBackupsArn, String region, Instant now) {
-        // A member the request carries names a source even when blank, as IAM reads the request: a blank identifier
-        // names no instance, rather than leaving the source to the resource ID beside it.
+        // A member the request carries names a source even when blank: a blank identifier matches no existing instance
+        // ("Must match the identifier of an existing DB instance"), so beside a resource ID it is refused rather than
+        // left out. IAM reads it as left out, and checks the instance of that resource ID.
         int named = (isEmpty(byId) ? 0 : 1) + (isEmpty(byResourceId) ? 0 : 1) + (isEmpty(byBackupsArn) ? 0 : 1);
         if (named != 1) {
             throw new AwsException("InvalidParameterCombination",
