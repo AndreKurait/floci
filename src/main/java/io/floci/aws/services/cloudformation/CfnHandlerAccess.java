@@ -138,7 +138,7 @@ public final class CfnHandlerAccess {
         if (needs.isEmpty() || !enforces() || asksItself.test(resourceType)) {
             return;
         }
-        Function<String, JsonNode> given = CfnPropertyValues.given(properties, resolve);
+        Function<String, JsonNode> given = template(resourceType, properties, resolve);
         needs = making(needs, given);
         if (name == null) {
             requireMaking(resourceType, needs, given, stackTagKeys, region);
@@ -404,7 +404,7 @@ public final class CfnHandlerAccess {
             boolean tagging = (work == Work.TAG || work == Work.UNTAG)
                     && !CfnHandlerRequests.needs(resourceType, work).isEmpty();
             refuse(resourceType, null, refusal(resourceType, needs(resourceType, work), physicalId, attributes,
-                    template(properties, resolve),
+                    template(resourceType, properties, resolve),
                     tagging ? CfnUpdatedValues.of(tags, work) : CfnUpdatedValues.NONE, region));
         }
     }
@@ -423,7 +423,7 @@ public final class CfnHandlerAccess {
                         .map(grant -> Written.of(property.getKey(),
                                 CfnHandlerRequests.writing(resourceType, property.getKey(), grant)))).distinct()
                 .forEach(each -> refuse(resourceType, null, refusal(resourceType, new ArrayList<>(each.needs()), physicalId, attributes,
-                        template(properties, resolve), updated.of(each.property()), region)));
+                        template(resourceType, properties, resolve), updated.of(each.property()), region)));
     }
 
     /**
@@ -458,7 +458,8 @@ public final class CfnHandlerAccess {
                 needs.addAll(CfnHandlerRequests.needs(resourceType, property, Grant.GIVE));
             }
             CfnUpdatedValues changed = updated.of(property);
-            refuse(resourceType, null, refusal(resourceType, needs, physicalId, attributes, template(properties, resolve),
+            refuse(resourceType, null, refusal(resourceType, needs, physicalId, attributes,
+                    template(resourceType, properties, resolve),
                     needs.removeIf(changed::givesFirst) ? changed.ofFirst() : changed, region));
         }));
     }
@@ -481,8 +482,10 @@ public final class CfnHandlerAccess {
         return refusal(resourceType, needs, physicalId, attributes, UNTOLD, CfnUpdatedValues.NONE, region);
     }
 
-    private static Function<String, JsonNode> template(JsonNode properties, UnaryOperator<JsonNode> resolve) {
-        return properties == null ? UNTOLD : CfnPropertyValues.given(properties, resolve);
+    private static Function<String, JsonNode> template(String resourceType, JsonNode properties,
+                                                       UnaryOperator<JsonNode> resolve) {
+        return properties == null ? UNTOLD
+                : CfnPropertyValues.given(CfnHandlerRequests.settable(resourceType, properties), resolve);
     }
 
     private static JsonNode kept(Map<String, String> attributes) {
@@ -652,7 +655,7 @@ public final class CfnHandlerAccess {
         }
         ObjectNode told = JacksonConfig.jsonMapper().createObjectNode();
         for (String property : named) {
-            JsonNode value = CfnPropertyValues.given(properties, resolve).apply(property);
+            JsonNode value = template(resourceType, properties, resolve).apply(property);
             if (value != null && value.isString()) {
                 told.set(property, value);
             }

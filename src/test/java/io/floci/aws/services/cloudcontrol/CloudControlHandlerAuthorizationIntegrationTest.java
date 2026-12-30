@@ -14,6 +14,8 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -320,13 +322,15 @@ class CloudControlHandlerAuthorizationIntegrationTest {
                 .body("__type", equalTo("UnsupportedActionException"));
     }
 
-    @Test
-    void aDeleteIsCheckedOnTheResourceItsCreateNamed() {
+    /** The ID AppConfig gives an environment is its own, whatever the create's request has for it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"EnvironmentId\":\"other\"}"})
+    void aDeleteIsCheckedOnTheResourceItsCreateNamed(String given) {
         JsonNode application = create("AWS::AppConfig::Application", properties("Name", uniqueName("cc-app")), null,
                 ROOT);
         String applicationId = application.path("Identifier").asString();
         JsonNode environment = create("AWS::AppConfig::Environment",
-                properties("Name", "env").put("ApplicationId", applicationId), null, ROOT);
+                ((ObjectNode) MAPPER.readTree(given)).put("Name", "env").put("ApplicationId", applicationId), null, ROOT);
         String environmentId = environment.path("Identifier").asString();
         String arn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + applicationId;
         String onApplication = statement("Allow", "appconfig:DeleteEnvironment", arn) + ",";

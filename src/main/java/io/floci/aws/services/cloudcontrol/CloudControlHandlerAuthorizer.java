@@ -155,12 +155,13 @@ class CloudControlHandlerAuthorizer {
      * Why the call {@code handler} makes for the resource {@code identifier} names is refused, or empty when it is not.
      *
      * @param model the properties the resource was created with, or null when they are not known. They give the
-     *              identifier's other properties where {@code identifier} is one of them alone.
+     *              identifier's other properties where {@code identifier} is one of them alone, but for those the
+     *              service assigns.
      */
     Optional<Refusal> refusal(String typeName, Handler handler, String identifier, JsonNode model, String roleArn,
                               String region, String accountId) {
         return refusal(typeName, handler, null, roleArn, region, accountId,
-                request -> CfnHandlerRequests.identified(request.identifier(), identifier, model));
+                request -> CfnHandlerRequests.identified(typeName, identifier, model));
     }
 
     /**
