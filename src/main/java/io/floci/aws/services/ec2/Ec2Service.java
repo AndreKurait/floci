@@ -11460,6 +11460,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         for (String id : instanceIds) {
             Instance inst = requireStartableInstance(region, id);
             InstanceState prev = inst.getState();
+            Instant prevLaunchTime = inst.getLaunchTime();
             // Only a stopped instance is started. One that is running, or still launching, is left
             // as it is: starting its container again would end with a live instance marked stopped.
             boolean startable = "stopped".equals(prev.getName()) || "stopping".equals(prev.getName());
@@ -11470,20 +11471,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     String prevReasonCode = inst.getStateReasonCode();
                     String prevReasonMessage = inst.getStateReasonMessage();
                     List<String> prevStartDevices = inst.getStartBlockDevices();
-                    Instant prevLaunchTime = inst.getLaunchTime();
                     InstanceState pending = InstanceState.pending();
                     undoStart = () -> {
                         // Whatever moved the instance on meanwhile, such as a termination, keeps its state.
                         if (inst.compareAndSetState(pending, prev)) {
+                            inst.setLaunchTime(prevLaunchTime);
                             inst.setStartBlockDevices(prevStartDevices);
                             inst.setStateReasonCode(prevReasonCode);
                             inst.setStateReasonMessage(prevReasonMessage);
-                            inst.setLaunchTime(prevLaunchTime);
                             instances.put(key(region, id), inst);
                         }
                     };
                     inst.setState(pending);
-                    recordLaunchOfStart(inst);
+                    // LaunchTime is the time of the last launch, which this start now is.
+                    keepAttachTimes(inst);
+                    inst.setLaunchTime(clock.instant());
                     inst.setStateReasonCode(null);
                     inst.setStateReasonMessage(null);
                     inst.setStartBlockDevices(nonRootDevices(inst, instanceVolumeAttachments(List.of(inst))
@@ -11519,6 +11521,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
                 if (startable) {
                     String accountId = callerAccountId();
+                    // A container that does not start leaves the instance stopped, with the launch before this one.
                     containerManager.start(inst, () ->
                             RequestScopes.runAs(accountId, region, () -> {
                                 verifyInstanceMounts(region, inst);
@@ -11526,7 +11529,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                     volumeBlockDeviceManager.eraseLocalDisk(inst);
                                 }
                             }), () ->
-                            RequestScopes.runAs(accountId, region, () -> completeContainerStart(region, inst)));
+                            RequestScopes.runAs(accountId, region, () -> completeContainerStart(region, inst)),
+                            () -> inst.setLaunchTime(prevLaunchTime));
                 }
             }
             instances.put(key(region, id), inst);
@@ -11543,19 +11547,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * LaunchTime is "the time that the instance was last launched", so a start moves it. The interfaces stayed
-     * attached meanwhile: one stored before it had an attach time of its own keeps the launch's.
+     * Stores the attach time on each interface that has none. Such an interface reports the launch time, which a
+     * start is about to move.
      */
-    private void recordLaunchOfStart(Instance instance) {
-        if (instance.getLaunchTime() != null) {
-            String attached = ISO_FMT.format(instance.getLaunchTime());
-            for (InstanceNetworkInterface eni : instance.getNetworkInterfaces()) {
-                if (eni.getAttachTime() == null) {
-                    eni.setAttachTime(attached);
-                }
+    private static void keepAttachTimes(Instance instance) {
+        if (instance.getLaunchTime() == null || instance.getNetworkInterfaces() == null) {
+            return;
+        }
+        String attachedAt = ISO_FMT.format(instance.getLaunchTime());
+        for (InstanceNetworkInterface eni : instance.getNetworkInterfaces()) {
+            if (eni.getAttachTime() == null) {
+                eni.setAttachTime(attachedAt);
             }
         }
-        instance.setLaunchTime(clock.instant());
     }
 
     /** Leaves an instance whose firewall could not be restored stopped, its workload never started. */
@@ -33394,6 +33398,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         att.setStatus("attached");
         att.setInstanceId(inst.getInstanceId());
         att.setInstanceOwnerId(eni.getOwnerId());
+        // The interface was attached at the first launch; a later start moves only the launch time.
         if (eni.getAttachTime() != null) {
             att.setAttachTime(eni.getAttachTime());
         } else if (inst.getLaunchTime() != null) {

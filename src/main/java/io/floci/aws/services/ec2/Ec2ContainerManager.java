@@ -3939,20 +3939,25 @@ public class Ec2ContainerManager {
      * Starts a previously stopped container, executing postStart once the container is running.
      */
     public void start(Instance instance, Runnable postStart) {
-        start(instance, null, postStart);
+        start(instance, null, postStart, null);
     }
 
-    public void start(Instance instance, Runnable beforeStart, Runnable postStart) {
+    /**
+     * As above; {@code beforeStart} runs before the container is started, and {@code onFailedStart} when it does not
+     * start and the instance is back to stopped, before that is stored, so the caller can take back what it changed for
+     * the start.
+     */
+    public void start(Instance instance, Runnable beforeStart, Runnable postStart, Runnable onFailedStart) {
         Runnable callbackCompleted = admitCallback(true);
         try {
-            startTracked(instance, beforeStart, postStart, callbackCompleted);
+            startTracked(instance, beforeStart, postStart, onFailedStart, callbackCompleted);
         } catch (RuntimeException | Error failure) {
             callbackCompleted.run();
             throw failure;
         }
     }
 
-    private void startTracked(Instance instance, Runnable beforeStart, Runnable postStart,
+    private void startTracked(Instance instance, Runnable beforeStart, Runnable postStart, Runnable onFailedStart,
                               Runnable callbackCompleted) {
         InstanceState pending = InstanceState.pending();
         if (leftToLaunch(instance, pending)) {
@@ -4027,17 +4032,13 @@ public class Ec2ContainerManager {
                 confirmedRunning = running;
                 setUpMetadataEndpoint = refreshStartedContainerAddresses(instance, containerId, namespace);
             } catch (InterruptedException e) {
-                if (instance.compareAndSetState(pending, InstanceState.stopped())) {
-                    persist(instance);
-                }
+                settleFailedStart(instance, pending, onFailedStart);
                 rollbackProtectedMetadataRegistration(instance, addedMetadataAddresses);
                 Thread.currentThread().interrupt();
                 return;
             } catch (Exception e) {
                 LOG.warnv("Error starting EC2 container {0}: {1}", containerId, e.getMessage());
-                if (instance.compareAndSetState(pending, InstanceState.stopped())) {
-                    persist(instance);
-                }
+                settleFailedStart(instance, pending, onFailedStart);
                 rollbackProtectedMetadataRegistration(instance, addedMetadataAddresses);
                 return;
             }
@@ -4068,6 +4069,16 @@ public class Ec2ContainerManager {
             }
             setUpGuestWhileRunning(instance, containerId, running, setUpMetadataEndpoint);
         }), callbackCompleted);
+    }
+
+    /** Leaves an instance whose container did not start stopped, unless something moved it on meanwhile. */
+    private void settleFailedStart(Instance instance, InstanceState pending, Runnable onFailedStart) {
+        if (instance.compareAndSetState(pending, InstanceState.stopped())) {
+            if (onFailedStart != null) {
+                onFailedStart.run();
+            }
+            persist(instance);
+        }
     }
 
     private void registerProtectedStartAddress(Instance instance, String address, Set<String> addedAddresses) {
