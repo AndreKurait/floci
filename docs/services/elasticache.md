@@ -275,6 +275,9 @@ their containers `valkey-<id>` and keys both their proxies by it. Whichever crea
 is refused, whether it is `CreateCacheCluster` or `CreateReplicationGroup`, rather than allowed to
 remove the first's container.
 
+Two accounts can each have a cache of the same id. The containers of every account but the default
+one have the account's id before the cache's: `valkey-111111111111_<id>`.
+
 `CacheSubnetGroupName` must name a subnet group that exists, as on AWS, in `CreateCacheCluster` for
 every engine and in `CreateReplicationGroup`; otherwise the create is refused with
 `CacheSubnetGroupNotFoundFault`. `default`, the group ElastiCache provides itself, is accepted
