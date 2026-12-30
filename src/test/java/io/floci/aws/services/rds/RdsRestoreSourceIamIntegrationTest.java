@@ -165,10 +165,11 @@ class RdsRestoreSourceIamIntegrationTest {
         }
     }
 
+    /** The reference lists the key for the DB instance made and not for the snapshot, so the statement names the first. */
     private void allowOnlyWithoutIops() {
         EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), user, "restores", """
                 {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"},
-                 {"Effect": "Deny", "Action": "rds:RestoreDBInstance*", "Resource": "*",
+                 {"Effect": "Deny", "Action": "rds:RestoreDBInstance*", "Resource": "arn:aws:rds:*:*:db:*",
                   "Condition": {"NumericNotEquals": {"rds:Piops": "0"}}}]}""");
     }
 

@@ -62,8 +62,10 @@ class CloudFormationElbV2TagsIntegrationTest {
         return List.of(CfnStackWaits.output(created, "LbArn"), CfnStackWaits.output(created, "TgArn"));
     }
 
+    /** The tags without the ones CloudFormation gives each resource of a stack. */
     private Map<String, String> tags(String arn) {
         return elb().describeTags(r -> r.resourceArns(arn)).tagDescriptions().getFirst().tags().stream()
+                .filter(tag -> !tag.key().startsWith("aws:cloudformation:"))
                 .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
