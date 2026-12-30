@@ -1,8 +1,11 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.testing.ClassFixturePort;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -10,6 +13,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.node.JsonNodeFactory;
 
+import java.net.URI;
 import java.util.Arrays;
 import java.util.stream.Collectors;
 
@@ -29,8 +33,15 @@ class DynamoDbPartiQLBatchIntegrationTest {
     private static final String MIXED = "Read and write requests together in the same batch is not supported.";
     private static final String DUPLICATES = "Provided list of item keys contains duplicates";
 
+    /** RestAssured's port before {@link ClassFixturePort#pin}, put back once the class is done. */
+    private int previousPort;
+
+    @TestHTTPResource("/")
+    URI baseUri;
+
     @BeforeAll
     void createTables() {
+        previousPort = ClassFixturePort.pin(baseUri);
         RestAssuredJsonUtils.configureAwsContentTypes();
         for (String table : new String[] {TABLE, OTHER_TABLE}) {
             ddb("CreateTable", """
@@ -47,6 +58,11 @@ class DynamoDbPartiQLBatchIntegrationTest {
         batch("INSERT INTO $T VALUE {'pk': 'kept', 'sk': 1, 'v': 'before'}",
                 "INSERT INTO $T VALUE {'pk': 'kept', 'sk': 2, 'v': 'before'}")
             .statusCode(200);
+    }
+
+    @AfterAll
+    void restoreThePort() {
+        ClassFixturePort.restore(previousPort);
     }
 
     @Test

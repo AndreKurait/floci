@@ -214,8 +214,27 @@ and returns a scoped `nextToken` when more results remain. Registry settings and
 exclusions survive storage reloads together. Floci records this metadata without
 changing image pull-time tracking.
 
-A stack registers one with [`AWS::ECR::PullTimeUpdateExclusion`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ecr-pulltimeupdateexclusion.html),
-which fails for a principal that is excluded already.
+## CloudFormation
+
+`AWS::ECR::Repository` and the types for the registry itself are provisioned: `AWS::ECR::RegistryPolicy`,
+`AWS::ECR::RepositoryCreationTemplate`, `AWS::ECR::PullThroughCacheRule` and the three below. As the settings are stored
+and not acted on, so are those that a stack makes: no image is replicated or scanned.
+
+| Type | `Ref` | `Fn::GetAtt` | Delete |
+|---|---|---|---|
+| `AWS::ECR::RegistryScanningConfiguration` | the registry ID | `RegistryId` | puts `BASIC` with no rules back |
+| `AWS::ECR::ReplicationConfiguration` | the registry ID | `RegistryId` | clears the rules |
+| `AWS::ECR::PullTimeUpdateExclusion` | the principal's ARN | none | removes the principal from the list |
+
+`RegistryId` is read-only: a template that sets it is refused before the registry changes.
+
+A registry has one scanning configuration and one replication configuration in each Region. As with AWS's resource
+handler, a stack that creates replication rules fails when the registry has some already, and an update fails when
+somebody removed them meanwhile. A scanning configuration takes the place of what the registry has. An update changes
+the setting in place. A create or an update that is rolled back puts back what the registry had. A template that gives
+the scanning configuration another logical ID keeps it: only the last resource that declares it resets the registry.
+Replication rules under another logical ID fail the update, as the create behind it finds them. Another `PrincipalArn`
+replaces an exclusion, and a principal the registry excludes already fails the stack before anything is created.
 
 ## Repositories created again under a name
 

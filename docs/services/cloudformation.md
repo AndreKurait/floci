@@ -1908,7 +1908,7 @@ Supported target types are:
 - `AWS::DocDB::DBCluster`
 
 Redshift clusters, Redshift Serverless namespaces, and DocumentDB Elastic clusters are not supported
-because their backing services are not implemented. A `SecretId` change is applied in place rather
+as targets. A `SecretId` change is applied in place rather
 than reproducing CloudFormation's replacement event sequence, so it needs the right to write both
 secrets. A change that fails, or that is rolled back because a later resource failed, restores the
 connection data of both secrets and attachment ownership.
@@ -3422,9 +3422,8 @@ goes back to its create default, or is kept, on the AppSync resources, the EC2 n
 and a function's `Name`,
 an API key's `Expires`, a GraphQL API's `ApiType` and `Visibility`, a UNIT resolver's `DataSourceName`,
 a `NatGateway`'s `PrivateIpAddress`, a `PrefixList`'s `MaxEntries`, a `Stage`'s `StageName` and an
-`Instance`'s `SecurityGroupIds`, `NetworkInterfaces`, `PrivateDnsNameOptions` and `LaunchTemplate`. A dropped `LaunchTemplate` keeps
-the instance, but the instance type and the `MetadataOptions` members the template supplied go back to
-their defaults, and the instance profile it supplied is disassociated. A service's `TaskDefinition`,
+`Instance`'s `SecurityGroupIds` and `PrivateDnsNameOptions`. Dropping its `LaunchTemplate`, `NetworkInterfaces`,
+`ImageId`, `KeyName` or `SubnetId` replaces the instance. A service's `TaskDefinition`,
 `NetworkConfiguration`, `ServiceName`, `LaunchType`, `LoadBalancers`, `CapacityProviderStrategy`,
 `ServiceRegistries`, `EnableExecuteCommand`, `EnableECSManagedTags`, `PropagateTags` and
 `HealthCheckGracePeriodSeconds` are kept, and so is its `DesiredCount`: an update that leaves it out does not send it,

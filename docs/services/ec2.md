@@ -1134,7 +1134,7 @@ CloudFormation `AWS::EC2::LaunchTemplate` stores `LaunchTemplateData.MetadataOpt
 
 An `AWS::EC2::Instance` that declares no `IamInstanceProfile` launches with the profile of the launch template it names, as `RunInstances` does, and its own `IamInstanceProfile` wins when it declares one. A template profile that IAM does not know fails the instance with `InvalidParameterValue`. A stack update changes, adds or removes the instance's own profile in place, one that is dropped giving way to that of the launch template, and a stack rollback puts the previous profile back.
 
-The template's `UserData`, `CreditSpecification`, `InstanceInitiatedShutdownBehavior`, `InstanceMarketOptions.MarketType`, `CapacityReservationSpecification` and Availability Zone apply to an `AWS::EC2::Instance` as they do to `RunInstances`, where the instance declares none of its own. They are applied at launch only, and an update to another template version launches another instance.
+The template's `UserData`, `CreditSpecification`, `InstanceInitiatedShutdownBehavior`, `InstanceMarketOptions.MarketType`, `CapacityReservationSpecification` and Availability Zone apply to an `AWS::EC2::Instance` as they do to `RunInstances`, where the instance declares none of its own. They are applied at launch only, and an update to another template version launches another instance. The update compares the version the two stack templates name, so a `$Latest` or `$Default` that moved on in the meantime keeps the instance. `Fn::GetAtt` with `LatestVersionNumber` or `DefaultVersionNumber` follows a launch template of the same stack.
 
 An `AWS::EC2::Instance` attaches its `Volumes` and associates the documents of its `SsmAssociations` once it runs, and an update detaches, attaches and associates what changed without restarting it. A changed device or a changed parameter takes the volume or association away first. A rollback undoes that. A volume that was attached, or an association that was made, outside the stack stays. Deleting the instance detaches its volumes and leaves its associations. [AWS's page](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-instance.html) allows one document for an instance and asks for an instance profile; Floci checks neither.
 
@@ -2319,8 +2319,7 @@ omitted from the response entirely when no blocks are set, rather than sent empt
 Creating a gateway with either default-route-table option enabled also creates the route table
 AWS creates, and reports its id as `associationDefaultRouteTableId` and
 `propagationDefaultRouteTableId`. Both name the same table. Disabling both leaves the ids absent.
-The actions that operate on transit gateway route tables directly — creating them, associating
-attachments, enabling propagation — are not implemented yet, and neither are attachments.
+Attachments and further route tables have their own actions, described below.
 
 State is reported settled rather than transitional: AWS returns a new gateway as `pending` and
 reaches `available` roughly a minute later, and reports `deleting` before `deleted`. Nothing here
@@ -3952,6 +3951,7 @@ instances have to be right.
 | `FLOCI_SERVICES_EC2_APP_PORT_RANGE_START` | `30000` | Start of the host-port range for published app ports |
 | `FLOCI_SERVICES_EC2_APP_PORT_RANGE_END` | `30999` | End of the host-port range for published app ports |
 | `FLOCI_SERVICES_EC2_MAX_PUBLISHED_PORTS_PER_INSTANCE` | `20` | Max published ports per instance; also the widest single-rule span published |
+| `FLOCI_SERVICES_EC2_VOLUME_HELPER_IMAGE` | `floci/ec2-volume-helper:local` | Image of the helper container that manages volume devices. Floci builds the default itself, and the published images name their network helper here; an image without zstd keeps EBS snapshots without data |
 | `FLOCI_SERVICES_EC2_SOCAT_IMAGE` | `alpine/socat:1.8.1.3@sha256:9377a8c05fe81402d2f68885eb417d485c02c1456b9ca6b8b60ce09064252908` | Image used for the port-forwarding sidecar |
 | `FLOCI_SERVICES_EC2_MOCK` | `false` | Skip Docker; instances jump directly to final state (useful for tests) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` | `none` | Automatic public IPv4 address of a mock instance: `none`, `documentation` (from `203.0.113.0/24`, which routes nowhere) or `fixed` (see below). Instances with containers always report their reachable address (see [Public IPv4 addresses](#public-ipv4-addresses)) |

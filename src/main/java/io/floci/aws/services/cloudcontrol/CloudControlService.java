@@ -12,7 +12,6 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.CreateAuthorization;
 import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.Refusal;
 import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.UpdateAuthorization;
-import io.floci.aws.services.cloudformation.CfnCreateOnlyProperties;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests;

@@ -408,6 +408,7 @@ import io.floci.aws.services.configservice.ConfigServiceJsonHandler;
 import io.floci.aws.services.cur.CurJsonHandler;
 import io.floci.aws.services.cur.CurService;
 import io.floci.aws.services.datasync.DataSyncService;
+import io.floci.aws.services.datasync.DataSyncTaskExecutions;
 import io.floci.aws.services.dlm.DlmService;
 import io.floci.aws.services.dms.DmsKeyAccess;
 import io.floci.aws.services.dms.DmsService;
@@ -950,7 +951,8 @@ final class CfnProvisionerFixture {
             discovered.add(new IotJobCfnProvisioner(mock(IotJobTemplateService.class), mock(IotCommandService.class),
                     mock(IotLoggingService.class), mock(IotTagHandler.class)));
             discovered.add(new IotPackageCfnProvisioner(mock(IotPackageService.class)));
-            discovered.add(new DataSyncCfnProvisioner(mock(DataSyncService.class)));
+            discovered.add(new DataSyncCfnProvisioner(mock(DataSyncService.class),
+                    mock(DataSyncTaskExecutions.class)));
             discovered.add(new KinesisVideoCfnProvisioner(mock(KinesisVideoService.class), mock(RegionResolver.class)));
             discovered.add(new OamCfnProvisioner(mock(OamService.class)));
             discovered.add(new RolesAnywhereCfnProvisioner(mock(RolesAnywhereService.class),

@@ -7,6 +7,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager.VolumeRemoval;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
@@ -317,8 +318,7 @@ public class CortexSidecarManager implements ContainerTeardown {
     private void startContainer() {
         String image = config.services().aps().cortexImage();
         LOG.infov("Starting the Cortex container for AMP using image {0}", image);
-        String containerName = ContainerStorageHelper.dockerName(config, CONTAINER_NAME);
-        // The name is reused, so a container left under it must be gone before another is created.
+        String containerName = containerName();
         // Floci joins the backend network only from a container that can join networks; natively and on host
         // networking it reaches Cortex, and Cortex reaches Floci, through the host's routes.
         boolean flociJoins = backendNetworks.joinsBackendNetwork(Optional.empty());
@@ -329,7 +329,10 @@ public class CortexSidecarManager implements ContainerTeardown {
                     + " SNS. Let Floci's API listen on every address (QUARKUS_HTTP_HOST=0.0.0.0), or set " + URL_ENV
                     + " to a Cortex you run.");
         }
-        lifecycleManager.removeIfExistsStrict(containerName);
+        // The name is reused, so a container left under it must be gone before another is created. Another Floci's holds
+        // its workspaces' samples, so it stays and the start fails.
+        ContainerStorageHelper.adoptableContainerId(config, lifecycleManager, containerName, SERVICE)
+                .ifPresent(lifecycleManager::removeIfExistsStrict);
 
         String network = backendNetworks.network(SERVICE);
         String callback = null;
@@ -342,7 +345,7 @@ public class CortexSidecarManager implements ContainerTeardown {
                 .withName(containerName)
                 // One container serves every workspace, in any account or Region, so the identity names the
                 // service only, as the EventBridge Pipes Kafka bridge's does.
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(SERVICE, null, null, null))
+                .withLabels(ContainerStorageHelper.ownedIdentityLabels(config, SERVICE, null, null, null))
                 .withLabels(Map.of(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT))
                 .withLabels(BackendNetworks.memberLabels(SERVICE))
                 .withCmd(command())
@@ -406,18 +409,22 @@ public class CortexSidecarManager implements ContainerTeardown {
                 // and rules the handover deletes.
                 resetVolumeLeft = false;
                 try {
-                    lifecycleManager.removeVolumeStrict(volume);
+                    lifecycleManager.removeOwnedVolumeStrict(volume);
                 } catch (RuntimeException e) {
                     LOG.warnv("Docker did not remove the Cortex volume a reset left: {0}", e.getMessage());
                 }
             }
-            lifecycleManager.ensureVolume(volume, volumeLabels());
+            lifecycleManager.ensureOwnedVolume(volume, volumeLabels());
             builder.withNamedVolume(volume, DATA_DIR);
             return;
         }
         String hostPath = ContainerStorageHelper.hostResourcePath(config, "aps", COMPONENT).toString();
         ContainerStorageHelper.ensureHostDir(containerDetector, hostPath);
         builder.withBind(hostPath, DATA_DIR);
+    }
+
+    private String containerName() {
+        return ContainerStorageHelper.dockerName(config, CONTAINER_NAME);
     }
 
     private String dataVolume() {
@@ -519,15 +526,24 @@ public class CortexSidecarManager implements ContainerTeardown {
      * Removes the volume with a reset, which removes every workspace, after the container a crash may have left on it;
      * one Docker fails to remove is removed before the next Cortex is started. A directory under the host persistent
      * path is left in place, as RDS and DocumentDB leave theirs: the next Cortex finds no workspace stored, so it is
-     * made to delete every tenant it holds rule groups or an Alertmanager configuration of.
+     * made to delete every tenant it holds rule groups or an Alertmanager configuration of. Another Floci's container
+     * and volume under the names stay, since their workspaces are not this one's.
      */
     private void removeData() {
         if (!ContainerStorageHelper.isNamedVolumeMode(config)) {
             return;
         }
-        lifecycleManager.removeIfExistsStrict(ContainerStorageHelper.dockerName(config, CONTAINER_NAME));
-        lifecycleManager.removeVolumeStrict(dataVolume());
-        LOG.info("Removed the Cortex volume for AMP with the reset");
+        String name = containerName();
+        lifecycleManager.ownContainerId(name, labels -> ContainerStorageHelper.isAdoptable(config, labels, SERVICE))
+                .ifPresent(lifecycleManager::removeIfExistsStrict);
+        VolumeRemoval removal = lifecycleManager.removeOwnedVolumeOutcome(dataVolume());
+        // A container still under the name is another Floci's. A volume from before owner labels may be in use by it.
+        if (removal == VolumeRemoval.FAILED && lifecycleManager.findByName(name).isEmpty()) {
+            throw new IllegalStateException("Docker did not remove the Cortex volume " + dataVolume());
+        }
+        if (removal == VolumeRemoval.REMOVED) {
+            LOG.info("Removed the Cortex volume for AMP with the reset");
+        }
     }
 
     private static String trimTrailingSlash(String url) {

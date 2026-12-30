@@ -162,6 +162,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         String imageId = ctx.resolveOptional(props, "ImageId");
         String instanceType = ctx.resolveOptional(props, "InstanceType");
         String keyName = ctx.resolveOptional(props, "KeyName");
+        String ownImageId = declaredText(imageId);
+        String ownKeyName = declaredText(keyName);
 
         // An instance may reference a LaunchTemplate for its config; fields the
         // properties don't set resolve from the template's data, as on AWS.
@@ -277,10 +279,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // or KeyName is compared against the instance, which carries them, and a changed
         // PrivateIpAddress or AvailabilityZone against the value declared last time, see
         // DECLARED_PRIVATE_IP_ATTR. A mutable-only change (tags, and the like) reuses the instance:
-        // launching unconditionally would leak the prior one every update.
+        // launching unconditionally would leak the prior one every update. An image or key of the
+        // launch template replaces it only where the former template is not there to compare: a
+        // $Latest that moved on since is the same LaunchTemplate.
+        boolean comparesTemplates = ctx.priorProperties() != null;
         Instance prior = ctx.isUpdate() ? findInstance(region, ctx.priorPhysicalId()) : null;
         if (prior != null && !ctx.changes(INSTANCE, props).requiresReplacement()
-                && !createOnlyChanged(prior, imageId, subnetId, keyName)
+                && !createOnlyChanged(prior, comparesTemplates ? ownImageId : imageId, subnetId,
+                        comparesTemplates ? ownKeyName : keyName)
                 && !primaryInterfaceChanged(attributesBefore, primaryInterface, ctx)
                 && !furtherInterfacesChanged(attributesBefore, furtherInterfaces, props, ctx)
                 && !declaredCreateOnlyChanged(attributesBefore, declaredCreateOnly)) {

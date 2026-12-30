@@ -178,6 +178,11 @@ when it last handed Cortex the definition, across a restart. Floci keeps its key
 so after a restart that key verifies nowhere; it stays on disk until Cortex is handed the
 definition again with a new one. A host directory gives whoever can read it every tenant's series,
 rule groups and Alertmanager configurations, and with them those keys.
+The container and the volume are labelled with the
+[Floci that made them](../configuration/docker.md#changing-the-api-port), and another Floci's are never
+mounted, stopped or removed. While another Floci's have the names, the requests that need Cortex answer
+`InternalServerException`, so give each Floci that uses AMP on one Docker daemon a
+`FLOCI_DOCKER_RESOURCE_NAMESPACE` of its own. A volume an earlier version made without that label is still used.
 A reset removes the volume with every workspace; a host directory is left in place. What is
 deleted while Cortex is not running, a workspace deleted after a restart above all, is deleted from
 Cortex, samples included, the next time it is used, as AMP deletes a workspace's data in the
