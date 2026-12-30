@@ -5375,6 +5375,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public void restoreBucketConfiguration(String bucketName, String rawSnapshot) {
         JsonNode snapshot;
         NotificationConfiguration notifications;
+        WebsiteConfiguration website;
         Map<String, String> tags;
         try {
             snapshot = objectMapper.readTree(rawSnapshot);
@@ -5385,6 +5386,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             JsonNode notificationNode = snapshot.get("notificationConfiguration");
             notifications = notificationNode.isNull() ? null
                     : objectMapper.treeToValue(notificationNode, NotificationConfiguration.class);
+            website = snapshot.hasNonNull("websiteConfiguration")
+                    ? objectMapper.treeToValue(snapshot.get("websiteConfiguration"), WebsiteConfiguration.class) : null;
             tags = objectMapper.convertValue(snapshot.get("tags"), new TypeReference<Map<String, String>>() {});
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not read bucket configuration snapshot for " + bucketName, e);
@@ -5416,10 +5419,6 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (snapshot.has("loggingConfiguration")) {
             bucket.setLoggingConfiguration(logging);
         }
-        if (snapshot.has("websiteConfiguration")) {
-            bucket.setWebsiteConfiguration(objectMapper.convertValue(snapshot.get("websiteConfiguration"),
-                    WebsiteConfiguration.class));
-        }
         if (snapshot.has("accelerateStatus")) {
             bucket.setAccelerateStatus(snapshotText(snapshot, "accelerateStatus"));
         }
@@ -5436,6 +5435,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
         if (snapshot.has("defaultStorageClass")) {
             bucket.setDefaultStorageClass(snapshotText(snapshot, "defaultStorageClass"));
+        }
+        if (snapshot.has("websiteConfiguration")) {
+            bucket.setWebsiteConfiguration(website);
         }
         bucket.setTags(tags);
         bucket.setNotificationConfiguration(notifications);
@@ -6459,6 +6461,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     private AccountAwareStorageBackend<Bucket> accountAwareBucketStore() {
         return bucketStore instanceof AccountAwareStorageBackend<?> aware
                 ? (AccountAwareStorageBackend<Bucket>) aware : null;
+    }
+
+    /** The configuration a PutBucketWebsite body holds, checked as S3 checks it. */
+    public static WebsiteConfiguration parseWebsiteConfiguration(String xml) {
+        return S3WebsiteConfigurationXml.parse(xml);
     }
 
     public void putBucketWebsite(String bucketName, WebsiteConfiguration config) {
