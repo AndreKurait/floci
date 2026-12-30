@@ -51,6 +51,8 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Manages the backing Apache Flink cluster for a Managed Service for Apache Flink application.
@@ -74,6 +76,9 @@ public class FlinkContainerManager implements ShutdownHook {
     private static final String SERVICE = "kinesisanalytics";
     private static final int JOBMANAGER_REST_PORT = 8081;
     private static final String SAVEPOINTS_MOUNT = "/opt/flink/savepoints";
+    /** Where Flink says a savepoint is, as a URI (file:/opt/flink/savepoints/savepoint-...); group 1 is its path. */
+    private static final Pattern SAVEPOINT_LOCATION =
+            Pattern.compile("(?:file:(?://)?)?(" + SAVEPOINTS_MOUNT + "/savepoint-[\\w-]+)");
     private static final int FLINK_UID = 9999;
     private static final int FLINK_GID = 9999;
 
@@ -622,7 +627,8 @@ public class FlinkContainerManager implements ShutdownHook {
     }
 
     /** Best-effort removal of a snapshot's files. A no-op if the JobManager isn't currently running —
-     *  the files remain in the savepoints volume until {@link #removeSavepointsVolume} on delete. They remain, too, in
+     *  the files remain in the savepoints volume until {@link #removeSavepointsVolume} on delete. Nothing but a
+     *  savepoint directly in the application's own savepoints directory is removed. The files remain, too, in
      *  a volume that a Floci in memory keeps, as the application came from a seed file: the snapshot is still on
      *  record there. */
     public void deleteSnapshotFiles(FlinkApplication app, Snapshot snapshot) {
@@ -634,7 +640,13 @@ public class FlinkContainerManager implements ShutdownHook {
             if (ContainerStorageHelper.seededByState(config, lifecycleManager, resolveVolumeName(app))) {
                 return;
             }
-            execInContainer(containerId, new String[]{"rm", "-rf", snapshot.getFlinkLocation()});
+            Matcher savepoint = SAVEPOINT_LOCATION.matcher(snapshot.getFlinkLocation());
+            if (!savepoint.matches()) {
+                LOG.warnv("Kept the files at {0} of application {1}: this is no savepoint in {2}",
+                        snapshot.getFlinkLocation(), app.getApplicationName(), SAVEPOINTS_MOUNT);
+                return;
+            }
+            execInContainer(containerId, new String[]{"rm", "-rf", savepoint.group(1)});
         } catch (Exception e) {
             LOG.warnv("Could not remove savepoint files at {0} for application {1}: {2}",
                     snapshot.getFlinkLocation(), app.getApplicationName(), e.getMessage());
