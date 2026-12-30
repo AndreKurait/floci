@@ -26,7 +26,7 @@ import java.util.function.Supplier;
  *
  * <p>It follows the resource handlers AWS published
  * (github.com/aws-cloudformation/aws-cloudformation-resource-providers-amplifyuibuilder): an update sends all the
- * template has, and drives the tags to the template's.
+ * template has, and one that changes the tags drives them to the template's.
  */
 @ApplicationScoped
 public class AmplifyUiBuilderCfnProvisioner implements CfnSnapshotUndo {
@@ -36,6 +36,8 @@ public class AmplifyUiBuilderCfnProvisioner implements CfnSnapshotUndo {
     private static final String THEME = "AWS::AmplifyUIBuilder::Theme";
     private static final Map<String, Kind> KINDS =
             Map.of(COMPONENT, Kind.COMPONENT, FORM, Kind.FORM, THEME, Kind.THEME);
+    private static final Map<String, String> UPDATES = Map.of(COMPONENT, "amplifyuibuilder:UpdateComponent",
+            FORM, "amplifyuibuilder:UpdateForm", THEME, "amplifyuibuilder:UpdateTheme");
 
     /** The registry schemas' {@code readOnlyProperties}. */
     private static final Map<String, List<String>> READ_ONLY = Map.of(
@@ -101,6 +103,11 @@ public class AmplifyUiBuilderCfnProvisioner implements CfnSnapshotUndo {
         String type = r.getResourceType();
         String region = ctx.region();
         UiEntity before = stored(type, ctx.priorPhysicalId(), region);
+        if (ctx.changesTagsAlone(r)) {
+            // The handler of the type sends the whole entity for the tags too, which the right to tag does not allow.
+            ctx.requireCall(r, UPDATES.get(type), MAPPER.createObjectNode().put("appId", before.appId())
+                    .put("environmentName", before.environmentName()).put("id", before.id()));
+        }
         String arn = uiBuilder.arnOf(before);
         Map<String, String> tags = new HashMap<>();
         JsonNode sent = body.remove("tags");
@@ -113,12 +120,15 @@ public class AmplifyUiBuilderCfnProvisioner implements CfnSnapshotUndo {
                 () -> handled(type, before.appId(), () -> {
                     uiBuilder.update(KINDS.get(type), before.appId(), before.environmentName(), before.id(), body,
                             region);
-                    CfnRollback.reconcileTags(before.tags().keySet(), tags,
-                            dropped -> uiBuilder.untagResource(region, arn, dropped),
-                            wanted -> uiBuilder.tagResource(region, arn, wanted));
+                    MovedTags.moveAll(r, tags, ctx, arn, this::tagCalls);
                     describe(r, region);
                     return arn;
                 }));
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> uiBuilder.listTags(region, arn),
+                keys -> uiBuilder.untagResource(region, arn, keys), tags -> uiBuilder.tagResource(region, arn, tags));
     }
 
     /** Writes the attributes of the entity the resource has. */
@@ -202,6 +212,12 @@ public class AmplifyUiBuilderCfnProvisioner implements CfnSnapshotUndo {
     }
 
     @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT, before -> MAPPER.valueToTree(stored(resource.getResourceType(),
+                resource.getPhysicalId(), CfnRollback.snapshotText(before, "region"))));
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
         return undoUpdate(resource);
     }
@@ -209,6 +225,7 @@ public class AmplifyUiBuilderCfnProvisioner implements CfnSnapshotUndo {
     @Override
     public void restore(StackResource resource, JsonNode snapshot) {
         uiBuilder.restore(MAPPER.treeToValue(snapshot, UiEntity.class));
+        MovedTags.restore(resource, this::tagCalls);
     }
 
     /** The primary identifier of the three resource schemas. */

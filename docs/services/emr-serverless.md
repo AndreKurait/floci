@@ -8,7 +8,7 @@ EMR Serverless is an AWS service that provides serverless data analytics environ
 |-----|-------------|---------|
 | `floci.services.emrserverless.enabled` | Whether the EMR Serverless API is enabled | `true` |
 | `floci.services.emrserverless.job-run-duration-seconds` | How long a `BATCH` job run stays `RUNNING` before it succeeds; `0` makes it `SUCCESS` as soon as it starts | `0` |
-| `floci.services.emrserverless.runner-mode` | `immediate` moves job runs and sessions through their states without running anything; `docker` runs each job run, and each session's Spark Connect server, in a container (see [Running Spark job runs](#running-spark-job-runs), [Running Hive job runs](#running-hive-job-runs) and [Running a session's Spark Connect server](#running-a-sessions-spark-connect-server)) | `immediate` |
+| `floci.services.emrserverless.runner-mode` | `immediate` moves job runs and sessions through their states without running anything; `docker` runs each job run, and each session's Spark Connect server, in a container (see [Running Spark job runs](#running-spark-job-runs), [Running Hive job runs](#running-hive-job-runs) and [Running a session's Spark Connect server](#running-a-sessions-spark-connect-server)); `refuse` rejects job execution after admission (see [Refusing job runs](#refusing-job-runs)) | `immediate` |
 | `floci.services.emrserverless.docker-network` | Docker network for job run containers | the global default |
 | `floci.services.emrserverless.image-template` | Image for a `docker` job run whose application names no custom image, `%s` standing for the release label | `public.ecr.aws/emr-serverless/spark/%s:latest`, or `spark4/` in place of `spark/` for an `emr-spark-*` release |
 | `floci.services.emrserverless.hive-image-template` | Image for a `docker` Hive job run whose application names no custom image, `%s` standing for the release label | `public.ecr.aws/emr-serverless/hive/%s:latest` |
@@ -125,6 +125,18 @@ runner mode a Spark run executes; see [Running Spark job runs](#running-spark-jo
   (HTTP 409) "Request did not match the original". The two are compared as the run each would start holds them:
   `executionTimeoutMinutes` left out or 720, and `tags` left out or empty, count as the same; a member the run would
   hold otherwise, such as a `mode` given where the original left it out, or a tag with an empty value, does not.
+* **Encryption keys**: with [IAM enforcement](iam.md) on, the caller of `StartJobRun` must be allowed to use each AWS
+  KMS key the run names, by its own policies or the key's, or the submission is refused and the application left as it
+  was: "If the user who submits the job lacks the KMS key permissions, EMR Serverless rejects the job run submission."
+  The `encryptionKeyArn` of the run's `s3MonitoringConfiguration`, `managedPersistenceMonitoringConfiguration` or
+  enabled `cloudWatchLoggingConfiguration` needs `kms:GenerateDataKey` and `kms:Decrypt`
+  ([Encrypting logs](https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/jobs-log-encryption.html)), and
+  that of its `diskEncryptionConfiguration` `kms:DescribeKey` too, the other two with the `encryptionContext` given
+  there ([Disk Encryption with KMS CMK](https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/disk-encryption-cmk.html)).
+  A configuration the run leaves out is its application's. The requests come from
+  `emr-serverless.<region>.amazonaws.com` in `kms:ViaService`. A Step Functions task is checked as the role it runs as.
+  AWS documents no error for the refusal: Floci answers AWS KMS's `AccessDeniedException`, and `ValidationException`
+  for a key that does not exist. No disk is encrypted, so whether the disks' key is enabled and symmetric is not checked.
 * **Execution timeout**: `executionTimeoutMinutes` is 0 to 1,000,000, 0 meaning no timeout. From
   release `emr-7.11.0`, a `BATCH` run's timeout must be 1 to 10080 minutes (7 days), as the model and
   the 7.11.0 release notes say; a run outside that is refused with `ValidationException`. The AWS runtime for
@@ -207,7 +219,8 @@ runner mode a Spark run executes; see [Running Spark job runs](#running-spark-jo
     EMR managed storage for a maximum of 30 days". The run's driver writes its event logs where the release's image
     says (`spark.eventLog.dir`, `file:///var/log/spark/apps`), on a Docker volume of the run's own, every attempt's
     there, and the server runs in a container of the release's image that starts as its link is first opened, the host
-    answering with a `503` page until it answers, and stops once no link to it is valid. The server lists the run's
+    answering with a `503` page until it answers, and stops once no link to it is valid. With IAM enforcement on, that
+    container is kept from asking for instance metadata, which Floci doesn't serve there. The server lists the run's
     applications, one per attempt, rather than opening the attempt's. A history goes 30 days after its run ended, or
     once its run has gone, which Floci checks as it starts and every hour; a restart keeps the histories, and a reset
     removes them all. Each history and its server carry the owner label of the Floci that keeps them, so another
@@ -287,6 +300,17 @@ and its lifecycle but runs no driver for it.
   is `TERMINATING` among them, opens a page about the session on Floci's address. `accessSystemProfileLogs` changes
   nothing.
 
+### Refusing job runs
+
+With `runner-mode` set to `refuse` (`FLOCI_SERVICES_EMRSERVERLESS_RUNNER_MODE=refuse`), no job run
+executes and none reports that it did. `StartJobRun` validates and admits the run as in the other modes,
+its client token and auto-start included, and the run is `FAILED` at once with the `stateDetails`
+"Job execution is not available on this emulator: floci.services.emrserverless.runner-mode is refuse, so
+no job run executes." It never starts, so it has no `startedAt` and a `totalExecutionDurationSeconds` of
+0, and it is not tried again, whatever its `retryPolicy`. A `STREAMING` run is refused the same way. Use
+it where a run that did not execute must not read as `SUCCESS` or `RUNNING`. Applications, tags and
+every other operation behave as in the default mode.
+
 A state machine drives applications and job runs through the `emr-serverless:` integrations, `.sync`
 included; see [Step Functions: Amazon EMR Serverless tasks](step-functions.md#amazon-emr-serverless-tasks).
 
@@ -332,6 +356,25 @@ The server's port is published on the Docker host's loopback interface only, and
   loopback interface alone. Its host answers with a `503` page until the server's container runs, and with a `404` one
   once the session has ended. The server keeps its event logs on a volume of the session's own, so once the session has
   ended a new link opens a Spark History Server over them, for 30 days, as a run's does.
+
+## EventBridge events
+
+Every state a job run enters is sent to the default EventBridge bus of the run's account and Region, as
+AWS sends it: source `aws.emr-serverless`, detail type `EMR Serverless Job Run State Change`, an empty
+`resources`, and the detail of the EMR Serverless User Guide's example, `jobRunId`, `applicationId`, `arn`,
+`releaseLabel`, `state`, `previousState`, `createdBy`, `updatedAt` and `createdAt`, with times to the
+microsecond (`2026-10-24T09:41:07.123000Z`). A run is `SUBMITTED` first, in an event without
+`previousState`, and each later event's `previousState` is the state the run left. The events go out in
+order, just after the call, or the change of a run's driver, that made them.
+
+| Runner mode | States, in order |
+|---|---|
+| `immediate` | `SUBMITTED`, `RUNNING`, then `SUCCESS`, or `CANCELLED` when the run is cancelled or reaches its timeout |
+| `docker` | `SUBMITTED`, `SCHEDULED`, `RUNNING` once its driver runs, then `SUCCESS` or `FAILED`; `CANCELLING` then `CANCELLED` for a run cancelled or past its timeout; `SCHEDULED` again for a run tried again after its driver failed |
+| `refuse` | `SUBMITTED`, then `FAILED` |
+
+An `immediate` run with a positive `job-run-duration-seconds` settles when it is read, so its end is sent
+when a call first reads the run ended, with the `updatedAt` of that end. Application scheduler limits can leave a run `QUEUED` until a slot becomes available.
 
 ## Running Spark job runs
 
@@ -387,17 +430,30 @@ worker of its own on EMR Serverless (see **Executors** below).
   which replace the application's whole `spark-defaults` classification. From `emr-spark-8.1.0` the
   two are merged by property instead, the run's winning. `s3://` and `s3a://` paths reach Floci's S3 through S3A, on releases before 7.10.0
   too, where `s3://` would otherwise be EMRFS; the entry point and its files can be read from there.
-  The Glue Data Catalog client is pointed at Floci's Glue, with the run's account as its
+  The Glue Data Catalog client is pointed at Floci's Glue as `glue.<region>.` and Floci's own name, since it signs for
+  the Region in that name (for `us-east-1` where Floci's DNS server does not run), with the run's account as its
   `hive.metastore.glue.catalogid` (from `emr-7.10.0` the client would otherwise ask STS for it), which a
   `spark.hadoop.hive.metastore.glue.catalogid` in the `spark-defaults` replaces.
-* **Driver environment and archives**: a `spark.emr-serverless.driverEnv.<KEY>` property, from the
+* **Credentials of its own for S3 and the Data Catalog**: a run can name classes that give other credentials than its
+  execution role's, to read the data of another account. The class in `spark.hadoop.fs.s3.customAWSCredentialsProvider`
+  is EMRFS's, so on releases before 7.10.0 S3A gets the same one as its `fs.s3a.aws.credentials.provider`, as
+  [EMR's migration guide](https://docs.aws.amazon.com/emr/latest/ReleaseGuide/emr-s3a-migrate.html) has it; from 7.10.0,
+  where S3A is EMR's own, a run sets that property itself. With a
+  `spark.hadoop.aws.catalog.credentials.provider.factory.class` the catalog is no longer the run's account's: it is
+  that of the role in `spark.hive.metastore.glue.role.arn`, or, without one, whoever the credentials belong to. From
+  7.10.0 a run without that role has to name its catalog with `spark.hadoop.hive.metastore.glue.catalogid`.
+* **Driver environment and archives**: a Spark run's driver finds its own ID in `SERVERLESS_EMR_JOB_ID` and its
+  application's in `SERVERLESS_EMR_VIRTUAL_CLUSTER_ID`, where OpenSearch's
+  [Flint](https://github.com/opensearch-project/opensearch-spark) reads them. A
+  `spark.emr-serverless.driverEnv.<KEY>` property, from the
   `spark-defaults` above or a `--conf` in `sparkSubmitParameters`, which wins, is an environment variable
   of the container, replacing one of Floci's own of that name, such as the user guide's `JAVA_HOME` for
   Java 17. Each archive of `spark.archives` (which `spark-submit`'s `--archives` sets, winning over a
   `--conf`) that is in Floci's S3 is unpacked into the container's working directory, `/home/hadoop` in the
   release's image, before the driver starts, under the name that follows its `#`, or else its file's
   name: a `.jar` or `.zip` is unzipped, a `.tar.gz`, `.tgz` or `.tar` untarred, and any other file copied,
-  as Spark unpacks one. So the user guide's Python virtual environment runs as it is written there:
+  as Spark unpacks one. With IAM enforcement on, the archives are read with the run's own credentials, and one they
+  may not read fails the run. So the user guide's Python virtual environment runs as it is written there:
 
   ```
   --conf spark.archives=s3://amzn-s3-demo-bucket/EXAMPLE-PREFIX/pyspark_venv.tar.gz#environment
@@ -413,13 +469,21 @@ worker of its own on EMR Serverless (see **Executors** below).
   directory. A `spark.executorEnv.<KEY>` needs nothing more from Floci: Spark gives these variables to its
   executors, in the driver's JVM in local mode, and the Python workers they start.
 * **Credentials**: the container gets a session for the run's execution role when IAM knows the role,
-  otherwise the account's placeholder credentials, and `AWS_ENDPOINT_URL` pointing at Floci, so the
-  job's own SDK clients reach Floci too. A run's `executionIamPolicy.policy` scopes that session as an
-  assumed role's session policy does, so with IAM enforcement on "The resulting job IAM role permissions will be
-  an intersection of this policy and the policy associated with your job execution role". Its `policyArns` are
-  kept and given back but not applied. `StartJobRun` refuses an inline policy outside 1 to 2,048 characters,
-  more than 10 policy ARNs, or one outside 20 to 2,048 characters, with the framework's `ValidationException`,
-  and either member of another JSON type with `SerializationException`. Only those two members are kept.
+  otherwise the account's placeholder credentials, or under IAM enforcement none, and `AWS_ENDPOINT_URL` pointing at
+  Floci, so the job's own SDK clients reach Floci too. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` an
+  execution role of another account gets no session: the run fails without starting, as a role can be passed only
+  to a service of its own account. So does one IAM does not hold in the application's account, which gets no
+  placeholder credentials then, and one whose trust policy does not let `emr-serverless.amazonaws.com` assume it for
+  the application (`aws:SourceArn` is the application's ARN, `aws:SourceAccount` its account): the run ends `FAILED`,
+  its `stateDetails` with AWS's `Could not assume execution role <role name> because it does not exist or is not set
+  up with the required trust relationship.` ("Troubleshooting errors in EMR Serverless"). It is read for each attempt,
+  and for a session as for a run; `StartJobRun` and `StartSession` themselves do not refuse. A run's
+  `executionIamPolicy`, its `policy` and its `policyArns`, scopes that
+  session as an assumed role's session policies do, so with IAM enforcement on "The resulting job IAM role
+  permissions will be an intersection of this policy and the policy associated with your job execution role".
+  `StartJobRun` refuses an inline policy outside 1 to 2,048 characters, more than 10 policy ARNs, or
+  one outside 20 to 2,048 characters, with the framework's `ValidationException`, and either member of another
+  JSON type with `SerializationException`. Only those two members are kept.
 * **HTTPS**: with [TLS](../configuration/tls.md) on, the container also gets Floci's CA bundle as a
   Java trust store, `/etc/floci-ca-bundle.p12`, which every JVM in it uses through
   `JAVA_TOOL_OPTIONS`, each saying so on its standard error (`Picked up JAVA_TOOL_OPTIONS: ...`); a
@@ -434,15 +498,25 @@ worker of its own on EMR Serverless (see **Executors** below).
   `<logUri>/applications/<applicationId>/jobs/<jobRunId>/SPARK_DRIVER/`, with `attempts/<n>/` before
   `SPARK_DRIVER/` for a `STREAMING` run, or a `BATCH` run whose `retryPolicy` allows more than one
   attempt, on release 7.1.0 or later, each attempt's logs under its own number. A cancelled run's logs hold what its driver wrote until it was
-  stopped. Logs that cannot be written, to a bucket that does not exist say, leave the run as it
-  ended.
+  stopped. They are encrypted with the AWS KMS key of that destination's `encryptionKeyArn`, for which under IAM
+  enforcement the job runtime role
+  [must have `kms:GenerateDataKey`](https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/jobs-log-encryption.html),
+  as must the caller of `StartJobRun` (see **Encryption keys** under [Job runs](#job-runs)).
+  Logs that cannot be written, to a bucket that does not exist say, leave the run as it
+  ended. With IAM enforcement on they are written with the run's own credentials, so its execution role, and the
+  run's `executionIamPolicy` if it has one, have to allow
+  [`s3:PutObject` on the log bucket](https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/logging.html).
 * **CloudWatch Logs**: with CloudWatch logging enabled, the run's `cloudWatchLoggingConfiguration` or
   else the application's (`"enabled": false` at the run turns it off), the driver's standard output and
   error go line by line, while it runs, to the log streams `<prefix>/applications/<applicationId>/jobs/<jobRunId>/SPARK_DRIVER/stdout`
   and `.../stderr` in Floci's CloudWatch Logs, with `attempts/<n>/` before `SPARK_DRIVER` as for S3. The log
   group is `logGroupName`, `/aws/emr-serverless` by default, and `<prefix>` the `logStreamNamePrefix`, if
   any; both are created as needed, in the run's account and Region. A `logTypes` sends only the driver's
-  types it names, and none of the driver's output when it names only `SPARK_EXECUTOR`.
+  types it names, and none of the driver's output when it names only `SPARK_EXECUTOR`. With IAM enforcement on they
+  are written with the run's own credentials, so its execution role, and the run's `executionIamPolicy` if it has one,
+  have to allow
+  [`logs:CreateLogStream` and `logs:PutLogEvents`](https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/logging.html),
+  and `logs:CreateLogGroup` while the log group does not exist. Logs it may not write leave the run as it ends.
 * **Image**: an application's custom image runs in place of the release's: the `Driver` worker type's
   `imageConfiguration` in `workerTypeSpecifications` for the driver and the `Executor` worker type's for the
   executors in containers of their own (local mode runs them in the driver's container), or else the application's `imageConfiguration`, which applies to every worker type. An `<account>.dkr.ecr.<region>.amazonaws.com/<repository>:<tag>` URI
@@ -517,9 +591,8 @@ application's `imageConfiguration`; a `TezTask` image is not used, as Tez's task
 * **Mandatory Hive properties**: Floci does not refuse a Hive run without `hive.exec.scratchdir` or `hive.metastore.warehouse.dir`. Hive then keeps its scratch files and its managed tables' data in the container, which go with it.
 * **Unsourced errors**: AWS documents neither the error for a run submitted to an application whose auto-start is off nor the one for a run on a terminated application; Floci answers both with `ValidationException`. The same holds for a `BATCH` timeout outside 1 to 10080 minutes on `emr-7.11.0` or later (`ValidationException`) and for `GetJobRun` naming an attempt a run never made (`ResourceNotFoundException`), both in Floci's own wording. A run needs a `jobDriver`, as every `JobRun` carries one, and `jobDriver` is a union, so a run without a driver, or with one that sets both `sparkSubmit` and `hive` or neither, is refused with `ValidationException` too, in Floci's own wording.
 * **Archives**: only the archives of `spark.archives` that are in S3 are unpacked into the driver's working
-  directory; Spark alone unpacks the others, into its own files folder. Floci reads an archive itself,
-  whatever the execution role may read, though Spark's own read of it uses the role's credentials.
+  directory; Spark alone unpacks the others, into its own files folder.
 * **Custom images**: Floci does not check an `imageUri` against the model's pattern, which would refuse the repository URIs Floci's own ECR hands out, nor that the image was built from its release's base image (AWS refuses one that was not from `emr-7.14.0` and `emr-spark-8.1.0` on), nor the image's size. An image that cannot be pulled fails the run, not the request that names it. An image's digest is resolved as the application starts where its `applicationLevelDigestResolution` is true, or left unset on EMR 7.13 or earlier, as the user guide's table has it, and AWS's "Custom images are resolved to a digest at application start; that digest is used for all jobs until the application restarts": the application's image configuration gets the digest of the image in Floci's ECR as its `resolvedImageDigest`, and each run pulls the image by it until the application starts again; a stopped application reports none. An image outside ECR, one in another account's repository (Floci does not check that the application may pull it), or one Floci's ECR does not hold or cannot read without Docker, has no digest to read and is resolved for each run, as every image is from 7.14 on; any other answer from Floci's ECR fails `StartApplication` with `InternalServerException`; such a run's digest comes from its attempt's own pull (see **Image** above), and a job run's image configurations carry no `applicationLevelDigestResolution`.
-* **Not emulated**: the "EMR Serverless Application State Change", "EMR Serverless Job Run Retry" and "EMR Serverless Job Resource Utilization Update" events, the `SUBMITTED` and `PENDING` states AWS passes a run through before it is `SCHEDULED` (and, in the `immediate` mode, `SCHEDULED` too), the account's limit of 2000 `QUEUED` runs, a session's `totalResourceUtilization` and `billedResourceUtilization`, and a Hive run's (see **Resource utilization**), and Flex capacity (`flexExecution` is kept and given back only).
+* **Not emulated**: the "EMR Serverless Application State Change", "EMR Serverless Job Run Retry" and "EMR Serverless Job Resource Utilization Update" events, the `PENDING` state before scheduling, the account's limit of 2000 `QUEUED` runs, a session's `totalResourceUtilization` and `billedResourceUtilization`, and a Hive run's (see **Resource utilization**), and Flex capacity (`flexExecution` is kept and given back only).
 * **Instant Start/Stop**: Floci marks the application `STARTED` or `STOPPED` immediately without provisioning actual compute capacity in the background.
 * **Sessions in the `immediate` mode run nothing**: a session is kept with its lifecycle, but no Spark driver runs for it, and a Spark Connect call to it is refused; the `docker` mode runs one (see [Running a session's Spark Connect server](#running-a-sessions-spark-connect-server)).

@@ -16,28 +16,30 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Provisions {@code AWS::AmplifyGen3::App} and {@code Environment}, whose {@code Ref} is the ARN of each. An app holds
  * the settings and variables of its production and preview environments; an {@code Environment} is a custom one.
  *
  * <p>An update sends the properties the template has. Of those it drops, the backend of an app, the branches of an
- * {@code Environment} and the variables are removed, and the tags are driven to the template's set; the other settings
- * keep their value. An app that adds or drops its repository changes the create-only {@code ProductionBranch}, so the
- * update needs a new {@code AppName} to replace it.
+ * {@code Environment} and the variables are removed, and so are the tags the stack gave; the other settings keep their
+ * value. An app that adds or drops its repository changes the create-only {@code ProductionBranch}, so the update needs
+ * a new {@code AppName} to replace it.
  */
 @ApplicationScoped
 public class AmplifyGen3CfnProvisioner implements CfnSnapshotUndo {
@@ -47,6 +49,11 @@ public class AmplifyGen3CfnProvisioner implements CfnSnapshotUndo {
     /** The environments an app holds, by the property that has each. */
     private static final Map<String, String> HELD =
             Map.of("ProductionEnvironment", "production", "PreviewEnvironment", "preview");
+    private static final String VARIABLES = "EnvironmentVariables";
+    private static final String PUT_VARIABLES = "amplifygen3:PutEnvironmentVariables";
+    private static final String DELETE_VARIABLES = "amplifygen3:DeleteEnvironmentVariables";
+    /** What an environment has settings of only as long as its app has them. */
+    private static final Set<String> OF_THE_APP = Set.of("SourceConfig", "Backend");
     private static final List<String> LOG_GROUPS = List.of("/Web/AccessLogConfig/CloudWatchLogsConfig",
             "/Backend/DatabaseLogConfig/CloudWatchLogsConfig", "/WafLogConfigs/0/CloudWatchLogsConfig");
     private static final String ACCESS_LOG_GROUP = "Web.AccessLogConfig.CloudWatchLogsConfig.LogGroupArn";
@@ -79,6 +86,13 @@ public class AmplifyGen3CfnProvisioner implements CfnSnapshotUndo {
         return "floci.services.amplifygen3.enabled";
     }
 
+    /** Which variables an update puts and which it deletes hangs on those the environment has. */
+    @Override
+    public Set<String> requiredParts(String resourceType) {
+        return ENVIRONMENT.equals(resourceType) ? Set.of(VARIABLES)
+                : HELD.keySet().stream().map(property -> property + "/" + VARIABLES).collect(Collectors.toSet());
+    }
+
     /** Creates the entity, or updates the one the resource has, and leaves its ARN as the physical id. */
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -94,7 +108,7 @@ public class AmplifyGen3CfnProvisioner implements CfnSnapshotUndo {
         // A stack from before these types had a provisioner holds a stub here, which names nothing.
         if (ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes())
                 && !ctx.changes(type, props).requiresReplacement()) {
-            updateInPlace(r, ctx, body, tags, ctx.changes(type, props));
+            updateInPlace(r, ctx, props, body, tags);
             return;
         }
         String region = ctx.region();
@@ -110,7 +124,8 @@ public class AmplifyGen3CfnProvisioner implements CfnSnapshotUndo {
                 ? createApp(body, tags, region) : createEnvironment(body, tags, region));
         r.setPhysicalId(arn);
         CfnRollback.guarded(r, ctx, true, () -> delete(type, arn, region), () -> { }, () -> handled(type, arn, () -> {
-            applyEnvironments(type, Named.of(arn), body, null);
+            Named named = Named.of(arn);
+            held(type, named).forEach(held -> applyEnvironment(named, held, body, Edit.ofNew(held.of(body))));
             describe(r);
             return arn;
         }));
@@ -146,35 +161,39 @@ public class AmplifyGen3CfnProvisioner implements CfnSnapshotUndo {
         return gen3.createEnvironment(JsonNodes.asText(body.get("AppName")), request, region).arn();
     }
 
-    private void updateInPlace(StackResource r, ProvisionContext ctx, ObjectNode body, Map<String, String> tags,
-                               PropertyChanges changes) {
+    private void updateInPlace(StackResource r, ProvisionContext ctx, JsonNode props, ObjectNode body,
+                               Map<String, String> tags) {
         String type = r.getResourceType();
+        Set<String> dropped = ctx.changes(type, props).dropped();
         String arn = ctx.priorPhysicalId();
         Named named = Named.of(arn);
-        JsonNode before = MAPPER.valueToTree(handled(type, arn, () -> stored(type, named)));
+        ObjectNode before = MAPPER.valueToTree(handled(type, arn, () -> stored(type, named)));
+        CfnRollback.noteTagsAlone(before, r, ctx);
         r.setPhysicalId(arn);
+        Map<Held, Edit> edits = new LinkedHashMap<>();
+        held(type, named).forEach(held -> edits.put(held, edit(named, held, props, body, dropped, ctx)));
+        requireVariableCalls(r, named, edits, ctx);
         r.getAttributes().put(SNAPSHOT, before.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> handled(type, arn, () -> {
-            if (changes.dropped().contains("SourceConfig")) {
+            if (dropped.contains("SourceConfig")) {
                 body.putObject("SourceConfig").putObject("NoSource");
             }
             if (APP.equals(type)) {
-                updateApp(named, body, changes);
+                updateApp(named, ctx.written(APP, props, body), dropped.contains("Backend"));
             }
-            applyEnvironments(type, named, body, changes);
-            CfnRollback.reconcileTags(gen3.listTags(named.region(), arn).keySet(), tags,
-                    dropped -> gen3.untagResource(named.region(), arn, dropped),
-                    wanted -> gen3.tagResource(named.region(), arn, wanted));
+            edits.forEach((held, edit) -> applyEnvironment(named, held, body, edit));
+            MovedTags.move(r, tags, ctx, arn, this::tagCalls);
             describe(r);
-            if (APP.equals(type) && changes.dropped().contains("Backend")) {
-                // Last, since the data cannot be put back when another part of the update fails.
-                gen3.deleteBranches(named.app(), named.region());
-            }
             return arn;
         }));
     }
 
-    private void updateApp(Named named, ObjectNode body, PropertyChanges changes) {
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> gen3.listTags(region, arn), keys -> gen3.untagResource(region, arn, keys),
+                tags -> gen3.tagResource(region, arn, tags));
+    }
+
+    private void updateApp(Named named, JsonNode body, boolean dropsBackend) {
         ObjectNode request = MAPPER.createObjectNode();
         for (String member : List.of("SourceConfig", "Web", "Backend")) {
             if (body.has(member)) {
@@ -182,54 +201,140 @@ public class AmplifyGen3CfnProvisioner implements CfnSnapshotUndo {
             }
         }
         request.path("SourceConfig").forEach(repository -> repository.asObject().remove("ProductionBranch"));
-        gen3.updateApp(named.app(), request, named.region());
-        if (changes.dropped().contains("Backend")) {
+        if (!request.isEmpty()) {
+            gen3.updateApp(named.app(), request, named.region());
+        }
+        if (dropsBackend) {
             gen3.removeBackend(named.app(), named.region());
         }
     }
 
-    /** Gives each environment the resource has its settings and variables; {@code changes} is null on a create. */
-    private void applyEnvironments(String type, Named named, ObjectNode body, PropertyChanges changes) {
-        if (ENVIRONMENT.equals(type)) {
-            boolean had = changes != null && changes.dropped().contains("EnvironmentVariables");
-            applyEnvironment(named.app(), named.environment(), body, had, named.region());
-            return;
+    /** An environment the resource has, and the property of an app that holds it: null for one of its own. */
+    private record Held(String property, String name) {
+
+        private JsonNode of(JsonNode properties) {
+            return property == null ? properties : properties.path(property);
         }
-        HELD.forEach((property, name) -> {
-            JsonNode prior = changes == null || !changes.byName().containsKey(property) ? null
-                    : changes.byName().get(property).prior();
-            applyEnvironment(named.app(), name, body.get(property), prior != null && prior.has("EnvironmentVariables"),
-                    named.region());
+    }
+
+    private static List<Held> held(String type, Named named) {
+        return ENVIRONMENT.equals(type) ? List.of(new Held(null, named.environment()))
+                : HELD.entrySet().stream().map(held -> new Held(held.getKey(), held.getValue())).toList();
+    }
+
+    /**
+     * What is written of an environment: the members that {@code writes} accepts, the variables {@code puts}, and
+     * {@code takes} are the keys of those that go. {@code had} are the keys of all it has before.
+     */
+    private record Edit(Predicate<String> writes, List<JsonNode> puts, List<String> takes, Set<String> had) {
+
+        private static Edit ofNew(JsonNode settings) {
+            return new Edit(member -> true, settings.path(VARIABLES).valueStream().toList(), List.of(), Set.of());
+        }
+
+        private boolean adds() {
+            return puts.stream().anyMatch(variable -> !had.contains(key(variable)));
+        }
+
+        private boolean putsBack() {
+            return !takes.isEmpty() || puts.stream().anyMatch(variable -> had.contains(key(variable)));
+        }
+    }
+
+    /**
+     * An update writes what the template changed of an environment and takes away the variables an earlier template gave
+     * it. What was changed outside the stack stays: its right was not asked for. One that finishes what a failed update
+     * left half done writes everything, and takes away each variable the template lacks.
+     */
+    private Edit edit(Named named, Held held, JsonNode props, JsonNode body, Set<String> dropped,
+                      ProvisionContext ctx) {
+        JsonNode prior = ctx.priorProperties();
+        boolean everything = prior == null || ctx.writesAll();
+        JsonNode before = prior == null ? MissingNode.getInstance() : ctx.priorEngine().resolveNode(held.of(prior));
+        JsonNode now = ctx.engine().resolveNode(held.of(props));
+        // An environment whose app loses its repository or backend cannot keep the settings of one: that is refused.
+        Predicate<String> writes = member -> everything
+                || held.property() != null && OF_THE_APP.contains(member) && dropped.contains(member)
+                || !before.path(member).equals(now.path(member)) && !ctx.leaves(held.property() == null ? ENVIRONMENT
+                        : APP, props, held.property() == null ? member : held.property());
+        JsonNode wanted = held.of(body).path(VARIABLES);
+        if (!writes.test(VARIABLES) || !wanted.isArray() && !before.has(VARIABLES)) {
+            return new Edit(writes, List.of(), List.of(), Set.of());
+        }
+        Map<String, JsonNode> gave = byKey(before.path(VARIABLES));
+        Map<String, JsonNode> gives = byKey(now.path(VARIABLES));
+        Set<String> had = gen3.getEnvironment(named.app(), held.name(), named.region()).variables().keySet();
+        List<JsonNode> puts = wanted.valueStream().filter(variable -> everything
+                || !gives.containsKey(key(variable)) || !gives.get(key(variable)).equals(gave.get(key(variable))))
+                .toList();
+        Set<String> kept = byKey(wanted).keySet();
+        List<String> takes = had.stream()
+                .filter(key -> !kept.contains(key) && (everything || gave.containsKey(key))).toList();
+        return new Edit(writes, puts, takes, had);
+    }
+
+    private static Map<String, JsonNode> byKey(JsonNode variables) {
+        Map<String, JsonNode> byKey = new HashMap<>();
+        variables.forEach(variable -> byKey.put(key(variable), variable));
+        return byKey;
+    }
+
+    private static String key(JsonNode variable) {
+        return JsonNodes.asText(variable.path("Key"));
+    }
+
+    /**
+     * Requires the requests that change the variables of the environments, all of them before one is sent. The right to
+     * put variables is none to delete some, and the other way round. The rollback puts back those that were deleted or
+     * put anew and deletes those that were added.
+     */
+    private static void requireVariableCalls(StackResource r, Named named, Map<Held, Edit> edits,
+                                             ProvisionContext ctx) {
+        edits.forEach((held, edit) -> {
+            if (!edit.takes().isEmpty()) {
+                ctx.requireUpdateCall(r, DELETE_VARIABLES, variablesOf(named, held));
+            }
+            if (!edit.puts().isEmpty()) {
+                ctx.requireUpdateCall(r, PUT_VARIABLES, variablesOf(named, held));
+            }
+        });
+        edits.forEach((held, edit) -> {
+            if (edit.putsBack()) {
+                ctx.undoneBy(r, PUT_VARIABLES, variablesOf(named, held));
+            }
+            if (edit.adds()) {
+                ctx.undoneBy(r, DELETE_VARIABLES, variablesOf(named, held));
+            }
         });
     }
 
-    private void applyEnvironment(String app, String name, JsonNode settings, boolean hadVariables, String region) {
+    /** What names the environment in the requests, without the values: the stack keeps those of the rollback. */
+    private static ObjectNode variablesOf(Named named, Held held) {
+        return MAPPER.createObjectNode().put("AppName", named.app()).put("EnvironmentName", held.name());
+    }
+
+    private void applyEnvironment(Named named, Held held, JsonNode body, Edit edit) {
+        JsonNode settings = held.of(body);
         ObjectNode request = MAPPER.createObjectNode();
         for (String member : List.of("EnvironmentRoleArn", "EnvironmentRolePermissionMode", "GradualRolloutConfig",
                 "NetworkConfig", "SourceConfig", "WafLogConfigs", "Web", "Backend")) {
-            if (settings.has(member)) {
+            if (settings.has(member) && edit.writes().test(member)) {
                 request.set(member, settings.get(member).deepCopy());
             }
         }
         if (request.path("Backend").path("Auth").isObject()) {
             request.withObject("Backend").put("Auth", request.get("Backend").get("Auth").toString());
         }
-        gen3.updateEnvironment(app, name, request, region);
-        JsonNode variables = settings.path("EnvironmentVariables");
-        if (!variables.isArray() && !hadVariables) {
-            return;
+        if (!request.isEmpty()) {
+            gen3.updateEnvironment(named.app(), held.name(), request, named.region());
         }
-        Set<String> wanted = new HashSet<>();
-        variables.forEach(variable -> wanted.add(JsonNodes.asText(variable.path("Key"))));
-        List<String> unwanted = new ArrayList<>(gen3.getEnvironment(app, name, region).variables().keySet());
-        unwanted.removeAll(wanted);
-        if (!unwanted.isEmpty()) {
-            gen3.deleteVariables(app, name, unwanted, region);
+        if (!edit.takes().isEmpty()) {
+            gen3.deleteVariables(named.app(), held.name(), edit.takes(), named.region());
         }
-        if (!variables.isEmpty()) {
+        if (!edit.puts().isEmpty()) {
             ObjectNode put = MAPPER.createObjectNode();
-            put.set("EnvironmentVariables", variables);
-            gen3.putVariables(app, name, put, region);
+            put.putArray(VARIABLES).addAll(edit.puts());
+            gen3.putVariables(named.app(), held.name(), put, named.region());
         }
     }
 
@@ -343,9 +448,30 @@ public class AmplifyGen3CfnProvisioner implements CfnSnapshotUndo {
                 : gen3.getEnvironment(named.app(), named.environment(), named.region());
     }
 
+    /** The data of a backend that the update took goes now: nothing puts it back when another resource fails. */
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        JsonNode before = APP.equals(resource.getResourceType()) ? CfnRollback.updateSnapshot(resource, SNAPSHOT) : null;
+        if (before != null && before.path("settings").has("Backend")) {
+            Named named = Named.of(resource.getPhysicalId());
+            CfnDeletes.safeDelete(APP, resource.getPhysicalId(), () -> {
+                if (!gen3.getApp(named.app(), named.region()).settings().has("Backend")) {
+                    gen3.deleteBranches(named.app(), named.region());
+                }
+            }, NOT_FOUND);
+        }
+        return CfnSnapshotUndo.super.completeUpdate(resource);
+    }
+
     @Override
     public String snapshotAttribute() {
         return SNAPSHOT;
+    }
+
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT, before -> MAPPER.valueToTree(
+                stored(resource.getResourceType(), Named.of(resource.getPhysicalId()))));
     }
 
     @Override
@@ -355,6 +481,13 @@ public class AmplifyGen3CfnProvisioner implements CfnSnapshotUndo {
 
     @Override
     public void restore(StackResource resource, JsonNode snapshot) {
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            restoreSettings(resource, snapshot);
+        }
+        MovedTags.restore(resource, this::tagCalls);
+    }
+
+    private void restoreSettings(StackResource resource, JsonNode snapshot) {
         Named named = Named.of(resource.getPhysicalId());
         if (APP.equals(resource.getResourceType())) {
             gen3.restore(MAPPER.treeToValue(snapshot, Gen3App.class), named.region());

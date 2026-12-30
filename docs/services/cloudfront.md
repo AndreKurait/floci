@@ -2,7 +2,7 @@
 
 CloudFront management-plane and local content-delivery emulation. Supports distribution lifecycle,
 cache policies, origin request policies, response headers policies, origin access controls, origin
-access identities, public keys, trusted key groups, CloudFront Functions, key value stores, invalidations,
+access identities, VPC origins, public keys, trusted key groups, CloudFront Functions, key value stores, invalidations,
 tagging, and viewer delivery from S3 or custom origins for every CloudFront viewer method (GET, HEAD,
 OPTIONS, POST, PUT, PATCH and DELETE).
 
@@ -108,6 +108,9 @@ The service model does not spell every outcome out, so these are Floci's reading
   earliest claimant among equals.
   Every domain reads back with `Status: active`, or `inactive` while the tenant's managed certificate is
   not issued, and the tenant itself reads `Status: Deployed`.
+- With IAM enforcement on, a tenant is checked on its ARN, which ends in its id, whether the request gives its id, its
+  name, its ARN or one of its domains, and a connection group whether it gives the group's id, name, ARN or routing
+  endpoint. A domain two tenants claim while a certificate is pending is checked on both.
 - `Enabled` defaults to true. `DeleteDistributionTenant` requires the tenant to be disabled
   (`ResourceNotDisabled`) and, like `UpdateDistributionTenant`, requires `If-Match`: it answers
   `InvalidIfMatchVersion` without it and `PreconditionFailed` on a stale value. Every write rotates
@@ -188,7 +191,7 @@ The service model does not spell every outcome out, so these are Floci's reading
   have their first half hidden (`***************ohWzv1b9It8JABC`, `******112233`), as AWS shows them. An
   unknown tenant is `EntityNotFound` ("The specified distribution tenant doesn't exist."), and an unknown
   distribution `EntityNotFound` ("The specified distribution does not exist."). `Marker` and `MaxItems`
-  page the list.
+  page the list. The call is authorized on the distribution or tenant it names.
 - `AWS::CloudFront::DistributionTenant` updates are declarative: a template that drops
   `ConnectionGroupId` moves the tenant back to the account's default connection group, which is what
   a create without it picks. `ManagedCertificateRequest` requests the managed certificate on create, and on
@@ -282,6 +285,29 @@ With IAM enforcement enabled, its permission can be scoped to the selected origi
 | `DeleteCloudFrontOriginAccessIdentity` | DELETE | `/2020-05-31/origin-access-identity/cloudfront/{Id}` |
 | `ListCloudFrontOriginAccessIdentities` | GET | `/2020-05-31/origin-access-identity/cloudfront` |
 
+### VPC Origins
+
+| Operation | Method | Path |
+|---|---|---|
+| `CreateVpcOrigin` | POST | `/2020-05-31/vpc-origin` |
+| `GetVpcOrigin` | GET | `/2020-05-31/vpc-origin/{Id}` |
+| `UpdateVpcOrigin` | PUT | `/2020-05-31/vpc-origin/{Id}` |
+| `DeleteVpcOrigin` | DELETE | `/2020-05-31/vpc-origin/{Id}` |
+| `ListVpcOrigins` | GET | `/2020-05-31/vpc-origin` |
+| `ListDistributionsByVpcOriginId` | GET | `/2020-05-31/distributionsByVpcOriginId/{VpcOriginId}` |
+
+A VPC origin is an active Application or Network Load Balancer, or an EC2 instance, of the caller's account. As the
+[Developer Guide](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html)
+asks, it needs a security group, and its VPC an internet gateway; anything else is an `InvalidArgument`. The VPC gets
+a security group named `CloudFront-VPCOrigins-Service-SG` with its first VPC origin, for the rules of the load
+balancer or instance to name, and loses it with the last one unless a rule still names it. The first VPC origin also
+makes the service-linked role `AWSServiceRoleForCloudFrontVPCOrigin`. A VPC origin is `Deployed` at once.
+`UpdateVpcOrigin` and `DeleteVpcOrigin` require `If-Match`, and are refused with `CannotUpdateEntityWhileInUse` and
+`CannotDeleteEntityWhileInUse` while a distribution has the VPC origin.
+
+An origin of a distribution names one in its `VpcOriginConfig`, which replaces `S3OriginConfig` and
+`CustomOriginConfig`. Floci shares no VPC origins between accounts, so it has to be one of the distribution's own.
+
 ### CloudFront Functions
 
 | Operation | Method | Path |
@@ -293,6 +319,7 @@ With IAM enforcement enabled, its permission can be scoped to the selected origi
 | `PublishFunction` | POST | `/2020-05-31/function/{Name}/publish` |
 | `DeleteFunction` | DELETE | `/2020-05-31/function/{Name}` |
 | `ListFunctions` | GET | `/2020-05-31/function` |
+| `TestFunction` | POST | `/2020-05-31/function/{Name}/test` |
 
 ### Key Value Stores
 
@@ -340,6 +367,8 @@ the path:
 
 These operations store what they are given and return it, so code that manages these resources works, but Floci does not act on them: a continuous deployment policy never diverts a primary distribution's requests to its staging distribution, no real-time log or monitoring-subscription metric is delivered, no field is encrypted, and a streaming distribution serves no RTMP. A staging distribution made by `CopyDistribution` still answers on its own domain name, as any enabled distribution does.
 
+`CopyDistribution` gives the copy a configuration of its own: the primary's, with the request's `CallerReference` and `Enabled` (`true` when left out) and `Staging` set. The primary stays as it is, and a later change of the copy stays with the copy. An `If-Match` that is not the primary's current `ETag` is refused with `InvalidIfMatchVersion` 400, and nothing is copied; without one the primary is copied as it is now. `Staging` and `ContinuousDeploymentPolicyId` are returned with a distribution's configuration.
+
 #### Staging distributions and continuous deployment
 
 | Operation | Method | Path |
@@ -361,6 +390,9 @@ These operations store what they are given and return it, so code that manages t
 | `DeleteRealtimeLogConfig` | POST | `/2020-05-31/delete-realtime-log-config` |
 | `ListRealtimeLogConfigs` | GET | `/2020-05-31/realtime-log-config` |
 
+With IAM enforcement enabled, a get, an update and a delete are checked on the ARN of the configuration their
+`Name` or `ARN` names.
+
 #### Field-level encryption
 
 | Operation | Method | Path |
@@ -378,6 +410,22 @@ These operations store what they are given and return it, so code that manages t
 | `DeleteFieldLevelEncryptionProfile` | DELETE | `/2020-05-31/field-level-encryption-profile/{Id}` |
 | `ListFieldLevelEncryptionProfiles` | GET | `/2020-05-31/field-level-encryption-profile` |
 
+Creation and replacement updates persist the query-argument and content-type profile mappings,
+including their forwarding flags, and profile encryption entities with public-key IDs, provider
+IDs and field patterns. Omitted optional blocks remain absent, and zero-count collections remain
+empty. Declared quantities must match the submitted items. Profile IDs and public-key IDs must
+resolve in the caller's account. Field patterns are case-sensitive and cannot overlap. Rejected
+requests preserve the prior configuration and ETag. Nested configuration and profile metadata
+survive persistent, hybrid, and WAL reloads. Older persisted profiles whose encryption entities
+were discarded remain readable, but their lost entities cannot be reconstructed.
+
+`GetFieldLevelEncryption` and `GetFieldLevelEncryptionProfile` return the stored ID,
+last-modified time and nested configuration; their `Config` getters return the configuration
+directly. All four return the current ETag and authorize their own IAM action against the global
+`arn:${Partition}:cloudfront::${Account}:field-level-encryption-config/${Id}` or
+`arn:${Partition}:cloudfront::${Account}:field-level-encryption-profile/${Id}` resource.
+Ownership follows the signing credential's account. These operations manage metadata;
+viewer field encryption and profile-reference deletion constraints are outside this implementation.
 #### Monitoring subscriptions
 
 | Operation | Method | Path |
@@ -406,6 +454,12 @@ These operations store what they are given and return it, so code that manages t
 
 ## Behavior
 
+- The matching cache behavior's `ViewerProtocolPolicy` applies to HTTP and WebSocket viewers.
+  `https-only` rejects HTTP with 403. `redirect-to-https` returns 301 for GET/HEAD and 307 for
+  other allowed HTTP/1.1-or-later methods; those other methods receive 403 over HTTP/1.0.
+  Redirects preserve the raw path and query. All three policies accept HTTPS, and denied or
+  redirected requests do not reach the origin. Local delivery URLs retain explicit ports other
+  than the default HTTP port 80.
 - All distributions are immediately set to `Deployed` state (no async `InProgress` delay).
 - `UntagResource` removes the keys at `TagKeys/Items/Key`, as the API reference models them.
 - Distribution IDs are 14 uppercase alphanumeric characters starting with `E` (e.g. `E1Z2X3C4V5B6N7`).
@@ -446,6 +500,10 @@ These operations store what they are given and return it, so code that manages t
   method; any other method returns 403 `Invalid method.`. A behavior without `AllowedMethods` allows
   GET and HEAD. Origin forwarding preserves the raw path, including `%25` for a literal percent
   sign, on generated domains and aliases. Custom-origin redirects are not followed.
+- Viewer host lookup spans accounts, while management APIs remain account-scoped. Policy and key
+  references resolve in the distribution's owning account without replacing the viewer identity
+  used for origin authorization. Equally specific conflicting stored host claims are not routed.
+  Cross-account S3 origins use the existing `FLOCI_SERVICES_S3_GLOBAL_BUCKET_NAMESPACE=true` setting.
 - POST, PUT, PATCH and DELETE are forwarded to custom origins with the viewer request body and its
   `Content-Type`. The body is streamed to the origin with the viewer's `Content-Length`, or chunked
   when the viewer sent it chunked or, as HTTP/2 allows, with no length, so it is never held in
@@ -464,8 +522,10 @@ These operations store what they are given and return it, so code that manages t
   configured `Origin` header is used for S3 CORS evaluation. AWS-prohibited names, malformed
   values, inconsistent quantities, duplicates, and quota violations are rejected with modeled
   CloudFront errors when the distribution is created or updated.
-- Cache behaviors with enabled `TrustedKeyGroups` require a valid CloudFront signed URL or signed
-  cookie before the origin is contacted. Signed URL parameters take precedence over signed cookies.
+- Cache behaviors with enabled `TrustedKeyGroups` or `TrustedSigners` require a valid CloudFront signed
+  URL or signed cookie before the origin is contacted. Only the keys of a key group can sign: the AWS
+  accounts of `TrustedSigners` have no CloudFront key pairs in Floci, so `ActiveTrustedSigners` lists
+  each with none. Signed URL parameters take precedence over signed cookies.
   Canned and custom policies support SHA-1 or SHA-256 signatures with RSA-2048 or ECDSA P-256 public
   keys. Custom policies enforce resource wildcards, expiration, optional activation time, and
   IPv4 CIDR restrictions on the viewer address described below. Canned resources compare literally, including query strings. Exact custom
@@ -484,7 +544,20 @@ These operations store what they are given and return it, so code that manages t
   `aws:PrincipalIsAWSService` true, and the OAI as its user, by its ARN. Either read carries the
   `s3:ExistingObjectTag/<key>` tags of the object it reads, as any read of the object does. OAC `always`, `never`,
   and unsigned `no-override` requests follow their documented signing behavior; signed `no-override`
-  viewer requests retain their authorization, and a forwarded key IAM does not hold is refused. Where the bucket's
+  viewer requests retain their authorization, and a forwarded key IAM does not hold is refused. S3 receives a
+  viewer's `Authorization` header only when the matched cache behavior forwards it, through its cache policy, its
+  origin request policy or its legacy `ForwardedValues`; otherwise CloudFront removes it from a GET or HEAD
+  ([Authorization header](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/add-origin-custom-headers.html#add-origin-custom-headers-forward-authorization)),
+  and since CloudFront does not sign for a viewer that sent one, the read is anonymous. Strict S3
+  authentication verifies such a viewer's signature as S3's own endpoint does. S3 receives the request under the
+  origin's domain name, so the signature has to name that host (`<bucket>.s3.<region>.amazonaws.com`), not the
+  distribution's, and cover the path, query string and headers the behavior forwards; one that does not verify is
+  answered with S3's own refusal. A custom error page is not read with it.
+  Under IAM enforcement an object encrypted with SSE-KMS is served to an OAC only where the key's policy lets `cloudfront.amazonaws.com`
+  `kms:Decrypt` with it, for the distribution as `AWS:SourceArn` where it says so
+  ([SSE-KMS](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html)),
+  to a signed `no-override` viewer whose principal may, and never to an OAI, which does not support it, or an anonymous
+  viewer. Where the bucket's
   Block Public Access ignores public ACLs, an OAI's grant in a public ACL is ignored with the rest of that ACL.
 - CloudFront evaluates no viewer signature itself, so IAM enforcement maps no action to a viewer request.
   A signed `no-override` viewer's signature is evaluated at the S3 origin instead, as S3 evaluates it on
@@ -548,9 +621,9 @@ These operations store what they are given and return it, so code that manages t
   behavior that references one forwards what its settings select. The four Amplify-only managed
   cache policies (`Amplify-Default`, `Amplify-DefaultNoCookies`, `Amplify-ImageOptimization` and
   `Amplify-StaticContent`) are not modeled: a behavior that references one forwards nothing.
-- Except for the presigned requests below, in-process S3 origins do not apply forwarding settings:
-  viewer query strings, cookies and headers do not change the S3 read, apart from the viewer's
-  `Range` and `If-Range` on a GET or HEAD.
+- Except for the presigned requests below and the `Authorization` header a `no-override` origin access control
+  passes on, in-process S3 origins do not apply forwarding settings: viewer query strings, cookies and headers do not
+  change the S3 read, apart from the viewer's `Range` and `If-Range` on a GET or HEAD.
 - A request to an S3 origin, of any method but `OPTIONS`, whose forwarded query string carries a
   SigV4 presigned-URL parameter that S3 reads as a presign (`X-Amz-Algorithm`, `X-Amz-Credential` or
   `X-Amz-Signature`) is sent to Floci's S3 with the origin's domain name as `Host`, carrying the
@@ -583,8 +656,11 @@ These operations store what they are given and return it, so code that manages t
   virtual-hosted S3 REST endpoint (a bare bucket name or a website endpoint), which names no host S3
   could verify the signature against. CloudFront verifies no SigV4 signature itself, so
   `floci.auth.validate-signatures` does not check a viewer request's presigned query, and a browser
-  preflight to a presigned URL is answered from the bucket's CORS rules. A viewer `Authorization`
-  header is still verified, since OAC `no-override` reads take their principal from it.
+  preflight to a presigned URL is answered from the bucket's CORS rules. A viewer `Authorization` header is
+  verified by S3 alone when `floci.services.s3.enforce-auth` is on, as described above. Without that setting
+  `floci.auth.validate-signatures` still verifies it for the distribution's host, whatever service it is signed for,
+  since OAC `no-override` reads take their principal from it. Either way a header signed for another service than `s3`
+  is refused at such a read with 400, as S3 refuses it on its own endpoint.
 - Origin responses are streamed to the viewer, from in-process S3 origins and custom origins alike,
   so a large object is never held in memory. A custom origin's `Content-Length` is passed on, and a
   response it sends chunked stays chunked. Floci does not cache, so it serves objects larger than
@@ -634,6 +710,21 @@ These operations store what they are given and return it, so code that manages t
   responses. The request reaches Floci with the origin's domain as its `Host`, and dot segments cannot
   leave the origin path. A forwarded viewer `Host` is a 502, since it would route the request back to the
   distribution. The same hosts on any other port are still refused unless allowlisted.
+- A [VPC origin](#vpc-origins) is asked on its `HTTPPort` or `HTTPSPort`, as its `OriginProtocolPolicy` and the viewer's
+  protocol tell. The origin's domain name is only the `Host` and the name its certificate needs: it is not resolved,
+  so the private address check does not apply.
+    - An Application Load Balancer is asked at the listener it has on that port, whatever the `Host`, so the viewer's
+      may be forwarded. It sees the request come from a CloudFront address. A listener of the other protocol, one
+      without a certificate for the origin's domain name (or the forwarded `Host`), one that verifies client
+      certificates, and no listener are a 502. That a trusted authority signed the certificate is not checked.
+    - A Network Load Balancer is asked at its TCP listener. Its TLS listeners have no port on Floci's address, so one is
+      a 502.
+    - An EC2 instance is asked where a load balancer reaches its instance targets, while it is running.
+    - With `floci.network.security-group-enforcement.enabled`, the load balancer's security groups have to admit
+      CloudFront on the port: by the prefix list `com.amazonaws.global.cloudfront.origin-facing`, by the VPC's
+      `CloudFront-VPCOrigins-Service-SG`, or by a range that covers CloudFront's addresses, which the VPC's own does
+      not. An instance's have to name the `CloudFront-VPCOrigins-Service-SG`; a rule with the prefix list does not admit
+      Floci yet. A refused request is answered 504, as on AWS, where the connection is never answered.
 - A custom origin whose domain is an execute-api endpoint (`{apiId}.execute-api.{region}.amazonaws.com`) of an
   HTTP or REST API that exists in this Floci is served by Floci itself, at the address the viewer reached,
   through the same host routing as a direct call. The origin path names the stage, as on AWS. Neither DNS nor
@@ -761,16 +852,36 @@ These operations store what they are given and return it, so code that manages t
   because no AWS answer records their error. An omitted `ViewerCertificate` on a `tenant-only`
   distribution reads as the default certificate, the same as on a standard one. AWS documents no
   default for that case.
+
+- CloudFormation distribution create and update preserve `ViewerCertificate`, including resolved
+  references and conditions. The CloudFormation names `AcmCertificateArn`, `IamCertificateId` and
+  `SslSupportMethod` map to the corresponding CloudFront API fields.
+
 - `AWS::CloudFront::Distribution` carries the cache behavior members Floci's `CreateDistribution`
   models: `CachePolicyId`, `OriginRequestPolicyId`, `AllowedMethods` and `CachedMethods`,
   `Compress`, `SmoothStreaming`, the TTLs, `FieldLevelEncryptionId`, `RealtimeLogConfigArn`,
-  `TrustedKeyGroups`, legacy `ForwardedValues`, `FunctionAssociations` and
-  `LambdaFunctionAssociations`. Neither path models legacy `TrustedSigners` or `GrpcConfig`.
+  `TrustedKeyGroups`, legacy `TrustedSigners` and `ForwardedValues`, `FunctionAssociations` and
+  `LambdaFunctionAssociations`. Neither path models `GrpcConfig`.
   Function and Lambda@Edge associations get the same checks as in a `CreateDistribution` request:
   each needs an ARN and an event type its kind allows. They are stored and returned, but neither
   kind runs when a viewer request is served. List properties such as `Aliases` can be written as an
   intrinsic that returns a list (`Fn::If` choosing a list, `Fn::Split`), and an `AWS::NoValue` item
   or branch is left out.
+- A stack also creates the types a distribution or a function names:
+  [`CloudFrontOriginAccessIdentity`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-cloudfrontoriginaccessidentity.html),
+  [`ContinuousDeploymentPolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-continuousdeploymentpolicy.html),
+  [`FieldLevelEncryptionConfig`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-fieldlevelencryptionconfig.html),
+  [`FieldLevelEncryptionProfile`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-fieldlevelencryptionprofile.html),
+  [`KeyValueStore`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-keyvaluestore.html),
+  [`MonitoringSubscription`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-monitoringsubscription.html) and
+  [`RealtimeLogConfig`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-realtimelogconfig.html).
+  They are stored as the API stores them (see [Stored configurations](#stored-configurations)). Whoever runs the
+  stack operation needs `iam:PassRole` on the role of a real-time log configuration. A store, a log configuration
+  or a distribution's subscription that is already there is not taken over: the create fails.
+- A stack creates [VPC origins](#vpc-origins) with
+  [`AWS::CloudFront::VpcOrigin`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-vpcorigin.html),
+  and an origin of its distribution names one in `VpcOriginConfig`. While a distribution has the VPC origin, an update
+  changes its tags, and fails when it changes anything else.
 - Up to 20 custom response headers policies can be created, and one policy can be associated with
   up to 100 distributions.
 - The five AWS managed response headers policy IDs are available and can be selected with
@@ -816,14 +927,61 @@ and described through the CloudFront control plane, and its keys are managed thr
 - A function can name at most one store in `FunctionConfig.KeyValueStoreAssociations`, and only with the
   `cloudfront-js-2.0` runtime. The store has to exist (`EntityNotFound`), and a store that a function
   uses cannot be deleted (`CannotDeleteEntityWhileInUse`).
-- Floci does not run CloudFront Functions. A function that reads the store with `cf.kvs()` is stored and
-  associated, but nothing executes it, so the store is useful for testing the code that writes it.
+- An `AWS::CloudFront::KeyValueStore` with an `ImportSource` starts with the pairs of that file in S3,
+  `{"data": [{"key": "...", "value": "..."}]}`. Whoever runs the stack operation needs `s3:GetObject` on the file and
+  `s3:GetBucketLocation` on its bucket, [as on AWS](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/kvs-with-functions-create.html).
+  The file is read once: a later change of `ImportSource` is refused, as AWS doesn't support that update.
+- KVS APIs are not available to `TestFunction`, and Floci does not execute functions on edge delivery.
+  A function that reads the store with `cf.kvs()` can be stored and associated; the data plane supports
+  testing the code that writes those keys.
+
+## Testing function code
+
+`TestFunction` executes a captured DEVELOPMENT or LIVE source version in a fresh disposable
+Node container. Supply its current `If-Match` version and a base64-encoded JSON event through
+the normal SDK request. The response contains the captured function summary, bounded console
+logs and request/response output, or a function execution error. Testing does not publish code
+or change its configuration. ComputeUtilization is omitted; no AWS utilization percentage is
+estimated. Viewer delivery constraints, including required headers, are not validated here.
+
+This local runtime supports synchronous JavaScript handlers. Modules, async handlers, KVS APIs,
+edge delivery, and complete CloudFront JavaScript runtime compatibility are not implemented.
+Each call uses a stock Node 22 image and Docker as its isolation boundary; Node VM contexts alone
+are not a security boundary. The container has no network, host mounts, Docker socket or caller
+credential environment. It runs as uid/gid 1000 with a read-only filesystem, all capabilities
+dropped, no new privileges, 128 MiB memory including swap, one CPU and a 64-task PID limit.
+The common manager may copy Floci's public CA certificate and public trust settings into it;
+no private CA key or credential is intentionally provided.
+
+Four calls may be admitted at once, with no waiting queue. Event input is limited to 40,960 UTF-8
+bytes, local source to 10 KiB, output to 40,960 bytes and logs to 100 lines / 8 KiB. Evaluation
+inside the VM has a two-second timeout. An independent five-second watchdog is armed before
+container start and requests strict removal even if the start response or output attachment is
+blocked. Docker image preparation and transport calls use the common manager's deadlines;
+Docker unavailability can delay HTTP completion and confirmed removal. Failed or uncertain
+cleanup retains the invocation and its capacity until a later strict cleanup confirms absence.
+A failed create with no returned container ID remains uncertain even if its unique name is initially
+absent; it is reconciled only after an owned container is observed and removed. This uncertainty
+can prevent reset from clearing storage.
+Reset closes admission and must drain these receipts before storage is cleared.
+
+The execution deadline stops once a complete, bounded result has been collected. Strict container
+cleanup then keeps its separate 30-second confirmation budget and retains the invocation's capacity
+until removal is confirmed. A genuine emulator reset still cancels the response during cleanup.
+
+IAM checks `cloudfront:TestFunction` on the function ARN and its current resource tags. Its new
+snapshot/tag reads do not migrate legacy rows. Source capture is synchronized with the existing
+function writers; a later update or publication cannot replace the captured result's version.
+IAM evaluation and later snapshot capture are separate operations. Function records retain the
+existing account/global storage semantics and do not persist independent partition provenance;
+the response ARN captures the request's partition. Existing tag rows remain ARN-scoped.
 
 ## Configuration
 
 | Property | Env var | Default | Description |
 |---|---|---|---|
 | `floci.services.cloudfront.enabled` | `FLOCI_SERVICES_CLOUDFRONT_ENABLED` | `true` | Enable or disable the service |
+| `floci.services.cloudfront.function-runtime-image` | `FLOCI_SERVICES_CLOUDFRONT_FUNCTION_RUNTIME_IMAGE` | `node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400` | Image for each disposable TestFunction process |
 | `floci.services.cloudfront.domain-suffix` | `FLOCI_SERVICES_CLOUDFRONT_DOMAIN_SUFFIX` | unset | Domain suffix for generated distribution domain names. Unset, it follows the request's partition: `cloudfront.net`, or `cloudfront.cn` in China. A configured suffix applies in every partition |
 | `floci.services.cloudfront.allowed-private-origin-hosts` | `FLOCI_SERVICES_CLOUDFRONT_ALLOWED_PRIVATE_ORIGIN_HOSTS` | `[]` | Exact custom-origin hosts permitted to resolve to private/non-routable addresses (comma-separated in the environment variable) |
 
@@ -1002,20 +1160,41 @@ signatures must still return 403. Verify those cases through the proxy after con
 - Continuous deployment: a policy never diverts a primary distribution's requests to its staging
   distribution (see [Stored configurations](#stored-configurations))
 - Delivering real-time logs, and encrypting fields with field-level encryption
+- Checking viewer requests against a distribution's `WebACLId` or `Restrictions`, and writing its access logs
+  (`Logging`): these settings are stored and returned, from a request as from a stack
 - `TestFunction` execution (function is stored, not executed)
 - Serving RTMP for a streaming distribution (deprecated by AWS)
-- VPC origins, Anycast IP lists
-- Importing keys into a key value store from S3: `CreateKeyValueStore` with an `ImportSource` is rejected with
-  `InvalidArgument`
+- Anycast IP lists
+- Importing keys into a key value store from S3 through the API: `CreateKeyValueStore` with an `ImportSource` is
+  rejected with `InvalidArgument`; a stack can do it
 - Running CloudFront Functions, so the key value store can only be read and written through its API, not
   from a function with `cf.kvs()`
 - Running Lambda@Edge functions: a `LambdaFunctionAssociations` entry is validated and stored, and a
   request is served without invoking it
-- CloudFormation provisioning of `AWS::CloudFront::KeyValueStore`, and `KeyValueStoreAssociations` on
-  `AWS::CloudFront::Function`
+- Viewer mutual TLS: a viewer is not asked for a certificate, and there are no trust stores and no connection
+  functions. A distribution whose `ViewerMtlsConfig` names a trust store, or whose
+  `ConnectionFunctionAssociation` names a function, is `EntityNotFound` 404 on create and on update, and fails
+  in a stack. A stored distribution goes on as it was made, and a stack update that leaves the two as they were
+  is not refused for them. A `ViewerMtlsConfig` that names no trust store is accepted and not applied, whatever
+  its `Mode`
 - Publishing the additional metrics a monitoring subscription turns on
 - Persistent edge caching and global CDN propagation
 - Forwarding POST, PUT, PATCH and DELETE without a presigned query to S3 origins. AWS passes them to
   S3, which evaluates them against the bucket policy (OAC supports `PUT` and `DELETE`); Floci's
   in-process S3 origin answers them with 403 `Access Denied`, as S3 does for a request that holds no
   write grant. A presigned request is forwarded: see the S3 origin notes above.
+
+### Key value store version checks
+
+The control plane keeps an ETag separate from the data plane's ETag. Updating a comment changes only the
+control ETag; writing keys changes only the data ETag. `UpdateKeyValueStore` and `DeleteKeyValueStore`
+return `412 PreconditionFailed` for a valid but stale control ETag, and `400 InvalidIfMatchVersion` for a
+missing or malformed version. Rejected requests preserve the store and its current versions. Floci keeps
+accepting the UUID versions it issues and persists; it also recognizes the observed CloudFront `E` plus
+13 uppercase alphanumeric form. This is a bounded compatibility rule, not a published AWS format guarantee.
+
+The dev backport adds IAM route and resource coverage for these five KVS control operations and the six
+`cloudfront-keyvaluestore` data operations. Other CloudFront control operations keep their previous IAM
+coverage. Native SDK tests use canonical SigV4A credentials with IAM enforcement; enabling the optional
+`validate-signatures` setting still rejects SigV4A in the existing global signature filter. This feature
+adds no SigV4A cryptographic verification or CloudFront Function execution engine.

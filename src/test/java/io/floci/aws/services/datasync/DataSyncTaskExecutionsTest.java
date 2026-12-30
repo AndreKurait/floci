@@ -5,8 +5,12 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.DataSyncCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContexts;
 import io.floci.aws.services.datasync.DataSyncS3Transfer.PhaseOutcome;
 import io.floci.aws.services.datasync.model.DataSyncLocationType;
+import io.floci.aws.services.datasync.model.DataSyncTask;
 import io.floci.aws.services.datasync.model.DataSyncTaskExecution;
 import io.floci.aws.services.datasync.model.DataSyncTransferCounters;
 import org.junit.jupiter.api.AfterEach;
@@ -15,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.concurrent.Semaphore;
@@ -22,6 +27,7 @@ import java.util.function.BooleanSupplier;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -324,6 +330,61 @@ class DataSyncTaskExecutionsTest {
                 refusal(() -> start("{\"TransferMode\": \"ALL\", \"PreserveDeletedFiles\": \"REMOVE\"}")));
         assertEquals("Invalid SyncOption value. Option: Atime,Mtime, Value: BEST_EFFORT,NONE.",
                 refusal(() -> start("{\"Mtime\": \"NONE\"}")));
+    }
+
+    @Test
+    void anUpdateIsCheckedBeforeItChangesTheTaskAndNotOnOptionsTheTaskHas() {
+        DataSyncTask task = dataSync.getTask(taskArn);
+        String update = """
+                {"TaskArn": "%s", "Name": "%s", "Options": {"TransferMode": "ALL", "OverwriteMode": "NEVER"}}""";
+
+        assertEquals("Invalid SyncOption value. Option: TransferMode,OverwriteMode, Value: ALL,NEVER.",
+                refusal(() -> dataSync.updateTask(json(update.formatted(taskArn, "refused")))));
+        assertEquals("", dataSync.getTask(taskArn).getName());
+
+        // As a task keeps them that was stored before they were checked.
+        ObjectNode stored = (ObjectNode) task.getOptions().deepCopy();
+        stored.put("TransferMode", "ALL").put("OverwriteMode", "NEVER").remove("ObjectMetadata");
+        task.setOptions(stored);
+        dataSync.restoreTask(task);
+        assertEquals("renamed", dataSync.updateTask(json(update.formatted(taskArn, "renamed"))).getName());
+    }
+
+    @Test
+    void aStackThatGoesBackGetsOptionsStoredBeforeTheyWereCheckedAgain() {
+        String type = "AWS::DataSync::Task";
+        DataSyncCfnProvisioner provisioner = new DataSyncCfnProvisioner(dataSync, executions);
+        DataSyncTask task = dataSync.getTask(taskArn);
+        String properties = "{\"SourceLocationArn\": \"%s\", \"DestinationLocationArn\": \""
+                + task.getDestinationLocationArn() + "\", \"Options\": %s}";
+        JsonNode failed = json(properties.formatted(task.getSourceLocationArn(), "{}"));
+        JsonNode stable = json(properties.formatted(task.getSourceLocationArn(),
+                "{\"TransferMode\": \"ALL\", \"OverwriteMode\": \"NEVER\"}"));
+        StackResource resource = ProvisionContexts.resource(type, "Task");
+        resource.setPhysicalId(taskArn);
+
+        assertEquals("Invalid SyncOption value. Option: TransferMode,OverwriteMode, Value: ALL,NEVER.",
+                refusal(() -> provisioner.provision(resource, stable,
+                        ProvisionContexts.changing(type, taskArn, failed, stable))));
+        provisioner.provision(resource, stable, ProvisionContexts.goingBack(type, taskArn, failed, stable));
+        assertEquals("NEVER", dataSync.getTask(taskArn).getOptions().path("OverwriteMode").asString());
+
+        // Another source replaces the task, so the way back creates one.
+        JsonNode elsewhere = json(properties.formatted(location("other"), "{}"));
+        provisioner.provision(resource, stable, ProvisionContexts.goingBack(type, taskArn, elsewhere, stable));
+        assertNotEquals(taskArn, resource.getPhysicalId());
+        assertEquals("ALL", dataSync.getTask(resource.getPhysicalId()).getOptions().path("TransferMode").asString());
+    }
+
+    @Test
+    void aStackDeletesATaskWithItsExecutions() {
+        String execution = start();
+        goOn.release();
+        awaitStatus(execution, "SUCCESS");
+
+        new DataSyncCfnProvisioner(dataSync, executions).delete("AWS::DataSync::Task", taskArn, REGION);
+
+        assertEquals(List.of(), executions.list(null, null, 0).items());
     }
 
     @Test

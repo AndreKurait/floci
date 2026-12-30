@@ -77,6 +77,16 @@ class EcrRegistryCfnProvisionerTest {
         assertEquals(List.of(), registry.replicationRules(REGION));
     }
 
+    @Test
+    void aStackThatGoesBackMakesTheRulesSomebodyRemoved() {
+        StackResource replication = provisioned(REPLICATION, NO_RULES);
+
+        provisioner.provision(replication, ProvisionContexts.json(RULE), ProvisionContexts.goingBack(REPLICATION,
+                ACCOUNT, ProvisionContexts.json(NO_RULES), ProvisionContexts.json(RULE)));
+
+        assertEquals(1, registry.replicationRules(REGION).size());
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
             AWS::ECR::RegistryScanningConfiguration | {"ScanType":"ENHANCED","Rules":[],"RegistryId":"000000000000"}
@@ -90,6 +100,19 @@ class EcrRegistryCfnProvisionerTest {
                 () -> provisioned(type, properties));
 
         assertRegistry("BASIC", 0);
+    }
+
+    @Test
+    void aStackWhoseTemplateSetTheRegistryIdAlreadyCanBeUpdated() {
+        StackResource created = provisioned(SCANNING, "{\"ScanType\":\"BASIC\",\"Rules\":[]}");
+        String rest = ",\"Rules\":[],\"RegistryId\":\"" + ACCOUNT + "\"}";
+
+        ProvisionContexts.provisionUpdate(provisioner, created,
+                ProvisionContexts.json("{\"ScanType\":\"ENHANCED\"" + rest),
+                ProvisionContexts.standalone(created.getPhysicalId(),
+                        ProvisionContexts.json("{\"ScanType\":\"BASIC\"" + rest)));
+
+        assertRegistry("ENHANCED", 0);
     }
 
     @Test
@@ -110,24 +133,34 @@ class EcrRegistryCfnProvisionerTest {
         provisioned(SCANNING, "{\"ScanType\":\"ENHANCED\",\"Rules\":[]}");
         StackResource created = provisioned(SCANNING, "{\"ScanType\":\"BASIC\",\"Rules\":[]}");
 
-        provisioner.delete(created, REGION);
+        assertTrue(provisioner.undoTakeover(created, REGION));
         assertRegistry("ENHANCED", 0);
-        CfnRollback.commitCreate(created);
-        provisioner.delete(created, REGION);
-        assertRegistry("BASIC", 0);
+        assertFalse(provisioner.undoTakeover(created, REGION));
     }
 
     @Test
-    void theLastResourceThatDeclaresTheSettingsIsTheOneThatResetsThem() {
-        StackResource former = provisioned(SCANNING, "{\"ScanType\":\"ENHANCED\",\"Rules\":[]}");
-        StackResource latter = provisioned(SCANNING, "{\"ScanType\":\"BASIC\",\"Rules\":[]}");
-        latter.setLogicalId("Latter");
-        List<StackResource> stack = List.of(former, latter);
-        stack.forEach(CfnRollback::commitCreate);
+    void aDeleteResetsTheRegistryWhateverTheCreateFound() {
+        provisioned(SCANNING, "{\"ScanType\":\"ENHANCED\",\"Rules\":[]}");
+        StackResource created = provisioned(SCANNING, "{\"ScanType\":\"ENHANCED\",\"Rules\":[]}");
 
-        assertTrue(provisioner.isDeclaredElsewhere(former, REGION, stack));
-        former.setStatus("DELETE_COMPLETE");
-        assertFalse(provisioner.isDeclaredElsewhere(latter, REGION, stack));
+        provisioner.delete(created, REGION);
+
+        assertRegistry("BASIC", 0);
+    }
+
+    /** A stack made its rules before a create kept what it found. */
+    @Test
+    void rulesWithoutARecordOfTheirCreateAreUpdatedAndDeleted() {
+        StackResource created = provisioned(REPLICATION, RULE);
+        CfnRollback.commitCreate(created);
+
+        StackResource updated = updated(created, RULE.replace("us-west-2", "eu-west-1"));
+        provisioner.completeUpdate(updated);
+        assertEquals("eu-west-1", registry.replicationRules(REGION).getFirst().destinations().getFirst().region());
+
+        assertFalse(provisioner.undoTakeover(updated, REGION));
+        provisioner.delete(updated, REGION);
+        assertRegistry("BASIC", 0);
     }
 
     @Test
@@ -177,25 +210,28 @@ class EcrRegistryCfnProvisionerTest {
         assertEquals(List.of(), principals());
     }
 
-    /** A stack from before these types had a provisioner set nothing, so its delete leaves what the registry has. */
+    /** A stack from before these types had a provisioner set nothing: its first update finds what the registry has. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
             AWS::ECR::RegistryScanningConfiguration | {"ScanType":"ENHANCED","Rules":[]}
             AWS::ECR::ReplicationConfiguration | {"ReplicationConfiguration":{"Rules":[]}}
             """)
-    void aStubLeavesTheRegistryAloneUntilItsNextUpdate(String type, String properties) {
+    void theFirstUpdateOfAStubTakesWhatTheRegistryHas(String type, String properties) {
         provisioned(SCANNING, "{\"ScanType\":\"ENHANCED\",\"Rules\":[]}");
         provisioned(REPLICATION, RULE);
         StackResource stub =
                 ProvisionContexts.resource(type, "Thing-0123abcd", Map.of("Arn", "arn:aws:stub:::Thing"));
 
-        provisioner.delete(stub, REGION);
+        StackResource undone = updated(stub, properties);
+        assertRegistry("ENHANCED", REPLICATION.equals(type) ? 0 : 1);
+        provisioner.rollbackUpdate(undone);
         assertRegistry("ENHANCED", 1);
 
-        provisioner.delete(type, ACCOUNT, REGION);
         StackResource made = updated(stub, properties);
         assertEquals(ACCOUNT, made.getPhysicalId());
         assertEquals(Map.of("RegistryId", ACCOUNT), publicAttributes(made));
+        provisioner.completeUpdate(made);
+        assertRegistry("ENHANCED", REPLICATION.equals(type) ? 0 : 1);
         provisioner.delete(made, REGION);
         provisioner.delete(made, REGION);
         assertRegistry(SCANNING.equals(type) ? "BASIC" : "ENHANCED", REPLICATION.equals(type) ? 0 : 1);

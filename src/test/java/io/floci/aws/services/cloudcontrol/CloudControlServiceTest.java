@@ -11,6 +11,7 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testutil.ShutdownOrdering;
 import io.floci.core.storage.PersistentStorage;
 import io.quarkus.runtime.ShutdownEvent;
@@ -23,16 +24,22 @@ import org.mockito.InOrder;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.UnaryOperator;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -101,6 +108,28 @@ class CloudControlServiceTest {
         assertEquals("SUCCESS", deleted.operationStatus());
         verify(provisioner).deleteStandalone("AWS::EC2::VPC", "vpc-account-a", "us-east-1",
                 Map.of("VpcId", "vpc-account-a"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "AWS::S3Vectors::VectorBucket, arn:aws:s3vectors:us-east-1:222222222222:bucket/one, FAILED",
+            "AWS::S3Vectors::VectorBucket, arn:aws:s3vectors:us-west-2:111111111111:bucket/one, FAILED",
+            "AWS::S3Vectors::VectorBucket, arn:aws:s3vectors:us-east-1:111111111111:bucket/one, SUCCESS",
+            "AWS::ACMPCA::Permission, arn:aws:acm-pca:us-east-1:222222222222:ca/one|acm.amazonaws.com, FAILED",
+            "AWS::ACMPCA::Permission, arn:aws:acm-pca:us-east-1:111111111111:ca/one|acm.amazonaws.com, SUCCESS",
+            "AWS::SNS::Subscription, arn:aws:sns:us-west-2:222222222222:topic:one, FAILED",
+            "AWS::SNS::Subscription, arn:aws:sns:us-east-1:222222222222:topic:one, SUCCESS",
+            "AWS::S3::Bucket, arn:aws:s3:::one, SUCCESS"})
+    void anArnOfAnotherAccountOrRegionNamesNothingToDelete(String type, String identifier, String status) {
+        CfnResourceDispatcher provisioner = mock(CfnResourceDispatcher.class);
+        CloudControlService service = track(new CloudControlService(
+                mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
+                JacksonConfig.jsonMapper()));
+
+        assertEquals(status, service.deleteResource("us-east-1", "111111111111", type, identifier).operationStatus());
+
+        verify(provisioner, times("SUCCESS".equals(status) ? 1 : 0))
+                .deleteStandalone(type, identifier, "us-east-1", Map.of());
     }
 
     @Test
@@ -188,7 +217,10 @@ class CloudControlServiceTest {
     @ParameterizedTest
     @CsvSource(delimiter = ';', value = {
         "AWS::ApiGatewayV2::ApiMapping;ApiMappingId;abc123;{\"DomainName\":\"api.example.com\",\"ApiId\":\"a1b2c3\",\"Stage\":\"$default\"};abc123|api.example.com;abc123",
+        "AWS::AutoScaling::ScheduledAction;ScheduledActionName;SA1;{\"AutoScalingGroupName\":\"G1\"};SA1|G1;SA1",
         "AWS::VerifiedPermissions::Policy;PolicyId;SP1;{\"PolicyStoreId\":\"PS1\"};SP1|PS1;SP1",
+        "AWS::VerifiedPermissions::IdentitySource;IdentitySourceId;IS1;{\"PolicyStoreId\":\"PS1\"};IS1|PS1;IS1",
+        "AWS::ServiceDiscovery::Instance;InstanceId;srv-1|web-1;{\"ServiceId\":\"srv-1\"};srv-1|web-1;web-1",
         "AWS::VerifiedPermissions::PolicyTemplate;PolicyTemplateId;PS1|PT1;{\"PolicyStoreId\":\"PS1\"};PS1|PT1;PT1",
         "AWS::VerifiedPermissions::PolicyStore;PolicyStoreId;PS1;{\"ValidationSettings\":{\"Mode\":\"OFF\"}};PS1;PS1",
         "AWS::ECR::RegistryScanningConfiguration;RegistryId;111111111111;{\"ScanType\":\"BASIC\",\"Rules\":[]};111111111111;111111111111",
@@ -217,6 +249,83 @@ class CloudControlServiceTest {
         assertEquals("SUCCESS", service.deleteResource("us-east-1", "111111111111", type, identifier).operationStatus());
         verify(provisioner).deleteStandalone(type, identifier, "us-east-1", Map.of(idField, physicalId));
         assertThrows(AwsException.class, () -> service.getResource("us-east-1", "111111111111", type, identifier));
+    }
+
+    /**
+     * What the schema calls write-only leaves Floci in no answer: not with the create's last event, not with a read,
+     * and not with either of a resource that an earlier version stored.
+     */
+    @Test
+    void aPropertyNoReadReportsIsInNoAnswer() throws Exception {
+        String account = "111111111111";
+        String type = "AWS::RDS::DBCluster";
+        String desired = "{\"DBClusterIdentifier\":\"u\",\"MasterUserPassword\":\"secret\"}";
+        CfnResourceDispatcher provisioner = mock(CfnResourceDispatcher.class);
+        StackResource resource = new StackResource();
+        resource.setPhysicalId("u");
+        when(provisioner.provisionStandalone(eq(type), any(), eq("us-east-1"), eq(account))).thenReturn(resource);
+        AccountAwareStorageBackend<CloudControlService.PersistedRequest> requests =
+                AccountAwareStorageBackend.inMemory("000000000000");
+        AccountAwareStorageBackend<CloudControlService.PersistedCreatedResource> created =
+                AccountAwareStorageBackend.inMemory("000000000000");
+        requests.putForAccount(account, "earlier", new CloudControlService.PersistedRequest(
+                new CloudControlService.ProgressEvent(type, "v", "earlier", "CREATE", "SUCCESS", null, desired, account),
+                "us-east-1", desired, System.currentTimeMillis()));
+        requests.putForAccount(account, "unrecorded", new CloudControlService.PersistedRequest(
+                new CloudControlService.ProgressEvent(type, null, "unrecorded", "CREATE", "IN_PROGRESS", null, null,
+                        account), "us-east-1", desired, System.currentTimeMillis()));
+        created.putForAccount(account, "us-east-1|" + type + "|v", new CloudControlService.PersistedCreatedResource(
+                "unrecorded", account, "us-east-1", type, "v", Map.of(), desired));
+        CloudControlService service = track(new CloudControlService(mock(S3Service.class), mock(Ec2Service.class),
+                mock(IamService.class), provisioner, JacksonConfig.jsonMapper(), requests, created));
+
+        String token = service.createResource("us-east-1", account, type, desired).requestToken();
+        awaitSuccess(service, account, token);
+
+        for (String reported : List.of(
+                service.requestStatus(account, token).resourceModel(),
+                service.getResource("us-east-1", account, type, "u").properties(),
+                service.requestStatus(account, "earlier").resourceModel(),
+                service.requestStatus(account, "unrecorded").resourceModel(),
+                service.getResource("us-east-1", account, type, "v").properties())) {
+            JsonNode model = JacksonConfig.jsonMapper().readTree(reported);
+            assertEquals("u", model.path("DBClusterIdentifier").asString(), reported);
+            assertFalse(model.has("MasterUserPassword"), reported);
+        }
+    }
+
+    /** An update names what it changes alone, so the rest, what no answer has among it, comes from what is stored. */
+    @Test
+    void anUpdateAfterARestartStillKnowsThePropertiesNoReadReports() throws Exception {
+        String account = "111111111111";
+        String type = "AWS::RDS::DBCluster";
+        String desired = "{\"DBClusterIdentifier\":\"u\",\"MasterUserPassword\":\"secret\"}";
+        CfnResourceDispatcher provisioner = mock(CfnResourceDispatcher.class);
+        StackResource resource = new StackResource();
+        resource.setPhysicalId("u");
+        when(provisioner.provisions(type)).thenReturn(true);
+        when(provisioner.provisionStandalone(eq(type), any(), eq("us-east-1"), eq(account))).thenReturn(resource);
+        when(provisioner.updateStandalone(eq(type), any(), any(), eq("us-east-1"), eq(account), eq("u"), any()))
+                .thenReturn(resource);
+        AccountAwareStorageBackend<CloudControlService.PersistedRequest> requests =
+                AccountAwareStorageBackend.inMemory("000000000000");
+        AccountAwareStorageBackend<CloudControlService.PersistedCreatedResource> created =
+                AccountAwareStorageBackend.inMemory("000000000000");
+        CloudControlService first = track(new CloudControlService(mock(S3Service.class), mock(Ec2Service.class),
+                mock(IamService.class), provisioner, JacksonConfig.jsonMapper(), requests, created));
+        awaitSuccess(first, account, first.createResource("us-east-1", account, type, desired).requestToken());
+        CloudControlService restarted = track(new CloudControlService(mock(S3Service.class), mock(Ec2Service.class),
+                mock(IamService.class), provisioner, JacksonConfig.jsonMapper(), requests, created));
+
+        CloudControlService.ProgressEvent accepted = restarted.updateResource("us-east-1", account, type, "u", """
+                [{"op":"add","path":"/BackupRetentionPeriod","value":3}]""",
+                model -> Optional.empty(), (model, before, after) -> Optional.empty(), UnaryOperator.identity());
+        awaitSuccess(restarted, account, accepted.requestToken());
+
+        assertFalse(accepted.resourceModel().contains("MasterUserPassword"), accepted.resourceModel());
+        JsonNode before = JacksonConfig.jsonMapper().readTree(desired);
+        verify(provisioner).updateStandalone(type, ((ObjectNode) before.deepCopy()).put("BackupRetentionPeriod", 3),
+                before, "us-east-1", account, "u", Map.of());
     }
 
     /**
@@ -536,6 +645,77 @@ class CloudControlServiceTest {
         assertNotNull(service.createResource("us-east-1", "111111111111", "AWS::EC2::VPC", "{}"));
     }
 
+    @Test
+    void aReplayedCreateKeepsTheOrderStampItWasRecordedWith() throws Exception {
+        String accountId = "111111111111";
+        CountDownLatch started = new CountDownLatch(1);
+        CfnResourceDispatcher provisioner = blockingProvisioner(started, new CountDownLatch(1), new AtomicInteger());
+        AccountAwareStorageBackend<CloudControlService.PersistedRequest> requestStore =
+                AccountAwareStorageBackend.inMemory("000000000000");
+        List<String> tokens = List.of("replay-1", "replay-2", "replay-3");
+        seedInProgressCreates(requestStore, accountId, "us-east-1", "AWS::EC2::VPC", tokens);
+        List<Long> stamps = tokens.stream()
+                .map(token -> requestStore.getForAccount(accountId, token).orElseThrow().createdAt()).toList();
+
+        track(new CloudControlService(
+                mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
+                new ObjectMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"),
+                1, 8, Clock.systemUTC()));
+        assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
+
+        // Re-stamping a replayed create with the restart time would move it behind every request
+        // recorded after it, and put all replays of one restart in the same millisecond.
+        for (int i = 0; i < tokens.size(); i++) {
+            assertEquals(stamps.get(i), requestStore.getForAccount(accountId, tokens.get(i)).orElseThrow().createdAt(),
+                    tokens.get(i));
+        }
+    }
+
+    @Test
+    void requestsRecordedInTheSameMillisecondAreReplayedInRecordingOrder() throws Exception {
+        String accountId = "111111111111";
+        int creates = 20;
+        Clock sameMillisecond = Clock.fixed(Instant.parse("2026-03-01T00:00:00Z"), ZoneOffset.UTC);
+        AccountAwareStorageBackend<CloudControlService.PersistedRequest> requestStore =
+                AccountAwareStorageBackend.inMemory("000000000000");
+        CountDownLatch started = new CountDownLatch(1);
+        CloudControlService first = track(new CloudControlService(
+                mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class),
+                blockingProvisioner(started, new CountDownLatch(1), new AtomicInteger()),
+                new ObjectMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"),
+                1, creates, sameMillisecond));
+        for (int i = 0; i < creates; i++) {
+            first.createResource("us-east-1", accountId, "AWS::EC2::VPC", "{\"Sequence\":" + i + "}");
+        }
+        assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
+        first.shutdown();
+        assertTrue(first.awaitTermination(10, TimeUnit.SECONDS), "the worker outlived shutdown");
+
+        // One worker, so the restart provisions in exactly the order it restored the requests in.
+        List<Integer> replayed = new CopyOnWriteArrayList<>();
+        CountDownLatch allReplayed = new CountDownLatch(creates);
+        CfnResourceDispatcher recording = mock(CfnResourceDispatcher.class);
+        doAnswer(invocation -> {
+            JsonNode props = invocation.getArgument(1);
+            replayed.add(props.get("Sequence").asInt());
+            allReplayed.countDown();
+            StackResource resource = new StackResource();
+            resource.setPhysicalId("vpc-" + props.get("Sequence").asInt());
+            return resource;
+        }).when(recording).provisionStandalone(anyString(), any(), anyString(), anyString());
+        track(new CloudControlService(
+                mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), recording,
+                new ObjectMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"),
+                1, creates, sameMillisecond));
+        assertTrue(allReplayed.await(10, TimeUnit.SECONDS), "the restart did not replay every create");
+
+        List<Integer> recordingOrder = new ArrayList<>();
+        for (int i = 0; i < creates; i++) {
+            recordingOrder.add(i);
+        }
+        assertEquals(recordingOrder, replayed);
+    }
+
     /**
      * A provisioner whose every call counts down {@code started}, then blocks on {@code release}
      * before returning a VPC numbered by {@code completed}. A release that never comes fails the
@@ -571,14 +751,14 @@ class CloudControlServiceTest {
 
     private static void awaitSuccess(CloudControlService service, String accountId, String requestToken) {
         CloudControlService.ProgressEvent status = awaitCreateResult(service, accountId, requestToken);
-        assertEquals("SUCCESS", status.operationStatus(), status::statusMessage);
+        assertEquals("SUCCESS", status.operationStatus(),
+                requestToken + " ended " + status.operationStatus() + ": " + status.statusMessage());
     }
 
     private static CloudControlService.ProgressEvent awaitCreateResult(CloudControlService service, String accountId,
                                                                       String requestToken) {
-        return await("Cloud Control create " + requestToken).atMost(Duration.ofSeconds(2))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .until(() -> service.requestStatus(accountId, requestToken),
-                        event -> !"IN_PROGRESS".equals(event.operationStatus()));
+        return CfnStackWaits.lastStateWithin(Duration.ofSeconds(2),
+                () -> service.requestStatus(accountId, requestToken),
+                event -> !"IN_PROGRESS".equals(event.operationStatus()));
     }
 }

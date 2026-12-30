@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
@@ -54,7 +55,8 @@ class VerifiedPermissionsCfnProvisionerTest {
     private static final Instant NOW = Instant.parse("2026-11-13T12:00:00Z");
 
     private final VerifiedPermissionsService service = mock(VerifiedPermissionsService.class);
-    private final VerifiedPermissionsCfnProvisioner provisioner = new VerifiedPermissionsCfnProvisioner(service);
+    private final VerifiedPermissionsCfnProvisioner provisioner = new VerifiedPermissionsCfnProvisioner(service,
+            mock(CfnOperationCaller.class));
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx(String priorPhysicalId) {
@@ -130,7 +132,7 @@ class VerifiedPermissionsCfnProvisionerTest {
 
     @Test
     void policyStoreAnswersRefWithItsIdSetsEveryAttributeAndPutsTheSchemaAfterTheCreate() {
-        when(service.createPolicyStore(any(), eq(REGION))).thenReturn(store("STRICT", null, null));
+        when(service.createPolicyStore(any(), eq(REGION), any())).thenReturn(store("STRICT", null, null));
         when(service.putSchema(any(), eq(REGION))).thenReturn(store("STRICT", SCHEMA, null));
         when(service.updatePolicyStore(any(), eq(REGION))).thenReturn(store("STRICT", SCHEMA, null));
         ObjectNode props = storeProps("STRICT");
@@ -142,7 +144,7 @@ class VerifiedPermissionsCfnProvisionerTest {
         provisioner.provision(r, props, ctx(null));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(service).createPolicyStore(request.capture(), eq(REGION));
+        verify(service).createPolicyStore(request.capture(), eq(REGION), any());
         assertEquals("STRICT", request.getValue().path("validationSettings").path("mode").asString());
         assertEquals("authz", request.getValue().path("description").asString());
         // Created unprotected, so a refused schema can still take it away; protection follows the schema.
@@ -169,7 +171,7 @@ class VerifiedPermissionsCfnProvisionerTest {
     // Catches: a store left standing when the deletion protection asked for after its schema is refused.
     @Test
     void policyStoreWhoseProtectionIsRefusedIsRemovedAgain() {
-        when(service.createPolicyStore(any(), eq(REGION))).thenReturn(store("STRICT", null, null));
+        when(service.createPolicyStore(any(), eq(REGION), any())).thenReturn(store("STRICT", null, null));
         when(service.putSchema(any(), eq(REGION))).thenReturn(store("STRICT", SCHEMA, null));
         AwsException refused = new AwsException("ValidationException", "deletionProtection is invalid", 400);
         when(service.updatePolicyStore(any(), eq(REGION))).thenThrow(refused);
@@ -185,7 +187,7 @@ class VerifiedPermissionsCfnProvisionerTest {
 
     @Test
     void policyStoreSendsItsKmsEncryptionAndReportsItsEncryptionState() {
-        when(service.createPolicyStore(any(), eq(REGION))).thenReturn(store("OFF", null, KEY_ARN));
+        when(service.createPolicyStore(any(), eq(REGION), any())).thenReturn(store("OFF", null, KEY_ARN));
         ObjectNode props = storeProps("OFF");
         ObjectNode kms = props.putObject("EncryptionSettings").putObject("KmsEncryptionSettings");
         kms.put("Key", KEY_ARN);
@@ -195,7 +197,7 @@ class VerifiedPermissionsCfnProvisionerTest {
         provisioner.provision(r, props, ctx(null));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(service).createPolicyStore(request.capture(), eq(REGION));
+        verify(service).createPolicyStore(request.capture(), eq(REGION), any());
         JsonNode encryption = request.getValue().path("encryptionSettings").path("kmsEncryptionSettings");
         assertEquals(KEY_ARN, encryption.path("key").asString());
         assertEquals("acme", encryption.path("encryptionContext").path("tenant").asString());
@@ -212,12 +214,12 @@ class VerifiedPermissionsCfnProvisionerTest {
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx(null)));
 
         assertEquals("ValidationError", e.getErrorCode());
-        verify(service, never()).createPolicyStore(any(), any());
+        verify(service, never()).createPolicyStore(any(), any(), any());
     }
 
     @Test
     void policyStoreThatCannotTakeItsSchemaIsRemovedAgain() {
-        when(service.createPolicyStore(any(), eq(REGION))).thenReturn(store("STRICT", null, null));
+        when(service.createPolicyStore(any(), eq(REGION), any())).thenReturn(store("STRICT", null, null));
         AwsException rejected = new AwsException("ValidationException", "The Cedar schema is invalid", 400);
         when(service.putSchema(any(), eq(REGION))).thenThrow(rejected);
         ObjectNode props = storeProps("STRICT");
@@ -229,7 +231,7 @@ class VerifiedPermissionsCfnProvisionerTest {
 
         assertSame(rejected, e);
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(service).createPolicyStore(request.capture(), eq(REGION));
+        verify(service).createPolicyStore(request.capture(), eq(REGION), any());
         assertFalse(request.getValue().has("deletionProtection"));
         verify(service).deletePolicyStore(STORE_ID, REGION);
         verify(service, never()).updatePolicyStore(any(), any());
@@ -258,14 +260,34 @@ class VerifiedPermissionsCfnProvisionerTest {
         assertEquals(STORE_ID, request.getValue().path("policyStoreId").asString());
         assertEquals("OFF", request.getValue().path("validationSettings").path("mode").asString());
         assertFalse(request.getValue().has("deletionProtection"));
-        assertEquals("authz", request.getValue().path("description").asString());
+        // Both templates have the same description, so the policy store keeps the one it has.
+        assertFalse(request.getValue().has("description"));
         assertEquals("{}", schema.getValue().path("definition").path("cedarJson").asString());
         verify(service).untagResource(STORE_ARN, List.of("stale"), REGION);
         verify(service).tagResource(STORE_ARN, Map.of("team", "data"), REGION);
-        verify(service, never()).createPolicyStore(any(), any());
+        verify(service, never()).createPolicyStore(any(), any(), any());
         assertEquals(STORE_ID, r.getPhysicalId());
         assertEquals("[\"team\"]", r.getAttributes().get(VerifiedPermissionsCfnProvisioner.TAG_KEYS_ATTR));
         assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    // Catches: an empty description on a policy store that had none before the update.
+    @Test
+    void policyStoreRollbackTakesAwayTheDescriptionTheUpdateAdded() {
+        PolicyStore described = store("STRICT", SCHEMA, null);
+        when(service.getPolicyStore(STORE_ID, REGION)).thenReturn(described.withSettings("STRICT",
+                described.deletionProtection(), null, described.createdDate()));
+        when(service.updatePolicyStore(any(), eq(REGION))).thenReturn(described);
+        StackResource r = resource("AWS::VerifiedPermissions::PolicyStore", STORE_ID,
+                Map.of("Arn", STORE_ARN, "PolicyStoreId", STORE_ID));
+        ObjectNode prior = storeProps("STRICT");
+        prior.remove("Description");
+        provisioner.provision(r, storeProps("STRICT"), ctx(STORE_ID, prior));
+        verify(service, never()).clearDescription(any(), any());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(service).clearDescription(STORE_ID, REGION);
     }
 
     // Catches: a later resource failing the update leaving the store with this update's settings,
@@ -375,12 +397,14 @@ class VerifiedPermissionsCfnProvisionerTest {
         when(service.getPolicyStore(STORE_ID, REGION)).thenReturn(store("STRICT", SCHEMA, null));
         when(service.updatePolicyStore(any(), eq(REGION))).thenReturn(store("STRICT", SCHEMA, null));
         when(service.listTags(STORE_ARN, REGION)).thenReturn(Map.of());
+        ObjectNode before = mapper.createObjectNode();
+        before.putObject("ValidationSettings").put("Mode", "OFF");
         ObjectNode props = mapper.createObjectNode();
         props.putObject("ValidationSettings").put("Mode", "STRICT");
         StackResource r = resource("AWS::VerifiedPermissions::PolicyStore", STORE_ID,
                 Map.of("Arn", STORE_ARN, "PolicyStoreId", STORE_ID));
 
-        provisioner.provision(r, props, ctx(STORE_ID, props.deepCopy()));
+        provisioner.provision(r, props, ctx(STORE_ID, before));
 
         verify(service, never()).putSchema(any(), any());
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
@@ -393,12 +417,12 @@ class VerifiedPermissionsCfnProvisionerTest {
     // update because the stub's id names no store.
     @Test
     void policyStoreUpdateOverTheDispatchersStubCreatesTheStore() {
-        when(service.createPolicyStore(any(), eq(REGION))).thenReturn(store("STRICT", null, null));
+        when(service.createPolicyStore(any(), eq(REGION), any())).thenReturn(store("STRICT", null, null));
         StackResource r = resource("AWS::VerifiedPermissions::PolicyStore", "Thing-0a1b2c3d", stubAttributes());
 
         provisioner.provision(r, storeProps("STRICT"), ctx("Thing-0a1b2c3d", storeProps("STRICT")));
 
-        verify(service).createPolicyStore(any(), eq(REGION));
+        verify(service).createPolicyStore(any(), eq(REGION), any());
         verify(service, never()).updatePolicyStore(any(), any());
         assertEquals(STORE_ID, r.getPhysicalId());
     }

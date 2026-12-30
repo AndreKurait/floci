@@ -12,7 +12,7 @@ Floci emulates Amazon DocumentDB by managing real [MongoDB](https://www.mongodb.
 > - **Real mode, Floci itself in a container** (shared Docker network): the endpoint is the container host on `27017`.
 > - **Mock mode** (`FLOCI_SERVICES_DOCDB_MOCK=true`): no container is started; the cluster reports `localhost:27017`.
 
-The management API shares the RDS Query endpoint (`POST /` with an `Action=` parameter). Requests are routed to DocumentDB when `Engine=docdb` is supplied, or when the referenced cluster/instance is a known DocumentDB resource.
+The management API shares the RDS Query endpoint (`POST /` with an `Action=` parameter). Requests are routed to DocumentDB when `Engine=docdb` is supplied, or when the referenced cluster/instance is a known DocumentDB resource. `CreateDBCluster` and `CreateDBInstance` need an `Engine`, which has to be `docdb`.
 
 ## Supported Actions
 
@@ -27,25 +27,34 @@ The management API shares the RDS Query endpoint (`POST /` with an `Action=` par
 | `RestoreDBClusterFromSnapshot` | Create a new cluster holding the snapshot's data and master user, from a snapshot named by identifier or ARN. As on AWS it has no instances; add them with `CreateDBInstance`. It is encrypted when the snapshot is, with the snapshot's key, or under `KmsKeyId` when the request names one, which encrypts an unencrypted snapshot's restore as the restore guide allows. A snapshot whose archive is missing is refused with `InvalidDBClusterSnapshotStateFault` |
 | `RestoreDBClusterToPointInTime` | Create a new cluster holding the source cluster's data as it is now, its latest restorable time, read as `CreateDBClusterSnapshot` reads it. Needs `UseLatestRestorableTime=true`; a `RestoreToTime` is refused. Encryption follows the source; a `KmsKeyId` for an unencrypted source is refused |
 | `DescribeGlobalClusters` | List global clusters — always empty, as none are modeled |
-| `DeleteDBCluster` | Stop and remove a cluster (must have no instances) |
-| `ModifyDBCluster` | Update engine version or IAM auth setting |
+| `DeleteDBCluster` | Stop and remove a cluster (must have no instances), after a final snapshot named `FinalDBSnapshotIdentifier` unless `SkipFinalSnapshot` is `true`; one of the two is required, [as for RDS](rds.md#final-snapshots) |
+| `ModifyDBCluster` | Update engine version or IAM auth setting, or rename the cluster |
 | `CreateDBInstance` | Add an instance to a cluster |
 | `DescribeDBInstances` | List instances |
 | `DeleteDBInstance` | Remove an instance from a cluster |
-| `ModifyDBInstance` | Update instance class or IAM auth setting |
+| `ModifyDBInstance` | Update instance class or IAM auth setting, or rename the instance |
 | `ListTagsForResource` | List a cluster's or instance's tags |
 | `AddTagsToResource` | Add or overwrite tags on a cluster or instance |
 | `RemoveTagsFromResource` | Remove tags by key from a cluster or instance |
 <!-- floci:actions:end -->
 
+Identifiers are stored in lower case, as DocumentDB stores them
+["as a lowercase string"](https://docs.aws.amazon.com/documentdb/latest/APIReference/API_CreateDBCluster.html), and
+a call finds the resource whatever letters it gives. One saved by an older build under an identifier with
+capitals keeps it, in its ARN too, and is found, changed and deleted by exactly it; the identifier in lower case
+is another resource.
+
 `CreateDBCluster` stores `DBSubnetGroupName`, `DBClusterParameterGroupName`, `VpcSecurityGroupIds`,
 `StorageEncrypted`, `KmsKeyId` (resolved to the key ARN), `BackupRetentionPeriod`, both windows,
-`Port`, `DeletionProtection` and `Tags`, and `DescribeDBClusters` returns them; `ModifyDBCluster`
-changes the ones AWS lets change. References are checked as on AWS (the subnet group and cluster
-parameter group are the RDS records, security groups are EC2's, the key must exist and be enabled),
+`Port`, `DeletionProtection`, `CopyTagsToSnapshot` and `Tags`, and `DescribeDBClusters` returns them;
+`ModifyDBCluster` changes the ones AWS lets change. A snapshot of a cluster with `CopyTagsToSnapshot` takes
+the cluster's tags, the tags the snapshot request names added to them. References are checked as on AWS (the subnet group and cluster
+parameter group are the RDS records, security groups are EC2's, the key must exist, be enabled and be a
+[symmetric encryption key](https://docs.aws.amazon.com/documentdb/latest/developerguide/encryption-at-rest.html)),
 and so are the windows (30-minute minimum, no overlap). Omitted values take the AWS defaults —
 `default`, `default.docdb<family>`, the VPC's default security group, one day of backups — with
 deterministic windows `04:00-06:00` / `mon:00:00-mon:03:00` where AWS picks random ones.
+While a cluster has a security group, EC2's `DeleteSecurityGroup` answers `DependencyViolation` for it.
 `AvailabilityZones` is reported as a live account reports it: the region's three zones (`<region>a`,
 `b`, `c`, as EC2 `DescribeAvailabilityZones` lists them) for every cluster, snapshot and restore,
 whichever zones the request names and whatever its subnet group holds. The zones a create or restore
@@ -59,13 +68,68 @@ names are only checked: one outside the region or the subnet group is refused wi
 (`3.6.0`, `4.0.0`, `5.0.0`, `5.0.1`, `8.0.0`, `8.0.1`, or the `major.minor` form of one); any other
 is refused with `Cannot find version X for docdb`, on create and on modify.
 
+With IAM enforcement on, a create or a restore under a customer managed key, the one it names or its source's, needs
+`kms:DescribeKey` and `kms:CreateGrant` on that key, as a DB cluster of RDS does: see
+[Customer managed keys](rds.md#kms-keys). DocumentDB's guide doesn't name the permissions. Its requests are operations
+of `rds`, as it [shares the technology of RDS](https://docs.aws.amazon.com/documentdb/latest/developerguide/UsingWithRDS.IAM.AccessControl.IdentityBased.html)
+for them.
+
+These settings are kept and reported, and change nothing about the MongoDB container:
+
+- `NetworkType` of a cluster, `IPV4` without one. `DUAL` needs an IPv6 CIDR block on every subnet of the subnet
+  group, as the group ["can support only the IPv4 protocol or the IPv4 and the IPv6
+  protocols"](https://docs.aws.amazon.com/documentdb/latest/developerguide/API_CreateDBCluster.html); else the
+  request fails with `NetworkTypeNotSupported`.
+- `StorageType` of a cluster, `standard` or `iopt1`. As on AWS a cluster reports it only when it is `iopt1`. A change
+  back to `iopt1` need not wait the 30 days it does on AWS.
+- `ServerlessV2ScalingConfiguration` of a cluster: from [0.5 to 256
+  DCUs](https://docs.aws.amazon.com/documentdb/latest/developerguide/docdb-serverless-managing.html) in half steps, the
+  minimum not above the maximum. A cluster with one reports `ServerlessV2PlatformVersion` `4`. Floci does not ask for
+  one before it makes a `db.serverless` instance.
+- `CACertificateIdentifier` of an instance, one of those `DescribeCertificates` lists, else `CertificateNotFound`. A
+  new instance without one takes the account's default. A change counts at once and restarts nothing, whatever
+  `CertificateRotationRestart` says.
+- `EnablePerformanceInsights` of an instance, with `PerformanceInsightsKMSKeyId` or, without one, the account's
+  `aws/rds` key. Floci collects no counters.
+
+MongoDB archives restore collection data and indexes before users and roles, preserving both
+custom indexes and the snapshot's authentication data.
+
+If Docker is unreachable and target provisioning produces no MongoDB backend, restoring a data
+archive returns `InvalidRestoreFault` and attempts to remove the newly created target, even when
+deletion protection was requested. The source cluster and stored snapshot remain unchanged.
+Mock mode snapshots and restores contain metadata only.
+
+RDS, DocumentDB and Neptune share these identifiers, as they share the ARNs made of them: a cluster's "must be
+unique for all clusters (across Amazon RDS, Amazon Neptune, and Amazon DocumentDB) per AWS account, per Region"
+([Creating an Amazon DocumentDB cluster](https://docs.aws.amazon.com/documentdb/latest/developerguide/db-cluster-create.html)),
+and an instance's for all instances. Creating or restoring a cluster or an instance, a read replica included, under
+one that any of the three holds is refused with `DBClusterAlreadyExistsFault` or `DBInstanceAlreadyExists`, by the
+API and in a stack.
+
+`NewDBClusterIdentifier` ([Modifying an Amazon DocumentDB cluster](https://docs.aws.amazon.com/documentdb/latest/developerguide/db-cluster-modify.html))
+and `NewDBInstanceIdentifier` rename a cluster and an instance as [on RDS](rds.md#renaming). The MongoDB container
+keeps running, also when an instance is renamed.
+
+## CloudFormation
+
+A stack makes `AWS::DocDB::DBCluster`, `DBInstance`, `DBSubnetGroup` and `DBClusterParameterGroup`; `Ref` is
+the identifier or name, in lower case. A cluster with `SnapshotIdentifier` is restored from that snapshot, and
+one with `SourceDBClusterIdentifier` needs `UseLatestRestorableTime`.
+
+- An update leaves a setting that the template drops, and a failed update puts the old settings and tags back.
+- `ServerlessV2PlatformVersion` is an attribute of a cluster with a `ServerlessV2ScalingConfiguration` alone.
+- A changed `MasterUserPassword` is not applied to the cluster; Floci logs a warning.
+- `ManageMasterUserPassword` gives the cluster a random password, which is kept nowhere: Floci makes no
+  Secrets Manager secret for it.
+
 ## Configuration
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `FLOCI_SERVICES_DOCDB_ENABLED` | `true` | Enable or disable DocumentDB |
 | `FLOCI_SERVICES_DOCDB_MOCK` | `false` | Mock mode: skip the container and return a placeholder endpoint |
-| `FLOCI_SERVICES_DOCDB_DEFAULT_IMAGE` | `mongo:7.0` | MongoDB Docker image |
+| `FLOCI_SERVICES_DOCDB_DEFAULT_IMAGE` | `mongo:7.0@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208` | MongoDB Docker image |
 | `FLOCI_SERVICES_DOCDB_DOCKER_NETWORK` | _(host default)_ | Docker network for container connectivity |
 
 Mock mode is useful for control-plane tests that do not need a live database; the cluster reports `localhost:27017` and no container is started.
@@ -106,6 +170,17 @@ A cluster created by a Floci that did not keep its master password reads it from
 left, if one is still there. With none left there is no password to start a container with, so the
 cluster comes back without one, its instances `failed`: delete it and create it again. A cluster
 whose data was not kept in a volume gets a new, empty one.
+
+### State reset
+
+`POST /_floci/state/reset` removes the containers of every account's clusters, and their volumes as
+a delete does, before the clusters go. While it runs, requests that change a cluster, an instance, a
+snapshot or tags answer `ServiceUnavailable` (503). It waits up to 15 seconds for those under way,
+and for clusters coming back after a restart, and answers 503 when they take longer. When a
+container or volume cannot be removed the reset fails, keeps that cluster and the rest of the state,
+and can be sent again. The container and volume of an earlier run of Floci are left behind, with a
+warning in the log, when no Docker daemon answers. Closing an account with Organizations removes its
+clusters' containers and volumes the same way.
 
 ### Docker Compose
 

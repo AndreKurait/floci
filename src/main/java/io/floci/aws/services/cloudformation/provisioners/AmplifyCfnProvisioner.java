@@ -34,8 +34,8 @@ import java.util.function.Supplier;
  * <p>It follows the resource handlers AWS published for the first three
  * (github.com/aws-cloudformation/aws-cloudformation-resource-providers-amplify). An update sends the properties the
  * template has and leaves the others alone, so one that the template drops keeps its value; the tags alone are driven
- * to the template's set. An update of an {@code AppId}, a {@code BranchName} or a {@code DomainName} makes a new
- * entity, and the dispatcher records the displaced one.
+ * to the template's set, by an update that changes them. An update of an {@code AppId}, a {@code BranchName} or a
+ * {@code DomainName} makes a new entity, and the dispatcher records the displaced one.
  *
  * <p>An update of a domain does not wait until the domain is {@code AVAILABLE}, as AWS's handler does.
  */
@@ -128,19 +128,40 @@ public class AmplifyCfnProvisioner implements CfnSnapshotUndo {
         String type = r.getResourceType();
         String arn = ctx.priorPhysicalId();
         Named prior = Named.of(arn);
-        JsonNode before = MAPPER.valueToTree(found(type, arn, () -> stored(type, prior)));
+        if (ctx.changesTagsAlone(r)) {
+            // The handler of the type sends the whole update for the tags too, which the right to tag does not allow.
+            ObjectNode named = MAPPER.createObjectNode().put("appId", prior.appId());
+            if (APP.equals(type)) {
+                ctx.requireCall(r, "amplify:UpdateApp", named);
+            } else if (BRANCH.equals(type)) {
+                ctx.requireCall(r, "amplify:UpdateBranch", named.put("branchName", prior.name()));
+            }
+        }
+        ObjectNode before = MAPPER.valueToTree(found(type, arn, () -> stored(type, prior)));
+        if (WEBHOOK.equals(type)) {
+            CfnRollback.noteTagsAlone(before, r, ctx);
+        }
         r.setPhysicalId(arn);
         r.getAttributes().put(SNAPSHOT, before.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> found(type, arn, () -> {
-            update(type, prior, body);
-            if (!DOMAIN.equals(type)) {
-                CfnRollback.reconcileTags(amplify.listTags(prior.region(), arn).keySet(), tags,
-                        dropped -> amplify.untagResource(prior.region(), arn, dropped),
-                        kept -> amplify.tagResource(prior.region(), arn, kept));
+            // UpdateWebhook takes no tags. The settings may have been changed outside the stack since.
+            if (!WEBHOOK.equals(type) || !ctx.changesTagsAlone(r)) {
+                update(type, prior, body);
+            }
+            if (WEBHOOK.equals(type)) {
+                MovedTags.move(r, tags, ctx, arn, this::tagCalls);
+            } else if (!DOMAIN.equals(type)) {
+                MovedTags.moveAll(r, tags, ctx, arn, this::tagCalls);
             }
             describe(r);
             return arn;
         }));
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> amplify.listTags(region, arn),
+                keys -> amplify.untagResource(region, arn, keys),
+                tags -> amplify.tagResource(region, arn, tags));
     }
 
     // -------------------------------------------------------------- requests
@@ -339,12 +360,25 @@ public class AmplifyCfnProvisioner implements CfnSnapshotUndo {
     }
 
     @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT, before -> MAPPER.valueToTree(
+                stored(resource.getResourceType(), Named.of(resource.getPhysicalId()))));
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
         return undoUpdate(resource);
     }
 
     @Override
     public void restore(StackResource resource, JsonNode snapshot) {
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            restoreSettings(resource, snapshot);
+        }
+        MovedTags.restore(resource, this::tagCalls);
+    }
+
+    private void restoreSettings(StackResource resource, JsonNode snapshot) {
         Named named = Named.of(resource.getPhysicalId());
         String region = named.region();
         switch (resource.getResourceType()) {

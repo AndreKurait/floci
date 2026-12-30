@@ -187,7 +187,7 @@ repository URI returned by `CreateRepository`, for example
 
 ## Exposing Ports in Docker Compose
 
-Only the services Floci listens for itself (ElastiCache, MemoryDB, RDS, Redshift, Aurora DSQL, Neptune, MWAA, IoT Core) need port mappings in `docker-compose.yml`. Direct-binding services (EKS, OpenSearch, MSK, Timestream for InfluxDB, Amazon MQ, EC2) bind their ports on the host automatically via Docker:
+Only the services Floci listens for itself (ElastiCache, MemoryDB, RDS, Redshift, Aurora DSQL, Neptune, MWAA, IoT Core, OpenSearch fine-grained access control) need port mappings in `docker-compose.yml`. Direct-binding services (EKS, OpenSearch, MSK, Timestream for InfluxDB, Amazon MQ, EC2) bind their ports on the host automatically via Docker:
 
 ```yaml
 services:

@@ -1,6 +1,7 @@
 # AWS DataSync
 
 **Protocol:** JSON 1.1 (`X-Amz-Target: FmrsService.<Action>`)
+**Smithy RPC v2 CBOR:** `POST /service/FmrsService/operation/<Action>` with `smithy-protocol: rpc-v2-cbor`, which the service model lists first
 **Endpoint:** `http://localhost:4566/` (SigV4 service `datasync`)
 
 DataSync's Smithy service shape is `FmrsService`, so that is the target prefix the SDK and
@@ -104,6 +105,10 @@ cannot use `POINT_IN_TIME_CONSISTENT` at all, so asking for that combination fai
 `InvalidRequestException`. `UpdateTaskRequest` carries no `TaskMode`, so a task keeps the
 mode it was created with and `UpdateTask` applies the same rule against that stored mode.
 
+`CreateAgent`, `CreateLocation*`, `UpdateLocation*`, `CreateTask` and `UpdateTask` answer a request without a member
+they require with `ValidationException`, naming every such member. A list that is empty or holds only nulls counts as
+left out.
+
 `CreateTask`, `UpdateTask` and `StartTaskExecution` refuse options that contradict each other:
 `TransferMode` `ALL` with `PreserveDeletedFiles` `REMOVE` or `OverwriteMode` `NEVER`, and, for a
 `BASIC` task, an `Atime` and `Mtime` that do not go together.
@@ -134,7 +139,17 @@ rest is copied and the execution ends in `ERROR`. A bucket that cannot be listed
 preparing phase with `FsS3UnableToConnectToEndpoint`.
 
 With IAM enforcement on, each location's `BucketAccessRoleArn` must trust DataSync and allow the
-calls the copy makes: listing the bucket, and reading, writing, tagging and deleting its objects.
+calls the copy makes: listing the bucket, and reading, writing, tagging and deleting its objects. An object encrypted
+with an AWS KMS key also needs the role to be allowed the use of that key that S3 asks for.
+
+## CloudFormation
+
+A stack makes `AWS::DataSync::Agent`, `AWS::DataSync::Task` and the eleven `AWS::DataSync::Location*` types. `Ref` returns
+the ARN. An update that needs no replacement goes through `UpdateAgent`, `UpdateLocation*` or `UpdateTask`, which leave a
+setting that the request, and so the template, no longer has.
+
+With IAM enforcement on, the stack's caller needs `iam:PassRole` for the roles a location or a task names, as for the
+direct calls. The KMS key of a `CmkSecretConfig` is not checked, as Floci makes no secret with it.
 
 ## Not emulated
 

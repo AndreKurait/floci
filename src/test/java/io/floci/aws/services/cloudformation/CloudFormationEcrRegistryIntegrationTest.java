@@ -7,21 +7,35 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.OnFailure;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ecr.EcrClient;
+import software.amazon.awssdk.services.ecr.model.EncryptionType;
+import software.amazon.awssdk.services.ecr.model.ImageTagMutability;
+import software.amazon.awssdk.services.ecr.model.ImageTagMutabilityExclusionFilter;
+import software.amazon.awssdk.services.ecr.model.PullThroughCacheRule;
+import software.amazon.awssdk.services.ecr.model.PullThroughCacheRuleNotFoundException;
+import software.amazon.awssdk.services.ecr.model.RCTAppliedFor;
 import software.amazon.awssdk.services.ecr.model.RegistryScanningConfiguration;
 import software.amazon.awssdk.services.ecr.model.ReplicationRule;
+import software.amazon.awssdk.services.ecr.model.RepositoryCreationTemplate;
 import software.amazon.awssdk.services.ecr.model.ScanFrequency;
 import software.amazon.awssdk.services.ecr.model.ScanType;
 
 import java.util.List;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
-/** The ECR registry types through a stack in an account of its own, read back with ECR's client. */
+/** The ECR registry types, creation templates and cache rules through a stack in an account of its own. */
 @QuarkusTest
 class CloudFormationEcrRegistryIntegrationTest {
 
@@ -37,6 +51,8 @@ class CloudFormationEcrRegistryIntegrationTest {
             new Settings("second", ScanType.BASIC, ScanFrequency.SCAN_ON_PUSH, "eu-west-1", false);
 
     private final String account = TestAccounts.randomId();
+    private final String authorization =
+            "AWS4-HMAC-SHA256 Credential=" + account + "/20260205/us-east-1/cloudformation/aws4_request";
     private CloudFormationClient cfn;
     private EcrClient ecr;
 
@@ -82,6 +98,30 @@ class CloudFormationEcrRegistryIntegrationTest {
         assertRegistry(SECOND);
 
         assertTheDeletedStackLeavesTheDefaults();
+    }
+
+    /** The rollback of a create puts back what the registry had. A create that failed and was kept is reset. */
+    @ParameterizedTest
+    @CsvSource({"DELETE, , ENHANCED", "DO_NOTHING, RollbackStack, ENHANCED", "DO_NOTHING, DeleteStack, BASIC"})
+    void aFailedCreateLeavesWhatTheRegistryHadUnlessItIsDeletedLater(OnFailure onFailure, String request,
+                                                                     ScanType left) {
+        ecr.putRegistryScanningConfiguration(put -> put.scanType(ScanType.ENHANCED));
+        String id = cfn.createStack(create -> create.stackName(STACK).onFailure(onFailure)
+                .templateBody(template(SECOND, CfnStackWaits.failingResourceAfter("Exclusion")))).stackId();
+        if (request != null) {
+            CfnStackWaits.awaitStatus(cfn, id, "CREATE_FAILED");
+            assertRegistry(SECOND);
+            if ("RollbackStack".equals(request)) {
+                cfn.rollbackStack(rollback -> rollback.stackName(id));
+            } else {
+                cfn.deleteStack(delete -> delete.stackName(id));
+            }
+        }
+        CfnStackWaits.awaitStatus(cfn, id, "DELETE_COMPLETE");
+
+        assertEquals(RegistryScanningConfiguration.builder().scanType(left).rules(List.of()).build(), scanning());
+        assertEquals(List.of(), replication());
+        assertEquals(List.of(), principals());
     }
 
     /** {@code template} with another logical ID for the scanning configuration. */
@@ -153,5 +193,95 @@ class CloudFormationEcrRegistryIntegrationTest {
                   "Exclusion": {"Value": {"Ref": "Exclusion"}}}}"""
                 .formatted(settings.name(), settings.scanType(), settings.frequency(), settings.destination(),
                         settings.deletions(), more);
+    }
+
+    @Test
+    void aCreationTemplateIsMadeChangedReplacedAndRemovedWithTheStack() {
+        String before = "\"AppliedFor\": [\"REPLICATION\"], \"Description\": \"before\","
+                + "\"ImageTagMutability\": \"IMMUTABLE_WITH_EXCLUSION\", \"ImageTagMutabilityExclusionFilters\": ["
+                + "{\"ImageTagMutabilityExclusionFilterType\": \"WILDCARD\","
+                + " \"ImageTagMutabilityExclusionFilterValue\": \"dev-*\"}],"
+                + "\"RepositoryPolicy\": \"{}\", \"LifecyclePolicy\": \"{}\","
+                + "\"CustomRoleArn\": \"arn:aws:iam::" + account + ":role/ecr\","
+                + "\"EncryptionConfiguration\": {\"EncryptionType\": \"KMS\"},"
+                + "\"ResourceTags\": [{\"Key\": \"stage\", \"Value\": \"old\"}]";
+        CfnStackWaits.createStack(cfn, STACK, single(creationTemplate("apps", before), ""), "CREATE_COMPLETE");
+        RepositoryCreationTemplate made = creationTemplates("apps").getFirst();
+        assertEquals("before", made.description());
+        assertEquals(ImageTagMutability.IMMUTABLE_WITH_EXCLUSION, made.imageTagMutability());
+        assertEquals(List.of(ImageTagMutabilityExclusionFilter.builder().filterType("WILDCARD").filter("dev-*")
+                .build()), made.imageTagMutabilityExclusionFilters());
+        assertEquals(EncryptionType.KMS, made.encryptionConfiguration().encryptionType());
+        assertEquals(principal("ecr"), made.customRoleArn());
+        assertEquals("stage", made.resourceTags().getFirst().key());
+
+        String after = "\"AppliedFor\": [\"CREATE_ON_PUSH\"]";
+        update(single(creationTemplate("apps", after), CfnStackWaits.failingResourceAfter("It")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(made, creationTemplates("apps").getFirst().toBuilder().updatedAt(made.updatedAt()).build());
+
+        update(single(creationTemplate("apps", after), ""), "UPDATE_COMPLETE");
+        RepositoryCreationTemplate updated = creationTemplates("apps").getFirst();
+        assertEquals(List.of(RCTAppliedFor.CREATE_ON_PUSH), updated.appliedFor());
+        assertNull(updated.description());
+        assertNull(updated.customRoleArn());
+        assertNull(updated.repositoryPolicy());
+        assertNull(updated.lifecyclePolicy());
+        assertEquals(ImageTagMutability.MUTABLE, updated.imageTagMutability());
+        assertEquals(List.of(), updated.imageTagMutabilityExclusionFilters());
+        assertEquals(EncryptionType.AES256, updated.encryptionConfiguration().encryptionType());
+        assertEquals(List.of(), updated.resourceTags());
+
+        update(single(creationTemplate("apps/next", after), ""), "UPDATE_COMPLETE");
+        assertEquals(List.of(), creationTemplates("apps"));
+        assertEquals(1, creationTemplates("apps/next").size());
+
+        CfnStackWaits.deleteStack(cfn, STACK);
+        assertEquals(List.of(), creationTemplates("apps/next"));
+    }
+
+    private static String creationTemplate(String prefix, String properties) {
+        return "\"AWS::ECR::RepositoryCreationTemplate\", \"Properties\": {\"Prefix\": \"" + prefix + "\", "
+                + properties + "}";
+    }
+
+    private List<RepositoryCreationTemplate> creationTemplates(String prefix) {
+        return ecr.describeRepositoryCreationTemplates(request -> request.prefixes(prefix))
+                .repositoryCreationTemplates();
+    }
+
+    @Test
+    void aPullThroughCacheRuleIsMadeReplacedAndRemovedWithTheStack() {
+        Stack stack = CfnStackWaits.createStack(cfn, STACK, single(cacheRule("apps", "quay.io"), ""),
+                "CREATE_COMPLETE");
+        assertEquals("apps", output(stack, "Ref"));
+        assertEquals("quay.io", cacheRule("apps").upstreamRegistryUrl());
+
+        update(single(cacheRule("apps", "registry.k8s.io"), ""), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(STACK, authorization), containsString("custom-named resource"));
+        assertEquals("quay.io", cacheRule("apps").upstreamRegistryUrl());
+
+        update(single(cacheRule("apps/k8s", "registry.k8s.io"), ""), "UPDATE_COMPLETE");
+        assertEquals("registry.k8s.io", cacheRule("apps/k8s").upstreamRegistryUrl());
+        assertThrows(PullThroughCacheRuleNotFoundException.class, () -> cacheRule("apps"));
+
+        CfnStackWaits.deleteStack(cfn, STACK);
+        assertThrows(PullThroughCacheRuleNotFoundException.class, () -> cacheRule("apps/k8s"));
+    }
+
+    private static String cacheRule(String prefix, String upstream) {
+        return """
+                "AWS::ECR::PullThroughCacheRule", "Properties": {"EcrRepositoryPrefix": "%s",
+                    "UpstreamRegistryUrl": "%s"}""".formatted(prefix, upstream);
+    }
+
+    private PullThroughCacheRule cacheRule(String prefix) {
+        return ecr.describePullThroughCacheRules(request -> request.ecrRepositoryPrefixes(prefix))
+                .pullThroughCacheRules().getFirst();
+    }
+
+    private static String single(String typeAndProperties, String more) {
+        return "{\"Resources\": {\"It\": {\"Type\": " + typeAndProperties + "}" + more
+                + "}, \"Outputs\": {\"Ref\": {\"Value\": {\"Ref\": \"It\"}}}}";
     }
 }

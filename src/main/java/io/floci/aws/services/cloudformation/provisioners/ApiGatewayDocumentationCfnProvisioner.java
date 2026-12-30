@@ -1,15 +1,13 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.services.apigateway.ApiGatewayService;
+import io.floci.aws.services.apigateway.model.DocumentationVersion;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -17,19 +15,14 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * {@code AWS::ApiGateway::DocumentationPart} and {@code AWS::ApiGateway::DocumentationVersion}. Only a part's
- * properties and a version's description update in place.
- *
- * <p>A part's physical id is the id API Gateway gave it; a version's is {@code <version>|<REST API id>}.
+ * Provisions the documentation of REST APIs. A part's {@code Ref} is its id alone, a version's is
+ * {@code <version>|<API id>}, as a version's name counts within its API only.
  */
 @ApplicationScoped
-public class ApiGatewayDocumentationCfnProvisioner implements CfnSnapshotUndo {
+public class ApiGatewayDocumentationCfnProvisioner extends InPlaceCfnLifecycle {
 
     private static final String PART = "AWS::ApiGateway::DocumentationPart";
     private static final String VERSION = "AWS::ApiGateway::DocumentationVersion";
-    private static final String NOT_FOUND = "NotFoundException";
-    private static final String SNAPSHOT = CfnRollback.APIGW_DESCRIPTIVE_UPDATE_SNAPSHOT_ATTR;
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final ApiGatewayService apiGateway;
 
@@ -45,111 +38,121 @@ public class ApiGatewayDocumentationCfnProvisioner implements CfnSnapshotUndo {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        r.getAttributes().remove(SNAPSHOT);
-        if (ctx.isUpdate()) {
-            ReplacementCleanup.endRollbackRetry(r);
+        boolean stub = begin(r, ctx);
+        boolean creates = !ctx.isUpdate() || stub
+                || ctx.changes(r.getResourceType(), props).requiresReplacement();
+        String digest = SettledValues.digest(props, ctx);
+        if (!creates && SettledValues.unchanged(r, props, digest, ctx)) {
+            return;
         }
-        String type = r.getResourceType();
-        if (PART.equals(type)) {
-            CfnExceptions.refuseReadOnly(props, List.of("DocumentationPartId"));
+        JsonNode values = values(r, props, ctx);
+        switch (r.getResourceType()) {
+            case PART -> part(r, values, creates, ctx);
+            case VERSION -> version(r, props, values, creates, ctx);
+            default -> throw new IllegalStateException("Unhandled type: " + r.getResourceType());
         }
-        Map<String, Object> request = request(type, props, ctx);
-        String apiId = (String) request.remove("restApiId");
-        // A stack from before these types had a provisioner holds a stub here, which names nothing.
-        if (ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes())
-                && !ctx.changes(type, props).requiresReplacement()) {
-            updateInPlace(r, ctx, apiId, request);
-        } else if (PART.equals(type)) {
-            r.setPhysicalId(apiGateway.createDocumentationPart(ctx.region(), apiId, request).getId());
-        } else {
-            String version = apiGateway.createDocumentationVersion(ctx.region(), apiId, request).version();
-            r.setPhysicalId(version + "|" + apiId);
-        }
-        if (PART.equals(type)) {
-            r.getAttributes().put("DocumentationPartId", r.getPhysicalId());
-        }
+        settle(r, Map.of(), digest);
     }
 
-    /** The properties of the template as the members of the API's request. */
-    private static Map<String, Object> request(String type, JsonNode props, ProvisionContext ctx) {
-        return MAPPER.convertValue(CfnPropertyTypes.withApiNames(type,
-                CfnPropertyTypes.readValidated(type, props, ctx.engine())), new TypeReference<>() {});
-    }
-
-    private void updateInPlace(StackResource r, ProvisionContext ctx, String apiId, Map<String, Object> request) {
-        boolean part = PART.equals(r.getResourceType());
+    private void part(StackResource r, JsonNode values, boolean creates, ProvisionContext ctx) {
         String region = ctx.region();
-        String id = part ? ctx.priorPhysicalId() : VersionId.of(ctx.priorPhysicalId()).version();
-        ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("apiId", apiId).put("id", id)
-                .put("value", part ? apiGateway.getDocumentationPart(region, apiId, id).getProperties()
-                        : apiGateway.getDocumentationVersion(region, apiId, id).description());
-        r.setPhysicalId(ctx.priorPhysicalId());
-        r.getAttributes().put(SNAPSHOT, snapshot.toString());
-        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r),
-                () -> replace(part, region, apiId, id, (String) request.get(part ? "properties" : "description")));
-    }
-
-    /** Sets the one member of a part or a version that can change; a version without a description has none. */
-    private void replace(boolean part, String region, String apiId, String id, String value) {
-        Map<String, String> patch = new HashMap<>();
-        patch.put("op", "replace");
-        patch.put("path", part ? "/properties" : "/description");
-        patch.put("value", value);
-        if (part) {
-            apiGateway.updateDocumentationPart(region, apiId, id, List.of(patch));
+        String api = text(values, "RestApiId");
+        String properties = text(values, "Properties");
+        if (creates) {
+            Map<String, Object> request = new HashMap<>();
+            request.put("location", MAPPER.convertValue(ApiShapeConverter.convert(structure(values, "Location"),
+                    ApiShapeConverter.OMIT_NULL_PROPERTIES), new TypeReference<Map<String, Object>>() { }));
+            request.put("properties", properties);
+            r.setPhysicalId(apiGateway.createDocumentationPart(region, api, request).getId());
         } else {
-            apiGateway.updateDocumentationVersion(region, apiId, id, List.of(patch));
+            change(r, null, Map.of(), ctx, () -> apiGateway.updateDocumentationPart(region, api, r.getPhysicalId(),
+                    replacing("/properties", properties)));
+        }
+        r.getAttributes().put("DocumentationPartId", r.getPhysicalId());
+    }
+
+    private void version(StackResource r, JsonNode props, JsonNode values, boolean creates, ProvisionContext ctx) {
+        String region = ctx.region();
+        String api = text(values, "RestApiId");
+        String version = text(values, "DocumentationVersion");
+        String description = text(values, "Description");
+        if (creates) {
+            Map<String, Object> request = new HashMap<>();
+            request.put("documentationVersion", version);
+            request.put("description", description);
+            create(VERSION, version, "ConflictException",
+                    () -> apiGateway.createDocumentationVersion(region, api, request));
+            r.setPhysicalId(version + "|" + api);
+        } else if (description != null || ctx.changes(VERSION, props).dropped().contains("Description")) {
+            change(r, null, Map.of(), ctx, () -> apiGateway.updateDocumentationVersion(region, api, version,
+                    replacing("/description", description)));
         }
     }
 
-    @Override
-    public void delete(StackResource resource, String region) {
-        if (!CfnResourceDispatcher.isStub(resource.getPhysicalId(), resource.getAttributes())) {
-            delete(resource.getResourceType(), resource.getPhysicalId(), region);
-        }
+    private static List<Map<String, String>> replacing(String path, String value) {
+        Map<String, String> patch = new HashMap<>(Map.of("op", "replace", "path", path));
+        patch.put("value", value);
+        return List.of(patch);
     }
 
     @Override
     public void delete(String resourceType, String physicalId, String region) {
-        if (physicalId == null || physicalId.isBlank()) {
-            return;
-        }
         CfnDeletes.safeDelete(resourceType, physicalId, () -> {
             if (PART.equals(resourceType)) {
-                apiGateway.deleteDocumentationPart(region, physicalId);
+                apiGateway.deleteDocumentationPart(region, apiGateway.documentationPartApi(region, physicalId),
+                        physicalId);
             } else {
                 VersionId id = VersionId.of(physicalId);
-                apiGateway.deleteDocumentationVersion(region, id.apiId(), id.version());
+                apiGateway.deleteDocumentationVersion(region, id.api(), id.version());
             }
-        }, NOT_FOUND);
+        }, "NotFoundException");
+    }
+
+    private record VersionId(String version, String api) {
+
+        static VersionId of(String physicalId) {
+            int separator = physicalId.lastIndexOf('|');
+            return new VersionId(physicalId.substring(0, separator), physicalId.substring(separator + 1));
+        }
     }
 
     @Override
-    public String snapshotAttribute() {
-        return SNAPSHOT;
+    Object held(String resourceType, String physicalId, String region) {
+        if (PART.equals(resourceType)) {
+            return apiGateway.getDocumentationPart(region, apiGateway.documentationPartApi(region, physicalId),
+                    physicalId);
+        }
+        VersionId id = VersionId.of(physicalId);
+        return apiGateway.getDocumentationVersion(region, id.api(), id.version());
+    }
+
+    @Override
+    void restore(String resourceType, String physicalId, JsonNode held, String region) {
+        if (PART.equals(resourceType)) {
+            apiGateway.updateDocumentationPart(region, apiGateway.documentationPartApi(region, physicalId), physicalId,
+                    replacing("/properties", text(held, "properties")));
+        } else {
+            apiGateway.restoreDocumentationVersion(MAPPER.convertValue(held, DocumentationVersion.class));
+        }
+    }
+
+    @Override
+    Map<String, String> heldTags(String id, String region) {
+        return Map.of();
+    }
+
+    @Override
+    void tag(String id, Map<String, String> tags, String region) {
+        throw new UnsupportedOperationException("Documentation has no tags");
+    }
+
+    @Override
+    void untag(String id, List<String> keys, String region) {
+        throw new UnsupportedOperationException("Documentation has no tags");
     }
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         return undoUpdate(resource);
-    }
-
-    @Override
-    public void restore(StackResource resource, JsonNode snapshot) {
-        replace(PART.equals(resource.getResourceType()), snapshot.path("region").stringValue(),
-                snapshot.path("apiId").stringValue(), snapshot.path("id").stringValue(),
-                CfnRollback.snapshotText(snapshot, "value"));
-    }
-
-    /** An API's id has no {@code |}; a version can. */
-    private record VersionId(String version, String apiId) {
-
-        private static VersionId of(String physicalId) {
-            int separator = physicalId.lastIndexOf('|');
-            if (separator < 0) {
-                throw new AwsException("InvalidRequest", "Invalid identifier " + physicalId, 400);
-            }
-            return new VersionId(physicalId.substring(0, separator), physicalId.substring(separator + 1));
-        }
     }
 }
