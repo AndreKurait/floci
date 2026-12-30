@@ -40,10 +40,12 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+import org.mockito.stubbing.Answer;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -60,6 +62,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -68,6 +71,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -76,6 +80,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -931,6 +936,76 @@ class RedshiftContainerManagerTest {
         assertFalse(adoptable.getValue().test(Map.of("com.example.team", "payments")));
         assertFalse(adoptable.getValue().test(Map.of("io.floci.service", "rds", "io.floci.owner", owner)));
         assertFalse(adoptable.getValue().test(Map.of("io.floci.service", "redshift", "io.floci.owner", owner + "9")));
+    }
+
+    /** What Floci 2.2.0 to 2.5.0 gave a cluster's container: the default labels alone. */
+    private static final Map<String, String> LABELS_OF_2_5_0 = Map.of("floci", "true", "floci_emulator", "floci-aws");
+
+    /** What looks for the container of a cluster on record. */
+    private enum ByRecord {
+        RECOVERY(manager -> manager.adoptOrStart(ACCOUNT_ID, "test-cluster", "admin", "pass")),
+        RESUME(manager -> manager.resume(ACCOUNT_ID, "test-cluster", "admin", "dev")),
+        PAUSE(manager -> manager.pause(ACCOUNT_ID, "test-cluster")),
+        LOOK(manager -> manager.hasContainer(ACCOUNT_ID, "test-cluster")),
+        DELETE(manager -> manager.stop(ACCOUNT_ID, "test-cluster")),
+        RESET(manager -> manager.stopForReset(ACCOUNT_ID, "test-cluster"));
+
+        private final Consumer<RedshiftContainerManager> call;
+
+        ByRecord(Consumer<RedshiftContainerManager> call) {
+            this.call = call;
+        }
+    }
+
+    // Catches: an upgrade after which a cluster's own container is another's: its data out of reach, or left behind by
+    // a delete.
+    @ParameterizedTest
+    @EnumSource(ByRecord.class)
+    void aRecordFindsTheContainerThatAnEarlierVersionMade(ByRecord look) {
+        assertTrue(takes(look, LABELS_OF_2_5_0));
+        assertTrue(takes(look, with(LABELS_OF_2_5_0, "io.floci.service", "redshift")), "2.6.0 and 2.7.0");
+
+        assertFalse(takes(look, Map.of()));
+        assertFalse(takes(look, Map.of("floci", "true")));
+        assertFalse(takes(look, Map.of("floci", "true", "floci_emulator", "floci-gcp")));
+        assertFalse(takes(look, with(LABELS_OF_2_5_0, "floci_namespace", "team-b")));
+        assertFalse(takes(look, with(LABELS_OF_2_5_0, "io.floci.service", "rds")));
+        assertFalse(takes(look, with(LABELS_OF_2_5_0, "io.floci.owner", "another-floci")));
+
+        when(config.docker().resourceNamespace()).thenReturn(Optional.of("team-a"));
+        assertTrue(takes(look, with(LABELS_OF_2_5_0, "floci_namespace", "team-a")));
+        assertFalse(takes(look, with(LABELS_OF_2_5_0, "floci_namespace", "team-b")));
+        assertFalse(takes(look, LABELS_OF_2_5_0));
+    }
+
+    private boolean takes(ByRecord look, Map<String, String> labels) {
+        Answer<?> answer = ask ->
+                fail(ask.<Predicate<Map<String, String>>>getArgument(1).test(labels) ? "taken" : "refused");
+        doAnswer(answer).when(lifecycleManager).flociCreatedContainerId(anyString(), any());
+        doAnswer(answer).when(lifecycleManager).ownContainerId(anyString(), any());
+        return "taken".equals(assertThrows(AssertionError.class, () -> look.call.accept(manager)).getMessage());
+    }
+
+    private static Map<String, String> with(Map<String, String> labels, String key, String value) {
+        Map<String, String> more = new HashMap<>(labels);
+        more.put(key, value);
+        return more;
+    }
+
+    // Catches: a new cluster that removes such a container, which no record names, so that it may be the only copy of
+    // what another state directory has on record.
+    @Test
+    void aNewClusterTakesNoContainerThatAnEarlierVersionMade() {
+        String name = "floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster";
+        DockerClient docker = SharedDaemon.holding(name, LABELS_OF_2_5_0);
+        RedshiftContainerManager onSharedDaemon = new RedshiftContainerManager(containerBuilder,
+                SharedDaemon.lifecycleOn(docker), logStreamer, containerDetector, NOBODY_SIGNED_IN, config);
+
+        SharedDaemon.assertRefusesToStart(docker, name,
+                () -> onSharedDaemon.start(ACCOUNT_ID, "test-cluster", "admin", "pass"));
+
+        onSharedDaemon.stop(ACCOUNT_ID, "test-cluster");
+        verify(docker).removeContainerCmd(SharedDaemon.HELD_ID);
     }
 
     @Test

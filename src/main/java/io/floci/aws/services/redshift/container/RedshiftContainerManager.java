@@ -120,7 +120,8 @@ public class RedshiftContainerManager {
         }
         requireSeededGone(accountId, clusterIdentifier);
         // Only the current name: adoptOrStart does not look for legacy-named survivors. A name that another Floci's
-        // container holds, or that of another state directory, fails the start, and the container is kept.
+        // container holds, or that of another state directory, fails the start, and the container is kept. So does one
+        // from before owner labels: no record names it here, and it may be the only copy of another Floci's cluster.
         ContainerStorageHelper.removeStaleDataContainerStrict(config, lifecycleManager, containerName);
 
         String effectiveDb = (databaseName != null && !databaseName.isBlank()) ? databaseName : DEFAULT_DATABASE;
@@ -231,7 +232,7 @@ public class RedshiftContainerManager {
         String id = handle != null ? handle.getContainerId() : adoptedContainers.get(key);
         if (id == null) {
             id = ContainerStorageHelper.staleExactNameContainerId(config, lifecycleManager,
-                    containerName(accountId, clusterIdentifier)).orElse(null);
+                    containerName(accountId, clusterIdentifier), "redshift").orElse(null);
         }
         if (id != null) {
             stopPostgres(id);
@@ -362,7 +363,7 @@ public class RedshiftContainerManager {
             // Nothing registered or adopted: only a container this Floci created under the name goes, by its ID, and
             // another's is left alone.
             containerId = ContainerStorageHelper.ownExactNameContainerId(config, lifecycleManager,
-                    containerName(accountId, clusterIdentifier)).orElse(null);
+                    containerName(accountId, clusterIdentifier), "redshift").orElse(null);
         }
         if (containerId != null && seeded.contains(key)) {
             try {

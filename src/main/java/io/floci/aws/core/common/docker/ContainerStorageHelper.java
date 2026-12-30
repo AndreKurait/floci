@@ -509,10 +509,23 @@ public final class ContainerStorageHelper {
     }
 
     /**
+     * As {@link #staleExactNameContainerId(EmulatorConfig, ContainerLifecycleManager, String)}, by the rule of
+     * {@link #ownExactNameContainerId(EmulatorConfig, ContainerLifecycleManager, String, String)}.
+     */
+    public static Optional<String> staleExactNameContainerId(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String name,
+            String service) {
+        return lifecycleManager.flociCreatedContainerId(name, recordedUnderExactName(config, service));
+    }
+
+    /**
      * The ID of a container under an exact name that this Floci may adopt: it carries Floci's {@code service}
      * label, no other deployment's owner (one from before owner labels carries none), and this resource
-     * namespace when one is set. Empty when nothing holds the name; a name held by anything else fails, so an
-     * adopter never starts, execs into or removes a container Floci did not create.
+     * namespace when one is set. One from before service labels, such as a Redshift cluster's of Floci 2.2.0 to 2.5.0,
+     * carries neither label, but every default label of this Floci. Empty when nothing holds the name; a name held by
+     * anything else fails, so an adopter never starts, execs into or removes a container Floci did not create.
      */
     public static Optional<String> adoptableContainerId(
             EmulatorConfig config,
@@ -524,6 +537,9 @@ public final class ContainerStorageHelper {
 
     /** Whether this Floci may adopt a container with these labels, by the rule of {@link #adoptableContainerId}. */
     public static boolean isAdoptable(EmulatorConfig config, Map<String, String> labels, String service) {
+        if (labels != null && labels.get(SERVICE_LABEL) == null && labelValue(labels, OWNER_LABEL) == null) {
+            return isOwnOrUnowned(config, labels) && !namesAnotherFloci(config, labels);
+        }
         String namespace = resourceNamespace(config);
         return labels != null && service.equals(labels.get(SERVICE_LABEL))
                 && (labelValue(labels, OWNER_LABEL) == null
@@ -627,6 +643,23 @@ public final class ContainerStorageHelper {
             ContainerLifecycleManager lifecycleManager,
             String name) {
         return lifecycleManager.ownContainerId(name, createdUnderExactName(config));
+    }
+
+    /**
+     * As {@link #ownExactNameContainerId(EmulatorConfig, ContainerLifecycleManager, String)}, for the container of
+     * {@code service} that a record of this Floci names: its record tells whose one from before owner labels is, so
+     * what this Floci may adopt ({@link #isAdoptable}) counts too.
+     */
+    public static Optional<String> ownExactNameContainerId(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String name,
+            String service) {
+        return lifecycleManager.ownContainerId(name, recordedUnderExactName(config, service));
+    }
+
+    private static Predicate<Map<String, String>> recordedUnderExactName(EmulatorConfig config, String service) {
+        return createdUnderExactName(config).or(labels -> isAdoptable(config, labels, service));
     }
 
     private static Predicate<Map<String, String>> createdUnderExactName(EmulatorConfig config) {
