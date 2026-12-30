@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.autoscaling.model.ScalingPolicy;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -113,6 +114,25 @@ class AutoScalingScalingPolicyCfnProvisionerTest {
     }
 
     @Test
+    void createSendsThePredictiveConfiguration() {
+        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(policy("my-asg", "generated"));
+        ObjectNode props = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg")
+                .put("PolicyType", "PredictiveScaling");
+        props.putObject("PredictiveScalingConfiguration").put("Mode", "ForecastOnly").putArray("MetricSpecifications")
+                .addObject().put("TargetValue", "40").putObject("PredefinedMetricPairSpecification")
+                .put("PredefinedMetricType", "ASGCPUUtilization");
+
+        provisioner.provision(resource(null, null), props, ctx());
+
+        verify(autoScaling).putScalingPolicy(eq(REGION), eq("my-asg"), anyString(), eq("PredictiveScaling"), isNull(),
+                isNull(), isNull(), isNull(), isNull(), eq(NO_STEPS), eq(new PredictiveScalingConfiguration(
+                        List.of(new PredictiveScalingConfiguration.MetricSpecification(40.0,
+                                new PredictiveScalingConfiguration.PredefinedMetric("ASGCPUUtilization", null),
+                                null, null, null, null, null)), "ForecastOnly", null, null, null)));
+    }
+
+    @Test
     void createSendsThePropertiesAndRecordsArnAndName() {
         when(autoScaling.putScalingPolicy(eq(REGION), eq("my-asg"), anyString(), eq("SimpleScaling"),
                 eq("ChangeInCapacity"), eq(1), eq(60), eq(120), isNull(), eq(NO_STEPS), isNull()))
@@ -196,30 +216,31 @@ class AutoScalingScalingPolicyCfnProvisionerTest {
 
         provisioner.provision(resource(null, null), props, ctx());
 
-        ArgumentCaptor<ScalingPolicy.PredictiveScalingConfiguration> captor =
-                ArgumentCaptor.forClass(ScalingPolicy.PredictiveScalingConfiguration.class);
+        ArgumentCaptor<PredictiveScalingConfiguration> captor =
+                ArgumentCaptor.forClass(PredictiveScalingConfiguration.class);
         verify(autoScaling).putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(NO_STEPS),
                 captor.capture());
-        ScalingPolicy.PredictiveScalingConfiguration sent = captor.getValue();
-        assertEquals("ForecastOnly", sent.getMode());
-        assertEquals(300, sent.getSchedulingBufferTime());
-        assertEquals("IncreaseMaxCapacity", sent.getMaxCapacityBreachBehavior());
-        assertEquals(20, sent.getMaxCapacityBuffer());
-        assertEquals(2, sent.getMetricSpecifications().size());
-        ScalingPolicy.PredictiveScalingMetricSpecification first = sent.getMetricSpecifications().get(0);
-        assertEquals(40.0, first.getTargetValue());
-        assertEquals("ASGCPUUtilization", first.getPredefinedMetricPairSpecification().getPredefinedMetricType());
-        ScalingPolicy.PredictiveScalingMetricSpecification second = sent.getMetricSpecifications().get(1);
-        assertEquals(55.5, second.getTargetValue());
-        assertEquals("app/lb/1/targetgroup/tg/2", second.getPredefinedLoadMetricSpecification().getResourceLabel());
-        ScalingPolicy.TargetTrackingMetricDataQuery sentQuery = second.getCustomizedScalingMetricDataQueries().get(0);
-        assertEquals("q1", sentQuery.getId());
-        assertEquals("load", sentQuery.getLabel());
-        assertEquals(Boolean.TRUE, sentQuery.getReturnData());
-        assertEquals("Average", sentQuery.getMetricStat().getStat());
-        assertEquals("CPUUtilization", sentQuery.getMetricStat().getMetric().getMetricName());
-        assertEquals("my-asg", sentQuery.getMetricStat().getMetric().getDimensions().get(0).getValue());
-        assertTrue(second.getCustomizedLoadMetricDataQueries().isEmpty());
+        PredictiveScalingConfiguration sent = captor.getValue();
+        assertEquals("ForecastOnly", sent.mode());
+        assertEquals(300, sent.schedulingBufferTime());
+        assertEquals("IncreaseMaxCapacity", sent.maxCapacityBreachBehavior());
+        assertEquals(20, sent.maxCapacityBuffer());
+        assertEquals(2, sent.metricSpecifications().size());
+        PredictiveScalingConfiguration.MetricSpecification first = sent.metricSpecifications().get(0);
+        assertEquals(40.0, first.targetValue());
+        assertEquals("ASGCPUUtilization", first.predefinedMetricPairSpecification().predefinedMetricType());
+        PredictiveScalingConfiguration.MetricSpecification second = sent.metricSpecifications().get(1);
+        assertEquals(55.5, second.targetValue());
+        assertEquals("app/lb/1/targetgroup/tg/2", second.predefinedLoadMetricSpecification().resourceLabel());
+        PredictiveScalingConfiguration.MetricDataQuery sentQuery =
+                second.customizedScalingMetricSpecification().metricDataQueries().get(0);
+        assertEquals("q1", sentQuery.id());
+        assertEquals("load", sentQuery.label());
+        assertEquals(Boolean.TRUE, sentQuery.returnData());
+        assertEquals("Average", sentQuery.metricStat().stat());
+        assertEquals("CPUUtilization", sentQuery.metricStat().metric().metricName());
+        assertEquals("my-asg", sentQuery.metricStat().metric().dimensions().get(0).value());
+        assertNull(second.customizedLoadMetricSpecification());
     }
 
     @Test
@@ -352,7 +373,7 @@ class AutoScalingScalingPolicyCfnProvisionerTest {
         when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(policy("my-asg", "my-stack-MyPolicy-abc"));
         doThrow(new AwsException("ValidationError", "Valid adjustment types are", 400)).when(autoScaling)
-                .requireAdjustmentType(REGION, "my-asg", "my-stack-MyPolicy-abc", "Typo");
+                .requireNewSettings(REGION, "my-asg", "my-stack-MyPolicy-abc", null, "Typo", null);
         ObjectNode former = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg")
                 .put("AdjustmentType", "Typo");
         ObjectNode present = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg")
@@ -365,6 +386,41 @@ class AutoScalingScalingPolicyCfnProvisionerTest {
 
         verify(autoScaling).putScalingPolicy(any(), eq("my-asg"), eq("my-stack-MyPolicy-abc"), isNull(), eq("Typo"),
                 isNull(), isNull(), isNull(), isNull(), eq(NO_STEPS), isNull());
+    }
+
+    /** The API has no Period for a predictive metric, and a template that names one was taken with it. */
+    @Test
+    void aPeriodInAPredictiveMetricStopsNeitherAnUpdateNorARollback() {
+        aPolicyIsHeld(ARN);
+        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(policy("my-asg", "my-stack-MyPolicy-abc"));
+        ObjectNode present = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg")
+                .put("PolicyType", "PredictiveScaling");
+        ObjectNode query = present.putObject("PredictiveScalingConfiguration").putArray("MetricSpecifications")
+                .addObject().put("TargetValue", 40)
+                .putObject("CustomizedLoadMetricSpecification").putArray("MetricDataQueries")
+                .addObject().put("Id", "load").put("Period", 60);
+        query.putObject("MetricStat").put("Stat", "Sum").put("Period", 60)
+                .putObject("Metric").put("Namespace", "AWS/EC2").put("MetricName", "CPUUtilization");
+        ObjectNode changed = present.deepCopy().put("EstimatedInstanceWarmup", 60);
+
+        provisioner.provision(resource(ARN, "my-stack-MyPolicy-abc"), changed,
+                ProvisionContexts.changing(TYPE, ARN, present, changed));
+        provisioner.provision(resource(ARN, "my-stack-MyPolicy-abc"), present,
+                ProvisionContexts.goingBack(TYPE, ARN, changed, present));
+
+        PredictiveScalingConfiguration sent = new PredictiveScalingConfiguration(
+                List.of(new PredictiveScalingConfiguration.MetricSpecification(40.0, null, null, null, null,
+                        new PredictiveScalingConfiguration.CustomizedMetric(List.of(
+                                new PredictiveScalingConfiguration.MetricDataQuery("load", null,
+                                        new PredictiveScalingConfiguration.MetricStat(
+                                                new PredictiveScalingConfiguration.Metric(null, "CPUUtilization",
+                                                        "AWS/EC2"), "Sum", null), null, null))), null)),
+                null, null, null, null);
+        verify(autoScaling).putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), eq(60), any(), any(),
+                eq(sent));
+        verify(autoScaling).putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), isNull(), any(), any(),
+                eq(sent));
     }
 
     @Test

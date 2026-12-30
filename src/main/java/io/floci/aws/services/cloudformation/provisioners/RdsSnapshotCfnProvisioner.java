@@ -43,7 +43,7 @@ public class RdsSnapshotCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     @Override
-    public Map<String, Set<String>> listAttributes() {
+    public Map<String, Set<String>> commaListAttributes() {
         return Map.of(CLUSTER, Set.of("AvailabilityZones"));
     }
 

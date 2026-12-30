@@ -86,7 +86,7 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public Map<String, Set<String>> listAttributes() {
+    public Map<String, Set<String>> commaListAttributes() {
         return Map.of("AWS::EC2::VPC", Set.of("CidrBlockAssociations", "Ipv6CidrBlocks"));
     }
 

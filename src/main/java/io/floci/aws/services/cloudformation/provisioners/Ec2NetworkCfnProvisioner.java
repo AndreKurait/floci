@@ -147,7 +147,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public Map<String, Set<String>> listAttributes() {
+    public Map<String, Set<String>> commaListAttributes() {
         return Map.of(SUBNET, Set.of("Ipv6CidrBlocks"));
     }
 

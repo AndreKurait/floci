@@ -341,9 +341,27 @@ class ElbV2CfnProvisionerTest {
         assertEquals(Set.of("TargetGroupArn", "TargetGroupName", "TargetGroupFullName", "LoadBalancerArns",
                 DECLARED_TARGETS, "__FlociElbV2TagKeys"), tgResource.getAttributes().keySet());
         assertEquals("targetgroup/web-tg/73e2d6bc24d8a067", tgResource.getAttributes().get("TargetGroupFullName"));
-        assertEquals(LB_ARN, tgResource.getAttributes().get("LoadBalancerArns"));
-        assertEquals(mapper.createArrayNode().add(LB_ARN), provisioner.attributeValue(
-                "AWS::ElasticLoadBalancingV2::TargetGroup", "LoadBalancerArns", LB_ARN));
+        assertEquals(mapper.valueToTree(List.of(LB_ARN)), loadBalancerArns(tgResource));
+    }
+
+    @Test
+    void targetGroupLoadBalancerArnsResolveToAList() {
+        TargetGroup tg = targetGroup("web-tg");
+        when(elb.createTargetGroup(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(tg);
+        ObjectNode props = mapper.createObjectNode().put("Name", "web-tg");
+
+        provisioner.provision(tgResource, props, ctx());
+        assertEquals(mapper.createArrayNode(), loadBalancerArns(tgResource));
+
+        tg.setLoadBalancerArns(List.of(LB_ARN, LB_ARN + "-2"));
+        provisioner.provision(tgResource, props, ctx());
+        assertEquals(mapper.valueToTree(List.of(LB_ARN, LB_ARN + "-2")), loadBalancerArns(tgResource));
+    }
+
+    private JsonNode loadBalancerArns(StackResource group) {
+        return provisioner.attributeValue(group.getResourceType(), "LoadBalancerArns",
+                group.getAttributes().get("LoadBalancerArns"));
     }
 
     @Test

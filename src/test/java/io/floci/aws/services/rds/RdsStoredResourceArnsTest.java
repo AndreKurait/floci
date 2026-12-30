@@ -59,4 +59,25 @@ class RdsStoredResourceArnsTest {
         when(rds.storedInstance(arn)).thenReturn(Optional.empty());
         assertEquals(Map.of(), lookup.recordedValues(arn, members));
     }
+
+    /**
+     * A DB instance the table finds is the one RDS holds of the resource ID the request names, the one member the
+     * table finds a DB instance by; another type is found by its names as before.
+     */
+    @Test
+    void aDbInstanceTheTableFindsIsTheOneOfTheResourceIdTheRequestNames() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:db:source";
+        RdsService rds = mock(RdsService.class);
+        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
+                mock(NeptuneService.class), mock(RdsExportTaskService.class), mock(RegionResolver.class));
+        when(rds.storedInstanceArnByResourceId("db-SOURCE", "us-east-1")).thenReturn(Optional.of(arn));
+        List<String> member = List.of("SourceDbiResourceId");
+        assertEquals(Optional.of(arn), lookup.findByMembers("db", member, List.of("db-SOURCE"), "us-east-1"));
+        assertEquals(Optional.empty(), lookup.findByMembers("db", member, List.of("db-GONE"), "us-east-1"));
+        assertEquals(Optional.empty(), lookup.findByMembers("db", member, List.of(), "us-east-1"));
+        String proxy = "arn:aws:rds:us-east-1:000000000000:db-proxy:prx-1";
+        when(rds.findStoredArn("proxy", List.of("shop"), "us-east-1")).thenReturn(Optional.of(proxy));
+        assertEquals(Optional.of(proxy), lookup.findByMembers("proxy", List.of("DBProxyName"), List.of("shop"),
+                "us-east-1"));
+    }
 }

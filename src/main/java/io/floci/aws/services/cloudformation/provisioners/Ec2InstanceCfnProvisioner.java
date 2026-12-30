@@ -109,16 +109,6 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     private static final String DECLARED_PREFIX = "__FlociDeclared";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Logger LOG = Logger.getLogger(Ec2InstanceCfnProvisioner.class);
-    /** RunInstances' refusal of network interfaces beside instance-level groups, word for word. */
-    private static final String INTERFACES_AND_INSTANCE_GROUPS =
-            "Network interfaces and an instance-level security groups may not be specified on the same request";
-    /** Its refusal of them beside an instance-level subnet and private address, word for word. */
-    private static final String INTERFACES_AND_INSTANCE_SUBNET =
-            "Network interfaces and an instance-level subnet ID may not be specified on the same request";
-    private static final String INTERFACES_AND_INSTANCE_ADDRESS =
-            "Network interfaces and an instance-level private IP address may not be specified on the same request";
-    private static final String INTERFACES_AND_INSTANCE_IPV6 =
-            "Network interfaces and instance-level IPv6 addresses may not be specified on the same request";
 
     /** How long {@link #delete} waits for a terminated instance, and how often it looks. */
     private static final Duration TERMINATE_TIMEOUT = Duration.ofSeconds(90);
@@ -211,9 +201,12 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         String subnetId = ctx.resolveOptional(engine.omitNoValue(props), "SubnetId");
         JsonNode primaryInterface = primaryNetworkInterface(props, engine);
         String furtherInterfaces = furtherNetworkInterfaces(props, engine);
-        if (primaryInterface != null && subnetId != null) {
-            throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_SUBNET, 400);
-        }
+        // What the stack has already does not stop an update that keeps the instance.
+        boolean checksInterfaces = primaryInterface != null && !ctx.takesFormerValues()
+                && (!ctx.isUpdate() || ctx.changes(INSTANCE, props).requiresReplacement()
+                || !ctx.leaves(INSTANCE, props, "SecurityGroupIds", "SecurityGroups", "NetworkInterfaces"));
+        String privateIpAddress = ctx.resolveOptional(props, "PrivateIpAddress");
+        Ec2LaunchTemplateInputs.validateInstancePlacement(subnetId, declaredText(privateIpAddress), checksInterfaces);
         Boolean associatePublicIp = null;
         if (primaryInterface != null) {
             // The primary interface places the launch. Resolve it before the update check so a
@@ -224,16 +217,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 associatePublicIp = Boolean.parseBoolean(assocRaw);
             }
         }
+        // RunInstances merges the template into the request, where its groups are instance-level ones.
+        Ec2LaunchTemplateInputs.validateInstanceGroups(declaresGroups(props, "SecurityGroupIds", engine)
+                || declaresGroups(props, "SecurityGroups", engine) || ltData != null
+                && ltData.getSecurityGroupIds() != null && !ltData.getSecurityGroupIds().isEmpty(), checksInterfaces);
         List<String> securityGroupIds = resolveSecurityGroupIds(props, primaryInterface, engine);
-        if (primaryInterface != null && ltData != null && ltData.getSecurityGroupIds() != null
-                && !ltData.getSecurityGroupIds().isEmpty()) {
-            // RunInstances merges the template into the request, where its groups are instance-level ones.
-            throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_GROUPS, 400);
-        }
-        String privateIpAddress = ctx.resolveOptional(props, "PrivateIpAddress");
-        if (primaryInterface != null && declaredText(privateIpAddress) != null) {
-            throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_ADDRESS, 400);
-        }
         String availabilityZone = ctx.resolveOptional(props, "AvailabilityZone");
         String availabilityZoneId = declaredText(ctx.resolveOptional(props, "AvailabilityZoneId"));
         String launchZone = zoneForLaunch(region, availabilityZone, availabilityZoneId);
@@ -241,9 +229,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         List<String> ipv6Addresses = ipv6Addresses(props, engine);
         // Checked before anything changes, as RunInstances checks them.
         Ec2Service.requireIpv6Source(ipv6Addresses.isEmpty() ? null : "Ipv6Addresses", ipv6AddressCount);
-        if (primaryInterface != null && (!ipv6Addresses.isEmpty() || ipv6AddressCount != null)) {
-            throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_IPV6, 400);
-        }
+        Ec2LaunchTemplateInputs.validateInstanceIpv6(!ipv6Addresses.isEmpty() || ipv6AddressCount != null,
+                checksInterfaces);
         Ec2InstanceLaunchSettings declaredSettings = declaredLaunchSettings(ctx, props, engine);
         Map<String, String> declaredCreateOnly = declaredCreateOnly(privateIpAddress, availabilityZone,
                 availabilityZoneId, ipv6AddressCount, ipv6Addresses, declaredSettings);
@@ -471,7 +458,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 property -> props == null ? null : engine.resolveNodeOmittingNoValue(props.get(property)), template,
                 launchZone, asked, Boolean.TRUE.equals(propagateTags));
         ctx.requireCreateRequest("ec2:RunInstances", SentRequest.form(request));
-        if (props != null && hasGroups(engine.resolveNodeOmittingNoValue(props.get("SecurityGroups")))) {
+        if (declaresGroups(props, "SecurityGroups", engine)) {
             // Read here alone: a change of them replaces the instance.
             if (request.containsKey("SubnetId")) {
                 throw new AwsException("InvalidParameterCombination",
@@ -507,6 +494,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 privateIpAddress = LaunchAddresses.primary(placed);
                 associatePublicIp = placed.getAssociatePublicIpAddress();
                 existingInterface = placed.getNetworkInterfaceId();
+                // It has groups of its own, so the instance's would be left out of the launch.
+                Ec2LaunchTemplateInputs.validateInstanceGroups(!ctx.takesFormerValues()
+                        && (declaresGroups(props, "SecurityGroupIds", engine)
+                        || declaresGroups(props, "SecurityGroups", engine)), declaredText(existingInterface) != null);
                 deleteInterface = placed.getDeleteOnTermination();
             }
             addresses = addresses.from(ltData, placed);
@@ -530,6 +521,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             templateInterfaceTags = Ec2QueryHandler.withTemplateTags(
                     taken.tagsForResource(Ec2ResourceType.NETWORK_INTERFACE.typeName()), List.of());
         }
+        Ec2LaunchTemplateInputs.validateInterfaceDeletion(existingInterface, deleteInterface);
         // What the properties declare wins over the template's, whole setting by whole setting. Checked before
         // the launch creates anything, as RunInstances checks them.
         Ec2InstanceLaunchSettings launchSettings = Ec2InstanceLaunchSettings.ofLaunch(request,
@@ -804,22 +796,17 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
 
     private List<String> resolveSecurityGroupIds(JsonNode props, JsonNode primaryInterface,
                                                  CloudFormationTemplateEngine engine) {
-        JsonNode instanceGroups = props == null ? null
+        JsonNode groups = primaryInterface != null ? primaryInterface.get("GroupSet") : props == null ? null
                 : engine.resolveNodeOmittingNoValue(props.get("SecurityGroupIds"));
-        if (primaryInterface != null) {
-            JsonNode instanceGroupNames = props == null ? null
-                    : engine.resolveNodeOmittingNoValue(props.get("SecurityGroups"));
-            if (hasGroups(instanceGroups) || hasGroups(instanceGroupNames)) {
-                throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_GROUPS, 400);
-            }
-        }
-        JsonNode groups = primaryInterface == null ? instanceGroups : primaryInterface.get("GroupSet");
         List<String> securityGroupIds = new ArrayList<>();
         if (groups != null && !groups.isNull() && !groups.isMissingNode()) {
             CfnPropertyTypes.requireType(primaryInterface == null ? "SecurityGroupIds" : "GroupSet",
                     groups, JsonNodeType.ARRAY);
             for (JsonNode sg : groups) {
-                securityGroupIds.add(engine.resolve(sg));
+                String group = engine.resolve(sg);
+                if (group != null && !group.isBlank()) {
+                    securityGroupIds.add(group);
+                }
             }
         }
         return securityGroupIds;
@@ -827,19 +814,16 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
 
     /** Refuses a request that places the instance itself beside its launch template's interfaces, as RunInstances does. */
     private static void requireNoneBesideInterfaces(MultivaluedMap<String, String> request) {
-        if (request.containsKey("SubnetId")) {
-            throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_SUBNET, 400);
-        }
-        if (request.containsKey("PrivateIpAddress")) {
-            throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_ADDRESS, 400);
-        }
-        if (request.keySet().stream().anyMatch(member -> member.startsWith("Ipv6Address"))) {
-            throw new AwsException("InvalidParameterCombination", INTERFACES_AND_INSTANCE_IPV6, 400);
-        }
+        Ec2LaunchTemplateInputs.validateInstancePlacement(request.getFirst("SubnetId"),
+                request.getFirst("PrivateIpAddress"), true);
+        Ec2LaunchTemplateInputs.validateInstanceIpv6(
+                request.keySet().stream().anyMatch(member -> member.startsWith("Ipv6Address")), true);
     }
 
-    private static boolean hasGroups(JsonNode groups) {
-        return groups != null && !groups.isNull() && !groups.isMissingNode() && !groups.isEmpty();
+    /** Whether the instance itself names a group. Blank entries, as of an empty list parameter, name none. */
+    private static boolean declaresGroups(JsonNode props, String property, CloudFormationTemplateEngine engine) {
+        JsonNode groups = props == null ? null : engine.resolveNodeOmittingNoValue(props.get(property));
+        return groups != null && groups.valueStream().anyMatch(group -> !JsonNodes.asText(group).isBlank());
     }
 
     /**
