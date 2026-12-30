@@ -68,6 +68,18 @@ class CloudControlHandlerAuthorizer {
     record Refusal(HandlerRequest request, String message) {
     }
 
+    /** What decides an update before its handler runs. */
+    @FunctionalInterface
+    interface UpdateAuthorization {
+
+        /**
+         * Why the call the update handler makes to take a resource from {@code before} to {@code after} is refused, or
+         * empty when it is not; {@code model} is the properties the resource is known by. What else the change takes,
+         * as for its tags and the roles it passes, is asked where the update runs.
+         */
+        Optional<Refusal> refusal(JsonNode model, JsonNode before, JsonNode after);
+    }
+
     /** What decides a create before its handler runs. */
     @FunctionalInterface
     interface CreateAuthorization {
