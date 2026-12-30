@@ -270,7 +270,7 @@ jobs:
 
       - name: Grow swap for the native build
         # Room for native-image's off-heap memory on a 16 GB runner; see the script.
-        run: bash .github/ci/native-build-swap.sh
+        run: .github/ci/native-build-swap.sh
 
       - name: Build native executable
         # Quarkus 3.39 switches on -H:+AOTSingleCallsiteInline for Mandrel 25.0.4+. The generated
@@ -324,7 +324,7 @@ jobs:
 
       - name: Grow swap for the native build
         # Room for native-image's off-heap memory on a 16 GB runner; see the script.
-        run: bash .github/ci/native-build-swap.sh
+        run: .github/ci/native-build-swap.sh
 
       - name: Build native executable
         # Quarkus 3.39 switches on -H:+AOTSingleCallsiteInline for Mandrel 25.0.4+. The generated

@@ -50,7 +50,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 
 @ApplicationScoped
@@ -337,7 +336,7 @@ public class AutoScalingQueryHandler {
     private Response handleDeleteAutoScalingGroup(MultivaluedMap<String, String> p, String region) {
         service.deleteAutoScalingGroup(region,
                 p.getFirst("AutoScalingGroupName"),
-                "true".equalsIgnoreCase(p.getFirst("ForceDelete")));
+                boolParam(p, "ForceDelete", false));
         return ok(new XmlBuilder()
                 .start("DeleteAutoScalingGroupResponse", NS)
                   .raw(AwsQueryResponse.responseMetadata())
@@ -754,8 +753,7 @@ public class AutoScalingQueryHandler {
         String instanceId = p.getFirst("InstanceId");
         String healthStatus = p.getFirst("HealthStatus");
         // Defaults to true per the 2011-01-01 model: absent means "respect the grace period".
-        boolean shouldRespectGracePeriod = Boolean.parseBoolean(
-                Optional.ofNullable(p.getFirst("ShouldRespectGracePeriod")).orElse("true"));
+        boolean shouldRespectGracePeriod = boolParam(p, "ShouldRespectGracePeriod", true);
         service.setInstanceHealth(region, instanceId, healthStatus, shouldRespectGracePeriod);
         return ok(new XmlBuilder()
                 .start("SetInstanceHealthResponse", NS)
@@ -1034,7 +1032,7 @@ public class AutoScalingQueryHandler {
     private Response handleDetachInstances(MultivaluedMap<String, String> p, String region) {
         service.detachInstances(region, p.getFirst("AutoScalingGroupName"),
                 indexedMembers(p, "InstanceIds"),
-                "true".equalsIgnoreCase(p.getFirst("ShouldDecrementDesiredCapacity")));
+                boolParam(p, "ShouldDecrementDesiredCapacity", false));
         return ok(new XmlBuilder()
                 .start("DetachInstancesResponse", NS)
                   .start("DetachInstancesResult")
@@ -1047,7 +1045,7 @@ public class AutoScalingQueryHandler {
     private Response handleTerminateInstance(MultivaluedMap<String, String> p, String region) {
         ScalingActivity activity = service.terminateInstanceInAutoScalingGroup(region,
                 p.getFirst("InstanceId"),
-                "true".equalsIgnoreCase(p.getFirst("ShouldDecrementDesiredCapacity")));
+                boolParam(p, "ShouldDecrementDesiredCapacity", false));
         XmlBuilder xml = new XmlBuilder()
                 .start("TerminateInstanceInAutoScalingGroupResponse", NS)
                   .start("TerminateInstanceInAutoScalingGroupResult");
@@ -1059,19 +1057,17 @@ public class AutoScalingQueryHandler {
 
     private Response handleEnterStandby(MultivaluedMap<String, String> p, String region) {
         String groupName = p.getFirst("AutoScalingGroupName");
-        String decrement = p.getFirst("ShouldDecrementDesiredCapacity");
+        Boolean shouldDecrement = nullableBoolParam(p, "ShouldDecrementDesiredCapacity");
         List<String> missing = new ArrayList<>();
         if (groupName == null) {
             missing.add(SmithyValidationErrors.notNull("autoScalingGroupName"));
         }
-        if (decrement == null || decrement.isBlank()) {
+        if (shouldDecrement == null) {
             missing.add(SmithyValidationErrors.notNull("shouldDecrementDesiredCapacity"));
         }
         if (!missing.isEmpty()) {
             throw SmithyValidationErrors.validationError(missing);
         }
-        boolean shouldDecrement = requiredBoolParam(p, "ShouldDecrementDesiredCapacity",
-                "shouldDecrementDesiredCapacity");
         return ok(activitiesResponse("EnterStandby",
                 service.enterStandby(region, groupName, indexedMembers(p, "InstanceIds"), shouldDecrement)));
     }
@@ -1361,8 +1357,7 @@ public class AutoScalingQueryHandler {
             configuration.setCustomizedMetricSpecification(parseCustomizedMetricSpecification(p));
         }
         configuration.setTargetValue(targetValue);
-        configuration.setDisableScaleIn(
-                parseOptionalBoolean(disableScaleIn, "DisableScaleIn"));
+        configuration.setDisableScaleIn(parseOptionalBoolean(disableScaleIn));
         return configuration;
     }
 
@@ -1428,8 +1423,7 @@ public class AutoScalingQueryHandler {
             query.setLabel(p.getFirst(base + "Label"));
             query.setPeriod(parseMetricPeriod(p.getFirst(base + "Period"),
                     listName + ".member." + i + ".Period"));
-            query.setReturnData(parseOptionalBoolean(
-                    p.getFirst(base + "ReturnData"), "ReturnData"));
+            query.setReturnData(nullableBoolParam(p, base + "ReturnData"));
             String stat = p.getFirst(base + "MetricStat.Stat");
             if (stat != null) {
                 ScalingPolicy.TargetTrackingMetricStat metricStat =
@@ -2093,7 +2087,7 @@ public class AutoScalingQueryHandler {
         requirements.setBareMetal(p.getFirst(prefix + ".BareMetal"));
         requirements.setBurstablePerformance(p.getFirst(prefix + ".BurstablePerformance"));
         requirements.setLocalStorage(p.getFirst(prefix + ".LocalStorage"));
-        requirements.setRequireHibernateSupport(parseOptionalBoolean(p.getFirst(prefix + ".RequireHibernateSupport"), prefix + ".RequireHibernateSupport"));
+        requirements.setRequireHibernateSupport(nullableBoolParam(p, prefix + ".RequireHibernateSupport"));
         return requirements.isEmpty() ? null : requirements;
     }
 
@@ -2238,8 +2232,7 @@ public class AutoScalingQueryHandler {
         List<TagRequest> result = new ArrayList<>();
         for (IndexedMember member : AwsQueryLists.members(p, "Tags", null)) {
             String prefix = member.prefix();
-            String flag = p.getFirst(prefix + ".PropagateAtLaunch");
-            Boolean propagateAtLaunch = flag == null ? null : AwsQueryBooleans.parse(flag);
+            Boolean propagateAtLaunch = nullableBoolParam(p, prefix + ".PropagateAtLaunch");
             String key = p.getFirst(prefix + ".Key");
             if (key == null) {
                 throw new AwsException("ValidationError", prefix + ".Key is required", 400);
@@ -2370,7 +2363,7 @@ public class AutoScalingQueryHandler {
     private Response handleDeleteWarmPool(MultivaluedMap<String, String> p, String region) {
         service.deleteWarmPool(region,
                 p.getFirst("AutoScalingGroupName"),
-                "true".equalsIgnoreCase(p.getFirst("ForceDelete")));
+                boolParam(p, "ForceDelete", false));
         return ok(new XmlBuilder()
                 .start("DeleteWarmPoolResponse", NS)
                   .start("DeleteWarmPoolResult").end("DeleteWarmPoolResult")
@@ -2564,10 +2557,13 @@ public class AutoScalingQueryHandler {
         try { return Double.parseDouble(val); } catch (NumberFormatException e) { return null; }
     }
 
-    private Boolean nullableBoolParam(MultivaluedMap<String, String> p, String key) {
-        String val = p.getFirst(key);
-        if (val == null || val.isBlank()) { return null; }
-        return parseOptionalBoolean(val, key);
+    private static Boolean nullableBoolParam(MultivaluedMap<String, String> p, String key) {
+        return parseOptionalBoolean(p.getFirst(key));
+    }
+
+    private static boolean boolParam(MultivaluedMap<String, String> p, String key, boolean whenAbsent) {
+        Boolean value = nullableBoolParam(p, key);
+        return value == null ? whenAbsent : value;
     }
 
     private List<LaunchConfigurationBlockDeviceMapping> parseLaunchConfigurationBlockDeviceMappings(
@@ -2597,16 +2593,16 @@ public class AutoScalingQueryHandler {
             LaunchConfigurationBlockDeviceMapping mapping = new LaunchConfigurationBlockDeviceMapping();
             mapping.setDeviceName(deviceName);
             mapping.setVirtualName(virtualName);
-            mapping.setNoDevice(parseOptionalBoolean(noDevice, prefix + ".NoDevice"));
+            mapping.setNoDevice(parseOptionalBoolean(noDevice));
             if (hasEbs) {
                 LaunchConfigurationBlockDeviceMapping.Ebs ebs = new LaunchConfigurationBlockDeviceMapping.Ebs();
                 ebs.setSnapshotId(snapshotId);
                 ebs.setVolumeSize(parseOptionalInt(volumeSize, prefix + ".Ebs.VolumeSize"));
                 ebs.setVolumeType(volumeType);
-                ebs.setDeleteOnTermination(parseOptionalBoolean(deleteOnTermination, prefix + ".Ebs.DeleteOnTermination"));
+                ebs.setDeleteOnTermination(parseOptionalBoolean(deleteOnTermination));
                 ebs.setIops(parseOptionalInt(iops, prefix + ".Ebs.Iops"));
                 ebs.setThroughput(parseOptionalInt(throughput, prefix + ".Ebs.Throughput"));
-                ebs.setEncrypted(parseOptionalBoolean(encrypted, prefix + ".Ebs.Encrypted"));
+                ebs.setEncrypted(parseOptionalBoolean(encrypted));
                 mapping.setEbs(ebs);
             }
             mappings.add(mapping);
@@ -2625,14 +2621,8 @@ public class AutoScalingQueryHandler {
         }
     }
 
-    private static Boolean parseOptionalBoolean(String value, String name) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        if ("true".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value)) {
-            return Boolean.parseBoolean(value);
-        }
-        throw new AwsException("ValidationError", name + " must be true or false.", 400);
+    private static Boolean parseOptionalBoolean(String value) {
+        return value == null ? null : AwsQueryBooleans.parse(value);
     }
 
     // AWS returns an empty list when the launch configuration carries no mappings, so the
@@ -2664,24 +2654,13 @@ public class AutoScalingQueryHandler {
         xml.end("BlockDeviceMappings");
     }
 
-    /** A required boolean member must be present and exactly "true"/"false" — never silently coerced to false. */
-    private boolean requiredBoolParam(MultivaluedMap<String, String> p, String key) {
-        return requiredBoolParam(p, key, key);
-    }
-
-    /** As {@link #requiredBoolParam(MultivaluedMap, String)}, naming the member {@code path} in the error. */
-    private boolean requiredBoolParam(MultivaluedMap<String, String> p, String key, String path) {
-        String val = p.getFirst(key);
-        if (val == null || val.isBlank()) {
-            throw SmithyValidationErrors.validationError(
-                    SmithyValidationErrors.notNull(path));
+    /** A required boolean member must be present, never silently coerced to false. */
+    private static boolean requiredBoolParam(MultivaluedMap<String, String> p, String key) {
+        Boolean value = nullableBoolParam(p, key);
+        if (value == null) {
+            throw SmithyValidationErrors.validationError(SmithyValidationErrors.notNull(key));
         }
-        if (!"true".equalsIgnoreCase(val) && !"false".equalsIgnoreCase(val)) {
-            throw SmithyValidationErrors.validationError(
-                    "Value '" + val + "' at '" + path
-                            + "' failed to satisfy constraint: Member must be a valid boolean");
-        }
-        return parseOptionalBoolean(val, key);
+        return value;
     }
 
     private String intString(Integer value) {

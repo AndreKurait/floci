@@ -29,7 +29,7 @@ final class ElbV2AttributeRules {
     private static final String ALGORITHM = "load_balancing.algorithm.type";
     private static final String SLOW_START = "slow_start.duration_seconds";
     private static final String DEREGISTRATION_DELAY = "deregistration_delay.timeout_seconds";
-    private static final String MULTI_VALUE_HEADERS = "lambda.multi_value_headers.enabled";
+    private static final String MULTI_VALUE_HEADERS = ElbV2DataPlane.LAMBDA_MULTI_VALUE_HEADERS_ATTRIBUTE;
 
     private static final Set<String> APPLICATION_LOAD_BALANCER_ONLY = Set.of(IDLE_TIMEOUT,
             "client_keep_alive.seconds",
@@ -109,8 +109,8 @@ final class ElbV2AttributeRules {
             if ("network".equals(type) && APPLICATION_LOAD_BALANCER_ONLY.contains(key)) {
                 throw invalid("Load balancer attribute key '" + key + "' is not recognized");
             }
-            if (SWITCHES.contains(key) && !"true".equals(value) && !"false".equals(value)) {
-                throw invalid("The value of '" + key + "' must be 'true' or 'false', but was '" + value + "'");
+            if (SWITCHES.contains(key)) {
+                requireSwitch(key, value);
             }
             if ("application".equals(type) && CROSS_ZONE.equals(key) && !"true".equals(value)) {
                 throw invalid("The value for '" + key + "' must always be 'true' for an Application Load Balancer");
@@ -149,6 +149,7 @@ final class ElbV2AttributeRules {
         String protocol = group.getProtocol() == null ? "" : group.getProtocol().toUpperCase(Locale.ROOT);
         if (protocol.isEmpty() || GATEWAY_PROTOCOL.equals(protocol)
                 || "lambda".equalsIgnoreCase(group.getTargetType())) {
+            requireSwitch(MULTI_VALUE_HEADERS, changes.get(MULTI_VALUE_HEADERS));
             return;
         }
         boolean http = HTTP_PROTOCOLS.contains(protocol);
@@ -195,6 +196,12 @@ final class ElbV2AttributeRules {
                 && "weighted_random".equals(algorithm) && "true".equals(after.get(STICKINESS))) {
             throw unsupported("You cannot have both stickiness and weighted random algorithm enabled on the same "
                     + "target group.");
+        }
+    }
+
+    private static void requireSwitch(String key, String value) {
+        if (value != null && !"true".equals(value) && !"false".equals(value)) {
+            throw invalid("The value of '" + key + "' must be 'true' or 'false', but was '" + value + "'");
         }
     }
 

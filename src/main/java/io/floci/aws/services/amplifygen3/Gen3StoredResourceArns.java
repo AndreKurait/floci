@@ -9,17 +9,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/**
- * Resolves the stored tags of apps, environments, deployments, domains, network connectors and integrations for IAM
- * {@code aws:ResourceTag} conditions.
- */
+/** Resolves the stored tags of the resources of Amplify Gen 3 for IAM {@code aws:ResourceTag} conditions. */
 @ApplicationScoped
-public class AmplifyGen3StoredResourceArns implements StoredResourceArns {
+public class Gen3StoredResourceArns implements StoredResourceArns {
 
     private final AmplifyGen3Service service;
 
     @Inject
-    public AmplifyGen3StoredResourceArns(AmplifyGen3Service service) {
+    public Gen3StoredResourceArns(AmplifyGen3Service service) {
         this.service = service;
     }
 

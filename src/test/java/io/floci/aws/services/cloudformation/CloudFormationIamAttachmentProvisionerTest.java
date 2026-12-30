@@ -20,6 +20,7 @@ import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -274,7 +275,7 @@ class CloudFormationIamAttachmentProvisionerTest {
     void managedPolicyAttachmentFailureDetachesRolesThenDeletesPolicy() {
         String policyArn = "arn:aws:iam::" + ACCOUNT_ID + ":policy/test-policy";
         IamPolicy policy = new IamPolicy(
-                "ANPATEST", "test-policy", "/", policyArn, null, "{}");
+                "ANPATEST", "test-policy", "/", policyArn, null, "{}", Instant.EPOCH);
         when(iamService.createPolicy("test-policy", "/", null, policyDocument(), Map.of()))
                 .thenReturn(policy);
         doThrow(new AwsException("NoSuchEntity", "missing role", 404))

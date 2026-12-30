@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -501,11 +502,39 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
 
     @Override
     public Map<String, String> listTags(String region, String arn) {
-        return deployment(region, arn).map(Gen3Deployment::tags)
-                .or(() -> domain(region, arn).map(Gen3Domain::tags))
-                .or(() -> connect.connectorOfArn(region, arn).map(Gen3NetworkConnector::tags))
-                .or(() -> connect.integrationOfArn(region, arn).map(Gen3Integration::tags))
-                .orElseGet(() -> tagged(region, arn).tags());
+        Optional<Gen3Deployment> deployment = deployment(region, arn);
+        if (deployment.isPresent()) {
+            return deployment.get().tags();
+        }
+        Optional<Gen3Domain> domain = domain(region, arn);
+        if (domain.isPresent()) {
+            return domain.get().tags();
+        }
+        Optional<Gen3NetworkConnector> connector = connect.connectorOfArn(region, arn);
+        if (connector.isPresent()) {
+            return connector.get().tags();
+        }
+        Optional<Gen3Integration> integration = connect.integrationOfArn(region, arn);
+        if (integration.isPresent()) {
+            return integration.get().tags();
+        }
+        Tagged tagged = tagged(region, arn);
+        return tagged.environment() == null ? tagged.app().tags() : tagged.environment().tags();
+    }
+
+    /** The tags of what {@code arn} names, in the account and Region it names, empty when there is none. */
+    Map<String, String> storedTags(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return RequestScopes.callAs(parsed.accountId(), parsed.region(), () -> {
+            try {
+                return listTags(parsed.region(), arn);
+            } catch (AwsException e) {
+                if (e.getHttpStatus() != 404) {
+                    throw e;
+                }
+                return Map.of();
+            }
+        });
     }
 
     @Override
@@ -556,60 +585,32 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         }
     }
 
-    /** The tags of what {@code arn} names, in the account it names, empty when there is nothing. */
-    Map<String, String> storedTags(String arn) {
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        return deployment(arn, path -> deployments.find(parsed.accountId(), parsed.region(), path[1], path[3], path[5]))
-                .map(Gen3Deployment::tags)
-                .or(() -> domain(arn, named -> domains.find(parsed.accountId(), named.region(), named.app(),
-                        named.domain())).map(Gen3Domain::tags))
-                .or(() -> connect.storedTags(arn))
-                .or(() -> tagged(arn, name -> apps.getForAccount(parsed.accountId(), key(parsed.region(), name)))
-                        .map(Tagged::tags)).orElse(Map.of());
-    }
-
     private Optional<Gen3Deployment> deployment(String region, String arn) {
-        return deployment(arn, path -> deployments.find(region, path[1], path[3], path[5]));
-    }
-
-    private static Optional<Gen3Deployment> deployment(String arn,
-                                                       Function<String[], Optional<Gen3Deployment>> stored) {
         String[] path = AwsArnUtils.parse(arn).resource().split("/");
-        return path.length != 6 ? Optional.empty() : stored.apply(path).filter(found -> found.arn().equals(arn));
+        return path.length != 6 ? Optional.empty()
+                : deployments.find(region, path[1], path[3], path[5]).filter(found -> found.arn().equals(arn));
     }
 
     private Optional<Gen3Domain> domain(String region, String arn) {
-        return domain(arn, named -> domains.find(region, named.app(), named.domain()));
-    }
-
-    private static Optional<Gen3Domain> domain(String arn, Function<Gen3Domain.Named, Optional<Gen3Domain>> stored) {
-        return Gen3Domain.Named.find(arn).flatMap(stored).filter(found -> found.arn().equals(arn));
+        return Gen3Domain.Named.find(arn).flatMap(named -> domains.find(region, named.app(), named.domain()))
+                .filter(found -> found.arn().equals(arn));
     }
 
     private record Tagged(Gen3App app, Gen3Environment environment) {
-
-        private Map<String, String> tags() {
-            return environment == null ? app.tags() : environment.tags();
-        }
     }
 
     private Tagged tagged(String region, String arn) {
-        return tagged(arn, name -> apps.get(key(region, name)))
-                .orElseThrow(() -> notFound("Resource was not found"));
-    }
-
-    private static Optional<Tagged> tagged(String arn, Function<String, Optional<Gen3App>> stored) {
         String[] path = AwsArnUtils.parse(arn).resource().split("/");
         if (path.length == 2 || path.length == 4) {
-            Optional<Gen3App> app = stored.apply(path[1]);
+            Optional<Gen3App> app = apps.get(key(region, path[1]));
             Gen3Environment environment = path.length == 2 ? null
                     : app.map(found -> found.environments().get(path[3])).orElse(null);
             String named = environment != null ? environment.arn() : app.map(Gen3App::arn).orElse(null);
             if (arn.equals(named)) {
-                return Optional.of(new Tagged(app.orElseThrow(), environment));
+                return new Tagged(app.orElseThrow(), environment);
             }
         }
-        return Optional.empty();
+        throw notFound("Resource was not found");
     }
 
     static Map<String, String> tags(JsonNode request) {

@@ -65,6 +65,11 @@ class RedshiftBootstrapSqlTest {
     }
 
     @Test
+    void opensNoCatalogTableOfPostgresToEverybody() throws IOException {
+        assertFalse(bootstrap().contains("ON ALL TABLES IN SCHEMA pg_catalog"));
+    }
+
+    @Test
     void restrictsSvvMlModelInfoToOwnerOrSuperuser() throws IOException {
         String sql = bootstrap();
         int start = sql.indexOf("CREATE OR REPLACE VIEW pg_catalog.svv_ml_model_info");

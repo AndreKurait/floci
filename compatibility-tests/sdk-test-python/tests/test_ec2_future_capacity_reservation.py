@@ -12,7 +12,7 @@ def test_future_reservation_is_scheduled_and_replayed(ec2_client, unique_name):
     request = {
         "InstanceType": "t3.micro", "InstancePlatform": "Linux/UNIX", "InstanceCount": 16, "InstanceMatchCriteria": "targeted",
         "AvailabilityZone": zone, "ClientToken": unique_name,
-        "StartDate": start, "CommitmentDuration": 86400, "DeliveryPreference": "incremental",
+        "StartDate": start, "CommitmentDuration": 1209600, "DeliveryPreference": "incremental",
         "TagSpecifications": [
             {"ResourceType": "capacity-reservation", "Tags": [{"Key": "Name", "Value": unique_name}]}
         ],
@@ -25,7 +25,7 @@ def test_future_reservation_is_scheduled_and_replayed(ec2_client, unique_name):
         assert created["AvailableInstanceCount"] == 0
         assert created["DeliveryPreference"] == "incremental"
         assert created["CommitmentInfo"] == {
-            "CommitmentDuration": 86400, "CommitmentEndDate": start + timedelta(days=1),
+            "CommitmentDuration": 1209600, "CommitmentEndDate": start + timedelta(days=14),
             "CommittedInstanceCount": 16,
         }
         assert ec2_client.describe_tags(Filters=[{"Name": "resource-id", "Values": [identifier]}])["Tags"] == [
@@ -34,7 +34,7 @@ def test_future_reservation_is_scheduled_and_replayed(ec2_client, unique_name):
         replay = ec2_client.create_capacity_reservation(**request)["CapacityReservation"]
         assert replay == created
         with pytest.raises(ClientError) as error:
-            ec2_client.create_capacity_reservation(**{**request, "CommitmentDuration": 86401})
+            ec2_client.create_capacity_reservation(**{**request, "CommitmentDuration": 1209601})
         assert error.value.response["Error"]["Code"] == "IdempotentParameterMismatch"
         described = ec2_client.describe_capacity_reservations(
             Filters=[{"Name": "tag:Name", "Values": [unique_name]}]
@@ -61,7 +61,7 @@ def test_invalid_schedule_does_not_create_capacity(ec2_client, unique_name):
         "AvailabilityZone": ec2_client.describe_availability_zones()["AvailabilityZones"][0]["ZoneName"],
         "ClientToken": unique_name,
         "StartDate": datetime.now(timezone.utc) + timedelta(days=7),
-        "CommitmentDuration": 86400, "DeliveryPreference": "fixed",
+        "CommitmentDuration": 1209600, "DeliveryPreference": "fixed",
         "TagSpecifications": [
             {"ResourceType": "capacity-reservation", "Tags": [{"Key": "Name", "Value": unique_name}]}
         ],
@@ -104,6 +104,7 @@ def test_immediate_replay_preserves_normalized_defaults_and_later_edits(ec2_clie
     {}, {"InstanceMatchCriteria": "open"},
     {"InstanceMatchCriteria": "targeted", "InstanceCount": 7},
     {"InstanceMatchCriteria": "targeted", "InstanceType": "p5.48xlarge"},
+    {"InstanceMatchCriteria": "targeted", "CommitmentDuration": 1209599},
 ])
 def test_future_constraints_reject_before_reservation_or_tags(ec2_client, unique_name, overrides):
     request = {
@@ -126,7 +127,7 @@ def test_future_constraints_reject_before_reservation_or_tags(ec2_client, unique
             Filters=[{"Name": "tag:Name", "Values": [unique_name]}])["CapacityReservations"] == []
         assert ec2_client.describe_tags(Filters=[{"Name": "value", "Values": [unique_name]}])["Tags"] == []
         corrected = {**request, "InstanceType": "m5.xlarge", "InstanceCount": 8,
-                     "InstanceMatchCriteria": "targeted"}
+                     "InstanceMatchCriteria": "targeted", "CommitmentDuration": 1209600}
         identifier = ec2_client.create_capacity_reservation(**corrected)["CapacityReservation"]["CapacityReservationId"]
         assert identifier
     finally:

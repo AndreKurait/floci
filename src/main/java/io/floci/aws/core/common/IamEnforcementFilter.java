@@ -1016,7 +1016,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                     created.stream().map(this::reachedResource).toList()))) {
                 continue;
             }
-            boolean sets = companion.always() || (companion.header() != null ? companion.setIn(ctx::getHeaderString)
+            boolean sets = companion.always() || (!companion.memberTypes().isEmpty()
+                    ? !RequestResources.arnsOfTypes(action, companion.memberTypes(), RequestResources.routedValues(
+                            resolvedOperation.operation(), companion.member(), credentialScope, ctx)).isEmpty()
+                    : companion.header() != null ? companion.setIn(ctx::getHeaderString)
                     : companion.readsPath() ? companion.givenIn(RequestResources.routedValues(
                             resolvedOperation.operation(), companion.member(), credentialScope, ctx))
                     : companion.readsDefinition() ? PassedRoles.importedDefinitionHolds(resolvedOperation.operation(),
@@ -2057,15 +2060,27 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * the caller's, and each key the table says the request carries for it ({@link Companion#keys}), from the request's
      * member or as its one value. CodeArtifact's GetAuthorizationToken so needs {@code sts:GetServiceBearerToken} with
      * {@code sts:AWSServiceName} {@code codeartifact.amazonaws.com} and, where the request gives a duration,
-     * {@code sts:DurationSeconds}. Returns true when the request was aborted.
+     * {@code sts:DurationSeconds}. Any one of the companion's actions will do ({@link Companion#actions}), as
+     * {@link #abortIfEachDenied} takes them. Returns true when the request was aborted.
      */
     private boolean abortIfAnywhereDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
                                           CallerArns callerArns, Companion companion, String operationAction,
                                           String credentialScope, String region, String accountId, String akid) {
-        Map<String, List<String>> context = anyResourceContext(credentialScope, companion.action(), callerArns, ctx);
-        context.putAll(companionKeys(companion, credentialScope, ctx, region));
-        return abortIfDenied(ctx, caller, principal, companion.action(), operationAction, credentialScope,
-                List.of("*"), List.of(context), region, accountId, akid);
+        Denial first = null;
+        for (String action : companion.actions()) {
+            Map<String, List<String>> context = anyResourceContext(credentialScope, action, callerArns, ctx);
+            context.putAll(companionKeys(companion, credentialScope, ctx, region));
+            Denial denial = firstDenial(ctx, caller, principal, action, operationAction, credentialScope,
+                    List.of("*"), List.of(context), region, accountId, null);
+            if (denial == null) {
+                return false;
+            }
+            if (first == null) {
+                first = denial;
+            }
+        }
+        abortWith(ctx, caller, first, credentialScope, region, accountId, akid);
+        return true;
     }
 
     /**

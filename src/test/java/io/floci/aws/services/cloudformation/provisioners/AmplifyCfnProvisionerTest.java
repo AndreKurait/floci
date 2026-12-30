@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.amplify.AmplifyDomainService;
 import io.floci.aws.services.amplify.AmplifyService;
 import io.floci.aws.services.amplify.AmplifyTestServices;
+import io.floci.aws.services.amplify.RoleCredentials;
 import io.floci.aws.services.amplify.model.App;
 import io.floci.aws.services.amplify.model.Branch;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -19,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -47,6 +49,7 @@ class AmplifyCfnProvisionerTest {
     private static final String DOMAIN = "AWS::Amplify::Domain";
     private static final String WEBHOOK = "AWS::Amplify::Webhook";
 
+    private final RoleCredentials credentials = mock(RoleCredentials.class);
     private AmplifyService amplify;
     private AmplifyDomainService domains;
     private AmplifyCfnProvisioner provisioner;
@@ -57,7 +60,7 @@ class AmplifyCfnProvisionerTest {
 
     @BeforeEach
     void setUp() {
-        AmplifyTestServices services = AmplifyTestServices.create(ACCOUNT, REGION, -1);
+        AmplifyTestServices services = AmplifyTestServices.create(ACCOUNT, REGION, -1, credentials);
         amplify = spy(services.amplify());
         domains = services.domains();
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
@@ -115,6 +118,28 @@ class AmplifyCfnProvisionerTest {
         assertEquals("shop", amplify.getApp(updated.getAppId(), REGION).getName());
         assertEquals(Map.of("team", "web", "old", "1"), amplify.listTags(REGION, arn));
         assertFalse(app.getAttributes().containsKey(CfnRollback.AMPLIFY_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void anUpdateOfTheTagsTakesARoleAmplifyCannotAssumeButHasAlready() {
+        String role = "\"arn:aws:iam::000000000000:role/a\"";
+        StackResource app = create(APP, "{\"Name\":\"shop\",\"IAMServiceRole\":" + role + ",\"ComputeRoleArn\":" + role
+                + "}");
+        StackResource branch = create(BRANCH, "{\"AppId\":\"" + app.getAttributes().get("AppId")
+                + "\",\"BranchName\":\"main\",\"ComputeRoleArn\":" + role + "}");
+        when(credentials.refusal(any())).thenReturn(Optional.of("It is not trusted."));
+
+        update(app, "{\"Name\":\"shop\",\"IAMServiceRole\":" + role + ",\"ComputeRoleArn\":" + role
+                + ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"web\"}]}");
+        update(branch, "{\"AppId\":\"" + app.getAttributes().get("AppId")
+                + "\",\"BranchName\":\"main\",\"ComputeRoleArn\":" + role
+                + ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"web\"}]}");
+
+        assertEquals(Map.of("team", "web"), amplify.listTags(REGION, app.getPhysicalId()));
+        assertEquals(Map.of("team", "web"), amplify.listTags(REGION, branch.getPhysicalId()));
+        AwsException other = assertThrows(AwsException.class, () -> update(app,
+                "{\"Name\":\"shop\",\"IAMServiceRole\":\"arn:aws:iam::000000000000:role/b\"}"));
+        assertTrue(other.getMessage().contains("cannot assume the role"), other.getMessage());
     }
 
     @Test

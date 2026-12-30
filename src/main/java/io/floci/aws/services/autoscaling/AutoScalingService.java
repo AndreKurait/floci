@@ -1156,32 +1156,9 @@ public class AutoScalingService implements PassedRoleLookup {
                 if (elbClassicService != null) {
                     deregisterFromClassicLoadBalancers(elbClassicService, asg, leaving);
                 }
-                active.stream()
-                        .map(AsgInstance::getInstanceId)
-                        .filter(Objects::nonNull)
-                        .forEach(instanceId -> {
-                            try {
-                                AutoScalingEventPublisher.Termination termination =
-                                        terminateEc2Instances(asg, ec2Service, List.of(instanceId));
-                                terminating.add(instanceId);
-                                if (termination != null) {
-                                    try {
-                                        ScalingActivity activity = recordActivity(region, name,
-                                                "Terminating EC2 instance: " + instanceId,
-                                                "The Auto Scaling group was deleted.", "Successful");
-                                        termination.activity(List.of(instanceId), activity);
-                                    } catch (RuntimeException failure) {
-                                        LOG.warnv(failure, "Could not record termination event activity for {0}", instanceId);
-                                    }
-                                }
-                            }
-                            catch (AwsException e) {
-                                if (!"InvalidInstanceID.NotFound".equals(e.getErrorCode())) {
-                                    throw e;
-                                }
-                                // ForceDelete should remove stale ASG membership even if EC2 no longer has the instance.
-                            }
-                        });
+                if (!leaving.isEmpty()) {
+                    terminateOnDeletion(asg, leaving, terminating);
+                }
             }
             active.forEach(instance -> completeStandbyActivity(instance, "Cancelled",
                     "The Auto Scaling group was deleted."));
@@ -1202,21 +1179,58 @@ public class AutoScalingService implements PassedRoleLookup {
         }
     }
 
+    /** In one call, as each call waits until the network routes have followed. */
+    private void terminateOnDeletion(AutoScalingGroup asg, List<String> instanceIds, List<String> terminating) {
+        AutoScalingEventPublisher.Termination termination = terminationObserver(asg, instanceIds);
+        try {
+            terminateEc2Instances(asg, ec2Service, instanceIds, termination);
+        } catch (RuntimeException e) {
+            List<String> ending = termination == null ? List.of() : termination.ending();
+            recordDeletionTerminations(asg, ending, terminating, termination);
+            if (!(e instanceof AwsException aws) || !"InvalidInstanceID.NotFound".equals(aws.getErrorCode())) {
+                throw e;
+            }
+            // ForceDelete should remove stale ASG membership even if EC2 no longer has the instance. EC2 refuses the
+            // whole call for it, so the others go one by one.
+            if (instanceIds.size() > 1) {
+                instanceIds.stream().filter(instanceId -> !ending.contains(instanceId))
+                        .forEach(instanceId -> terminateOnDeletion(asg, List.of(instanceId), terminating));
+            }
+            return;
+        }
+        recordDeletionTerminations(asg, instanceIds, terminating, termination);
+    }
+
+    private void recordDeletionTerminations(AutoScalingGroup asg, List<String> instanceIds, List<String> terminating,
+                                            AutoScalingEventPublisher.Termination termination) {
+        terminating.addAll(instanceIds);
+        if (termination == null) {
+            return;
+        }
+        for (String instanceId : instanceIds) {
+            try {
+                ScalingActivity activity = recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
+                        "Terminating EC2 instance: " + instanceId, "The Auto Scaling group was deleted.", "Successful");
+                termination.activity(List.of(instanceId), activity);
+            } catch (RuntimeException failure) {
+                LOG.warnv(failure, "Could not record termination event activity for {0}", instanceId);
+            }
+        }
+    }
+
     void instanceLaunched(AutoScalingGroup group, Instance instance, ScalingActivity activity) {
         if (eventPublisher != null) {
             eventPublisher.launched(group, instance, activity);
         }
     }
 
-    AutoScalingEventPublisher.Termination terminateEc2Instances(AutoScalingGroup group, Ec2Service ec2,
-                                                                List<String> instanceIds) {
-        AutoScalingEventPublisher.Termination observer = terminationObserver(group, instanceIds);
+    private static void terminateEc2Instances(AutoScalingGroup group, Ec2Service ec2, List<String> instanceIds,
+                                              AutoScalingEventPublisher.Termination observer) {
         if (observer == null) {
             ec2.terminateInstances(group.getRegion(), instanceIds);
         } else {
             ec2.terminateInstancesWithCompletion(group.getRegion(), instanceIds, observer);
         }
-        return observer;
     }
 
     AutoScalingEventPublisher.Termination terminationObserver(AutoScalingGroup group, List<String> instanceIds) {

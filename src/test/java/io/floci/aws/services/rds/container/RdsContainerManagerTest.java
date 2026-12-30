@@ -17,6 +17,7 @@ import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.BackendAuthenticator;
 import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
@@ -63,6 +64,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,6 +79,8 @@ import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.regex.MatchResult;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -869,7 +873,7 @@ class RdsContainerManagerTest {
     }
 
     @Test
-    void aPostgresBackendsPasswordsStayOffEveryExecCommandLine() {
+    void aPostgresBackendsPasswordsStayOffEveryExecCommandLine() throws Exception {
         ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
         RdsContainerManager manager = managerOn(recordingDockerClient(execs, "rdsadmin\n"), 5432);
 
@@ -880,8 +884,30 @@ class RdsContainerManagerTest {
         String generated = handle.getPostgresSuperuser().password();
         assertEquals("rdsadmin", handle.getPostgresSuperuser().user());
         assertNoCommandLineNames(execs, generated, "Master-Secret-1");
-        assertEquals(2, execEnvironments(execs).stream().filter(env -> env.contains(generated)).count(),
+        assertFalse(execEnvironments(execs).stream().anyMatch(env -> env.contains(generated)),
+                "the server gets the verifier, never the password");
+        Pattern verifier = Pattern.compile("ALTER ROLE \"rdsadmin\" WITH PASSWORD E'(SCRAM-SHA-256\\$4096:([^$]+)\\$.*)';");
+        List<MatchResult> set = execEnvironments(execs).stream().flatMap(env -> verifier.matcher(env).results()).toList();
+        assertEquals(2, set.size(), "the start and the restore each set the generated password");
+        for (MatchResult statement : set) {
+            byte[] salt = Base64.getDecoder().decode(statement.group(2));
+            assertEquals(BackendAuthenticator.scramVerifier(generated, salt, 4096), statement.group(1));
+        }
+    }
+
+    @Test
+    void aPostgresServerWithoutScramGetsTheGeneratedPassword() {
+        ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
+        RdsContainerManager manager = managerOn(recordingDockerClient(execs, "rdsadmin\n90624\n"), 5432);
+
+        RdsContainerHandle handle = manager.start("db1", "vol1", DatabaseEngine.POSTGRES, "postgres:9.6-alpine",
+                "admin", "Master-Secret-1", "db");
+        manager.restorePostgresSnapshot("container-id", "admin", "-- dump\n");
+
+        String statement = "ALTER ROLE \"rdsadmin\" WITH PASSWORD E'" + handle.getPostgresSuperuser().password() + "';";
+        assertEquals(2, execEnvironments(execs).stream().filter(env -> env.contains(statement)).count(),
                 "the start and the restore each set the generated password");
+        assertNoCommandLineNames(execs, handle.getPostgresSuperuser().password());
     }
 
     @Test
@@ -1459,7 +1485,8 @@ class RdsContainerManagerTest {
         String blue = "arn:aws:rds:us-east-1:000000000000:db:blue";
         String green = "arn:aws:rds:us-east-1:000000000000:db:green";
         manager.start(blue, "blue", null, DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db");
-        RdsContainerHandle.PostgresSuperuser login = new RdsContainerHandle.PostgresSuperuser("rdsadmin", "secret");
+        RdsContainerHandle.PostgresSuperuser login = new RdsContainerHandle.PostgresSuperuser("rdsadmin", "secret",
+                "verifier");
         manager.getActiveHandle(blue).setPostgresSuperuser(login);
 
         manager.renameRuntime(blue, green, "green");

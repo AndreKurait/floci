@@ -113,7 +113,7 @@ class AmplifyGen3ServiceTest {
         create("shop", "");
         String connector = "arn:aws:amplifygen3:us-east-1:000000000000:network-connector/vpc";
         connect.put(new Gen3NetworkConnector(REGION, "vpc", connector, List.of("subnet-1"), List.of("sg-1"), ROLE,
-                List.of(), 1, null, Map.of()));
+                List.of(), 1, null, Map.of(), null));
         String update = "{\"NetworkConfig\":{\"BuildNetworkConnectorArn\":%s}}";
         for (String kept : List.of("\"" + connector + "\"", "null")) {
             assertEquals(json("{\"BuildNetworkConnectorArn\":\"" + connector + "\"}"), service.updateEnvironment(

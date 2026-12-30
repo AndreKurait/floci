@@ -186,6 +186,8 @@ public class RedshiftOperationsTest {
             }).when(mock).takeSnapshot(any(), eq("cluster-src"), eq("admin"), any(Path.class));
             when(mock.start(any(), eq("cluster-restored"), any(), any(), any(), any()))
                     .thenReturn(new RedshiftContainerHandle("c2", "cluster-restored", "localhost", 5440));
+            when(mock.resume(any(), eq("cluster-src"), any(), any()))
+                    .thenReturn(new RedshiftContainerHandle("c1", "cluster-src", "localhost", 5439));
             when(mock.getContainer(any(), eq("cluster-src")))
                     .thenReturn(Optional.of(new RedshiftContainerHandle("c1", "cluster-src", "localhost", 5439)));
         });
@@ -209,7 +211,7 @@ public class RedshiftOperationsTest {
             .body(containsString("<ClusterAvailabilityStatus>Available</ClusterAvailabilityStatus>"))
             .body(containsString("<AvailabilityZoneRelocationStatus>disabled</AvailabilityZoneRelocationStatus>"));
 
-        // 1b. RebootCluster: must preserve data (no Docker volume backs this container)
+        // 1b. RebootCluster
         given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", AUTH_HEADER)
