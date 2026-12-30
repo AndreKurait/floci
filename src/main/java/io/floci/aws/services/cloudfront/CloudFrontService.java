@@ -9,9 +9,11 @@ import io.floci.aws.core.common.CloudFrontEdgeDomain;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestHost;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
 import io.floci.aws.services.acm.AcmService;
@@ -45,6 +47,8 @@ import io.floci.aws.services.cloudfront.model.RealtimeLogConfig;
 import io.floci.aws.services.cloudfront.model.ResponseHeadersPolicy;
 import io.floci.aws.services.cloudfront.model.StreamingDistribution;
 import io.floci.aws.services.cloudfront.model.TenantCustomizations;
+import io.floci.aws.services.cloudfront.model.VpcOrigin;
+import io.floci.aws.services.cloudfront.model.VpcOriginEndpointConfig;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServerCertificateReferenceProvider;
 import io.floci.aws.services.route53.Route53Service;
@@ -222,12 +226,14 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             managedOriginRequestPolicies();
     private static final Map<String, CachePolicy> MANAGED_CACHE_POLICIES = managedCachePolicies();
     private static final String MANAGED_POLICY_ETAG = "E23ZP02F085DFQ";
+    private static final List<String> ORIGIN_HTTP_VERSIONS = List.of("http1.1", "http2");
 
     private final AccountAwareStorageBackend<Distribution> distStore;
     private final AccountAwareStorageBackend<ConnectionGroup> connectionGroupStore;
     private final AccountAwareStorageBackend<DistributionTenant> tenantStore;
-    /** Copies a tenant's distribution for serving, the way storage writes and reads it back. */
-    private final JsonMapper tenantViewMapper = JacksonConfig.jsonMapper();
+    private final AccountAwareStorageBackend<VpcOrigin> vpcOriginStore;
+    /** Copies a distribution, or its configuration alone, the way storage writes and reads it back. */
+    private final JsonMapper copyMapper = JacksonConfig.jsonMapper();
     private final StorageBackend<String, List<Invalidation>> invalidationStore;
     private final StorageBackend<String, List<Invalidation>> tenantInvalidationStore;
     private final StorageBackend<String, CachePolicy> cachePolicyStore;
@@ -255,6 +261,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     private final AcmService acm;
     private final Route53Service route53;
     private final String configuredDomainSuffix;
+    private final EmulatorConfig config;
     /**
      * Host suffixes under which every distribution is served as {@code <id><suffix>}, whatever
      * {@code floci.services.cloudfront.domain-suffix} makes the assigned domain name. They carry the
@@ -299,6 +306,8 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                 new TypeReference<Map<String, ConnectionGroup>>() {});
         this.tenantStore = factory.create("cloudfront", "cloudfront-distribution-tenants.json",
                 new TypeReference<Map<String, DistributionTenant>>() {});
+        this.vpcOriginStore = factory.create("cloudfront", "cloudfront-vpc-origins.json",
+                new TypeReference<Map<String, VpcOrigin>>() {});
         this.invalidationStore = factory.create("cloudfront", "cloudfront-invalidations.json",
                 new TypeReference<Map<String, List<Invalidation>>>() {});
         this.tenantInvalidationStore = factory.create("cloudfront", "cloudfront-tenant-invalidations.json",
@@ -335,6 +344,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                 new TypeReference<Map<String, MonitoringSubscription>>() {});
         this.accountId = config.defaultAccountId();
         this.regionResolver = regionResolver;
+        this.config = config;
         this.configuredDomainSuffix = config.services().cloudfront().domainSuffix().orElse(null);
         this.localDeliverySuffixes = localDeliverySuffixes(config);
         this.lambdaOriginHost = lambdaOriginHost(config);
@@ -350,6 +360,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         validateResponseHeadersPolicyReferences(dist.getConfig(), null);
         validateTrustedKeyGroups(dist.getConfig());
         validateOriginAccessControls(dist.getConfig());
+        validateVpcOrigins(dist.getConfig());
         validateConnectionMode(dist.getConfig());
         validateTenantConfigRules(dist.getConfig());
         validateViewerCertificateSettings(dist.getConfig(), DistributionWrite.CREATE);
@@ -358,7 +369,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             validateViewerCertificate(dist.getConfig());
             String id = generateDistributionId();
             dist.setId(id);
-            dist.setArn(arn("distribution/" + id));
+            dist.setArn(arn(CloudFrontResourceType.DISTRIBUTION.prefix() + id));
             dist.setDomainName(distributionDomainName(id, dist.getConfig(), null));
             dist.setStatus("Deployed");
             dist.setLastModifiedTime(Instant.now());
@@ -391,6 +402,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         validateResponseHeadersPolicyReferences(updated.getConfig(), id);
         validateTrustedKeyGroups(updated.getConfig());
         validateOriginAccessControls(updated.getConfig());
+        validateVpcOrigins(updated.getConfig());
         validateConnectionMode(updated.getConfig());
         // A distribution keeps the mode it was created in; an omitted mode reads as direct, as on the create.
         if (!effectiveConnectionMode(existing).equals(effectiveConnectionMode(updated))) {
@@ -674,6 +686,23 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         }
     }
 
+    /**
+     * Refuses a distribution that names a trust store or a connection function to check its viewers' certificates
+     * with. Floci has neither, so whatever is named does not exist, and a distribution kept without it would serve
+     * viewers nothing had checked. It is checked where the values are read, as nothing of them is stored.
+     *
+     * @param trustStoreId the {@code ViewerMtlsConfig}'s trust store, or null when none was given
+     * @param connectionFunctionId the {@code ConnectionFunctionAssociation}'s function, or null when none was given
+     */
+    public static void refuseMissingViewerChecks(String trustStoreId, String connectionFunctionId) {
+        if (trustStoreId != null) {
+            throw new AwsException("EntityNotFound", "The specified trust store does not exist.", 404);
+        }
+        if (connectionFunctionId != null) {
+            throw new AwsException("EntityNotFound", "The specified connection function does not exist.", 404);
+        }
+    }
+
     /** AWS's refusal of a direct-distribution field on a multi-tenant one, naming the field. */
     private static AwsException fieldNotForMultiTenantDistribution(String field) {
         return new AwsException("InvalidArgument",
@@ -878,18 +907,18 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                     origin.getConnectionTimeout(),
                     CloudFrontOriginTimeouts.MIN_CONNECTION_TIMEOUT_SECONDS,
                     CloudFrontOriginTimeouts.MAX_CONNECTION_TIMEOUT_SECONDS, " seconds");
-            Map<String, Object> customOriginConfig = origin.getCustomOriginConfig();
+            Map<String, Object> connection = connectionSettings(origin);
             int originReadTimeout = CloudFrontOriginTimeouts.DEFAULT_ORIGIN_READ_TIMEOUT_SECONDS;
-            if (customOriginConfig != null) {
+            if (connection != null) {
                 requireRange("InvalidOriginReadTimeout", "OriginReadTimeout",
-                        asIntOrNull(customOriginConfig.get("OriginReadTimeout")),
+                        asIntOrNull(connection.get("OriginReadTimeout")),
                         CloudFrontOriginTimeouts.MIN_ORIGIN_READ_TIMEOUT_SECONDS,
                         CloudFrontOriginTimeouts.MAX_ORIGIN_READ_TIMEOUT_SECONDS, " seconds");
                 requireRange("InvalidOriginKeepaliveTimeout", "OriginKeepaliveTimeout",
-                        asIntOrNull(customOriginConfig.get("OriginKeepaliveTimeout")),
+                        asIntOrNull(connection.get("OriginKeepaliveTimeout")),
                         CloudFrontOriginTimeouts.MIN_ORIGIN_KEEPALIVE_TIMEOUT_SECONDS,
                         CloudFrontOriginTimeouts.MAX_ORIGIN_KEEPALIVE_TIMEOUT_SECONDS, " seconds");
-                Integer readTimeout = asIntOrNull(customOriginConfig.get("OriginReadTimeout"));
+                Integer readTimeout = asIntOrNull(connection.get("OriginReadTimeout"));
                 if (readTimeout != null) {
                     originReadTimeout = readTimeout;
                 }
@@ -929,6 +958,11 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                     "The parameter " + field + " must be between " + min + " and " + max + unit + ".",
                     400);
         }
+    }
+
+    /** The part of an origin's configuration with its read and keep-alive timeouts; null for an S3 origin. */
+    static Map<String, Object> connectionSettings(Origin origin) {
+        return origin.getVpcOriginConfig() != null ? origin.getVpcOriginConfig() : origin.getCustomOriginConfig();
     }
 
     private static Integer asIntOrNull(Object value) {
@@ -1005,7 +1039,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         distStore.delete(id);
         invalidationStore.delete(id);
         tagStore.delete(existing.getArn());
-        tagStore.delete("distribution/" + id);
+        tagStore.delete(CloudFrontResourceType.DISTRIBUTION.prefix() + id);
         clearViewerFallbackReferences(id);
     }
 
@@ -1021,7 +1055,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (existing != null) {
             tagStore.delete(existing.getArn());
         }
-        tagStore.delete("distribution/" + id);
+        tagStore.delete(CloudFrontResourceType.DISTRIBUTION.prefix() + id);
         clearViewerFallbackReferences(id);
     }
 
@@ -1095,71 +1129,103 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
      * header. A distribution matches when the host equals its assigned CloudFront domain name
      * ({@code <id>.cloudfront.net}), one of its alternate domain names (CNAME aliases), or one of
      * the local delivery hostnames {@code <id>.cloudfront.localhost.floci.io} and
-     * {@code <id>.cloudfront.localhost}. A {@code tenant-only} distribution matches none of these: it is reached
-     * through its tenants' domains, where it answers as {@link #tenantView} describes. An exact name, an alias's or
-     * a tenant's, wins over a wildcard. Any port suffix is ignored and matching is case-insensitive. Returns
-     * {@code null} when nothing matches.
+     * {@code <id>.cloudfront.localhost}. A {@code tenant-only} distribution is reached only through
+     * its tenants' domains, where it answers as {@link #tenantView} describes. Exact names win over
+     * wildcards. Ports are ignored and matching is case-insensitive across accounts. Returns
+     * {@code null} when nothing matches or equally specific owners make the host ambiguous.
      */
     public Distribution findByHost(String host) {
-        if (host == null || host.isBlank()) {
-            return null;
+        return matchViewerHost(host).distribution();
+    }
+
+    record ViewerHostMatch(Distribution distribution, boolean ambiguous) {}
+
+    ViewerHostMatch matchViewerHost(String host) {
+        if (host == null || host.isBlank() || RequestHost.isOwnName(host, config)) {
+            return new ViewerHostMatch(null, false);
         }
         String hostname = RequestHost.withoutPort(host);
-        // Every request gets here once a distribution exists, so this lookup avoids copying strings.
-        String rawPrefix = AccountAwareStorageBackend.rawKey(distStore.accountId(), "");
-        List<Distribution> distributions = distStore.scanRaw(rawKey -> rawKey.startsWith(rawPrefix)).stream()
-                .filter(dist -> !isTenantOnly(dist.getConfig()))
-                .toList();
-        for (Distribution dist : distributions) {
-            if (hostname.equalsIgnoreCase(dist.getDomainName())) {
-                return dist;
+        Distribution best = null;
+        int bestSpecificity = -1;
+        boolean ambiguous = false;
+        for (Distribution dist : distStore.scanAllAccounts()) {
+            int specificity = viewerHostSpecificity(hostname, dist);
+            if (specificity > bestSpecificity) {
+                best = dist;
+                bestSpecificity = specificity;
+                ambiguous = false;
+            } else if (specificity >= 0 && specificity == bestSpecificity) {
+                ambiguous = true;
             }
         }
-        for (Distribution dist : distributions) {
-            DistributionConfig cfg = dist.getConfig();
-            if (cfg != null && cfg.getAliases() != null) {
-                for (String alias : cfg.getAliases()) {
-                    if (hostname.equalsIgnoreCase(alias)) {
-                        return dist;
+        Map<String, List<DistributionTenant>> tenantsByAccount = new LinkedHashMap<>();
+        for (AccountEntry<DistributionTenant> entry : tenantStore.scanAllAccountEntries(key -> true)) {
+            tenantsByAccount.computeIfAbsent(entry.accountId(), key -> new ArrayList<>()).add(entry.value());
+        }
+        for (Map.Entry<String, List<DistributionTenant>> account : tenantsByAccount.entrySet()) {
+            String bestDomain = null;
+            int specificity = -1;
+            for (DistributionTenant tenant : account.getValue()) {
+                Distribution parent = distStore.getForAccount(account.getKey(), tenant.getDistributionId()).orElse(null);
+                if (parent == null || !isTenantOnly(parent.getConfig())) {
+                    continue;
+                }
+                for (String domain : tenant.getDomains() == null ? List.<String>of() : tenant.getDomains()) {
+                    int candidate = hostname.equalsIgnoreCase(domain) ? Integer.MAX_VALUE - 1
+                            : wildcardAliasMatches(domain, hostname) ? domain.length() : -1;
+                    if (candidate > specificity) {
+                        bestDomain = domain;
+                        specificity = candidate;
                     }
                 }
             }
-        }
-        for (Distribution dist : distributions) {
-            if (matchesLocalDeliveryHost(hostname, dist.getId())) {
-                return dist;
-            }
-        }
-        String tenantRawPrefix = AccountAwareStorageBackend.rawKey(tenantStore.accountId(), "");
-        List<DistributionTenant> tenants = tenantStore.isEmptyInAllAccounts() ? List.of()
-                : tenantStore.scanRaw(rawKey -> rawKey.startsWith(tenantRawPrefix));
-        if (tenants.stream().anyMatch(tenant -> containsIgnoreCase(tenant.getDomains(), hostname))) {
-            return tenantView(holderOf(hostname, tenants));
-        }
-        Distribution best = null;
-        int bestSpecificity = -1;
-        for (Distribution dist : distributions) {
-            DistributionConfig cfg = dist.getConfig();
-            if (cfg == null || cfg.getAliases() == null) {
+            if (specificity < 0 || specificity < bestSpecificity) {
                 continue;
             }
-            for (String alias : cfg.getAliases()) {
-                if (wildcardAliasMatches(alias, hostname) && alias.length() > bestSpecificity) {
-                    best = dist;
-                    bestSpecificity = alias.length();
-                }
+            String domain = bestDomain;
+            Distribution view = RequestScopes.callAs(account.getKey(),
+                    () -> tenantView(holderOf(domain, account.getValue()), account.getKey()));
+            if (specificity > bestSpecificity) {
+                best = view;
+                bestSpecificity = specificity;
+                ambiguous = false;
+            } else {
+                ambiguous = true;
             }
         }
-        String bestTenantDomain = null;
-        for (DistributionTenant tenant : tenants) {
-            for (String domain : tenant.getDomains() == null ? List.<String>of() : tenant.getDomains()) {
-                if (wildcardAliasMatches(domain, hostname) && domain.length() > bestSpecificity) {
-                    bestTenantDomain = domain;
-                    bestSpecificity = domain.length();
-                }
-            }
+        return new ViewerHostMatch(ambiguous ? null : best, ambiguous);
+    }
+
+    private int viewerHostSpecificity(String hostname, Distribution distribution) {
+        if (isTenantOnly(distribution.getConfig())) {
+            return -1;
         }
-        return bestTenantDomain != null ? tenantView(holderOf(bestTenantDomain, tenants)) : best;
+        if (hostname.equalsIgnoreCase(distribution.getDomainName())) {
+            return Integer.MAX_VALUE;
+        }
+        DistributionConfig config = distribution.getConfig();
+        List<String> aliases = config != null && config.getAliases() != null ? config.getAliases() : List.of();
+        if (aliases.stream().anyMatch(hostname::equalsIgnoreCase)) {
+            return Integer.MAX_VALUE - 1;
+        }
+        if (matchesLocalDeliveryHost(hostname, distribution.getId())) {
+            return Integer.MAX_VALUE - 2;
+        }
+        return aliases.stream().filter(alias -> wildcardAliasMatches(alias, hostname))
+                .mapToInt(String::length).max().orElse(-1);
+    }
+
+    /**
+     * Reads the distribution's policies and keys in their owning account. Only configuration reads
+     * use this scope; origin authorization must retain the original viewer's identity.
+     * Storage owns this association, including persisted distributions with an older incorrect ARN.
+     */
+    <T> T readViewerConfiguration(Distribution distribution, Supplier<T> read) {
+        List<AccountEntry<Distribution>> owners = distStore.findAllAccountEntries(distribution.getId());
+        if (owners.size() != 1) {
+            throw new AwsException("NoSuchDistribution", "The specified distribution does not exist.", 404);
+        }
+        return RequestScopes.callAs(owners.getFirst().accountId(), read);
     }
 
     /**
@@ -1196,16 +1262,20 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
      * whose distribution isn't {@code tenant-only}.
      */
     private Distribution tenantView(DistributionTenant tenant) {
+        return tenantView(tenant, tenantStore.accountId());
+    }
+
+    private Distribution tenantView(DistributionTenant tenant, String accountId) {
         if (tenant == null || tenant.awaitsManagedCertificate()) {
             return null;
         }
-        Distribution parent = distStore.get(tenant.getDistributionId()).orElse(null);
+        Distribution parent = distStore.getForAccount(accountId, tenant.getDistributionId()).orElse(null);
         if (parent == null || !isTenantOnly(parent.getConfig())) {
             return null;
         }
         ConnectionGroup group = tenant.getConnectionGroupId() == null ? null
-                : connectionGroupStore.get(tenant.getConnectionGroupId()).orElse(null);
-        Distribution view = tenantViewMapper.convertValue(parent, Distribution.class);
+                : connectionGroupStore.getForAccount(accountId, tenant.getConnectionGroupId()).orElse(null);
+        Distribution view = copyMapper.convertValue(parent, Distribution.class);
         DistributionConfig config = view.getConfig();
         config.setEnabled(parent.getConfig().isEnabled() && !Boolean.FALSE.equals(tenant.getEnabled())
                 && (group == null || !Boolean.FALSE.equals(group.getEnabled())));
@@ -1307,7 +1377,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             if (tenantHoldsDomain(requested)) {
                 throw domainTaken();
             }
-            for (Distribution existing : distStore.scan(k -> true)) {
+            for (Distribution existing : distStore.scanAllAccounts()) {
                 if (existing.getId().equals(currentDistributionId) || existing.getConfig() == null
                         || existing.getConfig().getAliases() == null) {
                     continue;
@@ -1393,7 +1463,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                                         String viewerFallbackDistributionId) {
         String id = "cg_" + randomIdSuffix(24);
         group.setId(id);
-        group.setArn(regionResolver.buildGlobalArn("cloudfront", "connection-group/" + id));
+        group.setArn(regionResolver.buildGlobalArn("cloudfront", CloudFrontResourceType.CONNECTION_GROUP.prefix() + id));
         group.setName(name);
         group.setAnycastIpListId(anycastIpListId);
         group.setEnabled(enabled != null && enabled);
@@ -1461,21 +1531,19 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                                                               Boolean ipv6Enabled,
                                                               String viewerFallbackDistributionId) {
         return updateConnectionGroup(id, ifMatch, anycastIpListId, enabled, ipv6Enabled,
-                viewerFallbackDistributionId, null, null);
+                viewerFallbackDistributionId, null);
     }
 
     /**
      * The extended form the CloudFormation provisioner drives, where a template's presence of
-     * {@code ViewerFallback} and of {@code Tags} is known. {@code clearViewerFallback} removes the
-     * fallback distribution instead of keeping the stored one, and a non-null {@code tags} replaces
-     * the group's tags wholesale (an empty map removes them all); null leaves each as it is.
+     * {@code ViewerFallback} is known. {@code clearViewerFallback} removes the fallback distribution
+     * instead of keeping the stored one; null leaves it as it is.
      */
     public synchronized ConnectionGroup updateConnectionGroup(String id, String ifMatch,
                                                               String anycastIpListId, Boolean enabled,
                                                               Boolean ipv6Enabled,
                                                               String viewerFallbackDistributionId,
-                                                              Boolean clearViewerFallback,
-                                                              Map<String, String> tags) {
+                                                              Boolean clearViewerFallback) {
         requireIfMatch(ifMatch);
         ConnectionGroup group = requireConnectionGroup(id);
         requireCurrentEtag(group, ifMatch);
@@ -1494,24 +1562,23 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         } else if (viewerFallbackDistributionId != null) {
             group.setViewerFallbackDistributionId(viewerFallbackDistributionId);
         }
-        if (tags != null) {
-            replaceConnectionGroupTags(group, tags);
-        }
         group.setLastModifiedTime(Instant.now());
         group.setEtag("E" + randomIdSuffix(12));
         connectionGroupStore.put(id, group);
         return group;
     }
 
-    /** Drives the group's tags to the desired set, the model field echoing what the store keeps. */
-    private void replaceConnectionGroupTags(ConnectionGroup group, Map<String, String> tags) {
-        if (tags.isEmpty()) {
-            tagStore.delete(group.getArn());
-            group.setTags(null);
-            return;
-        }
-        tagStore.put(group.getArn(), new LinkedHashMap<>(tags));
-        group.setTags(new LinkedHashMap<>(tags));
+    /** Puts back the settings {@code before} holds, none included, under a new entity tag. */
+    public synchronized ConnectionGroup restoreConnectionGroup(ConnectionGroup before) {
+        ConnectionGroup group = requireConnectionGroup(before.getId());
+        group.setAnycastIpListId(before.getAnycastIpListId());
+        group.setEnabled(before.getEnabled());
+        group.setIpv6Enabled(before.getIpv6Enabled());
+        group.setViewerFallbackDistributionId(before.getViewerFallbackDistributionId());
+        group.setLastModifiedTime(Instant.now());
+        group.setEtag("E" + randomIdSuffix(12));
+        connectionGroupStore.put(group.getId(), group);
+        return group;
     }
 
     /** One copy of the stale-If-Match refusal the group writes share. */
@@ -1609,6 +1676,129 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         return sb.toString();
     }
 
+    // ── VPC origins ───────────────────────────────────────────────────────────
+
+    /** Refuses a name another VPC origin of the account than {@code id} has. */
+    void requireFreeVpcOriginName(String name, String id) {
+        if (vpcOriginStore.scan(key -> true).stream().anyMatch(origin -> !origin.id().equals(id)
+                && origin.endpointConfig().name().equals(name))) {
+            throw new AwsException("EntityAlreadyExists", "The VPC origin " + name + " already exists.", 409);
+        }
+    }
+
+    synchronized VpcOrigin addVpcOrigin(VpcOriginEndpointConfig endpoint, String vpcId, String securityGroupId,
+                                        Map<String, String> tags) {
+        requireFreeVpcOriginName(endpoint.name(), null);
+        String id = "vo_" + randomIdSuffix(22);
+        Instant now = Instant.now();
+        VpcOrigin origin = new VpcOrigin(id, arn(CloudFrontResourceType.VPC_ORIGIN.prefix() + id),
+                regionResolver.getAccountId(), "Deployed", now, now, "E" + randomIdSuffix(12), endpoint, vpcId,
+                securityGroupId);
+        if (tags != null && !tags.isEmpty()) {
+            tagStore.put(origin.arn(), tags);
+        }
+        vpcOriginStore.put(id, origin);
+        return origin;
+    }
+
+    public VpcOrigin getVpcOrigin(String id) {
+        return vpcOriginStore.get(id).orElseThrow(() -> noSuchVpcOrigin(id));
+    }
+
+    /** The VPC origins of every account. */
+    Collection<VpcOrigin> allVpcOrigins() {
+        return vpcOriginStore.scanAllAccounts();
+    }
+
+    public List<VpcOrigin> listVpcOrigins(String marker, int maxItems) {
+        List<VpcOrigin> all = new ArrayList<>(vpcOriginStore.scan(key -> true));
+        all.sort(Comparator.comparing(VpcOrigin::id));
+        return paginate(all, marker, maxItems, VpcOrigin::id);
+    }
+
+    synchronized VpcOrigin replaceVpcOrigin(String id, String ifMatch, VpcOriginEndpointConfig endpoint,
+                                            String vpcId, String securityGroupId) {
+        VpcOrigin current = requireVpcOriginToChange(id, ifMatch, "CannotUpdateEntityWhileInUse");
+        requireFreeVpcOriginName(endpoint.name(), id);
+        VpcOrigin updated = new VpcOrigin(id, current.arn(), current.accountId(), current.status(),
+                current.createdTime(), Instant.now(), "E" + randomIdSuffix(12), endpoint, vpcId, securityGroupId);
+        vpcOriginStore.put(id, updated);
+        return updated;
+    }
+
+    synchronized VpcOrigin removeVpcOrigin(String id, String ifMatch) {
+        VpcOrigin current = requireVpcOriginToChange(id, ifMatch, "CannotDeleteEntityWhileInUse");
+        vpcOriginStore.delete(id);
+        tagStore.delete(current.arn());
+        return current;
+    }
+
+    /** The VPC origin as {@code ifMatch} has read it, refused with {@code inUse} while a distribution has it. */
+    synchronized VpcOrigin requireVpcOriginToChange(String id, String ifMatch, String inUse) {
+        requireIfMatch(ifMatch);
+        VpcOrigin current = getVpcOrigin(id);
+        if (!current.etag().equals(ifMatch)) {
+            throw new AwsException("PreconditionFailed",
+                    "The specified If-Match didn't match the ETag header.", 412);
+        }
+        if (!distributionsWithVpcOrigin(id).isEmpty()) {
+            throw new AwsException(inUse, "The VPC origin " + id + " is still used by a distribution.", 409);
+        }
+        return current;
+    }
+
+    private static AwsException noSuchVpcOrigin(String id) {
+        return new AwsException("EntityNotFound", "The VPC origin " + id + " does not exist.", 404);
+    }
+
+    public List<String> listDistributionsByVpcOriginId(String id, String marker, int maxItems) {
+        getVpcOrigin(id);
+        return paginate(distributionsWithVpcOrigin(id), marker, maxItems, Function.identity());
+    }
+
+    private List<String> distributionsWithVpcOrigin(String id) {
+        return distStore.scan(key -> true).stream()
+                .filter(distribution -> distribution.getConfig() != null
+                        && distribution.getConfig().getOrigins() != null
+                        && distribution.getConfig().getOrigins().stream().anyMatch(origin ->
+                                origin.getVpcOriginConfig() != null
+                                        && id.equals(origin.getVpcOriginConfig().get("VpcOriginId"))))
+                .map(Distribution::getId).sorted().toList();
+    }
+
+    /**
+     * Each VPC origin an origin names is one of the account, as Floci shares none between accounts, and is the
+     * origin's only configuration.
+     */
+    private void validateVpcOrigins(DistributionConfig config) {
+        if (config == null || config.getOrigins() == null) {
+            return;
+        }
+        for (Origin origin : config.getOrigins()) {
+            Map<String, Object> vpcOrigin = origin == null ? null : origin.getVpcOriginConfig();
+            if (vpcOrigin == null) {
+                continue;
+            }
+            if (origin.getS3OriginConfig() != null || origin.getCustomOriginConfig() != null) {
+                throw new AwsException("InvalidArgument", "The origin " + origin.getId()
+                        + " can have only one of S3OriginConfig, CustomOriginConfig and VpcOriginConfig.", 400);
+            }
+            Object version = vpcOrigin.get("OriginHttpVersion");
+            if (version != null && !ORIGIN_HTTP_VERSIONS.contains(version)) {
+                throw new AwsException("InvalidArgument", "The parameter OriginHttpVersion must be one of "
+                        + String.join(", ", ORIGIN_HTTP_VERSIONS) + ".", 400);
+            }
+            if (!(vpcOrigin.get("VpcOriginId") instanceof String id) || id.isBlank()) {
+                throw new AwsException("InvalidArgument", "The parameter VpcOriginId is required.", 400);
+            }
+            Object owner = vpcOrigin.get("OwnerAccountId");
+            if (owner != null && !owner.equals(regionResolver.getAccountId())) {
+                throw noSuchVpcOrigin(id);
+            }
+            getVpcOrigin(id);
+        }
+    }
+
     // ── Distribution tenants ──────────────────────────────────────────────────
 
     public synchronized DistributionTenant createDistributionTenant(String distributionId, String name,
@@ -1652,7 +1842,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         DistributionTenant tenant = new DistributionTenant();
         String id = "dt_" + randomIdSuffix(TENANT_ID_SUFFIX_LENGTH);
         tenant.setId(id);
-        tenant.setArn(regionResolver.buildGlobalArn("cloudfront", "distribution-tenant/" + id));
+        tenant.setArn(regionResolver.buildGlobalArn("cloudfront", CloudFrontResourceType.DISTRIBUTION_TENANT.prefix() + id));
         tenant.setName(name);
         tenant.setDistributionId(distributionId);
         tenant.setConnectionGroupId(groupId);
@@ -1990,7 +2180,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             for (String alias : config == null || config.getAliases() == null ? List.<String>of()
                     : config.getAliases()) {
                 if (domainsOverlap(domain, alias)) {
-                    conflicts.add(new DomainConflict(alias, "distribution", entry.value().getId(), entry.accountId()));
+                    conflicts.add(new DomainConflict(alias, CloudFrontResourceType.DISTRIBUTION.stem(), entry.value().getId(), entry.accountId()));
                 }
             }
         }
@@ -2002,7 +2192,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             List<String> domains = entry.value().getDomains();
             for (String held : domains == null ? List.<String>of() : domains) {
                 if (domainsOverlap(domain, held)) {
-                    conflicts.add(new DomainConflict(held, "distribution-tenant", entry.value().getId(),
+                    conflicts.add(new DomainConflict(held, CloudFrontResourceType.DISTRIBUTION_TENANT.stem(), entry.value().getId(),
                             entry.accountId()));
                 }
             }
@@ -2053,6 +2243,19 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     private static String halfHidden(String value) {
         int hidden = value.length() / 2;
         return "*".repeat(hidden) + value.substring(hidden);
+    }
+
+    /**
+     * The ARNs of the tenants {@link #getDistributionTenantByDomain} may answer for {@code domain}, without reading a
+     * certificate's status anew as that call does: the one holding it, or, while a managed certificate awaits issue,
+     * each that claims it, since the status read then may decide between them.
+     */
+    List<String> distributionTenantArnsByDomain(String domain) {
+        List<DistributionTenant> claimants = tenantStore.scan(k -> true).stream()
+                .filter(tenant -> containsIgnoreCase(tenant.getDomains(), domain))
+                .sorted(TENANT_CLAIM_ORDER).toList();
+        return claimants.stream().limit(claimants.stream().anyMatch(DistributionTenant::awaitsManagedCertificate)
+                ? claimants.size() : 1).map(DistributionTenant::getArn).toList();
     }
 
     /** The tenant holding {@code domain}, in {@link #TENANT_CLAIM_ORDER} when more than one claims it. */
@@ -3501,6 +3704,11 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     // ── CloudFront Functions ──────────────────────────────────────────────────
 
+    /** Executes a read on the contextual service's monitor, shared by the existing function writers. */
+    public synchronized <T> T readFunctionState(Supplier<T> read) {
+        return read.get();
+    }
+
     public CloudFrontFunction createFunction(CloudFrontFunction fn) {
         return createFunction(fn, Map.of());
     }
@@ -3530,7 +3738,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     /** The ARN of the function {@code name}, which is the one its tags are kept under. */
     public String functionArn(String name) {
-        return arn("function/" + name);
+        return arn(CloudFrontResourceType.FUNCTION.prefix() + name);
     }
 
     public CloudFrontFunction describeFunction(String name, String stage) {
@@ -3672,6 +3880,11 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         return keyValueStores.create(name, comment);
     }
 
+    /** Creates a store that has the pairs {@code items} from the start, as one with an import source has. */
+    public KeyValueStore createKeyValueStore(String name, String comment, Map<String, String> items) {
+        return keyValueStores.create(name, comment, items);
+    }
+
     public KeyValueStore describeKeyValueStore(String name) {
         return keyValueStores.describe(name);
     }
@@ -3727,19 +3940,30 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     public synchronized void tagResource(String arn, Map<String, String> tags) {
         Map<String, String> existing = new LinkedHashMap<>(tagStore.get(arn).orElse(new LinkedHashMap<>()));
         existing.putAll(tags);
-        tagStore.put(arn, existing);
+        storeTags(arn, existing);
     }
 
     public synchronized void untagResource(String arn, List<String> tagKeys) {
         Map<String, String> existing = new LinkedHashMap<>(tagStore.get(arn).orElse(new LinkedHashMap<>()));
         tagKeys.forEach(existing::remove);
-        tagStore.put(arn, existing);
+        storeTags(arn, existing);
+    }
+
+    /** GetConnectionGroup answers the group's tags as well, so the group holds the same ones. */
+    private void storeTags(String arn, Map<String, String> tags) {
+        tagStore.put(arn, tags);
+        connectionGroupStore.scan(key -> true).stream().filter(group -> arn.equals(group.getArn())).findFirst()
+                .ifPresent(group -> {
+                    group.setTags(tags.isEmpty() ? null : new LinkedHashMap<>(tags));
+                    connectionGroupStore.put(group.getId(), group);
+                });
     }
 
     // ── Continuous Deployment Policies ───────────────────────────────────────
 
     public synchronized ContinuousDeploymentPolicy createContinuousDeploymentPolicy(
             ContinuousDeploymentPolicy policy) {
+        ContinuousDeploymentPolicyCodec.validate(policy);
         policy.setId(UUID.randomUUID().toString());
         policy.setLastModifiedTime(Instant.now());
         policy.setEtag(UUID.randomUUID().toString());
@@ -3760,6 +3984,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             throw new AwsException("InvalidIfMatchVersion",
                     "The If-Match version is missing or not valid for the resource.", 400);
         }
+        ContinuousDeploymentPolicyCodec.validate(updated);
         updated.setId(id);
         updated.setLastModifiedTime(Instant.now());
         updated.setEtag(UUID.randomUUID().toString());
@@ -3784,15 +4009,28 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     // ── CopyDistribution ──────────────────────────────────────────────────────
 
-    public synchronized Distribution copyDistribution(String primaryDistributionId, String callerReference,
+    /**
+     * Makes a staging distribution with a configuration of its own, which starts as the primary's does. The primary
+     * is only read.
+     *
+     * @param ifMatch the version of the primary to copy, or null to copy it as it is now
+     */
+    public synchronized Distribution copyDistribution(String primaryDistributionId, String ifMatch,
+                                                       String callerReference, boolean enabled,
                                                        Map<String, String> tags) {
         Distribution primary = getDistribution(primaryDistributionId);
-        Distribution copy = new Distribution();
-        copy.setConfig(primary.getConfig());
-        if (copy.getConfig() != null) {
-            copy.getConfig().setCallerReference(callerReference);
-            copy.getConfig().setStaging(true);
+        if (ifMatch != null && !ifMatch.equals(primary.getEtag())) {
+            throw new AwsException("InvalidIfMatchVersion",
+                    "The If-Match version is missing or not valid for the resource.", 400);
         }
+        DistributionConfig config = copyMapper.convertValue(primary.getConfig(), DistributionConfig.class);
+        if (config != null) {
+            config.setCallerReference(callerReference);
+            config.setStaging(true);
+            config.setEnabled(enabled);
+        }
+        Distribution copy = new Distribution();
+        copy.setConfig(config);
         return createDistribution(copy, tags);
     }
 
@@ -3884,6 +4122,24 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             return null;
         }
         return publicKeyStore.get(keyPairId).map(PublicKey::getEncodedKey).orElse(null);
+    }
+
+    /** The accounts that the cache behaviors of {@code config} trust as signers, each once. */
+    static List<String> activeTrustedSigners(DistributionConfig config) {
+        LinkedHashSet<String> accounts = new LinkedHashSet<>();
+        if (config != null) {
+            DefaultCacheBehavior dflt = config.getDefaultCacheBehavior();
+            if (dflt != null && dflt.isTrustedSignersEnabled() && dflt.getTrustedSigners() != null) {
+                accounts.addAll(dflt.getTrustedSigners());
+            }
+            List<CacheBehavior> behaviors = config.getCacheBehaviors();
+            for (CacheBehavior behavior : behaviors == null ? List.<CacheBehavior>of() : behaviors) {
+                if (behavior.isTrustedSignersEnabled() && behavior.getTrustedSigners() != null) {
+                    accounts.addAll(behavior.getTrustedSigners());
+                }
+            }
+        }
+        return List.copyOf(accounts);
     }
 
     public List<KeyGroup> activeTrustedKeyGroups(DistributionConfig config) {
@@ -4121,7 +4377,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             throw new AwsException("RealtimeLogConfigAlreadyExists",
                     "A real-time log configuration with this name already exists.", 409);
         }
-        String arn = arn("realtime-log-config/" + cfg.getName());
+        String arn = arn(CloudFrontResourceType.REALTIME_LOG_CONFIG.resource(cfg.getName()));
         cfg.setArn(arn);
         realtimeLogConfigStore.put(cfg.getName(), cfg);
         return cfg;
@@ -4133,7 +4389,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         }
         if (AwsArnUtils.looksLikeArn(nameOrArn)) {
             // The ARN must equal the stored one, so another account's ARN ending in the same name misses.
-            String name = nameOrArn.substring(nameOrArn.lastIndexOf('/') + 1);
+            String name = AwsArnUtils.afterLastSlash(nameOrArn);
             return realtimeLogConfigStore.get(name).filter(c -> nameOrArn.equals(c.getArn())).orElseThrow(() ->
                     new AwsException("NoSuchRealtimeLogConfig",
                             "The specified real-time log configuration does not exist.", 404));
@@ -4141,6 +4397,10 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         return realtimeLogConfigStore.get(nameOrArn).orElseThrow(() ->
                 new AwsException("NoSuchRealtimeLogConfig",
                         "The specified real-time log configuration does not exist.", 404));
+    }
+
+    public synchronized RealtimeLogConfig updateRealtimeLogConfig(RealtimeLogConfig updated) {
+        return updateRealtimeLogConfig(updated, updated.getName(), null, false);
     }
 
     /**
@@ -4176,7 +4436,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (updated.getFields() == null || updated.getFields().isEmpty()) {
             updated.setFields(existing.getFields());
         }
-        updated.setArn(arn("realtime-log-config/" + updated.getName()));
+        updated.setArn(arn(CloudFrontResourceType.REALTIME_LOG_CONFIG.resource(updated.getName())));
         realtimeLogConfigStore.put(updated.getName(), updated);
         return updated;
     }
@@ -4204,7 +4464,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                                                                           Map<String, String> tags) {
         String id = generateDistributionId();
         sd.setId(id);
-        sd.setArn(arn("streaming-distribution/" + id));
+        sd.setArn(arn(CloudFrontResourceType.STREAMING_DISTRIBUTION.prefix() + id));
         sd.setDomainName(domainNameFor(id));
         sd.setStatus("Deployed");
         sd.setLastModifiedTime(Instant.now());
@@ -4257,6 +4517,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public synchronized FieldLevelEncryptionConfig createFieldLevelEncryptionConfig(
             FieldLevelEncryptionConfig cfg) {
+        FieldLevelEncryptionConfigCodec.profileIds(cfg).forEach(this::getFieldLevelEncryptionProfile);
         cfg.setId(UUID.randomUUID().toString());
         cfg.setLastModifiedTime(Instant.now());
         cfg.setEtag(UUID.randomUUID().toString());
@@ -4275,6 +4536,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             throw new AwsException("InvalidIfMatchVersion",
                     "The If-Match version is missing or not valid for the resource.", 400);
         }
+        FieldLevelEncryptionConfigCodec.profileIds(updated).forEach(this::getFieldLevelEncryptionProfile);
         updated.setId(id);
         updated.setLastModifiedTime(Instant.now());
         updated.setEtag(UUID.randomUUID().toString());
@@ -4301,6 +4563,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public synchronized FieldLevelEncryptionProfile createFieldLevelEncryptionProfile(
             FieldLevelEncryptionProfile profile) {
+        FieldLevelEncryptionConfigCodec.publicKeyIds(profile).forEach(this::getPublicKey);
         profile.setId(UUID.randomUUID().toString());
         profile.setLastModifiedTime(Instant.now());
         profile.setEtag(UUID.randomUUID().toString());
@@ -4324,6 +4587,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             throw new AwsException("InvalidIfMatchVersion",
                     "The If-Match version is missing or not valid for the resource.", 400);
         }
+        FieldLevelEncryptionConfigCodec.publicKeyIds(updated).forEach(this::getPublicKey);
         updated.setId(id);
         updated.setLastModifiedTime(Instant.now());
         updated.setEtag(UUID.randomUUID().toString());
@@ -4360,6 +4624,10 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         return monitoringStore.get(distributionId).orElseThrow(CloudFrontErrors::noSuchMonitoringSubscription);
     }
 
+    public boolean hasMonitoringSubscription(String distributionId) {
+        return monitoringStore.get(distributionId).isPresent();
+    }
+
     public synchronized void deleteMonitoringSubscription(String distributionId) {
         getMonitoringSubscription(distributionId);
         monitoringStore.delete(distributionId);
@@ -4369,7 +4637,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     /** A CloudFront ARN: global, so it carries no region and takes the request's partition. */
     public String arn(String resource) {
-        return regionResolver.buildGlobalArn("cloudfront", accountId, resource);
+        return regionResolver.buildGlobalArn("cloudfront", resource);
     }
 
     private static String generateDistributionId() {

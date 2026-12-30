@@ -7,13 +7,12 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
-import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.DomainNames;
+import io.floci.aws.core.common.ProtocolErrorResponses;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestUriRewrite;
 import io.floci.aws.core.common.ResteasyRequests;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.lifecycle.ControlPlaneNotFoundFilter;
 import io.floci.aws.services.amplify.AmplifySiteFilter;
@@ -30,8 +29,6 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.PreMatching;
-import jakarta.ws.rs.core.MediaType;
-import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriBuilder;
 import jakarta.ws.rs.ext.Provider;
 
@@ -39,12 +36,14 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 @Provider
 @PreMatching
@@ -58,6 +57,8 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
     private final Instance<S3AccessPointService> accessPointServiceInstance;
     private final RequestContext requestState;
     private final CurrentVertxRequest currentVertxRequest;
+    /** Whether a host is one of Floci's own names: such a host never names a bucket by its existing first label. */
+    private final Predicate<String> flociOwnHost;
 
     /**
      * Hostname suffixes for which a bare {@code s3.<suffix>} Host header is Floci's own
@@ -105,6 +106,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
                         ? EmbeddedDnsServer.DEFAULT_SUFFIX
                         : extractHostnameFromUrl(config.baseUrl()));
         this.serviceHostSuffixes = buildServiceHostSuffixes(config.hostname(), LocalStackParity.withDnsSuffixes(config.dns().extraSuffixes()));
+        this.flociOwnHost = host -> RequestHost.isOwnName(host, config);
         this.s3ServiceInstance = s3ServiceInstance;
         this.accessPointServiceInstance = accessPointServiceInstance;
         this.requestState = requestState;
@@ -118,6 +120,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
     S3VirtualHostFilter(Optional<String> hostname, Optional<List<String>> extraSuffixes) {
         this.baseHostname = hostname.orElse("localhost");
         this.serviceHostSuffixes = buildServiceHostSuffixes(hostname, extraSuffixes);
+        this.flociOwnHost = host -> false;
         this.s3ServiceInstance = null;
         this.accessPointServiceInstance = null;
         this.requestState = new RequestContext();
@@ -127,6 +130,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
     S3VirtualHostFilter(Instance<S3Service> s3ServiceInstance) {
         this.baseHostname = "localhost";
         this.serviceHostSuffixes = buildServiceHostSuffixes(Optional.empty(), Optional.empty());
+        this.flociOwnHost = host -> false;
         this.s3ServiceInstance = s3ServiceInstance;
         this.accessPointServiceInstance = null;
         this.requestState = new RequestContext();
@@ -138,6 +142,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
                         RequestContext requestState) {
         this.baseHostname = "localhost";
         this.serviceHostSuffixes = buildServiceHostSuffixes(Optional.empty(), Optional.empty());
+        this.flociOwnHost = host -> false;
         this.s3ServiceInstance = s3ServiceInstance;
         this.accessPointServiceInstance = accessPointServiceInstance;
         this.requestState = requestState;
@@ -211,7 +216,8 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         }
 
         String bucket = extractBucket(host, baseHostname, serviceHostSuffixes);
-        if (bucket == null && signedForS3 && s3ServiceInstance != null && s3ServiceInstance.isResolvable()) {
+        if (bucket == null && signedForS3 && !flociOwnHost.test(host) && s3ServiceInstance != null
+                && s3ServiceInstance.isResolvable()) {
             bucket = extractBucketFromExisting(host, s3ServiceInstance.get());
         }
         if (bucket == null) {
@@ -237,13 +243,14 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
                 // Served at its own Region's endpoint, as on its s3-accesspoint host; a host naming no Region is not
                 // regional.
                 String hostRegion = hostRegion(host);
-                if (ap.isEmpty() || hostRegion != null && !hostRegion.equals(ap.get().getRegion())) {
+                if (ap.isPresent() && (hostRegion == null || hostRegion.equals(ap.get().getRegion()))) {
+                    routedAccessPoint = ap.get();
+                    requestedName = bucket;
+                    bucket = routedAccessPoint.getBucket();
+                } else if (!createsBucket(requestContext, path)) {
                     abortNoSuchAccessPoint(requestContext, bucket);
                     return;
                 }
-                routedAccessPoint = ap.get();
-                requestedName = bucket;
-                bucket = routedAccessPoint.getBucket();
             }
         }
 
@@ -371,11 +378,25 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         if (firstSegmentDecoded.endsWith("-s3alias")) {
             Optional<S3AccessPoint> found = apService.findByAlias(firstSegmentDecoded).filter(ap -> servedAt(host, ap));
             if (found.isEmpty()) {
-                abortNoSuchAccessPoint(requestContext, firstSegmentDecoded);
+                if (!createsBucket(requestContext, afterFirst)) {
+                    abortNoSuchAccessPoint(requestContext, firstSegmentDecoded);
+                }
                 return;
             }
             rewritePathStyleAccessPoint(requestContext, uri, found.get(), afterFirst, firstSegmentDecoded);
         }
+    }
+
+    /**
+     * Whether the request is a CreateBucket: a {@code PUT} with no key and no sub-resource. The name it gives is the
+     * bucket's to make, so {@link S3Controller} answers it where no access point has it.
+     */
+    private boolean createsBucket(ContainerRequestContext requestContext, String keyPath) {
+        String sentPath = currentSentPath();
+        return "PUT".equals(requestContext.getMethod()) && (keyPath.isEmpty() || "/".equals(keyPath))
+                && (sentPath == null || !sentPath.endsWith("//"))
+                && Collections.disjoint(ResteasyRequests.queryParameters(requestContext).keySet(),
+                        S3BucketSubresources.vendored().names());
     }
 
     private void rewritePathStyleAccessPoint(ContainerRequestContext requestContext, URI uri,
@@ -411,19 +432,9 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
 
     private static void abortNoSuchAccessPoint(ContainerRequestContext requestContext, String accessPointName) {
         AwsException missing = S3AccessPointService.noSuchAccessPoint();
-        String xml = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("Error")
-                .elem("Code", missing.getErrorCode())
-                .elem("Message", missing.getMessage())
-                .elem("AccessPointName", accessPointName != null ? accessPointName : "")
-                .elem("RequestId", AwsRequestIds.current())
-                .end("Error")
-                .build();
-        requestContext.abortWith(Response.status(missing.getHttpStatus())
-                .type(MediaType.APPLICATION_XML)
-                .entity(xml)
-                .build());
+        requestContext.abortWith(ProtocolErrorResponses.s3Error(missing.getHttpStatus(), missing.getErrorCode(),
+                missing.getMessage(),
+                xml -> xml.elem("AccessPointName", accessPointName != null ? accessPointName : "")).build());
     }
 
     private static String urlDecodeSegment(String segment) {

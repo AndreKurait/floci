@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.testing.AwsSdkErrors;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -10,9 +11,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.InvalidArnException;
+import software.amazon.awssdk.services.sfn.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.sfn.model.StateMachineDoesNotExistException;
 import software.amazon.awssdk.services.sfn.model.StateMachineType;
-import software.amazon.awssdk.services.sfn.model.StateMachineTypeNotSupportedException;
 
 import java.util.UUID;
 
@@ -68,16 +69,17 @@ class StepFunctionsListExecutionsMissingMachineIntegrationTest {
         }
     }
 
+    /** As aws-emulator-evaluation-suite express-state-machine-type-restrictions records it. */
     @Test
     void listExecutionsRefusesAnExpressStateMachine() {
         String machine = createMachine(StateMachineType.EXPRESS);
         try {
-            StateMachineTypeNotSupportedException refused = assertThrows(StateMachineTypeNotSupportedException.class,
-                    () -> sfn.listExecutions(request -> request.stateMachineArn(machine)));
-            assertEquals(400, refused.statusCode());
-            assertEquals("StateMachineTypeNotSupported", refused.awsErrorDetails().errorCode());
-            assertEquals("This operation is not supported by this type of state machine",
-                    refused.awsErrorDetails().errorMessage());
+            assertExpressRefused(machine);
+            String version = sfn.publishStateMachineVersion(request -> request.stateMachineArn(machine))
+                    .stateMachineVersionArn();
+            sfn.startExecution(request -> request.stateMachineArn(version));
+            assertExpressRefused(machine);
+            assertExpressRefused(version);
         } finally {
             sfn.deleteStateMachine(request -> request.stateMachineArn(machine));
         }
@@ -88,10 +90,19 @@ class StepFunctionsListExecutionsMissingMachineIntegrationTest {
                 .definition(DEFINITION).roleArn(ROLE).type(type)).stateMachineArn();
     }
 
+    private void assertExpressRefused(String stateMachineArn) {
+        AwsSdkErrors.assertAwsError("StateMachineTypeNotSupported", 400,
+                "This operation is not supported by this type of state machine",
+                () -> sfn.listExecutions(request -> request.stateMachineArn(stateMachineArn)));
+    }
+
     @Test
-    void listExecutionsByMapRunArnAloneStillAnswersAList() {
+    void listExecutionsRefusesAMapRunThatDoesNotExist() {
         String mapRun = "arn:aws:states:us-east-1:" + ACCOUNT + ":mapRun:map-" + UUID.randomUUID() + "/run:" + UUID.randomUUID();
 
-        assertEquals(0, sfn.listExecutions(request -> request.mapRunArn(mapRun)).executions().size());
+        ResourceNotFoundException refused = assertThrows(ResourceNotFoundException.class,
+                () -> sfn.listExecutions(request -> request.mapRunArn(mapRun)));
+        assertEquals(400, refused.statusCode());
+        assertEquals("ResourceNotFound", refused.awsErrorDetails().errorCode());
     }
 }

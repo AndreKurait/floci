@@ -2,6 +2,7 @@ package io.floci.aws.services.ram;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -92,7 +93,9 @@ public class RamController {
     public Response createResourceShare(@Context HttpHeaders headers, String body) {
         JsonNode request = readTree(body);
         String name = JsonNodes.asText(request.path("name"));
-        boolean allowExternalPrincipals = JsonNodes.asBoolean(request.path("allowExternalPrincipals"), false);
+        boolean allowExternalPrincipals = !request.hasNonNull("allowExternalPrincipals")
+                || allowsExternalPrincipals(request);
+        RamService.requireManagedPermissions(stringList(request.path("permissionArns")));
         ResourceShare share = service.createResourceShare(
                 name,
                 stringList(request.path("principals")),
@@ -160,8 +163,7 @@ public class RamController {
         ResourceShare updated = service.updateResourceShare(
                 JsonNodes.asText(request.path("resourceShareArn")),
                 request.hasNonNull("name") ? JsonNodes.asText(request.path("name")) : null,
-                request.hasNonNull("allowExternalPrincipals")
-                        ? JsonNodes.asBoolean(request.path("allowExternalPrincipals"), false) : null,
+                request.hasNonNull("allowExternalPrincipals") ? allowsExternalPrincipals(request) : null,
                 regionResolver.getAccountId(), regionResolver.getRegion());
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -482,6 +484,12 @@ public class RamController {
             throw new AwsException("SerializationException",
                     "The request could not be parsed as valid JSON.", 400);
         }
+    }
+
+    /** Read as the condition key {@code ram:RequestedAllowsExternalPrincipals} is, so that both hold one value. */
+    private static boolean allowsExternalPrincipals(JsonNode request) {
+        return JsonBooleanCoercion.fromJson(request.path("allowExternalPrincipals"),
+                "NUMBER_VALUE can not be converted to a Boolean");
     }
 
     /**

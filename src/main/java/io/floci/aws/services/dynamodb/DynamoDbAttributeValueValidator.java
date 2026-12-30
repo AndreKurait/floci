@@ -10,7 +10,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
  * Checks a wire-format AttributeValue the way AWS does before a request runs.
@@ -20,6 +19,8 @@ import java.util.stream.Stream;
 final class DynamoDbAttributeValueValidator {
 
     private static final List<String> TYPES = List.of("S", "N", "B", "BOOL", "NULL", "SS", "NS", "BS", "L", "M");
+
+    private static final List<String> SET_TYPES = List.of("NS", "SS", "BS");
 
     static final int MAX_NESTING_LEVELS = 32;
 
@@ -56,7 +57,7 @@ final class DynamoDbAttributeValueValidator {
                 return problem;
             }
         }
-        for (String setType : List.of("NS", "SS", "BS")) {
+        for (String setType : SET_TYPES) {
             if (value.has(setType)) {
                 String problem = setProblem(setType, value.get(setType));
                 if (problem != null) {
@@ -306,7 +307,7 @@ final class DynamoDbAttributeValueValidator {
                 return true;
             }
         }
-        return Stream.of("SS", "NS", "BS").anyMatch(setType -> holdsNull(value.path(setType)));
+        return SET_TYPES.stream().anyMatch(setType -> holdsNull(value.path(setType)));
     }
 
     // DynamoDB reads a null member as one it does not know.

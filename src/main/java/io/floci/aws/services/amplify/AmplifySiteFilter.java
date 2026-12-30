@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplify;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.services.amplify.AmplifyService.HostedApp;
 import io.floci.aws.services.amplify.AmplifyService.HostedBranch;
@@ -44,11 +45,14 @@ public class AmplifySiteFilter implements ContainerRequestFilter {
 
     // Looked up on use: a pre-matching filter is made at build time, and the service holds a SecureRandom.
     private final Instance<AmplifyService> amplify;
+    private final Instance<EmulatorConfig> config;
     private final CurrentVertxRequest currentVertxRequest;
 
     @Inject
-    public AmplifySiteFilter(Instance<AmplifyService> amplify, CurrentVertxRequest currentVertxRequest) {
+    public AmplifySiteFilter(Instance<AmplifyService> amplify, Instance<EmulatorConfig> config,
+                             CurrentVertxRequest currentVertxRequest) {
         this.amplify = amplify;
+        this.config = config;
         this.currentVertxRequest = currentVertxRequest;
     }
 
@@ -78,8 +82,8 @@ public class AmplifySiteFilter implements ContainerRequestFilter {
             return;
         }
         Optional<HostedApp> app = amplify.get().hostedApp(host);
-        if (app.isEmpty()) {
-            // No site's host, so it may be the name of a bucket.
+        if (app.isEmpty() || RequestHost.isOwnName(host, config.get())) {
+            // No site's host, so it may be the name of a bucket or of Floci itself.
             return;
         }
         String uri = currentVertxRequest.getCurrent().request().uri();
