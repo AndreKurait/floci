@@ -257,18 +257,13 @@ class RedshiftAccountPurgeTest {
         assertTrue(clusters.getForAccount(OTHER, "third").isPresent());
     }
 
-    // Catches: the only copy of a cluster's data that a failed reboot kept staying on disk for good.
+    // Catches: the copy of a cluster's data that a failed reboot of an earlier version kept staying on disk for good.
     @Test
-    void theDumpAFailedRebootKeepsGoesWithTheAccount() throws Exception {
+    void theDumpAFailedRebootOnceKeptGoesWithTheAccount() throws Exception {
         service.createCluster("warehouse", "dc2.large", "admin", "Secret123");
-        when(containers.start(any(), any(), any(), any(), any(), any()))
-                .thenThrow(new IllegalStateException("daemon down"));
+        Path kept = Files.createDirectories(dumps(CLOSED).resolve("reboots")).resolve("warehouse-1.sql");
+        Files.writeString(kept, "-- dump");
 
-        assertThrows(AwsException.class, () -> service.rebootCluster("warehouse"));
-
-        try (Stream<Path> kept = Files.list(dumps(CLOSED).resolve("reboots"))) {
-            assertEquals(List.of("-- dump"), kept.map(RedshiftAccountPurgeTest::read).toList());
-        }
         service.purgeAccount(CLOSED);
         assertFalse(Files.exists(dumps(CLOSED)));
     }

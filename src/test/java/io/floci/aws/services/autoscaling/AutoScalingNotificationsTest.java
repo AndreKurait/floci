@@ -7,6 +7,7 @@ import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.TerminationObserver;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.Placement;
@@ -62,6 +63,8 @@ class AutoScalingNotificationsTest {
     private static final String TIME = "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z";
     private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:scaling";
     private static final String OTHER_TOPIC = "arn:aws:sns:us-east-1:000000000000:other";
+
+    private static final String OTHER = "i-0a1b2c3d4e5f60003";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final ElbV2Service targets = mock(ElbV2Service.class);
@@ -224,6 +227,76 @@ class AutoScalingNotificationsTest {
         verify(sns, timeout(WAIT_MILLIS)).publish(eq(OTHER_TOPIC), any(), anyString(), anyString(), eq(REGION));
     }
 
+    /** Catches: an instance that ends without its message, as EC2's call then failed for another one. */
+    @Test
+    void aScaleInTellsOfTheInstanceThatEndsAlthoughItsCallFailed() {
+        group.getInstances().add(member(OTHER, "InService"));
+        group.setDesiredCapacity(0);
+        group.setNotificationTypesByTopic(Map.of(TOPIC, List.of(Type.TERMINATE.event())));
+        failOnceEnding(IN_SERVICE);
+
+        reconciler.reconcile(group);
+        onTerminated.accept(ended(IN_SERVICE));
+
+        assertEquals(List.of(IN_SERVICE), toldAsTerminated(1));
+        assertEquals(List.of(STANDBY, OTHER), group.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        reconciler.reconcile(group);
+        end(OTHER);
+        assertEquals(List.of(IN_SERVICE, OTHER), toldAsTerminated(2));
+    }
+
+    /** Its event needs an activity, which only the call that ended it gives it. */
+    @Test
+    void anExitedInstanceLeavesWithItsActivityAlthoughItsCallFailed() {
+        reportRunningExcept(ec2, Set.of(IN_SERVICE));
+        failOnceEnding(IN_SERVICE);
+
+        reconciler.reconcile(group);
+
+        assertEquals(List.of(), terminating, "One call was enough");
+        assertTrue(service.describeScalingActivities(REGION, GROUP).stream().anyMatch(activity ->
+                ("Terminating EC2 instance: " + IN_SERVICE).equals(activity.getDescription())));
+        assertEquals(List.of(STANDBY), group.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+    }
+
+    @Test
+    void anUnhealthyReturnFromStandbyIsToldOfAlthoughItsCallFailed() {
+        group.getInstances().add(member(OTHER, "InService"));
+        group.getInstances().stream().filter(member -> !STANDBY.equals(member.getInstanceId()))
+                .forEach(member -> {
+                    member.setLifecycleState("Pending");
+                    member.setStandbyActivityId("act-" + member.getInstanceId());
+                });
+        group.setDesiredCapacity(2);
+        reportRunningExcept(ec2, Set.of(IN_SERVICE, OTHER));
+        group.setNotificationTypesByTopic(Map.of(TOPIC, List.of(Type.TERMINATE.event())));
+        failOnceEnding(IN_SERVICE);
+
+        reconciler.reconcile(group);
+        onTerminated.accept(ended(IN_SERVICE));
+
+        assertEquals(List.of(IN_SERVICE), toldAsTerminated(1));
+        assertEquals(List.of(STANDBY, OTHER), group.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+    }
+
+    /** Catches: instances of a deleted group that end without their messages, as the call that ended them failed. */
+    @Test
+    void aDeletionTellsOfEveryInstanceThatEndsAlthoughItsCallFailed() {
+        group.setNotificationTypesByTopic(Map.of(TOPIC, List.of(Type.TERMINATE.event(), Type.LAUNCH.event())));
+        failOnceEnding(IN_SERVICE, STANDBY);
+
+        assertThrows(IllegalStateException.class, () -> service.deleteAutoScalingGroup(REGION, GROUP, true));
+        onTerminated.accept(ended(IN_SERVICE));
+        onTerminated.accept(ended(STANDBY));
+
+        assertEquals(List.of(IN_SERVICE, STANDBY), toldAsTerminated(2));
+        service.deleteAutoScalingGroup(REGION, GROUP, true);
+        // Messages leave in order, so once this one is sent, all those before it were.
+        notifications.send(group, Type.LAUNCH, activity("Successful", null), List.of());
+        sent("Auto Scaling: launch for group \"web\"");
+        assertEquals(List.of(IN_SERVICE, STANDBY), toldAsTerminated(2), "The deletion tried again tells of none twice");
+    }
+
     @Test
     void aTopicThatNoLongerLetsAutoScalingInGetsNothing() {
         group.setDesiredCapacity(0);
@@ -358,6 +431,30 @@ class AutoScalingNotificationsTest {
 
         String start = "Auto Scaling: launch for group \"";
         sent(start + "g".repeat(100 - start.length()));
+    }
+
+    /** EC2's next call ends these instances and then fails, the one after it works. */
+    private void failOnceEnding(String... instanceIds) {
+        when(ec2.terminateInstancesWithCompletion(eq(REGION), anyList(), any())).thenAnswer(call -> {
+            TerminationObserver observer = call.getArgument(2);
+            onTerminated = observer;
+            for (String instanceId : instanceIds) {
+                observer.ending(ended(instanceId));
+            }
+            throw new IllegalStateException("The routes did not follow.");
+        }).thenAnswer(call -> {
+            terminating.addAll(call.getArgument(1));
+            onTerminated = call.getArgument(2);
+            return List.of();
+        });
+    }
+
+    private List<String> toldAsTerminated(int count) {
+        ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
+        verify(sns, timeout(WAIT_MILLIS).times(count)).publish(eq(TOPIC), any(), messages.capture(),
+                eq("Auto Scaling: termination for group \"web\""), eq(REGION));
+        return messages.getAllValues().stream().map(message -> mapper.readTree(message).path("EC2InstanceId").asString())
+                .toList();
     }
 
     private void end(String instanceId) {

@@ -35,7 +35,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -624,14 +623,14 @@ public class StepFunctionsJsonHandler {
             throw new AwsException("ValidationException",
                     "Only one of stateMachineArn and mapRunArn can be specified.", 400);
         }
-        if (mapRunArn == null && redriveFilter != null) {
+        if (mapRunArn == null && stateMachineArn == null && redriveFilter != null) {
             throw new AwsException("ValidationException",
                     "redriveFilter can only be specified with mapRunArn.", 400);
         }
         Integer maxResults = parseOptionalInt(request, "maxResults");
         String nextToken = optionalText(request, "nextToken");
         PaginatedResult<StepFunctionsService.ExecutionSnapshot> page = mapRunArn == null
-                ? service.listExecutions(stateMachineArn, statusFilter, maxResults, nextToken)
+                ? service.listExecutions(stateMachineArn, statusFilter, redriveFilter != null, maxResults, nextToken)
                 : service.listMapRunExecutions(mapRunArn, statusFilter, "REDRIVEN".equals(redriveFilter),
                         maxResults, nextToken);
         ObjectNode response = objectMapper.createObjectNode();

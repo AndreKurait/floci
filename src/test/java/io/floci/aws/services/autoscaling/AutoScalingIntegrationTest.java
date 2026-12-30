@@ -159,7 +159,7 @@ class AutoScalingIntegrationTest {
                 .post("/")
             .then()
                 .statusCode(400)
-                .body(containsString("ValidationError"))
+                .body(containsString("MalformedInput"))
                 .extract().asString();
 
         assertModeledNamespace(xml);

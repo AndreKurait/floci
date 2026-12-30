@@ -51,16 +51,6 @@ public class Gen3ConnectStore {
         return connector(region, nameIn(arn)).filter(found -> found.arn().equals(arn));
     }
 
-    /** The tags of the connector or the integration that {@code arn} names, in the account it names. */
-    Optional<Map<String, String>> storedTags(String arn) {
-        AwsArnUtils.Arn named = AwsArnUtils.parse(arn);
-        String key = key(named.region(), named.resourceId());
-        return connectors.getForAccount(named.accountId(), key).filter(found -> found.arn().equals(arn))
-                .map(Gen3NetworkConnector::tags)
-                .or(() -> integrations.getForAccount(named.accountId(), key).filter(found -> found.arn().equals(arn))
-                        .map(Gen3Integration::tags));
-    }
-
     List<Gen3NetworkConnector> connectors(String region) {
         return connectors.scan(key -> key.startsWith(key(region, "")));
     }
@@ -126,18 +116,23 @@ public class Gen3ConnectStore {
      */
     Map<String, Gen3Environment.Variable> variables(String region, Gen3Environment environment) {
         Map<String, Gen3Environment.Variable> all = new TreeMap<>(environment.variables());
-        for (Gen3IntegrationConnection connection : connections(region)) {
-            if (connection.environmentArn().equals(environment.arn())) {
-                integration(region, connection.integrationName()).ifPresent(integration ->
-                        integration.variables().forEach((key, variable) -> {
-                            if (variable.value() != null) {
-                                all.put(variable.override() == null ? key : variable.override(),
-                                        new Gen3Environment.Variable(variable.value(), variable.type(), "ALL", null));
-                            }
-                        }));
-            }
+        for (Gen3Integration integration : integrationsOf(region, environment)) {
+            integration.variables().forEach((key, variable) -> {
+                if (variable.value() != null) {
+                    all.put(variable.override() == null ? key : variable.override(),
+                            new Gen3Environment.Variable(variable.value(), variable.type(), "ALL", null));
+                }
+            });
         }
         return all;
+    }
+
+    /** The integrations {@code environment} is connected to, the one connected first before the others. */
+    List<Gen3Integration> integrationsOf(String region, Gen3Environment environment) {
+        return connections(region).stream()
+                .filter(connection -> connection.environmentArn().equals(environment.arn()))
+                .map(connection -> integration(region, connection.integrationName())).flatMap(Optional::stream)
+                .toList();
     }
 
     void clear() {

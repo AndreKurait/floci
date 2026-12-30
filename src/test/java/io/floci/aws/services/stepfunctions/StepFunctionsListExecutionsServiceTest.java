@@ -17,6 +17,8 @@ import io.floci.aws.services.stepfunctions.model.StateMachineAlias;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -78,12 +80,12 @@ class StepFunctionsListExecutionsServiceTest {
 
     @Test
     void pagesNewestExecutionsAndResumesFromTheOpaqueToken() {
-        PaginatedResult<StepFunctionsService.ExecutionSnapshot> first = service.listExecutions(ARN, null, 1, null);
+        PaginatedResult<StepFunctionsService.ExecutionSnapshot> first = service.listExecutions(ARN, null, false, 1, null);
         assertEquals(List.of("new"), first.items().stream().map(snapshot -> snapshot.execution().getName()).toList());
         assertNotNull(first.nextToken());
 
         PaginatedResult<StepFunctionsService.ExecutionSnapshot> second = service.listExecutions(
-                ARN, null, 1, first.nextToken());
+                ARN, null, false, 1, first.nextToken());
         assertEquals(List.of("running"), second.items().stream().map(snapshot -> snapshot.execution().getName())
                 .toList());
         assertNotNull(second.nextToken());
@@ -91,7 +93,7 @@ class StepFunctionsListExecutionsServiceTest {
 
     @Test
     void continuationTokenCarriesItsIssueTimeForExpiryValidation() {
-        String token = service.listExecutions(ARN, null, 1, null).nextToken();
+        String token = service.listExecutions(ARN, null, false, 1, null).nextToken();
 
         String payload = Base64Url.decode(token);
         String scope = "states:executions:" + ACCOUNT + ":" + ARN + ":*";
@@ -104,17 +106,17 @@ class StepFunctionsListExecutionsServiceTest {
 
     @Test
     void continuationTokenExpiresAfterTwentyFourHours() {
-        String token = service.listExecutions(ARN, null, 1, null).nextToken();
+        String token = service.listExecutions(ARN, null, false, 1, null).nextToken();
 
         time.advance(Duration.ofHours(24));
         PaginatedResult<StepFunctionsService.ExecutionSnapshot> atBoundary = service.listExecutions(
-                ARN, null, 1, token);
+                ARN, null, false, 1, token);
         assertEquals(List.of("running"), atBoundary.items().stream()
                 .map(snapshot -> snapshot.execution().getName()).toList());
 
         time.advance(Duration.ofMillis(1));
         AwsException error = assertThrows(AwsException.class,
-                () -> service.listExecutions(ARN, null, 1, token));
+                () -> service.listExecutions(ARN, null, false, 1, token));
         assertEquals("InvalidToken", error.getErrorCode());
     }
 
@@ -129,20 +131,20 @@ class StepFunctionsListExecutionsServiceTest {
         executionStore.put(earlier.getExecutionArn(), earlier);
 
         PaginatedResult<StepFunctionsService.ExecutionSnapshot> first = service.listExecutions(
-                longArn, null, 1, null);
+                longArn, null, false, 1, null);
         assertNotNull(first.nextToken());
         assertTrue(first.nextToken().length() <= 1024,
                 "returned token length was " + first.nextToken().length());
 
         PaginatedResult<StepFunctionsService.ExecutionSnapshot> second = service.listExecutions(
-                longArn, null, 1, first.nextToken());
+                longArn, null, false, 1, first.nextToken());
         assertEquals(List.of("z".repeat(80)), second.items().stream()
                 .map(snapshot -> snapshot.execution().getName()).toList());
     }
 
     @Test
     void changingAnExpiredTokensIssueTimeDoesNotExtendItsLifetime() {
-        String token = service.listExecutions(ARN, null, 1, null).nextToken();
+        String token = service.listExecutions(ARN, null, false, 1, null).nextToken();
         String payload = Base64Url.decode(token);
         String scope = "states:executions:" + ACCOUNT + ":" + ARN + ":*";
         String namespace = "states:executions:" + Base64Url.encode(
@@ -153,30 +155,30 @@ class StepFunctionsListExecutionsServiceTest {
         String edited = Base64Url.encode(namespace + ":" + time.clock().millis() + payload.substring(issueTimeEnd));
 
         AwsException error = assertThrows(AwsException.class,
-                () -> service.listExecutions(ARN, null, 1, edited));
+                () -> service.listExecutions(ARN, null, false, 1, edited));
         assertEquals("InvalidToken", error.getErrorCode());
     }
 
     @Test
     void changingATokensScopeCannotAuthorizeAnotherStateMachine() {
-        String token = service.listExecutions(ARN, null, 1, null).nextToken();
+        String token = service.listExecutions(ARN, null, false, 1, null).nextToken();
         String otherArn = ARN + "-other";
         putStateMachine(otherArn);
 
         AwsException error = assertThrows(AwsException.class,
-                () -> service.listExecutions(otherArn, null, 1, token));
+                () -> service.listExecutions(otherArn, null, false, 1, token));
         assertEquals("InvalidToken", error.getErrorCode());
     }
 
     @Test
     void continuationTokenIssuedInTheFutureIsRejected() {
-        String token = service.listExecutions(ARN, null, 1, null).nextToken();
+        String token = service.listExecutions(ARN, null, false, 1, null).nextToken();
 
         // The timeline only moves forward, so the token goes to a service whose clock reads one
         // millisecond less than the one that issued it.
         StepFunctionsService earlier = newService(Clock.offset(time.clock(), Duration.ofMillis(-1)));
         AwsException error = assertThrows(AwsException.class,
-                () -> earlier.listExecutions(ARN, null, 1, token));
+                () -> earlier.listExecutions(ARN, null, false, 1, token));
         assertEquals("InvalidToken", error.getErrorCode());
     }
 
@@ -186,7 +188,7 @@ class StepFunctionsListExecutionsServiceTest {
         String malformed = Base64Url.encode(scope + "not-a-time:cursor");
 
         AwsException error = assertThrows(AwsException.class,
-                () -> service.listExecutions(ARN, null, 1, malformed));
+                () -> service.listExecutions(ARN, null, false, 1, malformed));
         assertEquals("InvalidToken", error.getErrorCode());
     }
 
@@ -194,35 +196,35 @@ class StepFunctionsListExecutionsServiceTest {
     void listExecutionsAcceptsTokensUpToThreeThousandNinetySixCharacters() {
         for (int length : List.of(1025, 3096)) {
             AwsException error = assertThrows(AwsException.class,
-                    () -> service.listExecutions(ARN, null, 1, "x".repeat(length)));
+                    () -> service.listExecutions(ARN, null, false, 1, "x".repeat(length)));
             assertEquals("InvalidToken", error.getErrorCode());
         }
 
         AwsException tooLong = assertThrows(AwsException.class,
-                () -> service.listExecutions(ARN, null, 1, "x".repeat(3097)));
+                () -> service.listExecutions(ARN, null, false, 1, "x".repeat(3097)));
         assertEquals("ValidationException", tooLong.getErrorCode());
     }
 
     @Test
     void appliesStatusFilterBeforePaging() {
         PaginatedResult<StepFunctionsService.ExecutionSnapshot> first = service.listExecutions(
-                ARN, "SUCCEEDED", 1, null);
+                ARN, "SUCCEEDED", false, 1, null);
         assertEquals(List.of("new"), first.items().stream().map(snapshot -> snapshot.execution().getName())
                 .toList());
         assertNotNull(first.nextToken());
 
         PaginatedResult<StepFunctionsService.ExecutionSnapshot> second = service.listExecutions(
-                ARN, "SUCCEEDED", 1, first.nextToken());
+                ARN, "SUCCEEDED", false, 1, first.nextToken());
         assertEquals(List.of("old"), second.items().stream().map(snapshot -> snapshot.execution().getName())
                 .toList());
     }
 
     @Test
     void rejectsATokenIssuedForAnotherStateMachineOrFilter() {
-        String token = service.listExecutions(ARN, null, 1, null).nextToken();
+        String token = service.listExecutions(ARN, null, false, 1, null).nextToken();
         assertThrows(AwsException.class, () -> service.listExecutions(
-                ARN + "-other", null, 1, token));
-        assertThrows(AwsException.class, () -> service.listExecutions(ARN, "SUCCEEDED", 1, token));
+                ARN + "-other", null, false, 1, token));
+        assertThrows(AwsException.class, () -> service.listExecutions(ARN, "SUCCEEDED", false, 1, token));
     }
 
     @Test
@@ -260,17 +262,17 @@ class StepFunctionsListExecutionsServiceTest {
         doReturn(List.of(terminalB, terminalA, terminalC)).when(executionStore).scan(any());
 
         PaginatedResult<StepFunctionsService.ExecutionSnapshot> first = service.listExecutions(
-                orderedArn, null, 1, null);
+                orderedArn, null, false, 1, null);
         assertEquals("terminal-a", first.items().get(0).execution().getName());
         assertNotNull(first.nextToken());
 
         PaginatedResult<StepFunctionsService.ExecutionSnapshot> second = service.listExecutions(
-                orderedArn, null, 1, first.nextToken());
+                orderedArn, null, false, 1, first.nextToken());
         assertEquals("terminal-b", second.items().get(0).execution().getName());
         assertNotNull(second.nextToken());
 
         PaginatedResult<StepFunctionsService.ExecutionSnapshot> third = service.listExecutions(
-                orderedArn, null, 1, second.nextToken());
+                orderedArn, null, false, 1, second.nextToken());
         assertEquals("terminal-c", third.items().get(0).execution().getName());
         assertNull(third.nextToken());
     }
@@ -292,26 +294,30 @@ class StepFunctionsListExecutionsServiceTest {
         stateMachineStore.put(arn, stateMachine);
     }
 
-    @Test
-    void refusesAStateMachineThatDoesNotExistBeforeListingAnything() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void refusesAStateMachineThatDoesNotExistBeforeListingAnything(boolean hasRedriveFilter) {
         String missing = "arn:aws:states:us-east-1:" + ACCOUNT + ":stateMachine:missing";
 
-        AwsException error = assertThrows(AwsException.class, () -> service.listExecutions(missing, null, null, null));
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.listExecutions(missing, null, hasRedriveFilter, null, null));
         assertEquals("StateMachineDoesNotExist", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
     }
 
-    @Test
-    void refusesAMalformedStateMachineArn() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void refusesAMalformedStateMachineArn(boolean hasRedriveFilter) {
         AwsException error = assertThrows(AwsException.class,
-                () -> service.listExecutions("not-an-arn", null, null, null));
+                () -> service.listExecutions("not-an-arn", null, hasRedriveFilter, null, null));
         assertEquals("InvalidArn", error.getErrorCode());
     }
 
-    @Test
-    void refusesAMalformedAliasQualifierWithInvalidArn() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void refusesAMalformedAliasQualifierWithInvalidArn(boolean hasRedriveFilter) {
         AwsException error = assertThrows(AwsException.class,
-                () -> service.listExecutions(ARN + ":bad!", null, null, null));
+                () -> service.listExecutions(ARN + ":bad!", null, hasRedriveFilter, null, null));
         assertEquals("InvalidArn", error.getErrorCode());
     }
 

@@ -84,8 +84,8 @@ import java.util.function.UnaryOperator;
  * has DynamoDB create the service-linked roles of the operation the generated table records the
  * property putting into force ({@link IamAuthorizedActions#stackPropertyAction}) where the account
  * has none yet, as that operation made directly does ({@link CreatedServiceLinkedRoles}).
- * Stack deletion uses the public DynamoDB operation and respects protection enabled either by the
- * stack or through the DynamoDB API.
+ * A table whose deletion protection is on, by the stack or through the DynamoDB API, stays: its delete
+ * is refused as DeleteTable refuses it.
  */
 @ApplicationScoped
 public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
@@ -268,8 +268,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private void deleteTable(String tableName, String region) {
         // Deletes get no ProvisionContext; the engine and Cloud Control run them as the stack account.
         CfnDeletes.safeDelete("DynamoDB table", tableName,
-                () -> callDynamoDb(dynamoDb.scope(region), "DeleteTable",
-                        MAPPER.createObjectNode().put("TableName", tableName)),
+                () -> dynamoDb.tables().deleteTable(dynamoDb.scope(region), tableName),
                 "ResourceNotFoundException");
     }
 
@@ -732,11 +731,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 createReplicationRole(tableName, added);
                 reportUnattachedReplicaPolicies(tableName, props, ctx);
             }
-            if (protectionManaged && !left.test("DeletionProtectionEnabled")) {
-                reconcileDeletionProtection(scope, tableName, table, desiredProtection);
-            }
             if (scaled != null) {
                 capacityScaling.apply(tableName, scaled, region);
+            }
+            // Turned on last, so that the table a failure above leaves to delete never has it.
+            if (protectionManaged && !left.test("DeletionProtectionEnabled")) {
+                reconcileDeletionProtection(scope, tableName, table, desiredProtection);
             }
             // Only a live stream has an ARN worth handing to Fn::GetAtt. Publishing one unconditionally
             // resolved to nothing on a streamless table; publishing the retained ARN of a stream that

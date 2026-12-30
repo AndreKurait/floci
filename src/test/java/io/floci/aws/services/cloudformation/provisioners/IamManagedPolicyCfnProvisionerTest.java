@@ -23,6 +23,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -134,14 +135,15 @@ class IamManagedPolicyCfnProvisionerTest {
         when(policy.getArn()).thenReturn(ARN);
         when(policy.getPolicyId()).thenReturn("AID1");
         when(policy.getDefaultVersionId()).thenReturn("v1");
-        when(iam.getPolicyVersion(ARN, "v1")).thenReturn(new PolicyVersion("v1", "{}", true));
+        when(iam.getPolicyVersion(ARN, "v1")).thenReturn(new PolicyVersion("v1", "{}", true, Instant.EPOCH));
         when(iam.createPolicy(eq("app-policy"), eq("/"), eq(null), any(), eq(Map.of())))
                 .thenThrow(new AwsException("EntityAlreadyExists", "already exists", 409));
         when(iam.getPolicy(ARN)).thenReturn(policy);
         when(iam.listEntitiesForPolicy(ARN))
                 .thenReturn(new IamService.PolicyEntities(List.of(), List.of(), List.of()));
         when(iam.listPolicyVersions(ARN)).thenReturn(List.of());
-        when(iam.createPolicyVersion(eq(ARN), any(), eq(true))).thenReturn(new PolicyVersion("v2", "{}", true));
+        when(iam.createPolicyVersion(eq(ARN), any(), eq(true)))
+                .thenReturn(new PolicyVersion("v2", "{}", true, Instant.EPOCH));
         StackResource r = resource();
         r.setPhysicalId(ARN);
         r.getAttributes().put("PolicyId", "AID1");
@@ -173,14 +175,15 @@ class IamManagedPolicyCfnProvisionerTest {
         when(policy.getArn()).thenReturn(ARN);
         when(policy.getPolicyId()).thenReturn("AID1");
         when(policy.getDefaultVersionId()).thenReturn("v2");
-        when(iam.getPolicyVersion(ARN, "v2")).thenReturn(new PolicyVersion("v2", "{}", true));
+        when(iam.getPolicyVersion(ARN, "v2")).thenReturn(new PolicyVersion("v2", "{}", true, Instant.EPOCH));
         when(iam.createPolicy(eq("app-policy"), eq("/team/"), eq(null), any(), eq(Map.of())))
                 .thenThrow(new AwsException("EntityAlreadyExists", "already exists", 409));
         when(iam.getPolicy(ARN)).thenReturn(policy);
         when(iam.listEntitiesForPolicy(ARN))
                 .thenReturn(new IamService.PolicyEntities(List.of(), List.of(), List.of()));
         when(iam.listPolicyVersions(ARN)).thenReturn(List.of());
-        when(iam.createPolicyVersion(eq(ARN), any(), eq(true))).thenReturn(new PolicyVersion("v3", "{}", true));
+        when(iam.createPolicyVersion(eq(ARN), any(), eq(true)))
+                .thenReturn(new PolicyVersion("v3", "{}", true, Instant.EPOCH));
         StackResource r = resource();
         r.setPhysicalId(ARN);
         r.getAttributes().put("PolicyId", "AID1");
@@ -303,7 +306,7 @@ class IamManagedPolicyCfnProvisionerTest {
         StackResource r = updatedInPlace();
         when(iam.restorePolicyVersion(ARN, "document-5", true))
                 .thenThrow(new AwsException("ServiceFailure", "publish failed", 500))
-                .thenReturn(new PolicyVersion("v7", "document-5", true));
+                .thenReturn(new PolicyVersion("v7", "document-5", true, Instant.EPOCH));
 
         IllegalStateException failure = assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(r));
         assertEquals("Could not roll back " + ARN + ": publish failed", failure.getMessage());
@@ -526,15 +529,17 @@ class IamManagedPolicyCfnProvisionerTest {
         when(policy.getArn()).thenReturn(ARN);
         when(policy.getPolicyId()).thenReturn("AID1");
         when(policy.getDefaultVersionId()).thenReturn("v5");
-        when(iam.getPolicyVersion(ARN, "v5")).thenReturn(new PolicyVersion("v5", "document-5", true));
+        when(iam.getPolicyVersion(ARN, "v5")).thenReturn(new PolicyVersion("v5", "document-5", true, Instant.EPOCH));
         when(iam.createPolicy(eq("app-policy"), eq("/"), eq(null), any(), eq(Map.of())))
                 .thenThrow(new AwsException("EntityAlreadyExists", "already exists", 409));
         when(iam.getPolicy(ARN)).thenReturn(policy);
         when(iam.listEntitiesForPolicy(ARN))
                 .thenReturn(new IamService.PolicyEntities(List.of(), List.of(), List.of()));
         when(iam.listPolicyVersions(ARN)).thenReturn(versions(1, 5), versions(2, 6));
-        when(iam.createPolicyVersion(eq(ARN), any(), eq(true))).thenReturn(new PolicyVersion("v6", "document-6", true));
-        when(iam.restorePolicyVersion(ARN, "document-5", true)).thenReturn(new PolicyVersion("v7", "document-5", true));
+        when(iam.createPolicyVersion(eq(ARN), any(), eq(true)))
+                .thenReturn(new PolicyVersion("v6", "document-6", true, Instant.EPOCH));
+        when(iam.restorePolicyVersion(ARN, "document-5", true))
+                .thenReturn(new PolicyVersion("v7", "document-5", true, Instant.EPOCH));
         provisioner.provision(r, props("""
                 {"ManagedPolicyName": "app-policy",
                  "PolicyDocument": {"Version": "2012-10-17", "Statement": []}, "Roles": ["new-role"]}
@@ -544,7 +549,8 @@ class IamManagedPolicyCfnProvisionerTest {
     /** Consecutive versions of which the newest is the default. */
     private static List<PolicyVersion> versions(int first, int last) {
         return IntStream.rangeClosed(first, last)
-                .mapToObj(number -> new PolicyVersion("v" + number, "document-" + number, number == last)).toList();
+                .mapToObj(number -> new PolicyVersion("v" + number, "document-" + number, number == last,
+                        Instant.EPOCH)).toList();
     }
 
     @Test

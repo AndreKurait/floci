@@ -16,6 +16,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
+import java.util.List;
 import java.util.Properties;
 
 import static io.floci.aws.testing.RdsRequests.createPostgresInstance;
@@ -342,8 +343,9 @@ class RdsPostgresMasterRoleIntegrationTest {
     /**
      * The master owns the database {@code postgres}, so it may give each session in it a search path that puts its
      * own objects before PostgreSQL's, and a role. The sessions of rdsadmin find nothing of the master's there, not
-     * when the instance starts, nor when it gets another password, a snapshot or a role's IAM sign-in. A database in
-     * an encoding without a conversion to UTF-8 takes part in all of it.
+     * when the instance starts, nor when it gets another password, a snapshot or a role's IAM sign-in. The password of
+     * rdsadmin is stored as a SCRAM verifier whatever the database's setting says. A database in an encoding without a
+     * conversion to UTF-8 takes part in all of it.
      */
     @Test
     void theSettingsOfADatabaseTheMasterOwnsDoNotReachRdsadminsSessions() throws Exception {
@@ -372,6 +374,7 @@ class RdsPostgresMasterRoleIntegrationTest {
                 sql.execute("DELETE FROM traps.callers");
                 sql.execute("ALTER DATABASE postgres SET role = other");
                 sql.execute("ALTER DATABASE postgres SET default_transaction_read_only = on");
+                sql.execute("ALTER DATABASE postgres SET password_encryption = 'md5'");
             }
             assertEquals("other|on", asSuperuser(id, "postgres",
                     "SELECT current_role || '|' || current_setting('default_transaction_read_only')"));
@@ -391,7 +394,12 @@ class RdsPostgresMasterRoleIntegrationTest {
             rds("RestoreDBInstanceFromDBSnapshot").formParam("DBInstanceIdentifier", restored)
                     .formParam("DBSnapshotIdentifier", snapshot).when().post("/").then().statusCode(200);
 
-            for (int instance : new int[]{port, availablePort(restored)}) {
+            int restoredPort = availablePort(restored);
+            for (String instance : List.of(id, restored)) {
+                assertEquals("SCRAM-SHA-256", asSuperuser(instance, "appdb", "SELECT split_part(rolpassword, '$', 1) "
+                        + "FROM pg_authid WHERE rolname = 'rdsadmin'"));
+            }
+            for (int instance : new int[]{port, restoredPort}) {
                 try (Connection connection = connect(instance, "postgres", login(MASTER, "Other123!"));
                      Statement sql = connection.createStatement()) {
                     assertEquals("0", row(sql, "SELECT count(*) FROM traps.callers"));
