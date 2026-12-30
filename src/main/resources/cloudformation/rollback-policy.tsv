@@ -131,6 +131,7 @@ AWS::EC2::SubnetRouteTableAssociation	own
 AWS::EC2::TransitGateway	own
 AWS::EC2::TransitGatewayRouteTable	own
 AWS::EC2::VPC	own
+AWS::EC2::VPCCidrBlock	own
 AWS::EC2::VPCDHCPOptionsAssociation	own
 AWS::EC2::VPCEndpoint	none:no property is updated in place
 AWS::EC2::VPCGatewayAttachment	none:no property is updated in place

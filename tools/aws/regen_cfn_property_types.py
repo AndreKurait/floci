@@ -65,7 +65,7 @@ RESOURCE_TYPES = ["AWS::Amplify::App", "AWS::Amplify::Branch", "AWS::Amplify::Do
                   "AWS::EC2::EIPAssociation", "AWS::EC2::Instance", "AWS::EC2::LaunchTemplate",
                   "AWS::EC2::NetworkInterface", "AWS::EC2::NetworkInterfaceAttachment",
                   "AWS::EC2::TransitGateway", "AWS::EC2::TransitGatewayRouteTable",
-                  "AWS::EC2::VPCDHCPOptionsAssociation",
+                  "AWS::EC2::VPCCidrBlock", "AWS::EC2::VPCDHCPOptionsAssociation",
                   "AWS::ECS::TaskDefinition", "AWS::EKS::Cluster",
                   "AWS::EMR::Cluster", "AWS::EMR::InstanceFleetConfig", "AWS::EMR::InstanceGroupConfig",
                   "AWS::EMR::SecurityConfiguration", "AWS::EMR::Step", "AWS::EMR::Studio",

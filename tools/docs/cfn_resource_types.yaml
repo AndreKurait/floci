@@ -252,6 +252,7 @@ notes:
   AWS::EC2::TransitGateway: 'every property but `AmazonSideAsn` and `MulticastSupport`, which replace the gateway, updates in place; a dropped `AutoAcceptSharedAttachments`, `DnsSupport`, `SecurityGroupReferencingSupport` or `VpnEcmpSupport` goes back to its default, and any other dropped one but `Tags` stays as it is; `EncryptionSupport` is accepted and ignored, so `EncryptionSupportState` is always `disabled`'
   AWS::EC2::TransitGatewayRouteTable: '`Tags` update in place'
   AWS::EC2::Route: "`InstanceId`, `NetworkInterfaceId` and `TransitGatewayId` are targets, checked as `CreateRoute` checks them: a transit gateway needs an available attachment in the route table's VPC, which is made through the EC2 API"
+  AWS::EC2::VPCCidrBlock: '`CidrBlock` or `AmazonProvidedIpv6CidrBlock`; the properties of a block out of a pool are refused; the VPC''s `CidrBlockAssociations` and `Ipv6CidrBlocks` name the block once it is there, and one that is gone until the stack associates another'
   AWS::EC2::VPCDHCPOptionsAssociation: '`Ref` returns `<DhcpOptionsId>\|<VpcId>`; a VPC whose association is deleted has `default`, no DHCP options'
   AWS::ApplicationAutoScaling::ScalableTarget: '`ScheduledActions` are accepted and not run; Floci has no scheduled scaling'
   AWS::RDS::DBParameterGroup: '`Parameters` are applied on create, and an update resets the ones the template drops, keeping parameters set outside the stack; a template without `Parameters` resets none'

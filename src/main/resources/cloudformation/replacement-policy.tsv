@@ -131,6 +131,7 @@ AWS::EC2::SubnetRouteTableAssociation	engine
 AWS::EC2::TransitGateway	engine
 AWS::EC2::TransitGatewayRouteTable	engine
 AWS::EC2::VPC	engine
+AWS::EC2::VPCCidrBlock	engine
 AWS::EC2::VPCDHCPOptionsAssociation	engine
 AWS::EC2::VPCEndpoint	inline:Provision deletes the previous endpoint after creating its replacement.
 AWS::EC2::VPCGatewayAttachment	unchecked:not read yet

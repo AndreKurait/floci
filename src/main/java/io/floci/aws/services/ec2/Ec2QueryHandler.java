@@ -4066,6 +4066,8 @@ public class Ec2QueryHandler {
                 .start("ipv6CidrBlockState").elem("state", assoc.getIpv6CidrBlockState()).end("ipv6CidrBlockState")
                 .elem("ipv6Pool", assoc.getIpv6Pool())
                 .elem("networkBorderGroup", assoc.getNetworkBorderGroup())
+                .elem("ipv6AddressAttribute", assoc.getIpv6AddressAttribute())
+                .elem("ipSource", assoc.getIpSource())
                 .build();
     }
 

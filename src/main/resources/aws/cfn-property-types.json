@@ -34,6 +34,7 @@
     "AWS::EC2::NetworkInterfaceAttachment": "AWS::EC2::NetworkInterfaceAttachment",
     "AWS::EC2::TransitGateway": "AWS::EC2::TransitGateway",
     "AWS::EC2::TransitGatewayRouteTable": "AWS::EC2::TransitGatewayRouteTable",
+    "AWS::EC2::VPCCidrBlock": "AWS::EC2::VPCCidrBlock",
     "AWS::EC2::VPCDHCPOptionsAssociation": "AWS::EC2::VPCDHCPOptionsAssociation",
     "AWS::ECS::TaskDefinition": "AWS::ECS::TaskDefinition",
     "AWS::EKS::Cluster": "AWS::EKS::Cluster",
@@ -4014,6 +4015,27 @@
       "required": [
         "Value",
         "Key"
+      ]
+    },
+    "AWS::EC2::VPCCidrBlock": {
+      "type": "structure",
+      "members": {
+        "CidrBlock": "String",
+        "Ipv6Pool": "String",
+        "Id": "String",
+        "VpcId": "String",
+        "Ipv6CidrBlock": "String",
+        "Ipv4IpamPoolId": "String",
+        "Ipv4NetmaskLength": "Integer",
+        "Ipv6IpamPoolId": "String",
+        "Ipv6NetmaskLength": "Integer",
+        "AmazonProvidedIpv6CidrBlock": "Boolean",
+        "Ipv6AddressAttribute": "String",
+        "IpSource": "String",
+        "Ipv6CidrBlockNetworkBorderGroup": "String"
+      },
+      "required": [
+        "VpcId"
       ]
     },
     "AWS::EC2::VPCDHCPOptionsAssociation": {
