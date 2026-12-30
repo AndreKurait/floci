@@ -3934,6 +3934,9 @@ public class Ec2ContainerManager {
         String accountId = instance.getOwnerId() != null ? instance.getOwnerId() : regionResolver.getAccountId();
         instance.setState(pending);
         submitLifecycleOperation(containerId, () -> RequestScopes.runAs(accountId, instance.getRegion(), () -> {
+            if (isLaunchCancelled(instance)) {
+                return;
+            }
             boolean setUpMetadataEndpoint = false;
             Set<String> addedMetadataAddresses = new LinkedHashSet<>();
             ProtectedNamespace namespace = null;
