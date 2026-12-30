@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftserverless.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -21,6 +22,12 @@ public class Namespace {
      * credentials. AWS never returns it, so no response builder may read it.
      */
     private String adminUserPassword;
+    /**
+     * The master user of the database that the last workgroup has left, which owns what is in it. It is not
+     * {@link #adminUsername} once that has been changed. AWS has no such member, so no response has it.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String savedMasterUsername;
     private String adminPasswordSecretArn;
     private String adminPasswordSecretKmsKeyId;
     private String dbName;
@@ -47,6 +54,7 @@ public class Namespace {
         this.namespaceArn = other.namespaceArn;
         this.adminUsername = other.adminUsername;
         this.adminUserPassword = other.adminUserPassword;
+        this.savedMasterUsername = other.savedMasterUsername;
         this.adminPasswordSecretArn = other.adminPasswordSecretArn;
         this.adminPasswordSecretKmsKeyId = other.adminPasswordSecretKmsKeyId;
         this.dbName = other.dbName;
@@ -102,6 +110,14 @@ public class Namespace {
 
     public String getDbName() {
         return dbName;
+    }
+
+    public String getSavedMasterUsername() {
+        return savedMasterUsername;
+    }
+
+    public void setSavedMasterUsername(String savedMasterUsername) {
+        this.savedMasterUsername = savedMasterUsername;
     }
 
     public String getAdminPasswordSecretArn() {

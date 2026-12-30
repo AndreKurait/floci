@@ -1,7 +1,7 @@
 package io.floci.aws.services.redshift.container;
 
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotModifiedException;
-import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -12,6 +12,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ExecInput;
+import io.floci.aws.core.common.docker.StateDirectoryId;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
@@ -31,6 +32,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class RedshiftContainerManager {
@@ -40,7 +42,15 @@ public class RedshiftContainerManager {
     static final int DEFAULT_MAX_CONNECTIONS = 500;
     static final int LARGE_CLUSTER_MAX_CONNECTIONS = 2000;
     private static final long READINESS_TIMEOUT_SECONDS = 60;
+    /**
+     * How long a dump or a replay of the whole database may take. A workgroup is deleted only after its dump. What
+     * takes longer is killed in the container, or it wrote on beside the next call; Floci waits a little longer.
+     */
+    private static final int DATABASE_COPY_SECONDS = 600;
+    private static final int DATABASE_COPY_EXEC_SECONDS = DATABASE_COPY_SECONDS + 30;
     private static final long READINESS_POLL_MILLIS = 200;
+    /** The exit code of a command that {@code timeout -s KILL} has ended. */
+    private static final int KILLED = 137;
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -88,8 +98,11 @@ public class RedshiftContainerManager {
                                          String masterPassword, String databaseName, String nodeType) {
         String image = config.services().redshift().imageVersion();
         String containerName = containerName(accountId, clusterIdentifier);
+        if (isHeld(accountId, clusterIdentifier)) {
+            stop(accountId, clusterIdentifier);
+        }
         // Only the current name: adoptOrStart does not look for legacy-named survivors.
-        stop(accountId, clusterIdentifier);
+        freeName(containerName);
 
         String effectiveDb = (databaseName != null && !databaseName.isBlank()) ? databaseName : DEFAULT_DATABASE;
         List<String> envVars = List.of(
@@ -106,7 +119,8 @@ public class RedshiftContainerManager {
                 .withDockerNetwork(config.services().redshift().dockerNetwork())
                 .withLogRotation()
                 .withPushedLogs()
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels("redshift", clusterIdentifier, accountId, null));
+                .withLabels(ContainerStorageHelper.resourceIdentityLabels("redshift", clusterIdentifier, accountId, null))
+                .withLabel(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
 
         int enginePort = 5432; // Default postgres port
         if (!containerDetector.isRunningInContainer()) {
@@ -144,7 +158,9 @@ public class RedshiftContainerManager {
     public RedshiftContainerHandle adoptOrStart(String accountId, String clusterIdentifier, String masterUsername,
                                                 String masterPassword, String databaseName, String nodeType) {
         String containerName = containerName(accountId, clusterIdentifier);
-        Optional<Container> existing = lifecycleManager.findByName(containerName);
+        // Fails while Docker does not say, for a fresh container would take the place of the one with the data.
+        // Another Floci's container under the name fails it too, for its data is not this cluster's.
+        Optional<String> existing = ownContainer(containerName);
         if (existing.isEmpty()) {
             LOG.warnv("No surviving container for cluster {0}; starting a fresh empty one: the previous"
                     + " contents are not recoverable (no reusable named volume backs Redshift containers)", clusterIdentifier);
@@ -154,15 +170,49 @@ public class RedshiftContainerManager {
         return adoptExisting(accountId, clusterIdentifier, masterUsername, databaseName, existing.get(), true);
     }
 
+    /** The ID of this Floci's container of that name, empty when there is none. Another's is refused. */
+    private Optional<String> ownContainer(String containerName) {
+        return ContainerStorageHelper.requireOwnContainer(config, lifecycleManager, containerName, "redshift")
+                .map(InspectContainerResponse::getId);
+    }
+
+    /**
+     * Removes what this Floci left under the name of a new cluster. No cluster on record has that name, so a container
+     * from before the owner label, or of another API port or data directory, can have the only copy of a cluster that
+     * is on record elsewhere: it stays, and the start fails.
+     */
+    private void freeName(String containerName) {
+        Optional<InspectContainerResponse> left =
+                ContainerStorageHelper.requireOwnContainer(config, lifecycleManager, containerName, "redshift");
+        if (left.isEmpty()) {
+            return;
+        }
+        Map<String, String> labels = left.get().getConfig().getLabels();
+        String owner = ContainerStorageHelper.labelValue(labels, ContainerStorageHelper.OWNER_LABEL);
+        if (!ContainerStorageHelper.ownerIdentity(config).equals(owner)
+                || StateDirectoryId.keptByAnotherState(config, labels)) {
+            throw new IllegalStateException("The container name " + containerName + " is taken by a container of an"
+                    + " earlier version of Floci, another API port or another data directory, which can have the data"
+                    + " of a cluster. If nobody needs it, remove it with docker rm -f -v " + containerName + ".");
+        }
+        lifecycleManager.removeIfExistsStrict(left.get().getId(), true);
+    }
+
     /** Stops PostgreSQL without removing its container or data volume. Docker failures propagate. */
     public void pause(String accountId, String clusterIdentifier) {
         String key = containerKey(accountId, clusterIdentifier);
         RedshiftContainerHandle handle = containers.get(key);
-        String id = handle == null ? containerName(accountId, clusterIdentifier) : handle.getContainerId();
-        try {
-            lifecycleManager.getDockerClient().stopContainerCmd(id).withTimeout(30).exec();
-        } catch (NotModifiedException alreadyStopped) {
-            LOG.debugv("Redshift container {0} was already stopped", id);
+        String id = handle != null ? handle.getContainerId() : adoptedContainers.get(key);
+        if (id == null) {
+            id = ContainerStorageHelper.ownContainerId(config, lifecycleManager,
+                    containerName(accountId, clusterIdentifier), "redshift").orElse(null);
+        }
+        if (id != null) {
+            try {
+                lifecycleManager.getDockerClient().stopContainerCmd(id).withTimeout(30).exec();
+            } catch (NotModifiedException alreadyStopped) {
+                LOG.debugv("Redshift container {0} was already stopped", id);
+            }
         }
         if (handle != null && handle.getLogStream() != null) {
             lifecycleManager.closeLogStreamAfterContainerStop(handle.getLogStream());
@@ -174,22 +224,22 @@ public class RedshiftContainerManager {
     /** Resumes only the existing data-bearing container; never creates an empty replacement. */
     public RedshiftContainerHandle resume(String accountId, String clusterIdentifier,
                                            String masterUsername, String databaseName) {
-        Container existing = lifecycleManager.findByName(containerName(accountId, clusterIdentifier))
+        String existing = ownContainer(containerName(accountId, clusterIdentifier))
                 .orElseThrow(() -> new AwsException("InvalidClusterState",
                         "The paused container for cluster " + clusterIdentifier + " no longer exists", 400));
         return adoptExisting(accountId, clusterIdentifier, masterUsername, databaseName, existing, false);
     }
 
     private RedshiftContainerHandle adoptExisting(String accountId, String clusterIdentifier,
-                                                   String masterUsername, String databaseName, Container existing,
+                                                   String masterUsername, String databaseName, String existingId,
                                                    boolean bootstrap) {
         String containerName = containerName(accountId, clusterIdentifier);
         String effectiveDb = (databaseName != null && !databaseName.isBlank()) ? databaseName : DEFAULT_DATABASE;
-        adoptedContainers.put(containerKey(accountId, clusterIdentifier), existing.getId());
+        adoptedContainers.put(containerKey(accountId, clusterIdentifier), existingId);
         LOG.infov("Adopting existing container {0} for cluster {1} to avoid discarding its data",
                 containerName, clusterIdentifier);
         int enginePort = 5432;
-        ContainerInfo info = lifecycleManager.adopt(existing.getId(), List.of(enginePort),
+        ContainerInfo info = lifecycleManager.adopt(existingId, List.of(enginePort),
                 containerBuilder.resolveDockerNetwork(config.services().redshift().dockerNetwork()));
         return initializeAndRegisterHandle(info, accountId, clusterIdentifier, masterUsername, containerName, enginePort,
                 effectiveDb, bootstrap);
@@ -249,12 +299,17 @@ public class RedshiftContainerManager {
         return handle;
     }
 
+    /** Removes the cluster's container. With none held here, that is what this Floci left under its name, if any. */
     public void stop(String accountId, String clusterIdentifier) {
         String key = containerKey(accountId, clusterIdentifier);
+        if (!isHeld(accountId, clusterIdentifier)) {
+            ContainerStorageHelper.ownContainerId(config, lifecycleManager, containerName(accountId, clusterIdentifier),
+                    "redshift").ifPresent(id -> lifecycleManager.removeIfExistsStrict(id, true));
+            return;
+        }
         RedshiftContainerHandle handle = containers.get(key);
         String adoptedId = adoptedContainers.get(key);
-        String containerId = handle == null
-                ? adoptedContainers.getOrDefault(key, containerName(accountId, clusterIdentifier)) : handle.getContainerId();
+        String containerId = handle == null ? adoptedId : handle.getContainerId();
         if (handle != null) {
             lifecycleManager.readLogBeforeRemoval(handle.getLogStream());
         }
@@ -265,16 +320,22 @@ public class RedshiftContainerManager {
         }
     }
 
-    /** Rolls back startup without destroying a container that survived an earlier process. */
+    private boolean isHeld(String accountId, String clusterIdentifier) {
+        String key = containerKey(accountId, clusterIdentifier);
+        return containers.containsKey(key) || adoptedContainers.containsKey(key);
+    }
+
+    /**
+     * Rolls back startup without destroying a container that survived an earlier process. One that is not held here
+     * has survived as well: the look at it has failed. A start removes the container it could not finish itself.
+     */
     public void rollbackStartup(String accountId, String clusterIdentifier) {
         String key = containerKey(accountId, clusterIdentifier);
         String adoptedId = adoptedContainers.get(key);
-        if (adoptedId == null) {
-            stop(accountId, clusterIdentifier);
-            return;
-        }
         RedshiftContainerHandle handle = containers.get(key);
-        if (handle != null && adoptedId.equals(handle.getContainerId())) {
+        if (adoptedId == null && handle != null) {
+            stop(accountId, clusterIdentifier);
+        } else if (handle != null && adoptedId.equals(handle.getContainerId())) {
             releaseHandle(key, handle);
         }
     }
@@ -295,6 +356,12 @@ public class RedshiftContainerManager {
 
     public Optional<RedshiftContainerHandle> getContainer(String accountId, String clusterIdentifier) {
         return Optional.ofNullable(containers.get(containerKey(accountId, clusterIdentifier)));
+    }
+
+    /** Whether this Floci's container of the cluster is there, running or not. Fails while Docker does not say. */
+    public boolean hasContainer(String accountId, String clusterIdentifier) {
+        return ContainerStorageHelper.ownContainerId(config, lifecycleManager,
+                containerName(accountId, clusterIdentifier), "redshift").isPresent();
     }
 
     /** Distinguishes clusters that share an identifier across accounts, e.g. for the in-memory map key and Docker container name. */
@@ -341,11 +408,52 @@ public class RedshiftContainerManager {
         String effectiveDb = databaseOrDefault(dbname);
 
         String[] cmd = skipBootstrapSchema
-                ? new String[]{"pg_dump", "-U", effectiveUser, "--exclude-schema=" + BOOTSTRAP_SCHEMA, effectiveDb,
-                        "-f", "/tmp/dump.sql"}
-                : new String[]{"pg_dump", "-U", effectiveUser, effectiveDb, "-f", "/tmp/dump.sql"};
+                ? inTime("pg_dump", "-U", effectiveUser, "--exclude-schema=" + BOOTSTRAP_SCHEMA, effectiveDb,
+                        "-f", "/tmp/dump.sql")
+                : inTime("pg_dump", "-U", effectiveUser, effectiveDb, "-f", "/tmp/dump.sql");
+        dump(clusterIdentifier, handle, cmd, outputFile);
+    }
+
+    private static String[] inTime(String... command) {
+        return Stream.concat(Stream.of("timeout", "-s", "KILL", String.valueOf(DATABASE_COPY_SECONDS)),
+                Stream.of(command)).toArray(String[]::new);
+    }
+
+    /**
+     * The new container's master user has the same name, and keeps the password it was started with. {@code psql} goes
+     * on where that user is there already.
+     */
+    private static final String USERS_AND_JOBS_SCRIPT = """
+            set -e
+            rm -f /tmp/dump.sql
+            umask 077
+            {
+              printf '%%s\\n' 'SELECT rolpassword AS own FROM pg_catalog.pg_authid WHERE rolname = current_user \\gset'
+              timeout -s KILL %1$d pg_dumpall -U "$1" -l "$2" --roles-only
+              printf '%%s\\n' "ALTER ROLE CURRENT_USER PASSWORD :'own';"
+              timeout -s KILL %1$d pg_dump -U "$1" --data-only --schema="$3" "$2"
+            } > /tmp/dump.sql
+            """.formatted(DATABASE_COPY_SECONDS / 2);
+
+    /**
+     * Dumps what {@link #takeSnapshot} leaves out and a new container needs: the users with their passwords and groups,
+     * and the rows of {@link #BOOTSTRAP_SCHEMA}, the COPY jobs among them.
+     */
+    public void takeUsersAndJobs(String accountId, String clusterIdentifier, String username, String dbname,
+                                 Path outputFile) {
+        dump(clusterIdentifier, requireHandle(accountId, clusterIdentifier), new String[]{"sh", "-c",
+                USERS_AND_JOBS_SCRIPT, "sh", userOrDefault(username), databaseOrDefault(dbname), BOOTSTRAP_SCHEMA},
+                outputFile);
+    }
+
+    /** Runs {@code cmd}, which writes {@code /tmp/dump.sql} in the container, and copies that file. */
+    private void dump(String clusterIdentifier, RedshiftContainerHandle handle, String[] cmd, Path outputFile) {
         try {
-            ContainerExec.Result result = execInContainer(handle.getContainerId(), cmd, 30);
+            ContainerExec.Result result = execInContainer(handle.getContainerId(), cmd, DATABASE_COPY_EXEC_SECONDS);
+            if (result.timedOut() || result.exitCode() == KILLED) {
+                throw new AwsException("InternalFailure", "The dump of cluster " + clusterIdentifier
+                        + " ran longer than " + DATABASE_COPY_SECONDS + " seconds and was stopped", 500);
+            }
             if (result.exitCode() != 0) {
                 LOG.warnv("pg_dump failed for cluster {0} (exit {1}): {2}", clusterIdentifier, result.exitCode(), result.stderr());
                 throw new AwsException("InternalFailure", "Failed to create snapshot for cluster " + clusterIdentifier + ": " + result.stderr(), 500);
@@ -440,7 +548,8 @@ public class RedshiftContainerManager {
 
     /**
      * Replays the dump with psql. With {@code stopOnError} the first failing statement aborts the
-     * replay and fails the call, instead of psql skipping it and exiting successfully.
+     * replay and fails the call, instead of psql skipping it and exiting successfully. The session can write
+     * also where the user has set {@code default_transaction_read_only} for himself.
      */
     public void restoreSnapshot(String accountId, String clusterIdentifier, String username, String dbname,
                                 Path sqlDumpFile, boolean stopOnError) {
@@ -460,10 +569,15 @@ public class RedshiftContainerManager {
                     "/tmp", sqlDumpFile.toString(), RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, retryBackoffMillis);
 
             String[] cmd = stopOnError
-                    ? new String[]{"psql", "-U", effectiveUser, "-d", effectiveDb, "-v", "ON_ERROR_STOP=1",
-                            "-f", "/tmp/" + fileName}
-                    : new String[]{"psql", "-U", effectiveUser, "-d", effectiveDb, "-f", "/tmp/" + fileName};
-            ContainerExec.Result result = execInContainer(handle.getContainerId(), cmd, 60);
+                    ? inTime("psql", "-U", effectiveUser, "-d", effectiveDb, "-v", "ON_ERROR_STOP=1",
+                            "-f", "/tmp/" + fileName)
+                    : inTime("psql", "-U", effectiveUser, "-d", effectiveDb, "-f", "/tmp/" + fileName);
+            ContainerExec.Result result = execInContainer(handle.getContainerId(), cmd,
+                    List.of("PGOPTIONS=-c default_transaction_read_only=off"), DATABASE_COPY_EXEC_SECONDS);
+            if (result.timedOut() || result.exitCode() == KILLED) {
+                throw new AwsException("InternalFailure", "The restore of cluster " + clusterIdentifier
+                        + " ran longer than " + DATABASE_COPY_SECONDS + " seconds and was stopped", 500);
+            }
             if (result.exitCode() != 0) {
                 LOG.warnv("psql restore failed for cluster {0} (exit {1}): {2}", clusterIdentifier, result.exitCode(), result.stderr());
                 throw new AwsException("InternalFailure", "Failed to restore snapshot for cluster " + clusterIdentifier + ": " + result.stderr(), 500);
@@ -496,7 +610,7 @@ public class RedshiftContainerManager {
                     + " psql -U \"$1\" -d \"$2\" -v ON_ERROR_STOP=1 -f \"$3\"; status=$?; rm -f \"$3\"; exit $status",
                     "sh", userOrDefault(username), databaseOrDefault(dbname), "/tmp/" + fileName};
             ContainerExec.Result result = execInContainer(handle.getContainerId(), cmd, TABLE_RESTORE_EXEC_SECONDS);
-            if (result.timedOut() || result.exitCode() == 137) {
+            if (result.timedOut() || result.exitCode() == KILLED) {
                 throw new AwsException("InternalFailure", "ERROR:  the restore ran longer than "
                         + TABLE_RESTORE_PSQL_SECONDS + " seconds and was stopped", 500);
             }

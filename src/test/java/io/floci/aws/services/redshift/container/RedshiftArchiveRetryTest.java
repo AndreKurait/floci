@@ -156,7 +156,8 @@ class RedshiftArchiveRetryTest {
         verify(succeeded).withHostResource(dump.toString());
         verify(succeeded).withRemotePath("/tmp");
         verify(succeeded).exec();
-        List<String> expected = new ArrayList<>(List.of("psql", "-U", "admin", "-d", "analytics"));
+        List<String> expected = new ArrayList<>(
+                List.of("timeout", "-s", "KILL", "600", "psql", "-U", "admin", "-d", "analytics"));
         if (stopOnError) {
             expected.addAll(List.of("-v", "ON_ERROR_STOP=1"));
         }

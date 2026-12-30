@@ -350,9 +350,10 @@ public class PostgresProtocolHandler {
         // Phase 4: Validate credentials.
         // - IAM tokens: validated locally via SigV4.
         // - Every non-IAM client: classified by passwordValidator into REJECT / PASSTHROUGH /
-        //   MASTER_EQUIVALENT. PASSTHROUGH keeps the legacy non-master behaviour (the backend is
-        //   the authority for the password); MASTER_EQUIVALENT means the proxy vouched for the
-        //   client, so the backend leg runs as the cluster master. The RDS validator reads from
+        //   MASTER_EQUIVALENT / MASTER. PASSTHROUGH keeps the legacy non-master behaviour (the
+        //   backend is the authority for the password); MASTER_EQUIVALENT means the proxy vouched
+        //   for the client, so the backend leg runs as the cluster master, and MASTER that the
+        //   client is the master, under whatever name. The RDS validator reads from
         //   RdsService, so a master login still reflects modifyDBInstance password changes.
         boolean isIam = iamEnabled && clientPassword.contains("X-Amz-Signature");
         boolean isMaster = masterUsername.equals(clientUsername);
@@ -386,6 +387,7 @@ public class PostgresProtocolHandler {
                 closeQuietly(client);
                 return null;
             }
+            isMaster |= authResult == PasswordValidator.AuthResult.MASTER;
         }
 
         // Phase 4b: A client the proxy vouched for through a role handover runs as the role the

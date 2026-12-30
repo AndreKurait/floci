@@ -14,6 +14,8 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 
 import static io.restassured.RestAssured.given;
@@ -64,8 +66,14 @@ class RedshiftStaleContainerIntegrationTest {
         String image = imageCacheService.ensureImageExists(config.services().redshift().imageVersion());
         // An interrupted earlier run may have left its fixture under the same name
         lifecycleManager.removeIfExists(containerName);
+        // As an earlier run of this Floci left it
+        Map<String, String> labels = new HashMap<>(ContainerStorageHelper.defaultLabels(config));
+        labels.putAll(ContainerStorageHelper.resourceIdentityLabels(
+                "redshift", CLUSTER_ID, config.defaultAccountId(), null));
+        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
         String staleId = dockerClient.createContainerCmd(image)
                 .withName(containerName)
+                .withLabels(labels)
                 .exec()
                 .getId();
         Response created = null;

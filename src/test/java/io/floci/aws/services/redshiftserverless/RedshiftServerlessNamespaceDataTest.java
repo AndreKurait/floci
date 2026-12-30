@@ -1,0 +1,406 @@
+package io.floci.aws.services.redshiftserverless;
+
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.redshift.RedshiftCredentialBroker;
+import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
+import io.floci.aws.services.redshift.container.RedshiftContainerManager;
+import io.floci.aws.services.redshift.model.Endpoint;
+import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.services.redshiftserverless.model.Namespace;
+import io.floci.aws.services.redshiftserverless.model.RedshiftServerlessSnapshot;
+import io.floci.aws.services.redshiftserverless.model.Workgroup;
+import io.floci.aws.testing.AwsRefusals;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Answers;
+import org.mockito.Mockito;
+import org.mockito.invocation.InvocationOnMock;
+import org.mockito.stubbing.Answer;
+import tools.jackson.core.type.TypeReference;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
+
+/** The database belongs to the namespace: it outlives the workgroup, whose container it is in, and goes with it. */
+class RedshiftServerlessNamespaceDataTest {
+
+    private static final String REGION = "us-east-1";
+    private static final String ACCOUNT = "123456789012";
+    private static final String NAMESPACE = "data-ns";
+    private static final String WORKGROUP = "data-wg";
+    private static final String TABLE = "CREATE TABLE people (id int);";
+    private static final String USERS = "CREATE ROLE reader; ";
+
+    private final Containers containers = new Containers();
+    private final AccountAwareStorageBackend<Namespace> namespaces = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
+    private final AccountAwareStorageBackend<Workgroup> workgroups = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
+    private final AccountAwareStorageBackend<RedshiftServerlessSnapshot> snapshots =
+            spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
+    private RedshiftServerlessService service;
+
+    @TempDir
+    private Path persistent;
+
+    /** Docker's containers of the workgroups, each with the text that is its database. */
+    private static final class Containers implements Answer<Object> {
+        private final Map<String, String> databases = new HashMap<>();
+        /** Those that this run of Floci has started or taken over. */
+        private final Set<String> held = new HashSet<>();
+        /** The superusers of the containers that got a file, one for each file. */
+        private final List<String> restoredAs = new ArrayList<>();
+        /** The method that fails, null for none. */
+        private String failing;
+
+        private static String id(String workgroup) {
+            return ACCOUNT + "/" + RedshiftServerlessRuntime.backendId(REGION, workgroup);
+        }
+
+        @Override
+        public Object answer(InvocationOnMock call) throws Throwable {
+            if (call.getMethod().getName().equals(failing)) {
+                throw new AwsException("InternalFailure", "no space left", 500);
+            }
+            String id = call.getArguments().length < 2 ? null : call.getArgument(0) + "/" + call.getArgument(1);
+            switch (call.getMethod().getName()) {
+                case "start" -> {
+                    databases.put(id, "");
+                    held.add(id);
+                    return new RedshiftContainerHandle("container", id, "127.0.0.1", 5432);
+                }
+                case "adoptOrStart" -> {
+                    databases.putIfAbsent(id, "");
+                    held.add(id);
+                    return new RedshiftContainerHandle("container", id, "127.0.0.1", 5432);
+                }
+                case "getContainer" -> {
+                    return held.contains(id)
+                            ? Optional.of(new RedshiftContainerHandle("container", id, "127.0.0.1", 5432))
+                            : Optional.empty();
+                }
+                case "hasContainer" -> {
+                    return databases.containsKey(id);
+                }
+                case "takeSnapshot" -> Files.writeString(call.getArgument(4), databases.get(id));
+                case "takeUsersAndJobs" -> Files.writeString(call.getArgument(4), USERS);
+                case "restoreSnapshot" -> {
+                    databases.put(id, databases.get(id) + Files.readString(call.getArgument(4)));
+                    restoredAs.add(call.getArgument(2) + ", stops on an error: " + call.getArgument(5));
+                }
+                case "stop", "rollbackStartup" -> {
+                    databases.remove(id);
+                    held.remove(id);
+                }
+                default -> {
+                    return Answers.RETURNS_DEFAULTS.answer(call);
+                }
+            }
+            return null;
+        }
+    }
+
+    @BeforeEach
+    void setUp() {
+        service = start();
+    }
+
+    /** One run of Floci on the same records and files. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private RedshiftServerlessService start() {
+        StorageFactory storage = mock(StorageFactory.class);
+        when(storage.create(any(), eq("redshiftserverless-namespaces.json"), any(TypeReference.class)))
+                .thenReturn((AccountAwareStorageBackend) namespaces);
+        when(storage.create(any(), eq("redshiftserverless-workgroups.json"), any(TypeReference.class)))
+                .thenReturn((AccountAwareStorageBackend) workgroups);
+        when(storage.create(any(), eq("redshiftserverless-snapshots.json"), any(TypeReference.class)))
+                .thenReturn((AccountAwareStorageBackend) snapshots);
+        RedshiftServerlessEndpoints endpoints = mock(RedshiftServerlessEndpoints.class);
+        when(endpoints.allocate()).thenReturn(new Endpoint("localhost", 7100));
+        when(endpoints.restore(any())).thenAnswer(call -> call.getArgument(0));
+        EmulatorConfig config = mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.storage().persistentPath()).thenReturn(persistent.toString());
+        containers.held.clear();
+        return new RedshiftServerlessService(storage, new RegionResolver(REGION, ACCOUNT), endpoints,
+                new RedshiftServerlessRuntime(mock(RedshiftContainerManager.class, containers),
+                        mock(RedshiftProxyManager.class), new RedshiftCredentialBroker()), config);
+    }
+
+    @Test
+    void aNewWorkgroupOfTheNamespaceHasWhatTheDeletedOneHad() throws IOException {
+        namespaceWithATable();
+
+        service.deleteWorkgroup(WORKGROUP, REGION);
+        assertEquals(Map.of(), containers.databases);
+        createWorkgroup("other-wg");
+
+        assertEquals(USERS + TABLE, containers.databases.get(Containers.id("other-wg")));
+        assertEquals(List.of("admin, stops on an error: false", "admin, stops on an error: true"),
+                containers.restoredAs);
+        assertEquals(List.of(), files());
+    }
+
+    @Test
+    void aSnapshotOfANamespaceWithoutAWorkgroupLeavesTheNamespaceItsData() throws IOException {
+        namespaceWithATable();
+        service.deleteWorkgroup(WORKGROUP, REGION);
+
+        RedshiftServerlessSnapshot snapshot = service.createSnapshot("between", NAMESPACE, null, null, REGION);
+        createWorkgroup(WORKGROUP);
+
+        assertEquals(TABLE, Files.readString(Path.of(snapshot.getSqlDump())));
+        assertEquals(USERS + TABLE, containers.databases.get(Containers.id(WORKGROUP)));
+    }
+
+    /** Hybrid storage writes later: the snapshot's record is on disk before the namespace and its data go. */
+    @Test
+    void theFinalSnapshotOfANamespaceHasTheDataOfItsLastWorkgroup() throws IOException {
+        namespaceWithATable();
+        service.deleteWorkgroup(WORKGROUP, REGION);
+        List<Path> kept = files();
+        List<String> flushed = new ArrayList<>();
+        doAnswer(call -> flushed.add("snapshots, data " + files().containsAll(kept))).when(snapshots).flush();
+        doAnswer(call -> flushed.add("namespaces, data " + files().containsAll(kept))).when(namespaces).flush();
+
+        service.deleteNamespace(NAMESPACE, REGION, "last-words", null);
+
+        Path dump = Path.of(service.getSnapshot("last-words", REGION).getSqlDump());
+        assertEquals(TABLE, Files.readString(dump));
+        assertEquals(List.of("snapshots, data true", "namespaces, data true"), flushed);
+        assertEquals(List.of(dump), files());
+    }
+
+    @Test
+    void aDeleteThatFailsTakesItsFinalSnapshotBack() throws IOException {
+        namespaceWithATable();
+        service.deleteWorkgroup(WORKGROUP, REGION);
+        List<Path> kept = files();
+        doThrow(new IllegalStateException("disk full")).when(namespaces).delete(any());
+
+        assertThrows(IllegalStateException.class,
+                () -> service.deleteNamespace(NAMESPACE, REGION, "last-words", null));
+
+        assertTrue(service.findSnapshot("last-words", REGION).isEmpty());
+        assertEquals(kept, files());
+        createWorkgroup(WORKGROUP);
+        assertEquals(USERS + TABLE, containers.databases.get(Containers.id(WORKGROUP)));
+    }
+
+    @Test
+    void theDataIsPrivateToItsOwnerAndGoesWithTheNamespace() throws IOException {
+        namespaceWithATable();
+        service.deleteWorkgroup(WORKGROUP, REGION);
+        assertEquals("rwx------", PosixFilePermissions.toString(
+                Files.getPosixFilePermissions(files().getFirst().getParent())));
+
+        service.deleteNamespace(NAMESPACE, REGION);
+        assertEquals(List.of(), files());
+
+        createNamespace();
+        createWorkgroup(WORKGROUP);
+        assertEquals("", containers.databases.get(Containers.id(WORKGROUP)));
+    }
+
+    /** What is in the database belongs to the user who made it, and a renamed admin user logs in as him. */
+    @Test
+    void theDataComesBackUnderTheMasterUserItHadWhenTheAdminUserWasRenamedMeanwhile() {
+        namespaceWithATable();
+        service.deleteWorkgroup(WORKGROUP, REGION);
+
+        service.updateNamespace(NAMESPACE, "chief", null, null, null, null, REGION);
+        createWorkgroup(WORKGROUP);
+
+        assertEquals("admin", service.getWorkgroup(WORKGROUP, REGION).getMasterUsername());
+        assertEquals("admin, stops on an error: true", containers.restoredAs.getLast());
+        assertEquals("chief", service.getNamespace(NAMESPACE, REGION).getAdminUsername());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"takeSnapshot", "takeUsersAndJobs"})
+    void aWorkgroupWhoseDataCannotBeSavedStaysAndTheReasonIsTold(String failing) throws IOException {
+        namespaceWithATable();
+        containers.failing = failing;
+
+        AwsRefusals.assertRefused("InternalServerException", 500, "Failed to save the data of namespace data-ns, so"
+                        + " workgroup data-wg was not deleted: no space left",
+                () -> service.deleteWorkgroup(WORKGROUP, REGION));
+
+        assertEquals(List.of(), files());
+        assertEquals(WORKGROUP, service.getWorkgroup(WORKGROUP, REGION).getWorkgroupName());
+        assertEquals(TABLE, containers.databases.get(Containers.id(WORKGROUP)));
+        containers.failing = null;
+        service.deleteWorkgroup(WORKGROUP, REGION);
+        assertTrue(service.findWorkgroup(WORKGROUP, REGION).isEmpty());
+    }
+
+    @Test
+    void aContainerThatFlociCouldNotStartAgainKeepsItsWorkgroup() {
+        namespaceWithATable();
+        containers.held.clear();
+
+        AwsRefusals.assertRefused("InternalServerException", 500, "Failed to save the data of namespace data-ns, so"
+                        + " workgroup data-wg was not deleted: its container is not running. Restart Floci to start"
+                        + " it, or remove the container to give up its data.",
+                () -> service.deleteWorkgroup(WORKGROUP, REGION));
+
+        assertEquals(TABLE, containers.databases.get(Containers.id(WORKGROUP)));
+        assertTrue(service.findWorkgroup(WORKGROUP, REGION).isPresent());
+    }
+
+    @Test
+    void aWorkgroupWhoseContainerIsGoneCanBeDeleted() throws IOException {
+        namespaceWithATable();
+        containers.databases.clear();
+
+        service.deleteWorkgroup(WORKGROUP, REGION);
+
+        assertTrue(service.findWorkgroup(WORKGROUP, REGION).isEmpty());
+        assertEquals(List.of(), files());
+    }
+
+    @Test
+    void aDeleteThatStoppedHalfwayGoesOnWithTheDataItHasSaved() {
+        namespaceWithATable();
+        doThrow(new IllegalStateException("disk full")).doCallRealMethod().when(workgroups).delete(any());
+        assertThrows(IllegalStateException.class, () -> service.deleteWorkgroup(WORKGROUP, REGION));
+        assertEquals(Map.of(), containers.databases);
+
+        service.deleteWorkgroup(WORKGROUP, REGION);
+        createWorkgroup(WORKGROUP);
+
+        assertEquals(USERS + TABLE, containers.databases.get(Containers.id(WORKGROUP)));
+    }
+
+    /** Else the workgroup came back empty, and its next delete would save that over the data. */
+    @Test
+    void aFlociThatStoppedDuringTheDeleteKeepsTheDataForTheNextWorkgroup() throws IOException {
+        namespaceWithATable();
+        doThrow(new IllegalStateException("stopped here")).doCallRealMethod().when(workgroups).delete(any());
+        assertThrows(IllegalStateException.class, () -> service.deleteWorkgroup(WORKGROUP, REGION));
+        List<Path> kept = files();
+
+        service = start();
+        service.onStart(null);
+
+        assertEquals(Map.of(), containers.databases);
+        assertNull(service.getWorkgroup(WORKGROUP, REGION).getRuntimeHost());
+        assertEquals(kept, files());
+        service.deleteWorkgroup(WORKGROUP, REGION);
+        createWorkgroup(WORKGROUP);
+        assertEquals(USERS + TABLE, containers.databases.get(Containers.id(WORKGROUP)));
+    }
+
+    /** Its container has a part of the data. It is on no record, since the workgroup is stored after the replay. */
+    @Test
+    void aFlociThatStoppedDuringTheReplayKeepsTheDataForTheNextWorkgroup() throws IOException {
+        namespaceWithATable();
+        service.deleteWorkgroup(WORKGROUP, REGION);
+        List<Path> kept = files();
+        containers.databases.put(Containers.id(WORKGROUP), USERS);
+
+        service = start();
+        service.onStart(null);
+
+        assertEquals(kept, files());
+        createWorkgroup(WORKGROUP);
+        assertEquals(USERS + TABLE, containers.databases.get(Containers.id(WORKGROUP)));
+    }
+
+    @Test
+    void aContainerThatSurvivedAnInterruptedDeleteHasTheNewerData() throws IOException {
+        namespaceWithATable();
+        doThrow(new IllegalStateException("stopped here")).doCallRealMethod().when(workgroups).delete(any());
+        assertThrows(IllegalStateException.class, () -> service.deleteWorkgroup(WORKGROUP, REGION));
+        containers.databases.put(Containers.id(WORKGROUP), TABLE + " INSERT INTO people VALUES (1);");
+
+        service = start();
+        service.onStart(null);
+
+        assertEquals("127.0.0.1", service.getWorkgroup(WORKGROUP, REGION).getRuntimeHost());
+        assertEquals(TABLE + " INSERT INTO people VALUES (1);", containers.databases.get(Containers.id(WORKGROUP)));
+        assertEquals(List.of(), files());
+    }
+
+    @Test
+    void aCreateThatFailsLeavesTheNamespaceItsData() {
+        namespaceWithATable();
+        service.deleteWorkgroup(WORKGROUP, REGION);
+
+        containers.failing = "restoreSnapshot";
+        AwsRefusals.assertRefused("InternalServerException", 500,
+                "Failed to put back the data of the namespace: no space left", () -> createWorkgroup(WORKGROUP));
+        containers.failing = null;
+        doThrow(new IllegalStateException("disk full")).doCallRealMethod().when(workgroups).put(any(), any());
+        assertThrows(IllegalStateException.class, () -> createWorkgroup(WORKGROUP));
+        assertEquals(Map.of(), containers.databases);
+
+        createWorkgroup(WORKGROUP);
+        assertEquals(USERS + TABLE, containers.databases.get(Containers.id(WORKGROUP)));
+    }
+
+    /** Hybrid storage writes later, and a stop of Floci before that brings back a namespace without a workgroup. */
+    @Test
+    void theRecordsAreOnDiskBeforeTheDataGoes() throws IOException {
+        namespaceWithATable();
+        service.deleteWorkgroup(WORKGROUP, REGION);
+        List<Path> kept = files();
+        List<List<Path>> atEachFlush = new ArrayList<>();
+        doAnswer(call -> atEachFlush.add(files())).when(workgroups).flush();
+        doAnswer(call -> atEachFlush.add(files())).when(namespaces).flush();
+
+        createWorkgroup(WORKGROUP);
+        service.deleteWorkgroup(WORKGROUP, REGION);
+        service.deleteNamespace(NAMESPACE, REGION);
+
+        assertEquals(List.of(kept, kept), atEachFlush);
+        assertEquals(List.of(), files());
+    }
+
+    private void namespaceWithATable() {
+        createNamespace();
+        createWorkgroup(WORKGROUP);
+        containers.databases.put(Containers.id(WORKGROUP), TABLE);
+    }
+
+    private void createNamespace() {
+        service.createNamespace(NAMESPACE, "admin", null, null, null, null, null, Map.of(), REGION);
+    }
+
+    private void createWorkgroup(String name) {
+        service.createWorkgroup(name, NAMESPACE, new WorkgroupSettings(null, null, null, null, null, null, null, null,
+                null, null, null, null), null, REGION);
+    }
+
+    private List<Path> files() throws IOException {
+        try (Stream<Path> all = Files.walk(persistent)) {
+            return all.filter(Files::isRegularFile).sorted().toList();
+        }
+    }
+}

@@ -25,6 +25,8 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -88,18 +90,26 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
     }
 
     private String jdbcUrl() {
+        return jdbcUrl(endpointPort);
+    }
+
+    private static String jdbcUrl(int port) {
         // 127.0.0.1 rather than the advertised address: CI sets floci.emulator.hostname to a name
         // that does not resolve from the test JVM.
-        return "jdbc:postgresql://127.0.0.1:" + endpointPort + "/dev";
+        return "jdbc:postgresql://127.0.0.1:" + port + "/dev";
     }
 
     private Connection connect(String user, String password) throws SQLException {
+        return connect(endpointPort, user, password);
+    }
+
+    private static Connection connect(int port, String user, String password) throws SQLException {
         return Awaitility.await()
                 .atMost(Duration.ofSeconds(30))
                 .pollDelay(Duration.ZERO)
                 .pollInterval(Duration.ofMillis(500))
                 .ignoreExceptions()
-                .until(() -> JdbcConnections.open(jdbcUrl(), user, password), Objects::nonNull);
+                .until(() -> JdbcConnections.open(jdbcUrl(port), user, password), Objects::nonNull);
     }
 
     private String executeAndWait(String sql) {
@@ -298,22 +308,97 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
         assertFalse(TcpListenerProbe.accepts(endpoint), "the endpoint must be closed once the workgroup is deleted");
     }
 
+    /** They are the namespace's, whose admin user may have another name and password by then. */
     @Test
-    void secretLoginSurvivesAdminUsernameRenameAndLateManagementEnablement() {
+    void theNextWorkgroupHasTheTablesUsersAndCopyJobsOfTheDeletedOne() throws SQLException {
+        String namespace = "rt-it-keep-ns";
+        RestAssuredJsonUtils.awsAction("RedshiftServerless", "CreateNamespace", """
+                {"namespaceName":"%s","adminUsername":"admin","adminUserPassword":"%s"}
+                """.formatted(namespace, ADMIN_PASSWORD)).then().statusCode(200);
+        List<String> workgroups = new ArrayList<>();
+        try {
+            try (Connection connection = connect(createWorkgroup("rt-it-keep-1", namespace, workgroups), "admin",
+                    ADMIN_PASSWORD); Statement statement = connection.createStatement()) {
+                for (String sql : List.of("CREATE USER rt_keeps PASSWORD 'Keeps1234'", "CREATE TABLE sl_kept (id int)",
+                        "INSERT INTO sl_kept VALUES (1), (2)", "ALTER TABLE sl_kept OWNER TO rt_keeps",
+                        "CREATE TABLE sl_admins (id int)",
+                        "GRANT SELECT ON sl_admins TO rt_keeps", "COPY sl_kept FROM 's3://rt-keep/in/' IAM_ROLE"
+                                + " 'arn:aws:iam::000000000000:role/r' JOB CREATE kept_job AUTO OFF",
+                        "ALTER USER admin SET default_transaction_read_only = on")) {
+                    statement.execute(sql);
+                }
+            }
+            delete(workgroups.getFirst());
+            RestAssuredJsonUtils.awsAction("RedshiftServerless", "UpdateNamespace", """
+                    {"namespaceName":"%s","adminUsername":"chief","adminUserPassword":"Changed123"}
+                    """.formatted(namespace)).then().statusCode(200);
+
+            int port = createWorkgroup("rt-it-keep-2", namespace, workgroups);
+            assertEquals("2", single(port, "rt_keeps", "Keeps1234", "SELECT count(*) FROM sl_kept"));
+            assertThrows(SQLException.class, () -> JdbcConnections.open(jdbcUrl(port), "rt_keeps", "wrong-password"));
+            assertThrows(SQLException.class, () -> JdbcConnections.open(jdbcUrl(port), "chief", ADMIN_PASSWORD));
+            assertEquals("rt_keeps", single(port, "chief", "Changed123",
+                    "SELECT tableowner FROM pg_tables WHERE tablename = 'sl_kept'"));
+            assertEquals("admin", single(port, "chief", "Changed123",
+                    "SELECT tableowner FROM pg_tables WHERE tablename = 'sl_admins'"));
+            assertEquals("0", single(port, "rt_keeps", "Keeps1234", "SELECT count(*) FROM sl_admins"));
+            assertEquals("kept_job", single(port, "chief", "Changed123", "SELECT job_name FROM sys_copy_job").trim());
+        } finally {
+            workgroups.forEach(this::deleteIfThere);
+            RestAssuredJsonUtils.awsAction("RedshiftServerless", "DeleteNamespace",
+                    "{\"namespaceName\":\"" + namespace + "\"}").then().statusCode(200);
+        }
+    }
+
+    private static int createWorkgroup(String workgroup, String namespace, List<String> created) {
+        int port = RestAssuredJsonUtils.awsAction("RedshiftServerless", "CreateWorkgroup", """
+                {"workgroupName":"%s","namespaceName":"%s"}
+                """.formatted(workgroup, namespace)).then().statusCode(200).extract().path("workgroup.endpoint.port");
+        created.add(workgroup);
+        return port;
+    }
+
+    private static void delete(String workgroup) {
+        RestAssuredJsonUtils.awsAction("RedshiftServerless", "DeleteWorkgroup",
+                "{\"workgroupName\":\"" + workgroup + "\"}").then().statusCode(200);
+    }
+
+    private void deleteIfThere(String workgroup) {
+        if (service.findWorkgroup(workgroup, REGION).isPresent()) {
+            delete(workgroup);
+        }
+    }
+
+    private String single(int port, String user, String password, String sql) throws SQLException {
+        try (Connection connection = connect(port, user, password);
+             Statement statement = connection.createStatement();
+             ResultSet row = statement.executeQuery(sql)) {
+            assertTrue(row.next());
+            return row.getString(1);
+        }
+    }
+
+    @Test
+    void secretLoginSurvivesAdminUsernameRenameAndLateManagementEnablement() throws SQLException {
         String namespace = "rt-it-secret-ns";
         String workgroup = "rt-it-secret-wg";
         RestAssuredJsonUtils.awsAction("RedshiftServerless", "CreateNamespace", """
                 {"namespaceName":"%s","adminUsername":"initial_admin","adminUserPassword":"%s","dbName":"dev"}
                 """.formatted(namespace, ADMIN_PASSWORD)).then().statusCode(200);
-        RestAssuredJsonUtils.awsAction("RedshiftServerless", "CreateWorkgroup", """
+        int port = RestAssuredJsonUtils.awsAction("RedshiftServerless", "CreateWorkgroup", """
                 {"workgroupName":"%s","namespaceName":"%s"}
-                """.formatted(workgroup, namespace)).then().statusCode(200);
+                """.formatted(workgroup, namespace)).then().statusCode(200).extract().path("workgroup.endpoint.port");
 
         try {
             // Case 1: Rename username while unmanaged, then enable management.
             RestAssuredJsonUtils.awsAction("RedshiftServerless", "UpdateNamespace", """
                     {"namespaceName":"%s","adminUsername":"pre_managed_admin"}
                     """.formatted(namespace)).then().statusCode(200);
+            try (Connection connection = connect(port, "pre_managed_admin", ADMIN_PASSWORD)) {
+                assertTrue(connection.isValid(5));
+            }
+            assertThrows(SQLException.class,
+                    () -> JdbcConnections.open(jdbcUrl(port), "initial_admin", "wrong-password"));
             String secretArn = RestAssuredJsonUtils.awsAction("RedshiftServerless", "UpdateNamespace", """
                     {"namespaceName":"%s","manageAdminPassword":true}
                     """.formatted(namespace)).then().statusCode(200)

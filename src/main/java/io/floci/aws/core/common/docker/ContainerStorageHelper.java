@@ -1,5 +1,6 @@
 package io.floci.aws.core.common.docker;
 
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.core.docker.ContainerDetector;
@@ -15,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -53,6 +55,8 @@ public final class ContainerStorageHelper {
     public static final String REGION_LABEL = FlociLabels.REGION;
     /** The label carrying {@link #ownerIdentity(EmulatorConfig)}. */
     public static final String OWNER_LABEL = FlociLabels.OWNER;
+    /** The ID of the data directory whose records name what carries it ({@link StateDirectoryId}). */
+    public static final String STATE_LABEL = FlociLabels.key("state");
     /** Names a Floci-internal part that backs no single emulated resource on its own. */
     public static final String COMPONENT_LABEL = FlociLabels.key("component");
     /** The Floci process run that created an ECS container. */
@@ -201,14 +205,16 @@ public final class ContainerStorageHelper {
         Set<String> keys = new LinkedHashSet<>(FlociLabels.reservedKeys());
         keys.addAll(CONTAINER_LABEL_ALIASES.keys());
         keys.addAll(NETWORK_LABEL_ALIASES.keys());
+        keys.add(STATE_LABEL);
         return Set.copyOf(keys);
     }
 
     /**
      * Labels applied to every emulator-created container and volume:
      * {@code floci=true} (umbrella across all Floci emulators),
-     * {@code floci_emulator=floci-aws} (per-emulator discriminator), and
-     * {@code floci_namespace} when a resource namespace is configured.
+     * {@code floci_emulator=floci-aws} (per-emulator discriminator),
+     * {@code floci_namespace} when a resource namespace is configured, and {@link #STATE_LABEL}
+     * when the data directory has an ID.
      * User-configured {@code floci.docker.extra-labels} entries are included first;
      * reserved keys always win on conflict.
      */
@@ -226,6 +232,7 @@ public final class ContainerStorageHelper {
             }
         }
         labels.putAll(FlociLabels.defaultLabels(CLOUD, resourceNamespace(config)));
+        StateDirectoryId.of(config).ifPresent(id -> labels.put(STATE_LABEL, id));
         return labels;
     }
 
@@ -347,6 +354,79 @@ public final class ContainerStorageHelper {
         if (!legacyName.equals(containerName)) {
             lifecycleManager.removeIfExists(legacyName);
         }
+    }
+
+    /**
+     * Removes what an earlier run of this Floci left under {@code name}, by its ID, before the name's owner starts a
+     * new container. Any other container there is kept and fails the start: another Floci's on the same Docker daemon,
+     * or one Floci did not make.
+     */
+    public static void removeOwnStaleContainer(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String name,
+            String service) {
+        requireOwnContainer(config, lifecycleManager, name, service)
+                .ifPresent(container -> lifecycleManager.removeIfExistsStrict(container.getId()));
+    }
+
+    /** This Floci's container under {@code name}, empty when there is none. Any other container there is refused. */
+    public static Optional<InspectContainerResponse> requireOwnContainer(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String name,
+            String service) {
+        Optional<InspectContainerResponse> container = lifecycleManager.inspectByName(name);
+        if (container.isPresent() && !isOwnContainer(config, container.get(), service)) {
+            throw new IllegalStateException("The container name " + name + " is taken by a container this Floci"
+                    + " did not create. Set floci.docker.resource-namespace so this Floci uses names of its own.");
+        }
+        return container;
+    }
+
+    /** The ID of this Floci's container under {@code name}, for its removal. Another's is logged and left alone. */
+    public static Optional<String> ownContainerId(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String name,
+            String service) {
+        Optional<InspectContainerResponse> container = lifecycleManager.inspectByName(name);
+        if (container.isPresent() && !isOwnContainer(config, container.get(), service)) {
+            LOG.infov("Left the container {0} alone: this Floci did not create it", name);
+            return Optional.empty();
+        }
+        return container.map(InspectContainerResponse::getId);
+    }
+
+    /**
+     * Whether a container's labels name {@code service}, this resource namespace and no other {@link #ownerIdentity}.
+     * One from before Floci wrote {@link #OWNER_LABEL} on the service's containers names none, and counts as its own.
+     * So does one from before Floci wrote {@link #SERVICE_LABEL} on them, as on Redshift's until 2.6.0: it names
+     * neither, and shows by {@link FlociLabels#defaultLabels} that Floci made it.
+     */
+    public static boolean isOwnContainer(
+            EmulatorConfig config, InspectContainerResponse container, String service) {
+        Map<String, String> labels = container.getConfig() == null ? null : container.getConfig().getLabels();
+        if (labels == null
+                || !resourceNamespace(config).equals(labels.getOrDefault(FlociLabels.RESOURCE_NAMESPACE, ""))) {
+            return false;
+        }
+        if (labelValue(labels, SERVICE_LABEL) == null && labelValue(labels, OWNER_LABEL) == null) {
+            return labels.entrySet().containsAll(
+                    FlociLabels.defaultLabels(CLOUD, resourceNamespace(config)).entrySet());
+        }
+        return service.equals(labels.get(SERVICE_LABEL)) && !namesAnotherFloci(config, labels);
+    }
+
+    /**
+     * Whether the labels of a container or volume name another {@link #ownerIdentity} than this Floci's. Those from
+     * before Floci wrote {@link #OWNER_LABEL} on it name none, so they do not, nor do those of this data directory
+     * from before a change of the API port.
+     */
+    public static boolean namesAnotherFloci(EmulatorConfig config, Map<String, String> labels) {
+        return labels != null && labelValue(labels, OWNER_LABEL) != null
+                && !StateDirectoryId.ofThisState(config, labels)
+                && !CONTAINER_LABEL_ALIASES.matches(labels, OWNER_LABEL, ownerIdentity(config));
     }
 
     /** Mounts a persisted, exact Docker volume name without applying namespace rules again. */

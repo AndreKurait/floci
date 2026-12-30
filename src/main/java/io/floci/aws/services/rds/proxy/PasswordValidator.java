@@ -12,6 +12,8 @@ public interface PasswordValidator {
      *                    (legacy non-master behaviour).
      * MASTER_EQUIVALENT: the proxy has validated the client; open the backend
      *                    connection as the cluster master.
+     * MASTER           : as MASTER_EQUIVALENT, for the master himself where clients
+     *                    know him by another name than the database.
      */
-    enum AuthResult { REJECT, PASSTHROUGH, MASTER_EQUIVALENT }
+    enum AuthResult { REJECT, PASSTHROUGH, MASTER_EQUIVALENT, MASTER }
 }

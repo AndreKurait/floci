@@ -15,11 +15,14 @@ import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.redshiftserverless.model.PricePerformanceTarget;
 import io.floci.aws.services.redshiftserverless.model.RedshiftServerlessSnapshot;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
@@ -340,6 +343,24 @@ class RedshiftServerlessServiceTest {
         assertEquals("analytics", reread.getDbName());
         assertEquals(List.of("userlog"), reread.getLogExports());
         assertTrue(reread.getIamRoles().isEmpty());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "taken-snap |   | ConflictException   | The snapshot taken-snap already exists.",
+            "Upper-Case |   | ValidationException | snapshotName must be 3-255 characters of lowercase letters,"
+                    + " numbers, and hyphens.",
+            "free-snap  | 0 | ValidationException | retentionPeriod must be -1 (indefinite) or between 1 and 3653."})
+    void aFinalSnapshotThatCannotBeTakenKeepsTheNamespace(String name, Integer retentionPeriod, String error,
+                                                          String message) {
+        create("final-ns");
+        service.createSnapshot("taken-snap", "final-ns", null, null, REGION);
+
+        AwsRefusals.assertRefused(error, message,
+                () -> service.deleteNamespace("final-ns", REGION, name, retentionPeriod));
+
+        assertEquals("AVAILABLE", service.getNamespace("final-ns", REGION).getStatus());
+        assertEquals(1, service.listSnapshots("final-ns", null, null, null, null, REGION, null, null).items().size());
     }
 
     @Test
@@ -845,6 +866,8 @@ class RedshiftServerlessServiceTest {
 
         assertTrue(service.listWorkgroups(REGION, null, null).items().isEmpty());
         verify(endpoints).release(any(Endpoint.class));
+        // It has rolled itself back. A stop goes by the name, which a container that is not its own can have.
+        verify(runtime, never()).stop(any(), any(), any());
     }
 
     @Test
