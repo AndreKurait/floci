@@ -31,7 +31,7 @@ class PredictiveScalingConfigurationParserTest {
         if (parsed == null) {
             return null;
         }
-        PredictiveScalingValidator.validate(parsed);
+        PredictiveScalingValidator.validate(true, parsed, PredictiveScalingValidator.Api.APPLICATION_AUTO_SCALING);
         return mapper.convertValue(parsed, new TypeReference<Map<String, Object>>() {
         });
     }

@@ -2521,11 +2521,12 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             Optional<Snapshot> snapshot = findSnapshot(snapshotIdentifier)
                     .filter(found -> takenFrom(found, clusterIdentifier));
             if (snapshot.isEmpty()) {
-                throw new AwsException("ClusterSnapshotNotFound", "Snapshot " + snapshotIdentifier + " not found", 404);
+                throw new AwsException("ClusterSnapshotNotFound", "Snapshot " + snapshotIdentifier + " not found.", 404);
             }
             return List.of(snapshot.get());
         }
         List<Snapshot> visible = new ArrayList<>(snapshots.scan(k -> true));
+        visible.removeIf(snapshot -> !isInRequestRegion(snapshot));
         // A copy in this Region stands in for the snapshot of the same name it was copied from.
         List<Snapshot> copies = copiesInRegion(regionResolver.getRegion());
         Set<String> copied = new LinkedHashSet<>();
@@ -2667,18 +2668,14 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         return snapshotCopies.scan(key -> key.startsWith(region + KEY_SEPARATOR));
     }
 
-    /** The copy in this request's Region if there is one, otherwise the snapshot itself. */
+    /**
+     * The snapshot of this request's Region: the copy that is kept there if there is one, otherwise the one that was
+     * taken there. Snapshots are Regional like clusters, and their identifiers stay unique across an account's Regions
+     * as those of clusters do.
+     */
     private Optional<Snapshot> findSnapshot(String snapshotIdentifier) {
         return snapshotCopies.get(regionalKey(snapshotIdentifier))
-                .or(() -> snapshots.get(snapshotIdentifier));
-    }
-
-    /**
-     * The snapshot of this request's Region, for a call that changes it: a snapshot is Regional, so one of another
-     * Region is left alone, that of a copy that is gone from here included.
-     */
-    private Optional<Snapshot> regionalSnapshot(String snapshotIdentifier) {
-        return findSnapshot(snapshotIdentifier).filter(this::isInRequestRegion);
+                .or(() -> snapshots.get(snapshotIdentifier).filter(this::isInRequestRegion));
     }
 
     public List<Snapshot> describeSnapshots(String snapshotIdentifier) {
@@ -2708,7 +2705,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         List<Snapshot> named = shared.stream()
                 .filter(snapshot -> snapshotIdentifier.equals(snapshot.getSnapshotIdentifier())).toList();
         if (named.isEmpty()) {
-            throw new AwsException("ClusterSnapshotNotFound", "Snapshot " + snapshotIdentifier + " not found", 404);
+            throw new AwsException("ClusterSnapshotNotFound", "Snapshot " + snapshotIdentifier + " not found.", 404);
         }
         return named;
     }
@@ -2743,8 +2740,8 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
 
     /**
      * The snapshot an ARN names in its account, as a restore finds it, a cluster the ARN leaves open ({@code *})
-     * matching any: in the caller's account the copy kept in the ARN's Region before the snapshot itself, and in
-     * another account the snapshot itself alone, taken in the ARN's Region, as a shared one is restored.
+     * matching any: in the caller's account the copy kept in the ARN's Region before the snapshot taken there, and in
+     * another account the snapshot taken there alone, as a shared one is restored.
      */
     public Optional<Snapshot> findSnapshotAt(String snapshotArn) {
         if (!AwsArnUtils.isArnFor(snapshotArn, "redshift")) {
@@ -2759,13 +2756,14 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         String cluster = resource.substring(RedshiftResourceType.SNAPSHOT.prefix().length(), slash);
         String identifier = resource.substring(slash + 1);
         Predicate<Snapshot> ofCluster = snapshot -> "*".equals(cluster) || cluster.equals(snapshot.getClusterIdentifier());
+        Optional<Snapshot> takenThere = snapshots.getForAccount(arn.accountId(), identifier).filter(ofCluster)
+                .filter(snapshot -> snapshot.getSnapshotArn() == null
+                        || AwsArnUtils.parse(snapshot.getSnapshotArn()).region().equals(arn.region()));
         if (!arn.accountId().equals(clusters.accountId())) {
-            return snapshots.getForAccount(arn.accountId(), identifier).filter(ofCluster)
-                    .filter(snapshot -> snapshot.getSnapshotArn() == null
-                            || AwsArnUtils.parse(snapshot.getSnapshotArn()).region().equals(arn.region()));
+            return takenThere;
         }
         return snapshotCopies.getForAccount(arn.accountId(), regionalKey(arn.region(), identifier)).filter(ofCluster)
-                .or(() -> snapshots.getForAccount(arn.accountId(), identifier).filter(ofCluster));
+                .or(() -> takenThere);
     }
 
     /** One stored before snapshots recorded an ARN counts as of every Region but those it was copied to. */
@@ -2833,7 +2831,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
                 .filter(this::isInRequestRegion)
                 .filter(found -> takenFrom(found, snapshotClusterIdentifier))
                 .orElseThrow(() -> new AwsException("ClusterSnapshotNotFound",
-                        "Snapshot " + snapshotIdentifier + " not found", 404));
+                        "Snapshot " + snapshotIdentifier + " not found.", 404));
         if (!"available".equals(snapshot.getStatus()) || !"manual".equals(snapshot.getSnapshotType())) {
             throw new AwsException("InvalidClusterSnapshotState",
                     "Snapshot " + snapshotIdentifier + " is not an available manual snapshot, which is the only kind"
@@ -2873,8 +2871,8 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         String region = regionResolver.getRegion();
 
         return withResourceLock(RedshiftResourceType.SNAPSHOT.stem(), snapshotIdentifier, () -> {
-            Snapshot snapshot = regionalSnapshot(snapshotIdentifier).orElseThrow(() -> new AwsException(
-                    "ClusterSnapshotNotFound", "Snapshot " + snapshotIdentifier + " not found", 404));
+            Snapshot snapshot = findSnapshot(snapshotIdentifier).orElseThrow(() -> new AwsException(
+                    "ClusterSnapshotNotFound", "ClusterSnapshot not found: " + snapshotIdentifier, 404));
             if (!"available".equals(snapshot.getStatus())) {
                 throw new AwsException("InvalidClusterSnapshotState",
                         "Snapshot " + snapshotIdentifier + " is not available", 400);
@@ -2931,7 +2929,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             Snapshot source = findSnapshot(sourceSnapshotIdentifier)
                     .filter(found -> takenFrom(found, sourceSnapshotClusterIdentifier))
                     .orElseThrow(() -> new AwsException("ClusterSnapshotNotFound",
-                            "Snapshot " + sourceSnapshotIdentifier + " not found", 404));
+                            "ClusterSnapshot not found: " + sourceSnapshotIdentifier, 404));
             if (!"available".equals(source.getStatus())) {
                 throw new AwsException("InvalidClusterSnapshotState",
                         "Snapshot " + sourceSnapshotIdentifier + " is not available", 400);
@@ -3007,10 +3005,10 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
 
     private Snapshot removeSnapshot(String snapshotIdentifier, String snapshotClusterIdentifier) {
         String copyKey = regionalKey(snapshotIdentifier);
-        Optional<Snapshot> snapshotOpt = regionalSnapshot(snapshotIdentifier)
+        Optional<Snapshot> snapshotOpt = findSnapshot(snapshotIdentifier)
                 .filter(found -> takenFrom(found, snapshotClusterIdentifier));
         if (snapshotOpt.isEmpty()) {
-            throw new AwsException("ClusterSnapshotNotFound", "Snapshot " + snapshotIdentifier + " not found", 404);
+            throw new AwsException("ClusterSnapshotNotFound", "ClusterSnapshot not found: " + snapshotIdentifier, 404);
         }
         Snapshot snapshot = snapshotOpt.get();
         if ("automated".equals(snapshot.getSnapshotType())) {
@@ -3047,7 +3045,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     public TableRestoreSource tableRestoreSource(String clusterIdentifier, String snapshotIdentifier) {
         Cluster cluster = clusters.get(clusterIdentifier).orElseThrow(
                 () -> new AwsException("ClusterNotFound", "Cluster " + clusterIdentifier + " not found", 404));
-        Snapshot snapshot = regionalSnapshot(snapshotIdentifier)
+        Snapshot snapshot = findSnapshot(snapshotIdentifier)
                 .filter(found -> clusterIdentifier.equals(found.getClusterIdentifier()))
                 .orElseThrow(() -> new AwsException("ClusterSnapshotNotFound",
                         "Snapshot " + snapshotIdentifier + " not found", 404));
@@ -3197,7 +3195,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
                 .filter(found -> takenFrom(found, snapshotClusterIdentifier))
                 .filter(found -> !shared || isInRequestRegion(found));
         if (snapshotOpt.isEmpty()) {
-            throw new AwsException("ClusterSnapshotNotFound", "Snapshot " + snapshotIdentifier + " not found", 404);
+            throw new AwsException("ClusterSnapshotNotFound", "Snapshot not found: " + snapshotIdentifier, 404);
         }
 
         Snapshot snapshot = snapshotOpt.get();

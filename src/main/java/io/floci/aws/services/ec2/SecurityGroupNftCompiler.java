@@ -776,7 +776,7 @@ public final class SecurityGroupNftCompiler {
             String chain = egress ? egressChain : ingressChain;
             String addressField = egress ? "daddr" : "saddr";
             Set<String> settled = egress ? settledPeers.egress() : settledPeers.ingress();
-            if (egress) {
+            if (egress && settledPeers == null) {
                 // DNS gives this address to clients in a VPC, and no route leads there from one without IPv6 of its
                 // own, whatever the groups allow. Refused at once, they go on to the IPv4 address; dropped, each
                 // connect would wait for its timeout. A reset, since the kernel holds an ICMP error back for a second
@@ -823,6 +823,9 @@ public final class SecurityGroupNftCompiler {
             for (Endpoint peer : managed) {
                 List<String> visible = peer.visibleTransports(target, isolatedAddressSpaces);
                 for (String address : visible) {
+                    if (address.contains(":")) {
+                        continue;
+                    }
                     if (egress && admitted.test(peer) && routedPublicAddresses.contains(address)) {
                         // The native route policy controls its NAT/IGW path; evaluate public egress CIDRs below.
                         continue;

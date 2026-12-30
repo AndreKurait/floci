@@ -27,6 +27,7 @@ import io.floci.aws.services.applicationautoscaling.model.SuspendedState;
 import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfiguration;
 import io.floci.aws.services.autoscaling.AutoScalingResourceType;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.MetricStat;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.dynamodb.DynamoDbService;
@@ -929,13 +930,8 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
             throw new AwsException("ValidationException",
                     "Predictive scaling is only supported for the ecs service namespace.", 400);
         }
-        if (predictive != (configuration != null)) {
-            throw new AwsException("ValidationException", "PredictiveScalingPolicyConfiguration must be specified "
-                    + "for the PredictiveScaling policy type, and only for it.", 400);
-        }
-        if (predictive) {
-            PredictiveScalingValidator.validate(configuration);
-        }
+        PredictiveScalingValidator.validate(predictive, configuration,
+                PredictiveScalingValidator.Api.APPLICATION_AUTO_SCALING);
     }
 
     private ScalingPolicy putScalingPolicyCurrent(String policyName, String policyType, String serviceNamespace,
@@ -1138,9 +1134,25 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                 .filter(found -> found.getPredictiveScalingConfiguration() != null)
                 .orElseThrow(() -> new AwsException("ValidationException",
                         "No predictive scaling policy named " + policyName + " was found.", 400));
-        return new PredictiveScalingForecaster(cloudWatchMetricsService).forecast(policy,
+        return new PredictiveScalingForecaster(cloudWatchMetricsService).forecast(
+                policy.getPredictiveScalingConfiguration().metricSpecifications().getFirst(),
+                predefined -> predefinedLoadMetric(policy, predefined),
+                Instant.ofEpochMilli((long) Math.ceil(policy.getCreationTime() * 1000)),
                 Instant.ofEpochMilli(Math.round(start * 1000)), Instant.ofEpochMilli(Math.round(end * 1000)), now,
                 region);
+    }
+
+    /** The hourly load metric a predefined metric type of predictive scaling stands for. */
+    static MetricStat predefinedLoadMetric(ScalingPolicy policy,
+                                           PredictiveScalingConfiguration.PredefinedMetric predefined) {
+        return switch (predefined.predefinedMetricType()) {
+            case "ECSServiceAverageCPUUtilization", "ECSServiceCPUUtilization", "ECSServiceTotalCPUUtilization" ->
+                    PredictiveScalingForecaster.hourlySum("AWS/ECS", "CPUUtilization", resolveDimensions(policy));
+            case "ECSServiceAverageMemoryUtilization", "ECSServiceMemoryUtilization",
+                 "ECSServiceTotalMemoryUtilization" ->
+                    PredictiveScalingForecaster.hourlySum("AWS/ECS", "MemoryUtilization", resolveDimensions(policy));
+            default -> PredictiveScalingForecaster.requestCount(predefined.resourceLabel());
+        };
     }
 
     // ---------------------------------------------------------------- tagging

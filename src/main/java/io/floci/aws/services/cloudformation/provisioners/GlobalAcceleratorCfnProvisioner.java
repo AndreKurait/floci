@@ -46,7 +46,7 @@ public class GlobalAcceleratorCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     @Override
-    public Map<String, Set<String>> listAttributes() {
+    public Map<String, Set<String>> commaListAttributes() {
         return Map.of(ACCELERATOR, Set.of("Ipv4Addresses", "Ipv6Addresses"));
     }
 

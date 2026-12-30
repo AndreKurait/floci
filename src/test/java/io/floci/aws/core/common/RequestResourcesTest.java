@@ -2454,6 +2454,48 @@ class RequestResourcesTest {
     }
 
     /**
+     * A point-in-time restore naming its source DB instance by its resource ID alone, its identifier left out, is
+     * checked on the instance RDS finds of that resource ID ("The resource ID of the source DB instance from which to
+     * restore"), or on any DB instance when it finds none, and on the instance it makes; an identifier given names it,
+     * the resource ID beside it read no more.
+     */
+    @Test
+    void aPointInTimeRestoreNamingItsSourceByItsResourceIdIsCheckedOnTheInstanceOfThatId() {
+        String prefix = "arn:aws:rds:us-east-1:000000000000:db:";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.findByMembers("db", List.of("SourceDbiResourceId"), List.of("db-SOURCE"), "us-east-1",
+                "000000000000", false)).thenReturn(Optional.of(prefix + "source"));
+        String restore = "Action=RestoreDBInstanceToPointInTime&TargetDBInstanceIdentifier=restored"
+                + "&UseLatestRestorableTime=true";
+        String operation = "rds:RestoreDBInstanceToPointInTime";
+        assertEquals(List.of(prefix + "source", prefix + "restored"), of(operation,
+                form(restore + "&SourceDbiResourceId=db-SOURCE"), stored));
+        assertEquals(List.of(prefix + "*", prefix + "restored"), of(operation,
+                form(restore + "&SourceDbiResourceId=db-GONE"), stored));
+        assertEquals(List.of(prefix + "named"), of(operation,
+                form(restore + "&SourceDBInstanceIdentifier=named&SourceDbiResourceId=db-SOURCE"), stored));
+    }
+
+    /**
+     * The table finds a DB instance of the rds namespace by its resource ID alone, as the point-in-time restore's
+     * {@code SourceDbiResourceId}: RDS answers each such find by resource ID, so a find by another member must change
+     * that reader too.
+     */
+    @Test
+    void theTableFindsADbInstanceByItsResourceIdAlone() {
+        Set<List<String>> found = new HashSet<>();
+        RequestResourceMembers.table().operations().forEach((operation, resources) -> {
+            if (operation.startsWith("rds:")) {
+                resources.stream().filter(resource -> List.of("db").equals(resource.types())
+                                && !resource.find().isEmpty())
+                        .forEach(resource -> found.add(resource.find().stream()
+                                .map(RequestResourceMembers.Member::path).toList()));
+            }
+        });
+        assertEquals(Set.of(List.of("SourceDbiResourceId")), found);
+    }
+
+    /**
      * Both Elastic Load Balancing APIs' handlers read each list through AwsQueryLists, so each resource a tag call
      * names is checked, the one after a gap too.
      */

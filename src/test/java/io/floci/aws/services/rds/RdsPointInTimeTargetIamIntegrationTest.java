@@ -16,6 +16,7 @@ import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBInstance;
 import software.amazon.awssdk.services.rds.model.RdsException;
 
+import java.util.Locale;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -26,7 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * A RestoreDBInstanceToPointInTime that names its source by resource ID or by automated backup is checked on the DB
- * instance it makes: the Service Authorization Reference requires a {@code db} of every such restore.
+ * instance it makes: the Service Authorization Reference requires a {@code db} of every such restore. One naming it by
+ * resource ID is checked on the instance of that ID too, as it is where it names that by its identifier.
  */
 @QuarkusTest
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
@@ -70,12 +72,18 @@ class RdsPointInTimeTargetIamIntegrationTest {
     }
 
     @Test
-    void aRestoreByResourceIdIsCheckedOnTheInstanceItMakes() {
+    void aRestoreByResourceIdIsCheckedOnItsSourceAndOnTheInstanceItMakes() {
+        String both = statement("Allow", RESTORE, db(source)) + "," + statement("Allow", RESTORE, db(target));
         allow(statement("Allow", RESTORE, db(source)));
         denied(resourceId, null);
         allow(statement("Allow", RESTORE, db(target)));
+        denied(resourceId, null);
+        allow(both);
         restored(resourceId, null);
+        restored(resourceId.toLowerCase(Locale.ROOT), null);
         allow(statement("Allow", RESTORE, "*") + "," + statement("Deny", RESTORE, db(target)));
+        denied(resourceId, null);
+        allow(statement("Allow", RESTORE, "*") + "," + statement("Deny", RESTORE, db(source)));
         denied(resourceId, null);
     }
 

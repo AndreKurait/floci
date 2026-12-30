@@ -476,6 +476,7 @@ final class VpcRoutingCommands {
                         .append("\" ip6 daddr ").append(block).append(" counter accept\n");
             }
         }
+        rules.append("add rule inet floci_vpc_routes egress meta nfproto ipv6 counter accept\n");
         rules.append("add rule inet floci_vpc_routes egress counter drop\n");
         return change(ENDPOINT_CHAINS, "inet floci_vpc_routes egress", routes, refresh, List.of(), rules + translations);
     }
