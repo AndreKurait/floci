@@ -3,7 +3,6 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.autoscaling.model.ScalingPolicy;
-import io.floci.aws.services.autoscaling.model.ScalingPolicyOptions;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -22,9 +21,9 @@ import java.util.Set;
  * <p>PutScalingPolicy is an upsert keyed by group and name, so an update reuses the name recorded
  * at create time and rewrites the policy in place. AutoScalingGroupName is createOnly: another group
  * gets a new policy, and the one on the old group is deleted once the stack update is done.
- * StepAdjustments, MinAdjustmentMagnitude, MetricAggregationType, PredictiveScalingConfiguration
- * and the whole of TargetTrackingConfiguration are stored on the policy and described as given;
- * Floci runs no scaling, so none of them acts on the group. A property left out of the template
+ * MetricAggregationType, PredictiveScalingConfiguration and the whole of TargetTrackingConfiguration
+ * are stored on the policy and described as given; Floci scales a group by a policy only when
+ * ExecutePolicy asks for it, so none of them acts on the group. A property left out of the template
  * clears what the policy held. A failed stack update rolls the policy back by rewriting the
  * previous template's properties.
  */
@@ -34,9 +33,6 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
     private static final String TYPE = "AWS::AutoScaling::ScalingPolicy";
     /** The Auto Scaling API's limit on a policy name. */
     private static final int POLICY_NAME_MAX = 255;
-    /** The defaults the Query handler applies when PutScalingPolicy omits these, kept in step with it. */
-    private static final int DEFAULT_SCALING_ADJUSTMENT = 0;
-    private static final int DEFAULT_COOLDOWN = 300;
 
     private final AutoScalingService autoScalingService;
 
@@ -87,11 +83,14 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
         ScalingPolicy policy = autoScalingService.putScalingPolicy(ctx.region(), asgName, policyName,
                 ctx.resolveOptional(props, "PolicyType"),
                 ctx.resolveOptional(props, "AdjustmentType"),
-                intOrDefault(ctx.resolveOptional(props, "ScalingAdjustment"), DEFAULT_SCALING_ADJUSTMENT),
-                intOrDefault(ctx.resolveOptional(props, "Cooldown"), DEFAULT_COOLDOWN),
+                nullableInt(ctx.resolveOptional(props, "ScalingAdjustment")),
+                nullableInt(ctx.resolveOptional(props, "Cooldown")),
                 nullableInt(ctx.resolveOptional(props, "EstimatedInstanceWarmup")),
                 targetTracking(props, ctx),
-                options(props, ctx));
+                new ScalingPolicy.Steps(stepAdjustments(props, ctx),
+                        nullableInt(ctx.resolveOptional(props, "MinAdjustmentMagnitude")),
+                        ctx.resolveOptional(props, "MetricAggregationType"), null),
+                predictiveScaling(props, ctx));
         r.getAttributes().put("PolicyName", policyName);
         return policy;
     }
@@ -137,14 +136,6 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
         return configuration;
     }
 
-    private static ScalingPolicyOptions options(JsonNode props, ProvisionContext ctx) {
-        return new ScalingPolicyOptions(
-                ctx.resolveOptional(props, "MetricAggregationType"),
-                nullableInt(ctx.resolveOptional(props, "MinAdjustmentMagnitude")),
-                stepAdjustments(props, ctx),
-                predictiveScaling(props, ctx));
-    }
-
     private static List<ScalingPolicy.StepAdjustment> stepAdjustments(JsonNode props, ProvisionContext ctx) {
         List<ScalingPolicy.StepAdjustment> steps = new ArrayList<>();
         JsonNode node = resolved(props, "StepAdjustments", ctx);
@@ -152,13 +143,10 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
             return steps;
         }
         for (JsonNode item : node) {
-            ScalingPolicy.StepAdjustment step = new ScalingPolicy.StepAdjustment();
-            step.setMetricIntervalLowerBound(
-                    nullableDouble(text(item, "MetricIntervalLowerBound", ctx), "MetricIntervalLowerBound"));
-            step.setMetricIntervalUpperBound(
-                    nullableDouble(text(item, "MetricIntervalUpperBound", ctx), "MetricIntervalUpperBound"));
-            step.setScalingAdjustment(nullableInt(text(item, "ScalingAdjustment", ctx)));
-            steps.add(step);
+            steps.add(new ScalingPolicy.StepAdjustment(
+                    nullableDouble(text(item, "MetricIntervalLowerBound", ctx), "MetricIntervalLowerBound"),
+                    nullableDouble(text(item, "MetricIntervalUpperBound", ctx), "MetricIntervalUpperBound"),
+                    nullableInt(text(item, "ScalingAdjustment", ctx))));
         }
         return steps;
     }
@@ -288,10 +276,6 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
         } catch (NumberFormatException e) {
             throw new AwsException("ValidationError", name + " must be a number.", 400);
         }
-    }
-
-    private static int intOrDefault(String value, int fallback) {
-        return value == null || value.isBlank() ? fallback : Integer.parseInt(value.trim());
     }
 
     private static Integer nullableInt(String value) {

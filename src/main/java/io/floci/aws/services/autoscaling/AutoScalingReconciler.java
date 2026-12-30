@@ -472,6 +472,7 @@ public class AutoScalingReconciler {
                         asgService.completeStandbyActivity(asgInst, "Successful", null);
                     } else {
                         asgInst.setHealthStatus("Healthy");
+                        startCooldown(asg);
                         ScalingActivity activity = asgService.recordActivity(
                                 asg.getRegion(), asg.getAutoScalingGroupName(),
                                 "Launching a new EC2 instance: " + asgInst.getInstanceId(),
@@ -613,10 +614,10 @@ public class AutoScalingReconciler {
                 }
             }
         }
-        removeUnhealthyReturns(asg, leaving, termination);
+        removeUnhealthyReturns(asg, leaving, !stillThere.isEmpty(), termination);
     }
 
-    private void removeUnhealthyReturns(AutoScalingGroup asg, List<AsgInstance> returning,
+    private void removeUnhealthyReturns(AutoScalingGroup asg, List<AsgInstance> returning, boolean terminated,
                                         AutoScalingEventPublisher.Termination termination) {
         List<String> instanceIds = returning.stream().map(AsgInstance::getInstanceId).toList();
         failActiveSsmInvocations(asg, instanceIds);
@@ -624,6 +625,10 @@ public class AutoScalingReconciler {
         AutoScalingService.deregisterFromClassicLoadBalancers(elbClassicService, asg, instanceIds);
         asgService.cancelStandbyMoves(returning);
         asg.getInstances().removeIf(instance -> instanceIds.contains(instance.getInstanceId()));
+        if (terminated) {
+            asg.setPolicyCooldown(null);
+            startCooldown(asg);
+        }
         asgService.saveAutoScalingGroupIfPresent(asg);
         String now = clock.instant().truncatedTo(ChronoUnit.SECONDS).toString();
         for (String instanceId : instanceIds) {
@@ -841,16 +846,16 @@ public class AutoScalingReconciler {
                         withIds(selected, untracked));
             }
             if (!ending.isEmpty()) {
-                removeTerminated(asg, selected, ending, termination, description, cause);
+                removeTerminated(asg, selected, ending, termination, scaleIn, description, cause);
             }
             return;
         }
-        removeTerminated(asg, selected, instanceIds, termination, description, cause);
+        removeTerminated(asg, selected, instanceIds, termination, scaleIn, description, cause);
     }
 
     private void removeTerminated(AutoScalingGroup asg, List<AsgInstance> selected, List<String> instanceIds,
-                                  AutoScalingEventPublisher.Termination termination, String description,
-                                  String cause) {
+                                  AutoScalingEventPublisher.Termination termination, boolean scaleIn,
+                                  String description, String cause) {
         Map<String, ScalingActivity> tracked = new LinkedHashMap<>();
         if (termination != null) {
             selected.forEach(instance -> {
@@ -864,6 +869,10 @@ public class AutoScalingReconciler {
         selected.stream().filter(instance -> instanceIds.contains(instance.getInstanceId()))
                 .forEach(instance -> asgService.completeTerminationActivity(instance, "Successful", null));
         asg.getInstances().removeIf(instance -> instanceIds.contains(instance.getInstanceId()));
+        if (!scaleIn) {
+            asg.setPolicyCooldown(null);
+        }
+        startCooldown(asg);
         asgService.saveAutoScalingGroupIfPresent(asg);
         if (!untracked.isEmpty()) {
             ScalingActivity activity = asgService.recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
@@ -1282,6 +1291,11 @@ public class AutoScalingReconciler {
         if (asgService.saveAutoScalingGroupIfPresent(asg)) {
             terminateSelectedInstances(asg, toTerminate, true);
         }
+    }
+
+    /** A cooldown runs from the end of the last launch or termination. Called before the group is saved. */
+    private void startCooldown(AutoScalingGroup asg) {
+        asg.setCooldownStartedAt(clock.instant());
     }
 
     /**
