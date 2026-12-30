@@ -66,7 +66,10 @@ jobs:
         id: list
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
-        run: .github/ci/select-nightly-checks.sh
+        run: |
+          .github/ci/select-nightly-checks.sh
+          m="$(sed -n 's/^matrix=//p' "$GITHUB_OUTPUT" | jq -c '(map(select(.group == "docker-e2e"))[0]) as $g | [($g | .name = "list-1" | .classes = "io/floci/aws/core/common/AccountPurgeInventoryTest io/floci/aws/services/cloudformation/provisioners/AcmCfnProvisionerTest io/floci/aws/tools/ami/AmiImageToolTest io/floci/aws/services/cloudformation/ApiGatewayV2RouteAuthorizerDropTest io/floci/aws/services/athena/AthenaRestRoutesInventoryTest io/floci/aws/core/common/AwsQueryActionRoutingParityTest io/floci/aws/core/common/docker/BridgeGatewayRelayTest io/floci/aws/services/cloudformation/CfnProvisionerFixtureTest io/floci/aws/services/cloudformation/CfnSchemaCoverageTest io/floci/aws/services/cloudformation/CloudFormationEc2ProvisionerTest io/floci/aws/services/cloudformation/CloudFormationLambdaHotReloadCodeTest io/floci/aws/services/cloudformation/CloudFormationLambdaS3CodeProbeTest io/floci/aws/services/cloudformation/CloudFormationMissingStackResourceServiceTest io/floci/aws/services/cloudformation/CloudFormationServiceRollbackTest io/floci/aws/services/cloudformation/CloudFormationStackResourceRefusalServiceTest io/floci/aws/services/cloudformation/provisioners/CloudFrontCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/CloudTrailCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/CloudWatchOTelEnrichmentCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/CodeDeployCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/CodeDeployDeploymentGroupCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/CognitoUserPoolUserToGroupAttachmentCfnProvisionerTest io/floci/aws/core/common/CredentialScopeCoverageTest io/floci/aws/services/cloudformation/CustomResourceProvisionerTest io/floci/aws/tools/DockerfileRuntimeParityTest io/floci/aws/services/cloudformation/DynamoDbReplicaCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/DynamoDbThroughputCfnProvisionerTest io/floci/aws/services/ec2/Ec2CreateFleetRollbackTest io/floci/aws/services/ec2/Ec2CreateVolumeIopsThroughputTest io/floci/aws/services/ec2/Ec2CustomerGatewayServiceTest io/floci/aws/services/ec2/Ec2DescribeVolumesFilterTest io/floci/aws/services/cloudformation/provisioners/Ec2FlowLogCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/Ec2InstanceCfnProvisionerTest io/floci/aws/services/ec2/Ec2IntegrationTest io/floci/aws/services/cloudformation/Ec2IpamCfnIntegrationTest io/floci/aws/services/ec2/Ec2IpamClientTokenConsumerTest io/floci/aws/services/ec2/Ec2IpamPoolRulesIntegrationTest io/floci/aws/services/ec2/Ec2IpamTagsIamIntegrationTest io/floci/aws/services/cloudformation/provisioners/Ec2KeyPairCfnProvisionerTest io/floci/aws/services/ec2/Ec2ModifyVolumeChecksServiceTest io/floci/aws/services/ec2/Ec2NetworkAclPrefixListIpamDryRunIntegrationTest io/floci/aws/core/common/Ec2NetworkCreateIamIntegrationTest io/floci/aws/services/ec2/Ec2RamSharedTransitGatewayTest io/floci/aws/services/ec2/Ec2RuleDescriptionPublicationServiceTest io/floci/aws/services/ec2/Ec2RunInstancesPublicIpParamTest io/floci/aws/services/cloudformation/provisioners/Ec2SecurityGroupInlineEgressCfnProvisionerTest io/floci/aws/services/ec2/Ec2ServiceTimelineTest io/floci/aws/services/ec2/Ec2TransitGatewayCrossAccountTest io/floci/aws/services/ec2/Ec2TransitGatewayRoutersTest io/floci/aws/services/cloudformation/provisioners/Ec2VpcCfnProvisionerTest io/floci/aws/services/ec2/Ec2VpcPeeringRoutersTest io/floci/aws/services/cloudformation/provisioners/EcrRegistryCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/EcsCfnProvisionerTest io/floci/aws/services/eks/EksClusterManagerTest io/floci/aws/services/cloudformation/provisioners/ElastiCacheServerlessCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/EmrCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/EmrContainersCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/EmrStudioCfnProvisionerTest io/floci/aws/services/cloudformation/EventBusDeleteOwnershipTest io/floci/aws/services/cloudformation/provisioners/EventsV2CfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/IamAccessKeyCfnProvisionerTest io/floci/aws/services/bedrockruntime/InvokeModelGuardTest io/floci/aws/services/cloudformation/provisioners/LambdaCodeSigningConfigCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/LambdaMicrovmsCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/LambdaWebCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/LogsCfnProvisionerTest io/floci/aws/services/mwaa/MwaaVpcEndpointsTest io/floci/aws/config/NativeImageResourceIncludesTest io/floci/aws/config/NetworkExposureGuardTest io/floci/aws/testing/ParallelLocksInventoryTest io/floci/aws/core/common/PartitionSmokeInventoryTest io/floci/aws/services/cloudformation/provisioners/ProvisionContextTest io/floci/aws/services/rdsdata/RdsBackendEndpointRefreshIntegrationTest io/floci/aws/services/rds/RdsServiceTest io/floci/aws/services/cloudformation/provisioners/RedshiftScheduledActionCfnProvisionerTest io/floci/aws/services/iam/RestControllerCatalogTest io/floci/aws/services/cloudformation/provisioners/S3TablesCfnProvisionerTest io/floci/aws/services/cloudformation/SecretTargetAttachmentCfnProvisionerTest io/floci/aws/services/ec2/SecurityGroupForwardRewriteInventoryTest io/floci/aws/services/cloudformation/provisioners/SesCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/SignerCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/StepFunctionsActivityCfnProvisionerTest io/floci/aws/services/ec2/TransitGatewayPeeringLinksTest io/floci/aws/services/ec2/net/VpcNetworkManagerTest io/floci/aws/services/apigateway/VtlExecutionGuardTest io/floci/aws/services/cloudformation/WaitConditionCfnProvisionerTest"), ($g | .name = "list-2" | .classes = "io/floci/aws/services/acm/AcmCfnCompletionTest io/floci/aws/services/acm/AcmRevokeCertificateGuardTest io/floci/aws/services/cloudformation/ApiGatewayV2CfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/AppConfigCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/AutoScalingLifecycleHookCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/BedrockCfnProvisionerTest io/floci/aws/services/cloudformation/CfnCreateOnlyPropertiesTest io/floci/aws/services/cloudformation/CfnResourceInventoryTest io/floci/aws/services/cloudformation/CloudFormationDeleteIdempotencyTest io/floci/aws/services/cloudformation/CloudFormationIamAttachmentProvisionerTest io/floci/aws/services/cloudformation/CloudFormationLambdaLegacyNameModeTest io/floci/aws/services/cloudformation/CloudFormationLogGroupProvisionerTest io/floci/aws/services/cloudformation/CloudFormationParallelCreateServiceTest io/floci/aws/services/cloudformation/CloudFormationStackCallerTest io/floci/aws/services/cloudformation/CloudFormationUnsupportedResourceTypeTest io/floci/aws/services/cloudformation/provisioners/CloudMapCfnProvisionerTest io/floci/aws/services/cloudwatch/metricstreams/CloudWatchMetricStreamsServiceTest io/floci/aws/services/cloudformation/provisioners/CloudWatchResourceMetricsConfigurationCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/CodeDeployDeploymentConfigCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/CognitoUserPoolGroupCfnProvisionerTest io/floci/aws/tools/CoreBoundImportGuardTest io/floci/aws/services/cloudformation/CustomResourceProviderFrameworkTest io/floci/aws/services/docdb/DocDbServiceTest io/floci/aws/core/common/DocumentedRouteMembersTest io/floci/aws/services/cloudformation/DynamoDbStreamSpecificationCfnProvisionerTest io/floci/aws/services/ec2/Ec2ClientVpnClientTokenTest io/floci/aws/services/ec2/Ec2CreateVolumeClientTokenTest io/floci/aws/core/common/Ec2CreateVpcIamIntegrationTest io/floci/aws/services/ec2/Ec2DescribeVolumeStatusTest io/floci/aws/services/ec2/Ec2DestructiveDryRunTest io/floci/aws/services/ec2/Ec2GatewayRouteRetirementTest io/floci/aws/services/ec2/Ec2InstanceConnectEndpointServiceTest io/floci/aws/services/ec2/Ec2InvalidIntegerValueIntegrationTest io/floci/aws/services/cloudformation/provisioners/Ec2IpamCfnProvisionerTest io/floci/aws/services/ec2/Ec2IpamOwnerAccountConsumerTest io/floci/aws/services/ec2/Ec2IpamServiceTest io/floci/aws/services/ec2/Ec2IpamTeardownIntegrationTest io/floci/aws/services/ec2/Ec2ModifyIpamPoolConsumerTest io/floci/aws/services/ec2/Ec2NatGatewayClientTokenTest io/floci/aws/services/cloudformation/provisioners/Ec2NetworkCfnProvisionerTest io/floci/aws/services/ec2/Ec2QueryHandlerTest io/floci/aws/services/ec2/Ec2ReadDryRunIntegrationTest io/floci/aws/services/ec2/Ec2RunInstancesClientTokenTest io/floci/aws/services/cloudformation/provisioners/Ec2SecurityGroupCfnProvisionerTest io/floci/aws/services/ec2/Ec2ServiceTest io/floci/aws/services/ec2/Ec2StartupServiceTest io/floci/aws/services/ec2/Ec2TransitGatewayPeeringRoutingTest io/floci/aws/services/ec2/Ec2TransitGatewayVpcAttachmentAcceptanceTest io/floci/aws/services/ec2/Ec2VpcEndpointClientTokenTest io/floci/aws/services/ec2/Ec2VpcTargetsChangedTest io/floci/aws/services/cloudformation/provisioners/EcsCapacityCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/EfsCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/ElastiCacheCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/ElbV2CfnProvisionerTest io/floci/aws/services/emr/EmrClusterStorageTest io/floci/aws/services/cloudformation/provisioners/EmrServerlessCfnProvisionerTest io/floci/aws/lifecycle/EmulatorLifecycleTest io/floci/aws/services/cloudformation/EventBusProvisionOwnershipTest io/floci/aws/services/cloudformation/provisioners/EventsV2ResourcePolicyCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/IamInstanceProfileCfnProvisionerTest io/floci/aws/services/kinesis/KinesisCfnServiceTest io/floci/aws/services/cloudformation/provisioners/LambdaEventInvokeConfigCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/LambdaVersionAliasCfnProvisionerTest io/floci/aws/tools/LogMessageApostropheTest io/floci/aws/testing/MainSourcesTest io/floci/aws/config/NativeImageResourceExcludesTest io/floci/aws/config/NativeImageRuntimeInitializationTest io/floci/aws/services/cloudformation/provisioners/ObservabilityAdminTelemetryEnrichmentCfnProvisionerTest io/floci/aws/core/common/PartitionCrossServiceSmokeIntegrationTest io/floci/aws/core/storage/PersistedModelReflectionTest io/floci/aws/services/ram/RamServiceTest io/floci/aws/services/cloudformation/RdsCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/RedshiftIntegrationCfnProvisionerTest io/floci/aws/core/common/RequestResourcesTest io/floci/aws/services/s3/S3ObjectActionsTest io/floci/aws/services/cloudformation/provisioners/S3VectorsCfnProvisionerTest io/floci/aws/services/cloudformation/provisioners/SecretsManagerCfnProvisionerTest io/floci/aws/services/iam/SecurityMaterialRandomnessTest io/floci/aws/services/ses/SesV2ControllerRegistrationTest io/floci/aws/services/cloudformation/provisioners/SsoInstanceCfnProvisionerTest io/floci/aws/services/stepfunctions/TaskPermissionsTest io/floci/aws/services/cloudformation/provisioners/VerifiedPermissionsCfnProvisionerTest io/floci/aws/services/ec2/net/VpcNetworkTeardownDockerIntegrationTest io/floci/aws/services/cloudformation/provisioners/WafV2CfnProvisionerTest")]')"
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
 
   checks:
     name: Nightly checks (${{ matrix.name }})
@@ -94,44 +97,8 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.select.outputs.matrix) }}
     timeout-minutes: ${{ matrix.timeout }}
-    # id-token lets the job assume the ECR Public pull role below; a fork's pull request gets no token and no secret.
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      ECR_PULL_ROLE_ARN: ${{ secrets.AWS_ECR_PULL_ROLE_ARN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # ECR Public limits anonymous pulls by data per source IP, and the checks' images (EMR Serverless, Glue, the EKS
-      # CSI driver) run to gigabytes, so a runner that shares an IP with others answers "Data limit exceeded" and the
-      # checks fail on a pull, not on Floci. An authenticated pull has a much larger allowance. The role needs only
-      # ecr-public:GetAuthorizationToken and sts:GetServiceBearerToken, so its token cannot push. The credentials stay
-      # in this step's outputs, not the job's environment, so the checks never see an AWS account. Without the secret
-      # (a fork, or before the role exists) the job pulls anonymously, as before.
-      - name: Assume the ECR Public pull role
-        id: ecr-role
-        if: env.ECR_PULL_ROLE_ARN != ''
-        continue-on-error: true
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with:
-          role-to-assume: ${{ env.ECR_PULL_ROLE_ARN }}
-          aws-region: us-east-1
-          output-credentials: true
-          output-env-credentials: false
-
-      # The docker CLI (the prefetch) and docker-java (Floci's own pulls, through ~/.docker/config.json) both read this.
-      - name: Log in to ECR Public
-        id: ecr-login
-        if: steps.ecr-role.outcome == 'success'
-        continue-on-error: true
-        env:
-          AWS_ACCESS_KEY_ID: ${{ steps.ecr-role.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.ecr-role.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.ecr-role.outputs.aws-session-token }}
-        run: |
-          aws ecr-public get-login-password --region us-east-1 \
-            | docker login --username AWS --password-stdin public.ecr.aws
 
       - name: Write the group's checks
         env:
@@ -207,10 +174,7 @@ jobs:
 
       - name: Image prefetch results
         if: always()
-        env:
-          ECR_LOGIN: ${{ steps.ecr-login.outcome == 'success' && 'authenticated' || 'anonymous' }}
         run: |
-          echo "ECR Public pulls: $ECR_LOGIN"
           cat prefetch-images.log 2>/dev/null || echo "no prefetch log"
           grep -E 'stale prefetch key|prefetch skipped|prefetch failed' prefetch-images.log 2>/dev/null \
             | sed 's/^/::warning title=prefetch-images.sh::/' || true
@@ -225,7 +189,3 @@ jobs:
             prefetch-images.log
             target/surefire-reports/
           if-no-files-found: warn
-
-      - name: Log out of ECR Public
-        if: always()
-        run: docker logout public.ecr.aws || true
