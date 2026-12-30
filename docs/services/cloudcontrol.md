@@ -33,6 +33,8 @@ Cloud Control.
   remove it and any recorded partial attachments.
   `DeleteResource` is synchronous (deletes are fast enough not to need polling) but
   still returns a `ProgressEvent` for API-shape consistency.
+- **Write-only properties** of the type's schema, such as the `MasterUserPassword` of an
+  `AWS::RDS::DBCluster`, are left out of `ResourceModel` and of what `GetResource` returns.
 - **Updating**: `UpdateResource` applies the RFC 6902 `PatchDocument` to the resource's
   desired state, one operation after the other, and answers with an `IN_PROGRESS` event
   carrying the patched model; the update itself runs in the background. It needs the call of
@@ -40,7 +42,8 @@ Cloud Control.
   refused at once, as AWS does: `NotUpdatableException` for a create-only
   property, `ValidationException` for a read-only one, for a write-only one with any
   operation but `add`, for a path or a `test` that does not hold, and for a result that lacks
-  a required property or gives a top-level property the wrong JSON type. Other schema
+  a required property or gives a top-level property the wrong JSON type. A `test`, `copy` or
+  `move` that reads a write-only property finds none. Other schema
   constraints (enums, patterns, the types inside a structure) are left to the service. A type
   whose schema has no update handler fails with `UnsupportedActionException`. A change that
   Floci can only make with a new resource ends `FAILED`. A failed update

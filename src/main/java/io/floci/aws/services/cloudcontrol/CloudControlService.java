@@ -212,7 +212,8 @@ public class CloudControlService {
             ProgressEvent normalized = (event.accountId() == null
                     ? new ProgressEvent(event.typeName(), event.identifier(), event.requestToken(),
                     event.operation(), event.operationStatus(), event.statusMessage(),
-                    event.resourceModel(), accountId) : event).at(madeAt(persisted));
+                    event.resourceModel(), accountId) : event).at(madeAt(persisted))
+                    .withModel(reported(event.typeName(), event.resourceModel()));
             String requestToken = normalized.requestToken();
             CreatedResource recovered = created.values().stream()
                     .filter(resource -> requestToken.equals(resource.requestToken()))
@@ -228,7 +229,8 @@ public class CloudControlService {
                         .map(key -> key.split("\\|", 4)[3])
                         .findFirst().orElse(normalized.identifier());
                 normalized = new ProgressEvent(normalized.typeName(), identifier, normalized.requestToken(),
-                        normalized.operation(), "SUCCESS", null, recovered.model(), accountId)
+                        normalized.operation(), "SUCCESS", null,
+                        reported(normalized.typeName(), recovered.model()), accountId)
                         .at(madeAt(persisted));
                 if (cancelling) {
                     normalized = normalized.cancelled("CANCEL_COMPLETE");
@@ -693,7 +695,7 @@ public class CloudControlService {
     private String submittedModel(String typeName, String identifier, ObjectNode desiredState) {
         CfnUpdateRules rules = CfnUpdateRules.of(typeName);
         ObjectNode model = desiredState.deepCopy();
-        rules.writeOnly().forEach(property -> CfnCreateOnlyProperties.removeAt(property, model));
+        rules.removeWriteOnly(model);
         if (rules.primaryIdentifier().size() == 1 && !rules.primaryIdentifier().getFirst().contains("/")
                 && !model.has(rules.primaryIdentifier().getFirst())) {
             model.put(rules.primaryIdentifier().getFirst(), identifier);
@@ -811,7 +813,7 @@ public class CloudControlService {
                         resource.getAttributes() == null ? Map.of() : Map.copyOf(resource.getAttributes()), model,
                         props.toString(), resource.getPhysicalId()));
                 settle(new ProgressEvent(typeName, identifier, pending.requestToken(),
-                        "CREATE", "SUCCESS", null, model, accountId), Map.of());
+                        "CREATE", "SUCCESS", null, reported(typeName, model), accountId), Map.of());
             }
         } catch (Exception e) {
             recordFailure(pending, e.getMessage() == null ? e.toString() : e.getMessage(), Map.of());
@@ -929,7 +931,8 @@ public class CloudControlService {
      * The created resource's state, as Cloud Control returns in a ProgressEvent's ResourceModel —
      * clients read it to resolve references (e.g. a subnet's SubnetId) without a second call. Prefer
      * the read side (which carries the schema property names); fall back to the desired state echoed
-     * with the primary identifier, which is what dependents key on.
+     * with the primary identifier, which is what dependents key on. It is kept whole, for the checks
+     * of what may be done with the resource, and leaves Floci through {@link #reported} alone.
      */
     private String resourceModel(String region, String typeName, String physicalId, JsonNode desiredState) {
         try {
@@ -946,10 +949,6 @@ public class CloudControlService {
         }
         ObjectNode model = desiredState != null && desiredState.isObject()
                 ? ((ObjectNode) desiredState).deepCopy() : mapper.createObjectNode();
-        if ("AWS::IAM::ServiceLinkedRole".equals(typeName)) {
-            // The registry marks both creation inputs as write-only.
-            model.remove(List.of("AWSServiceName", "CustomSuffix"));
-        }
         if (!IDENTIFIED_BY_PROPERTIES.contains(typeName)) {
             // A policy template's physical id is <PolicyStoreId>|<PolicyTemplateId>, a budget action's
             // <ActionId>|<BudgetName>, a group's <GroupId>|<IdentityStoreId> and so on; the model names the
@@ -972,6 +971,17 @@ public class CloudControlService {
             });
         }
         return propertiesString(model);
+    }
+
+    /** What a read tells of {@code model}: all but the properties the type's schema has as write-only. */
+    private String reported(String typeName, String model) {
+        CfnUpdateRules rules = CfnUpdateRules.of(typeName);
+        if (model == null || rules.writeOnly().isEmpty()) {
+            return model;
+        }
+        ObjectNode read = (ObjectNode) mapper.readTree(model);
+        rules.removeWriteOnly(read);
+        return propertiesString(read);
     }
 
     /**
@@ -1484,7 +1494,7 @@ public class CloudControlService {
         // fall back to what the create recorded — otherwise a successful create is unreadable.
         CreatedResource state = created.get(createdKey(accountId, region, typeName, identifier));
         if (state != null) {
-            return new ResourceDescription(identifier, state.model());
+            return new ResourceDescription(identifier, reported(typeName, state.model()));
         }
         throw new AwsException("ResourceNotFoundException",
                 "Resource " + identifier + " of type " + typeName + " was not found.", 404);

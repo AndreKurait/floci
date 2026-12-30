@@ -24,6 +24,7 @@ import org.mockito.InOrder;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.time.Clock;
@@ -33,10 +34,12 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.UnaryOperator;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -242,6 +245,83 @@ class CloudControlServiceTest {
         assertEquals("SUCCESS", service.deleteResource("us-east-1", "111111111111", type, identifier).operationStatus());
         verify(provisioner).deleteStandalone(type, identifier, "us-east-1", Map.of(idField, physicalId));
         assertThrows(AwsException.class, () -> service.getResource("us-east-1", "111111111111", type, identifier));
+    }
+
+    /**
+     * What the schema calls write-only leaves Floci in no answer: not with the create's last event, not with a read,
+     * and not with either of a resource that an earlier version stored.
+     */
+    @Test
+    void aPropertyNoReadReportsIsInNoAnswer() throws Exception {
+        String account = "111111111111";
+        String type = "AWS::RDS::DBCluster";
+        String desired = "{\"DBClusterIdentifier\":\"u\",\"MasterUserPassword\":\"secret\"}";
+        CfnResourceDispatcher provisioner = mock(CfnResourceDispatcher.class);
+        StackResource resource = new StackResource();
+        resource.setPhysicalId("u");
+        when(provisioner.provisionStandalone(eq(type), any(), eq("us-east-1"), eq(account))).thenReturn(resource);
+        AccountAwareStorageBackend<CloudControlService.PersistedRequest> requests =
+                AccountAwareStorageBackend.inMemory("000000000000");
+        AccountAwareStorageBackend<CloudControlService.PersistedCreatedResource> created =
+                AccountAwareStorageBackend.inMemory("000000000000");
+        requests.putForAccount(account, "earlier", new CloudControlService.PersistedRequest(
+                new CloudControlService.ProgressEvent(type, "v", "earlier", "CREATE", "SUCCESS", null, desired, account),
+                "us-east-1", desired, System.currentTimeMillis()));
+        requests.putForAccount(account, "unrecorded", new CloudControlService.PersistedRequest(
+                new CloudControlService.ProgressEvent(type, null, "unrecorded", "CREATE", "IN_PROGRESS", null, null,
+                        account), "us-east-1", desired, System.currentTimeMillis()));
+        created.putForAccount(account, "us-east-1|" + type + "|v", new CloudControlService.PersistedCreatedResource(
+                "unrecorded", account, "us-east-1", type, "v", Map.of(), desired));
+        CloudControlService service = track(new CloudControlService(mock(S3Service.class), mock(Ec2Service.class),
+                mock(IamService.class), provisioner, JacksonConfig.jsonMapper(), requests, created));
+
+        String token = service.createResource("us-east-1", account, type, desired).requestToken();
+        awaitSuccess(service, account, token);
+
+        for (String reported : List.of(
+                service.requestStatus(account, token).resourceModel(),
+                service.getResource("us-east-1", account, type, "u").properties(),
+                service.requestStatus(account, "earlier").resourceModel(),
+                service.requestStatus(account, "unrecorded").resourceModel(),
+                service.getResource("us-east-1", account, type, "v").properties())) {
+            JsonNode model = JacksonConfig.jsonMapper().readTree(reported);
+            assertEquals("u", model.path("DBClusterIdentifier").asString(), reported);
+            assertFalse(model.has("MasterUserPassword"), reported);
+        }
+    }
+
+    /** An update names what it changes alone, so the rest, what no answer has among it, comes from what is stored. */
+    @Test
+    void anUpdateAfterARestartStillKnowsThePropertiesNoReadReports() throws Exception {
+        String account = "111111111111";
+        String type = "AWS::RDS::DBCluster";
+        String desired = "{\"DBClusterIdentifier\":\"u\",\"MasterUserPassword\":\"secret\"}";
+        CfnResourceDispatcher provisioner = mock(CfnResourceDispatcher.class);
+        StackResource resource = new StackResource();
+        resource.setPhysicalId("u");
+        when(provisioner.provisions(type)).thenReturn(true);
+        when(provisioner.provisionStandalone(eq(type), any(), eq("us-east-1"), eq(account))).thenReturn(resource);
+        when(provisioner.updateStandalone(eq(type), any(), any(), eq("us-east-1"), eq(account), eq("u"), any()))
+                .thenReturn(resource);
+        AccountAwareStorageBackend<CloudControlService.PersistedRequest> requests =
+                AccountAwareStorageBackend.inMemory("000000000000");
+        AccountAwareStorageBackend<CloudControlService.PersistedCreatedResource> created =
+                AccountAwareStorageBackend.inMemory("000000000000");
+        CloudControlService first = track(new CloudControlService(mock(S3Service.class), mock(Ec2Service.class),
+                mock(IamService.class), provisioner, JacksonConfig.jsonMapper(), requests, created));
+        awaitSuccess(first, account, first.createResource("us-east-1", account, type, desired).requestToken());
+        CloudControlService restarted = track(new CloudControlService(mock(S3Service.class), mock(Ec2Service.class),
+                mock(IamService.class), provisioner, JacksonConfig.jsonMapper(), requests, created));
+
+        CloudControlService.ProgressEvent accepted = restarted.updateResource("us-east-1", account, type, "u", """
+                [{"op":"add","path":"/BackupRetentionPeriod","value":3}]""",
+                model -> Optional.empty(), (model, before, after) -> Optional.empty(), UnaryOperator.identity());
+        awaitSuccess(restarted, account, accepted.requestToken());
+
+        assertFalse(accepted.resourceModel().contains("MasterUserPassword"), accepted.resourceModel());
+        JsonNode before = JacksonConfig.jsonMapper().readTree(desired);
+        verify(provisioner).updateStandalone(type, ((ObjectNode) before.deepCopy()).put("BackupRetentionPeriod", 3),
+                before, "us-east-1", account, "u", Map.of());
     }
 
     /**

@@ -120,7 +120,8 @@ final class CloudControlPatch {
     /**
      * The desired state this patch makes of {@code desired}, which stays as it is. The patch reads the model the
      * resource is known by: {@code desired}, and what {@code reported} adds to it of the type's schema, such as the
-     * properties the service computes. None of those becomes part of the desired state unless the patch changes it.
+     * properties the service computes. None of those becomes part of the desired state unless the patch changes it. A
+     * property the schema has as write-only is in no model a read reports, so an operation that reads one finds none.
      *
      * @throws AwsException when the patch names a property an update cannot change, does not apply, or leaves
      *                      something the schema of {@code typeName} does not allow
@@ -139,7 +140,7 @@ final class CloudControlPatch {
         refuse(named(readOnly, false), "ValidationException", "readOnlyProperties", PROPERTIES, "cannot be updated");
         refuse(named(rules.writeOnly(), true), "ValidationException", "writeOnlyProperties", "/",
                 "can only be updated using 'add' operation");
-        ObjectNode patched = apply(current);
+        ObjectNode patched = apply(current, rules);
         // A patch of a whole structure, or of the whole model, changes what it holds without naming it.
         Set<String> changed = new LinkedHashSet<>(createOnly.stream()
                 .filter(property -> CfnCreateOnlyProperties.createOnlyPointerChanged(typeName, property, current, patched))
@@ -238,10 +239,10 @@ final class CloudControlPatch {
     }
 
     /** Each operation applied in turn to what the one before left. */
-    private ObjectNode apply(ObjectNode current) {
+    private ObjectNode apply(ObjectNode current, CfnUpdateRules rules) {
         JsonNode model = current.deepCopy();
         for (Operation operation : operations) {
-            model = apply(operation, model);
+            model = apply(operation, model, rules);
             // A copy of the model into itself doubles its depth and its length with a few bytes of document.
             if (operation.op() == Op.COPY) {
                 requireBounded(model);
@@ -254,7 +255,7 @@ final class CloudControlPatch {
         return patched;
     }
 
-    private static JsonNode apply(Operation operation, JsonNode model) {
+    private static JsonNode apply(Operation operation, JsonNode model, CfnUpdateRules rules) {
         Pointer path = operation.path();
         return switch (operation.op()) {
             case ADD -> add(operation, model, operation.value().deepCopy());
@@ -279,7 +280,7 @@ final class CloudControlPatch {
             }
             case MOVE, COPY -> {
                 Pointer from = operation.from();
-                JsonNode source = find(model, from.tokens());
+                JsonNode source = find(readable(model, rules), from.tokens());
                 if (source == null) {
                     yield add(operation, model, JsonNodeFactory.instance.nullNode());
                 }
@@ -297,7 +298,7 @@ final class CloudControlPatch {
                 yield add(operation, model, value);
             }
             case TEST -> {
-                JsonNode found = find(model, path.tokens());
+                JsonNode found = find(readable(model, rules), path.tokens());
                 if (found == null) {
                     throw noSuchPath(operation, path);
                 }
@@ -307,6 +308,15 @@ final class CloudControlPatch {
                 yield model;
             }
         };
+    }
+
+    private static JsonNode readable(JsonNode model, CfnUpdateRules rules) {
+        if (rules.writeOnly().isEmpty()) {
+            return model;
+        }
+        JsonNode readable = model.deepCopy();
+        rules.removeWriteOnly(readable);
+        return readable;
     }
 
     /** RFC 6902 has numbers equal when "their values are numerically equal". */
