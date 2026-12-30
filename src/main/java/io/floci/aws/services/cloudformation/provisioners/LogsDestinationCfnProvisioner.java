@@ -83,7 +83,7 @@ public class LogsDestinationCfnProvisioner implements CfnResourceProvisioner {
         if (name != null && exists(arn(ctx, name), region)) {
             throw CfnExceptions.alreadyExists(TYPE, name);
         }
-        requirePolicy(name, null, wanted.getAccessPolicy(), region);
+        requirePolicy(name, null, wanted.getAccessPolicy(), ctx);
         LogDestination made = destinations.putDestinationWithPolicy(name, wanted.getTargetArn(), wanted.getRoleArn(),
                 wanted.getAccessPolicy(), tags, region);
         r.setPhysicalId(name);
@@ -103,7 +103,7 @@ public class LogsDestinationCfnProvisioner implements CfnResourceProvisioner {
             wanted.setRoleArn(held.getRoleArn());
             wanted.setTargetArn(held.getTargetArn());
         }
-        requirePolicy(wanted.getDestinationName(), held.getAccessPolicy(), wanted.getAccessPolicy(), region);
+        requirePolicy(wanted.getDestinationName(), held.getAccessPolicy(), wanted.getAccessPolicy(), ctx);
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         ObjectNode snapshot = put(MAPPER.createObjectNode().put("arn", arn).put("region", region), held);
         CfnRollback.putTagSnapshot(snapshot, r, ctx, Ec2Tags.touched(owned, tags), held.getTags());
@@ -147,10 +147,14 @@ public class LogsDestinationCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void requirePolicy(String name, String held, String policy, String region) {
+    /** A policy that the stack goes back to was taken before, so only the caller's right to put it is asked. */
+    private void requirePolicy(String name, String held, String policy, ProvisionContext ctx) {
         if (policy != null && !policy.equals(held)) {
             access.require("logs:PutDestinationPolicy", MAPPER.createObjectNode().put("destinationName", name)
-                    .put("accessPolicy", policy), region);
+                    .put("accessPolicy", policy), ctx.region());
+            if (!ctx.takesFormerValues()) {
+                destinations.requireAccountGrants(policy);
+            }
         }
     }
 

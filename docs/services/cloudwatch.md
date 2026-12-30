@@ -534,6 +534,16 @@ organization conditions, IAM user or role principals, `NotPrincipal`, policy var
 or malformed condition forms are refused. Shared IAM enforcement-off mode retains its existing
 permission bypass; destination, role and target existence checks still apply.
 
+`PutDestinationPolicy` takes a grant to accounts, by their IDs or root ARNs, or to everybody under a condition, such as
+the `aws:PrincipalOrgID` of the
+[organization example](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateDestination.html). It answers
+`InvalidParameterException` to an `Allow` for `"*"` without a condition, as AWS's
+[evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/logs/check_put_destination_policy_wildcard_principal_rejected.py)
+records it, and to a principal that is the ARN of a user, a role or a session, as the suite's
+[later version](https://github.com/aws/aws-emulator-evaluation-suite/blob/8105249defdbe2bc58a38aabfe5ac240df3eb4e3/behavioral/logs/check_destination_policy_naming_a_role_arn_principal_rejected.py)
+does, with IAM enforcement on or off. A stack's `DestinationPolicy` is held to the same when it is new or changed. A
+policy that a destination has already stays as it is, also when its stack updates something else or rolls back.
+
 A subscription filter of the destination's own account needs the destination to have an access policy as well, though the
 policy need not name that account. Without one, `PutSubscriptionFilter` answers `AccessDeniedException` with IAM
 enforcement on or off, as AWS's
