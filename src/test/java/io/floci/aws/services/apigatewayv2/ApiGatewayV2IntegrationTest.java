@@ -554,13 +554,14 @@ class ApiGatewayV2IntegrationTest {
                 .body("tags.'floci:override-id'", nullValue());
     }
 
-    @Test @Order(102)
-    void createApi_blankOverrideId_isRejected() {
+    @ParameterizedTest @Order(102)
+    @ValueSource(strings = {"  ", "MYV2OVERRIDE::child"})
+    void createApi_blankOrSeparatedOverrideId_isRejected(String overrideId) {
         given()
                 .contentType(ContentType.JSON)
                 .body("""
-                        {"name":"blank-override","protocolType":"HTTP","tags":{"floci:override-id":"  "}}
-                        """)
+                        {"name":"bad-override","protocolType":"HTTP","tags":{"floci:override-id":"%s"}}
+                        """.formatted(overrideId))
                 .when().post("/v2/apis")
                 .then()
                 .statusCode(400);

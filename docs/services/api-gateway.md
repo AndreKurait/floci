@@ -103,7 +103,8 @@ differs from the API's ID is rejected with `BadRequestException`. Resending the 
 so CloudFormation and Terraform updates keep working.
 
 Values must be non-blank and must not contain whitespace, control characters, or `/`, `?`, `#`, since
-those would break the endpoint URL. An invalid value is rejected with `BadRequestException`.
+those would break the endpoint URL. They must not contain `::` or end with `:` either, since Floci stores
+what belongs to an API under its ID and `::`. An invalid value is rejected with `BadRequestException`.
 
 Creating a second API with an override ID that already exists in the region is rejected with
 `ConflictException` instead of overwriting the existing API, matching how KMS and Cognito treat
