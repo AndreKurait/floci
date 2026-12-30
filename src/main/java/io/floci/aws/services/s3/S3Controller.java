@@ -4823,10 +4823,14 @@ public class S3Controller {
         MultipartFormParser.ParsedForm form = MultipartFormParser.parse(body, boundary);
         // The form's fields by lowercase name, for the policy's conditions and for the upload alike, so a field is never
         // checked under one spelling and applied under another. The AWS SDK sends "Policy" (capital P) while some
-        // clients use "policy".
+        // clients use "policy". ${filename} "is recognized by all form fields" and stands for the file's name, replaced
+        // here since "All variables within the form are expanded prior to validating the POST policy".
+        String providedName = form.file().map(MultipartFormParser.FilePart::filename).orElse("");
+        String fileName = providedName.substring(
+                Math.max(providedName.lastIndexOf('/'), providedName.lastIndexOf('\\')) + 1);
         Map<String, String> lcFields = new LinkedHashMap<>();
         for (Map.Entry<String, String> e : form.fields().entrySet()) {
-            lcFields.put(e.getKey().toLowerCase(Locale.ROOT), e.getValue());
+            lcFields.put(e.getKey().toLowerCase(Locale.ROOT), e.getValue().replace("${filename}", fileName));
         }
         byte[] fileData = form.file().map(MultipartFormParser.FilePart::content).orElse(null);
         String fileContentType = form.file().map(MultipartFormParser.FilePart::contentType).orElse(null);

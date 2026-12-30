@@ -868,6 +868,54 @@ class S3PresignedPostIntegrationTest {
         given().head("/" + BUCKET + "/" + key).then().statusCode(404);
     }
 
+    /**
+     * "The variable ${filename} is automatically replaced with the name of the file provided by the user and is
+     * recognized by all form fields", and "only the text following the last slash (/) or backslash (\\) is used".
+     */
+    @ParameterizedTest
+    @Order(85)
+    @CsvSource(delimiter = '|', value = {
+        "first.txt|first.txt",
+        "holiday/second.txt|second.txt",
+        "C:\\Program Files\\directory1\\file.txt|file.txt"
+    })
+    void aFormFieldTakesTheNameOfTheFile(String provided, String fileName) {
+        String policy = buildStartsWithPolicy(BUCKET, "uploads/", "text/", 0, 100).replace("{\"bucket\"",
+                "{\"x-amz-meta-name\": \"was " + fileName + "\"}, {\"bucket\"");
+        String boundary = "floci-filename-boundary";
+        Map<String, String> fields = new LinkedHashMap<>();
+        fields.put("key", "uploads/named/${filename}");
+        fields.put("Content-Type", "text/plain");
+        fields.put("x-amz-meta-name", "was ${filename}");
+        fields.put("policy", Base64.getEncoder().encodeToString(policy.getBytes(StandardCharsets.UTF_8)));
+        fields.put("x-amz-algorithm", "AWS4-HMAC-SHA256");
+        fields.put("x-amz-credential", "AKIAIOSFODNN7EXAMPLE/20260330/us-east-1/s3/aws4_request");
+        fields.put("x-amz-date", AMZ_DATE_FORMAT.format(Instant.now()));
+        StringBuilder body = new StringBuilder();
+        fields.forEach((name, value) -> body.append("--").append(boundary)
+                .append("\r\nContent-Disposition: form-data; name=\"").append(name).append("\"\r\n\r\n")
+                .append(value).append("\r\n"));
+        body.append("--").append(boundary)
+                .append("\r\nContent-Disposition: form-data; name=\"file\"; filename=\"").append(provided)
+                .append("\"\r\nContent-Type: text/plain\r\n\r\ncontent of ").append(fileName)
+                .append("\r\n--").append(boundary).append("--\r\n");
+
+        given()
+            .contentType("multipart/form-data; boundary=" + boundary)
+            .body(body.toString().getBytes(StandardCharsets.UTF_8))
+        .when()
+            .post("/" + BUCKET)
+        .then()
+            .statusCode(204);
+
+        given().get("/" + BUCKET + "/uploads/named/" + fileName)
+        .then()
+            .statusCode(200)
+            .header("x-amz-meta-name", equalTo("was " + fileName))
+            .body(equalTo("content of " + fileName));
+        given().delete("/" + BUCKET + "/uploads/named/" + fileName).then().statusCode(204);
+    }
+
     /** A field sent under two spellings has one value, for the policy's conditions and for the upload alike. */
     @Test
     @Order(86)
