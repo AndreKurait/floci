@@ -1492,6 +1492,7 @@ public class ApiGatewayV2Service {
     public RouteResponse createRouteResponse(String region, String apiId, String routeId, Map<String, Object> request) {
         getApi(region, apiId);
         getRoute(region, apiId, routeId);
+        refuseRouteResponseParameters(request);
 
         RouteResponse rr = new RouteResponse();
         rr.setRouteResponseId(shortId(8));
@@ -1502,10 +1503,6 @@ public class ApiGatewayV2Service {
         @SuppressWarnings("unchecked")
         Map<String, String> responseModels = (Map<String, String>) request.get("responseModels");
         rr.setResponseModels(responseModels);
-
-        @SuppressWarnings("unchecked")
-        Map<String, String> responseParameters = (Map<String, String>) request.get("responseParameters");
-        rr.setResponseParameters(responseParameters);
 
         routeResponseStore.put(routeResponseKey(region, apiId, routeId, rr.getRouteResponseId()), rr);
         return rr;
@@ -1524,6 +1521,7 @@ public class ApiGatewayV2Service {
 
     public RouteResponse updateRouteResponse(String region, String apiId, String routeId, String routeResponseId, Map<String, Object> request) {
         RouteResponse rr = getRouteResponse(region, apiId, routeId, routeResponseId);
+        refuseRouteResponseParameters(request);
 
         if (request.containsKey("routeResponseKey") && request.get("routeResponseKey") != null) {
             rr.setRouteResponseKey((String) request.get("routeResponseKey"));
@@ -1536,14 +1534,17 @@ public class ApiGatewayV2Service {
             Map<String, String> responseModels = (Map<String, String>) request.get("responseModels");
             rr.setResponseModels(responseModels);
         }
-        if (request.containsKey("responseParameters") && request.get("responseParameters") != null) {
-            @SuppressWarnings("unchecked")
-            Map<String, String> responseParameters = (Map<String, String>) request.get("responseParameters");
-            rr.setResponseParameters(responseParameters);
-        }
 
         routeResponseStore.put(routeResponseKey(region, apiId, routeId, routeResponseId), rr);
         return rr;
+    }
+
+    /** Only a WebSocket API has route responses, and API Gateway takes no parameter mappings for it. */
+    private static void refuseRouteResponseParameters(Map<String, Object> request) {
+        if (request.get("responseParameters") instanceof Map<?, ?> mappings && !mappings.isEmpty()) {
+            throw new AwsException("BadRequestException",
+                    "Parameter mappings are only applicable to HTTP-protocol APIs", 400);
+        }
     }
 
     public void deleteRouteResponse(String region, String apiId, String routeId, String routeResponseId) {

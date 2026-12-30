@@ -6,6 +6,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -61,8 +63,7 @@ class ApiGatewayV2RouteResponseIntegrationTest {
                         {
                           "routeResponseKey": "$default",
                           "modelSelectionExpression": "$default",
-                          "responseModels": {"application/json": "Empty"},
-                          "responseParameters": {"method.response.header.Content-Type": "integration.response.header.Content-Type"}
+                          "responseModels": {"application/json": "Empty"}
                         }
                         """)
                 .when().post("/v2/apis/" + apiId + "/routes/" + routeId + "/routeresponses")
@@ -73,7 +74,6 @@ class ApiGatewayV2RouteResponseIntegrationTest {
                 .body("routeId", equalTo(routeId))
                 .body("modelSelectionExpression", equalTo("$default"))
                 .body("responseModels", notNullValue())
-                .body("responseParameters", notNullValue())
                 .extract().path("routeResponseId");
     }
 
@@ -87,8 +87,7 @@ class ApiGatewayV2RouteResponseIntegrationTest {
                 .body("routeResponseKey", equalTo("$default"))
                 .body("routeId", equalTo(routeId))
                 .body("modelSelectionExpression", equalTo("$default"))
-                .body("responseModels", notNullValue())
-                .body("responseParameters", notNullValue());
+                .body("responseModels", notNullValue());
     }
 
     @Test @Order(5)
@@ -115,6 +114,23 @@ class ApiGatewayV2RouteResponseIntegrationTest {
                 .body("routeResponseId", equalTo(routeResponseId))
                 .body("routeResponseKey", equalTo("$updated"))
                 .body("modelSelectionExpression", equalTo("$default"));
+    }
+
+    @ParameterizedTest @Order(6)
+    @CsvSource({"POST, ''", "PATCH, /"})
+    void parameterMappingsAreRefused(String method, String separator) {
+        String response = separator.isEmpty() ? "" : separator + routeResponseId;
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"routeResponseKey": "$default",
+                         "responseParameters": {"route.response.header.x-trace": {"required": true}}}
+                        """)
+                .when().request(method, "/v2/apis/" + apiId + "/routes/" + routeId + "/routeresponses" + response)
+                .then()
+                .statusCode(400)
+                .header("x-amzn-ErrorType", equalTo("BadRequestException"))
+                .body("message", equalTo("Parameter mappings are only applicable to HTTP-protocol APIs"));
     }
 
     @Test @Order(7)
