@@ -31,6 +31,7 @@ import io.floci.aws.services.s3.model.RedirectAllRequestsTo;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.TopicNotification;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
+import io.floci.aws.services.s3.model.WebsiteRoutingRule;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.HybridStorage;
@@ -2091,11 +2092,28 @@ class S3ServiceTest {
     }
 
     @Test
+    void aRoutingRuleForAnErrorComesBeforeTheErrorDocument() {
+        websiteBucket("index.html", "error.html");
+        s3Service.putObject("site", "error.html", "missing".getBytes(), "text/html", null);
+        WebsiteConfiguration configuration = s3Service.getBucketWebsite("site");
+        configuration.setRoutingRules(List.of(new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("app/", 404),
+                new WebsiteRoutingRule.Redirect(null, null, null, "app.html", 302))));
+        s3Service.putBucketWebsite("site", configuration);
+
+        assertInstanceOf(S3Service.WebsiteResolution.NotAWebsite.class,
+                s3Service.resolveWebsiteRequest("site", "app/route", false, UNSIGNED));
+        assertEquals(new S3Service.WebsiteResolution.RedirectByRule(null, null, "app.html", 302),
+                s3Service.resolveWebsiteError("site", "app/route", UNSIGNED, 404));
+        assertInstanceOf(S3Service.WebsiteResolution.ErrorDocument.class,
+                s3Service.resolveWebsiteError("site", "other", UNSIGNED, 404));
+    }
+
+    @Test
     void resolveWebsiteErrorReturnsNotAWebsiteWithoutConfiguration() {
         s3Service.createBucket("plain", "us-east-1");
 
         assertInstanceOf(S3Service.WebsiteResolution.NotAWebsite.class,
-                s3Service.resolveWebsiteError("plain", UNSIGNED, 404));
+                s3Service.resolveWebsiteError("plain", "missing", UNSIGNED, 404));
     }
 
     @Test
@@ -2106,10 +2124,10 @@ class S3ServiceTest {
         // 403 keeps its status; everything else collapses to 404, matching S3.
         assertEquals(403,
                 assertInstanceOf(S3Service.WebsiteResolution.ErrorDocument.class,
-                        s3Service.resolveWebsiteError("site", UNSIGNED, 403)).status());
+                        s3Service.resolveWebsiteError("site", "missing", UNSIGNED, 403)).status());
         assertEquals(404,
                 assertInstanceOf(S3Service.WebsiteResolution.ErrorDocument.class,
-                        s3Service.resolveWebsiteError("site", UNSIGNED, 500)).status());
+                        s3Service.resolveWebsiteError("site", "missing", UNSIGNED, 500)).status());
     }
 
     @Test

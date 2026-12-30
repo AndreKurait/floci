@@ -93,6 +93,7 @@ class NativeBuildStepsTest(unittest.TestCase):
                 where = f'{name}: {step.splitlines()[0].strip()}'
                 self.assertIn('-Dquarkus.native.native-image-xmx=13g ', run.group(0), where)
                 self.assertIn('-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g', run.group(0), where)
+                self.assertIn('-H:DeadlockWatchdogInterval=20,', run.group(0), where)
                 self.assertIn('run: bash .github/ci/native-build-swap.sh', steps[i - 1], where)
                 self.assertIn('native-build-report.py', steps[i + 1], where)
                 self.assertIn('if: ${{ !cancelled() }}', steps[i + 1], where)

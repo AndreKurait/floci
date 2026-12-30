@@ -1181,7 +1181,7 @@ class Ec2ServiceTest {
     void anInstanceIsFoundInTheVpcOfItsOwnerNotInAnotherOfThatId() {
         InMemoryStorage<String, Vpc> vpcs = new InMemoryStorage<>();
         InMemoryStorage<String, Instance> instances = new InMemoryStorage<>();
-        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of(
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory(Map.of(
                 "ec2-vpcs.json", new AccountAwareStorageBackend<>(vpcs, null, "000000000000"),
                 "ec2-instances.json", new AccountAwareStorageBackend<>(instances, null, "000000000000"))));
         for (String account : List.of("111111111111", "222222222222")) {
@@ -1214,7 +1214,7 @@ class Ec2ServiceTest {
         stored.setData(data);
         InMemoryStorage<String, LaunchTemplate> templates = new InMemoryStorage<>();
         templates.put("000000000000/us-east-1::lt-0123456789abcdef0", stored);
-        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-launch-templates.json",
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory(Map.of("ec2-launch-templates.json",
                 new AccountAwareStorageBackend<>(templates, null, "000000000000"))));
         LaunchTemplateData asked = new LaunchTemplateData();
         asked.setInstanceType("t3.small");
@@ -1235,7 +1235,7 @@ class Ec2ServiceTest {
         InMemoryStorage<String, Subnet> subnets = new InMemoryStorage<>();
         vpcs.put("000000000000/us-east-1::" + id, new Vpc());
         subnets.put("000000000000/us-east-1::" + id, new Subnet());
-        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of(
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory(Map.of(
                 "ec2-vpcs.json", new AccountAwareStorageBackend<>(vpcs, null, "000000000000"),
                 "ec2-subnets.json", new AccountAwareStorageBackend<>(subnets, null, "000000000000"))));
         FlowLogService flowLogs = new FlowLogService(service, mock(FlowLogBucketAccess.class),
@@ -2681,7 +2681,7 @@ class Ec2ServiceTest {
 
     @Test
     void describeTagsListsOnlyTheRequestRegionsTags() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String east = service.createVpc("us-east-1", "10.80.0.0/16", false).getVpcId();
         String west = service.createVpc("eu-west-1", "10.81.0.0/16", false).getVpcId();
         service.createTags("us-east-1", List.of(east), List.of(new Tag("Team", "east")));
@@ -2696,7 +2696,7 @@ class Ec2ServiceTest {
 
     @Test
     void describeTagsWildcardsMatchLineTerminatorsAndStayLinear() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String vpcId = service.createVpc("us-east-1", "10.82.0.0/16", false).getVpcId();
         service.createTags("us-east-1", List.of(vpcId),
                 List.of(new Tag("Note", "first\nsecond"), new Tag("Long", "a".repeat(256))));
@@ -2712,7 +2712,7 @@ class Ec2ServiceTest {
 
     @Test
     void describeTagsRefusesEverySentMaxResultsOutsideTheRangeAndEndsOnAPastTheEndToken() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         for (int maxResults : new int[] {0, -1, 4, 1001}) {
             AwsException error = assertThrows(AwsException.class,
                     () -> service.describeTags("us-east-1", List.of(), maxResults, null));
@@ -2727,7 +2727,7 @@ class Ec2ServiceTest {
 
     @Test
     void tagsCarryTheResourceTypeOfImagesVolumesSnapshotsAclsPeeringsAndSpotRequests() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         Map<String, String> expected = Map.of(
                 "ami-0abc12345678", "image", "vol-0abc12345678", "volume", "snap-0abc12345678", "snapshot",
                 "acl-0abc12345678", "network-acl", "pcx-0abc12345678", "vpc-peering-connection",
@@ -2748,7 +2748,7 @@ class Ec2ServiceTest {
      */
     @Test
     void aGp2VolumeHoldsItsBaselineIopsAtItsSize() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
 
         Volume untyped = service.createVolume("us-east-1", "us-east-1a", null, 1, false, 0, null, null, List.of());
         Volume large = service.createVolume("us-east-1", "us-east-1a", null, 40, false, 0, null, null, List.of());
@@ -2775,7 +2775,7 @@ class Ec2ServiceTest {
     /** A gp3 volume created without IOPS reports AWS's baseline, 3000 IOPS and 125 MiB/s (measured); given ones stay. */
     @Test
     void aGp3VolumeCreatedWithoutIopsReportsTheBaseline() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
 
         Volume baseline = service.createVolume("us-east-1", "us-east-1a", "gp3", 8, false, 0, null, null, List.of());
         Volume provisioned = service.createVolume("us-east-1", "us-east-1a", "gp3", 8, false, 4000, 250, null,
@@ -2791,7 +2791,7 @@ class Ec2ServiceTest {
 
     @Test
     void volumeTagsGivenAtCreationAreListedByDescribeTags() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         Volume volume = service.createVolume("us-east-1", "us-east-1a", "gp3", 8,
                 false, 0, null, null, List.of(new Tag("Team", "storage")));
 
@@ -2810,7 +2810,7 @@ class Ec2ServiceTest {
     void volumesReportDefaultAndProvisionedPerformance(String type, int size, int iops,
                                                        Integer throughput, int expectedIops,
                                                        Integer expectedThroughput) {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         Volume volume = service.createVolume("us-east-1", "us-east-1a", type, size,
                 false, iops, throughput, null, List.of());
         Volume described = service.describeVolumes("us-east-1", List.of(volume.getVolumeId()), Map.of()).getFirst();
@@ -2827,7 +2827,7 @@ class Ec2ServiceTest {
                                                                    Integer throughput) {
         AccountAwareStorageBackend<Volume> volumeStore = AccountAwareStorageBackend.inMemory("000000000000");
         AccountAwareStorageBackend<Vpc> vpcStore = AccountAwareStorageBackend.inMemory("000000000000");
-        Ec2Service service = tagTestService(new InMemoryStorageFactory(
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory(
                 Map.of("ec2-volumes.json", volumeStore, "ec2-vpcs.json", vpcStore)));
         assertEquals(400, assertThrows(AwsException.class,
                 () -> service.createVolume("us-east-1", "us-east-1a", type, size,
@@ -2845,7 +2845,7 @@ class Ec2ServiceTest {
     void invalidVolumeModificationIsRefusedBeforeResizeOrMetadataMutation(int originalSize, int targetSize,
                                                                          String targetType, Integer iops,
                                                                          Integer throughput) throws Exception {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         Volume volume = service.createVolume("us-east-1", "us-east-1a", "gp3", originalSize,
                 false, 3000, 125, null, List.of(new Tag("Owner", "unchanged")));
         Ec2VolumeBlockDeviceManager devices = mock(Ec2VolumeBlockDeviceManager.class);
@@ -2870,7 +2870,7 @@ class Ec2ServiceTest {
     @CsvSource({"0,,4000,250", ",0,4000,250", "100,126,3000,126", "2999,750,3000,750", ",124,4000,125"})
     void gp3ModificationsNormalizeBelowBaselineAndPreserveZeroParameters(Integer iops, Integer throughput,
                                                                         int expectedIops, int expectedThroughput) {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         Volume volume = service.createVolume("us-east-1", "us-east-1a", "gp3", 8,
                 false, 4000, 250, null, List.of());
 
@@ -2887,7 +2887,7 @@ class Ec2ServiceTest {
     void volumeModificationDryRunDoesNotResolveOrSeedResources() {
         AccountAwareStorageBackend<Volume> volumeStore = AccountAwareStorageBackend.inMemory("000000000000");
         AccountAwareStorageBackend<Vpc> vpcStore = AccountAwareStorageBackend.inMemory("000000000000");
-        Ec2Service service = tagTestService(new InMemoryStorageFactory(
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory(
                 Map.of("ec2-volumes.json", volumeStore, "ec2-vpcs.json", vpcStore)));
 
         AwsException failure = assertThrows(AwsException.class,
@@ -2903,7 +2903,7 @@ class Ec2ServiceTest {
     @ParameterizedTest
     @ValueSource(ints = {0, 1, 4})
     void volumePagesRejectSizesBelowFive(int maxResults) {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> service.describeVolumes("us-east-1", List.of(), Map.of(), maxResults, null));
@@ -2916,14 +2916,14 @@ class Ec2ServiceTest {
     @ParameterizedTest
     @ValueSource(ints = {5, 500, 501, 1000, 1001, 10000})
     void volumePagesAcceptSizesAtOrAboveFive(int maxResults) {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
 
         assertTrue(service.describeVolumes("us-east-1", List.of(), Map.of(), maxResults, null).volumes().isEmpty());
     }
 
     @Test
     void volumePaginationPreservesRepeatedFilters() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         for (int i = 0; i < 6; i++) {
             service.createVolume("us-east-1", "us-east-1a", "gp3", 1,
                     false, 3000, null, null, List.of());
@@ -2951,7 +2951,7 @@ class Ec2ServiceTest {
     @CsvSource({"1,3000,128", "500,3000,250", "2000,6000,250"})
     void gp2ToGp3MigrationPreservesSourcePerformanceAboveTheBaseline(int size, int expectedIops,
                                                                    int expectedThroughput) {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         Volume volume = service.createVolume("us-east-1", "us-east-1a", "gp2", size,
                 false, 0, null, null, List.of());
         VolumeModification modification = service.modifyVolume("us-east-1", volume.getVolumeId(),
@@ -2965,7 +2965,7 @@ class Ec2ServiceTest {
 
     @Test
     void gp2SizeIncreaseRecomputesPerformanceAndGp3SizeIncreaseRetainsProvisioning() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         Volume gp2 = service.createVolume("us-east-1", "us-east-1a", "gp2", 32,
                 false, 0, null, null, List.of());
         service.modifyVolume("us-east-1", gp2.getVolumeId(), 100, null, null, null, null, false);
@@ -2979,7 +2979,7 @@ class Ec2ServiceTest {
 
     @Test
     void changingAProvisionedVolumeToGp3UsesItsBaseline() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         Volume volume = service.createVolume("us-east-1", "us-east-1a", "io2", 256,
                 false, 256000, null, null, List.of());
         service.modifyVolume("us-east-1", volume.getVolumeId(), null, "gp3", null, null, null, false);
@@ -2991,7 +2991,7 @@ class Ec2ServiceTest {
     @ParameterizedTest
     @ValueSource(strings = {"io1", "io2", "io2a"})
     void changingAVolumeToAProvisionedTypeRequiresIops(String targetType) {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         Volume volume = service.createVolume("us-east-1", "us-east-1a", "gp3", 160,
                 false, 80000, 2000, null, List.of());
         for (Integer iops : Arrays.asList(null, 0)) {
@@ -3008,7 +3008,7 @@ class Ec2ServiceTest {
             "io2,256,256000,", "io2,65536,256000,"})
     void validVolumeModificationsReportTheNewPerformanceLimits(String type, int size, int iops,
                                                               Integer throughput) {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         Volume volume = service.createVolume("us-east-1", "us-east-1a", "gp3", 1,
                 false, 0, null, null, List.of());
         VolumeModification changed = service.modifyVolume("us-east-1", volume.getVolumeId(),
@@ -3030,7 +3030,7 @@ class Ec2ServiceTest {
         String owner = "111111111111";
         String borrower = "222222222222";
         AccountAwareStorageBackend<NetworkInterface> store = AccountAwareStorageBackend.inMemory("000000000000");
-        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-network-interfaces.json", store)));
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory(Map.of("ec2-network-interfaces.json", store)));
         store.putForAccount(owner, "us-east-1::eni-lent", interfaceOf(owner, "eni-lent"));
         store.putForAccount(borrower, "us-east-1::eni-lent", interfaceOf(owner, "eni-lent"));
         store.putForAccount(borrower, "us-east-1::eni-own", interfaceOf(borrower, "eni-own"));
@@ -3577,7 +3577,7 @@ class Ec2ServiceTest {
         String region = "us-east-1";
         AccountAwareStorageBackend<NetworkInterface> store = AccountAwareStorageBackend.inMemory(borrower);
         AccountAwareStorageBackend<List<Tag>> tagStore = AccountAwareStorageBackend.inMemory(borrower);
-        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of(
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory(Map.of(
                 "ec2-network-interfaces.json", store, "ec2-tags.json", tagStore)));
         store.putForAccount(owner, region + "::eni-lent", interfaceOf(owner, "eni-lent"));
         NetworkInterface second = interfaceOf(owner, "eni-lent");
@@ -3603,7 +3603,7 @@ class Ec2ServiceTest {
     @Test
     void tagsStoredByBareIdMoveUnderTheirResourcesRegionAndOrphansAreDropped() {
         AccountAwareStorageBackend<List<Tag>> tagStore = AccountAwareStorageBackend.inMemory("000000000000");
-        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-tags.json", tagStore)));
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory(Map.of("ec2-tags.json", tagStore)));
         String vpcId = service.createVpc("eu-west-1", "10.82.0.0/16", false).getVpcId();
         tagStore.put(vpcId, new ArrayList<>(List.of(new Tag("Team", "legacy"))));
         tagStore.put("vpc-0000dead0000", new ArrayList<>(List.of(new Tag("Team", "orphan"))));
@@ -3618,7 +3618,7 @@ class Ec2ServiceTest {
 
     @Test
     void volumeTagChangesShowInDescribeVolumes() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String volumeId = service.createVolume("us-east-1", "us-east-1a", "gp3", 8,
                 false, 0, null, null, List.of(new Tag("Team", "storage"))).getVolumeId();
 
@@ -3631,7 +3631,7 @@ class Ec2ServiceTest {
 
     @Test
     void eachSideOfACrossRegionPeeringConnectionSeesItsOwnTags() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String eastVpc = service.createVpc("us-east-1", "10.83.0.0/16", false).getVpcId();
         String westVpc = service.createVpc("eu-west-1", "10.84.0.0/16", false).getVpcId();
         String pcxId = service.createVpcPeeringConnection("us-east-1", eastVpc, westVpc, null, "eu-west-1",
@@ -3646,7 +3646,7 @@ class Ec2ServiceTest {
 
     @Test
     void aPeeringConnectionGivesTheVpcOfTheSideItsDescribedMemberNames() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String eastVpc = service.createVpc("us-east-1", "10.85.0.0/16", false).getVpcId();
         String westVpc = service.createVpc("eu-west-1", "10.86.0.0/16", false).getVpcId();
         String pcxId = service.createVpcPeeringConnection("us-east-1", eastVpc, westVpc, null, "eu-west-1",
@@ -3675,7 +3675,7 @@ class Ec2ServiceTest {
 
     @Test
     void aDeletedVolumesTagsAreNoLongerListed() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String volumeId = service.createVolume("us-east-1", "us-east-1a", "gp3", 8,
                 false, 0, null, null, List.of(new Tag("Team", "storage"))).getVolumeId();
         service.createTags("us-east-1", List.of(volumeId), List.of(new Tag("Env", "dev")));
@@ -3687,7 +3687,7 @@ class Ec2ServiceTest {
 
     @Test
     void aRootVolumeDeletedOnTerminationTakesItsTags() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         Instance inst = service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro",
                 1, 1, null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();
         String rootVolumeId = inst.getRootVolumeId();
@@ -3702,7 +3702,7 @@ class Ec2ServiceTest {
 
     @Test
     void deletingAPeeringConnectionRemovesBothSidesTags() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String eastVpc = service.createVpc("us-east-1", "10.89.0.0/16", false).getVpcId();
         String westVpc = service.createVpc("eu-west-1", "10.90.0.0/16", false).getVpcId();
         String pcxId = service.createVpcPeeringConnection("us-east-1", eastVpc, westVpc, null, "eu-west-1",
@@ -3764,7 +3764,7 @@ class Ec2ServiceTest {
     @Test
     void regionlessLookupFilesClusterNodeTagsUnderTheNodesRegion() {
         AccountAwareStorageBackend<List<Tag>> tagStore = AccountAwareStorageBackend.inMemory("000000000000");
-        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-tags.json", tagStore)));
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory(Map.of("ec2-tags.json", tagStore)));
         String nodeId = "i-0de0000000000002b";
         tagStore.put(nodeId, new ArrayList<>(List.of(new Tag("Team", "node"))));
         service.migrateTagsToRegionKeys();
@@ -3795,7 +3795,7 @@ class Ec2ServiceTest {
 
     @Test
     void createTagsOnAnotherRegionsVpcIsNotFoundAndWritesNothing() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String east = service.createVpc("us-east-1", "10.85.0.0/16", false).getVpcId();
         String west = service.createVpc("eu-west-1", "10.86.0.0/16", false).getVpcId();
 
@@ -3809,7 +3809,7 @@ class Ec2ServiceTest {
 
     @Test
     void tagWritesRejectMissingAndMalformedIds() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         List<Tag> tag = List.of(new Tag("Team", "x"));
 
         assertEquals("MissingParameter", assertThrows(AwsException.class,
@@ -3827,7 +3827,7 @@ class Ec2ServiceTest {
 
     @Test
     void aWellFormedIdOfAnUnmodelledTypeIsTagged() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
 
         List<String> ids = List.of("vgw-0123456789abcdef0", "vgw-01234567", "vpce-svc-0123456789abcdef0",
                 "eni-attach-0123456789abcdef0", "vpc-cidr-assoc-01234567", "subnet-cidr-assoc-0123456789abcdef0",
@@ -3844,7 +3844,7 @@ class Ec2ServiceTest {
 
     @Test
     void theDefaultVpcsSeededResourcesTakeTags() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         Map<String, List<String>> isDefault = Map.of("is-default", List.of("true"));
         String vpcId = service.describeVpcs("us-east-1", List.of(), isDefault).getFirst().getVpcId();
         Map<String, List<String>> inVpc = Map.of("vpc-id", List.of(vpcId));
@@ -3883,7 +3883,7 @@ class Ec2ServiceTest {
 
     @Test
     void aResourceTakesFiftyUserTagsAndAwsTagsDoNotCount() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String vpcId = service.createVpc("us-east-1", "10.87.0.0/16", false).getVpcId();
         service.createSystemTags("us-east-1", List.of(vpcId), List.of(new Tag("aws:cloudformation:stack-name", "s")));
         List<Tag> fifty = new ArrayList<>();
@@ -3902,7 +3902,7 @@ class Ec2ServiceTest {
 
     @Test
     void tagKeysAndValuesAreLimitedTo128And256Characters() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String vpcId = service.createVpc("us-east-1", "10.88.0.0/16", false).getVpcId();
 
         service.createTags("us-east-1", List.of(vpcId), List.of(new Tag("k".repeat(128), "v".repeat(256))));
@@ -3945,7 +3945,7 @@ class Ec2ServiceTest {
         assertEquals("The maximum number of Tags for a resource has been reached.", overLimit.getMessage());
     }
 
-    private static Ec2Service tagTestService(StorageFactory storageFactory) {
+    private static Ec2Service serviceWithStorage(StorageFactory storageFactory) {
         return new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
                 mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), storageFactory);
     }
@@ -4154,6 +4154,34 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void networkInterfaceFiltersReadTheStoredAttachmentAttributes() {
+        String interfaceOwner = "000000000000";
+        String instanceOwner = "111111111111";
+        String region = "us-east-1";
+        AccountAwareStorageBackend<NetworkInterface> interfaces = AccountAwareStorageBackend.inMemory(interfaceOwner);
+        Ec2Service service = serviceWithStorage(
+                new InMemoryStorageFactory(Map.of("ec2-network-interfaces.json", interfaces)));
+        NetworkInterface eni = new NetworkInterface();
+        eni.setNetworkInterfaceId("eni-11111111");
+        eni.setOwnerId(interfaceOwner);
+        NetworkInterfaceAttachment attachment = new NetworkInterfaceAttachment();
+        attachment.setInstanceOwnerId(instanceOwner);
+        attachment.setDeviceIndex(2);
+        attachment.setDeleteOnTermination(false);
+        eni.setAttachment(attachment);
+        interfaces.putForAccount(interfaceOwner, region + "::" + eni.getNetworkInterfaceId(), eni);
+
+        Map<String, List<String>> filters = Map.of("attachment.instance-owner-id", List.of(instanceOwner),
+                "attachment.device-index", List.of("2"), "attachment.delete-on-termination", List.of("false"));
+        assertEquals(List.of(eni.getNetworkInterfaceId()), service.describeNetworkInterfaces(region, List.of(), filters)
+                .networkInterfaces().stream().map(NetworkInterface::getNetworkInterfaceId).toList());
+        assertTrue(service.describeNetworkInterfaces(region, List.of(),
+                Map.of("attachment.instance-owner-id", List.of(interfaceOwner))).networkInterfaces().isEmpty());
+        assertTrue(service.describeNetworkInterfaces(region, List.of(),
+                Map.of("attachment.attach-time", List.of("*"))).networkInterfaces().isEmpty());
+    }
+
+    @Test
     void describeNetworkInterfacesGroupIdFilterSkipsNullGroupEntry() {
         Ec2Service service = mockModeService();
         Reservation reservation = service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro",
@@ -4358,6 +4386,7 @@ class Ec2ServiceTest {
             supplied.getAttachment().setDeleteOnTermination(deleteOnTermination);
         }
         Address address = service.allocateAddress(region);
+        String allocated = address.getPublicIp();
         service.associateAddress(region, address.getAllocationId(), instance.getInstanceId());
         String associationId = address.getAssociationId();
         service.terminateInstances(region, List.of(instance.getInstanceId()));
@@ -4373,7 +4402,7 @@ class Ec2ServiceTest {
                     Map.of("association.public-ip", List.of("*")), 0, null).networkInterfaces().isEmpty());
         } else {
             assertEquals(associationId, remaining.getAssociationId());
-            assertEquals("192.0.2.10", remaining.getPublicIp());
+            assertEquals(allocated, remaining.getPublicIp());
             assertEquals(interfaceId, remaining.getNetworkInterfaceId());
             NetworkInterface retained = service.describeNetworkInterfaces(region, List.of(interfaceId),
                     Map.of("association.public-ip", List.of(remaining.getPublicIp())), 0, null)
@@ -5001,17 +5030,8 @@ class Ec2ServiceTest {
     @Test
     void containerModeDescribeAddressesRepointsAnElasticIpCarriedToANewInstance() {
         Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
-        // Each container answers on its own address, so a stale one shows.
-        Map<String, String> reachable = new ConcurrentHashMap<>();
-        when(containerManager.reachablePublicAddress(any())).thenAnswer(invocation -> {
-            Instance instance = invocation.getArgument(0);
-            return instance.getDockerContainerId() == null ? null : reachable.computeIfAbsent(
-                    instance.getDockerContainerId(), container -> "192.0.2." + (reachable.size() + 1));
-        });
-        AmiImageResolver images = mock(AmiImageResolver.class);
-        when(images.resolveImage(any())).thenReturn(ResolvedAmiImage.minimal("floci/base:latest"));
-        Ec2Service service = new Ec2Service(mockConfig(false), containerManager, mock(Ec2PortForwardManager.class),
-                images, mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+        Ec2Service service = containerModeService(containerManager);
+        answerOnAddressesOfTheirOwn(containerManager);
         String region = "us-east-1";
         String subnetId = publicSubnet(service, region, "10.250.0.0/24");
         NetworkInterface retained = service.createNetworkInterface(region, subnetId, null, null, List.of(), List.of(),
@@ -5030,6 +5050,75 @@ class Ec2ServiceTest {
 
         assertEquals(secondAddress, described.getPublicIp());
         assertEquals(secondAddress, second.getPublicIpAddress());
+    }
+
+    @Test
+    void anElasticIpOnARetainedInterfaceLosesTheAddressOfItsTerminatedInstance() {
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(containerManager);
+        answerOnAddressesOfTheirOwn(containerManager);
+        String region = "us-east-1";
+        String subnetId = publicSubnet(service, region, "10.253.0.0/24");
+        NetworkInterface retained = service.createNetworkInterface(region, subnetId, null, null, List.of(), List.of(),
+                List.of());
+        String interfaceId = retained.getNetworkInterfaceId();
+        Instance first = runningContainerInstance(service, region, subnetId, interfaceId);
+        Address carried = service.allocateAddress(region);
+        String allocated = carried.getPublicIp();
+        service.associateAddress(region, carried.getAllocationId(), first.getInstanceId());
+        String associationId = carried.getAssociationId();
+        assertNotEquals(allocated, carried.getPublicIp());
+
+        service.terminateInstances(region, List.of(first.getInstanceId()));
+        completeContainerTermination(containerManager, first, retained);
+
+        // On the interface at once, without a DescribeAddresses in between.
+        assertEquals(List.of(interfaceId), interfacesWithPublicIp(service, region, allocated));
+
+        Instance second = runningContainerInstance(service, region, subnetId, null);
+        String secondAddress = second.getPublicIpAddress();
+        service.attachNetworkInterface(region, interfaceId, second.getInstanceId(), 1);
+
+        Address described = service.describeAddresses(region, List.of(),
+                Map.of("instance-id", List.of(second.getInstanceId()))).getFirst();
+        assertEquals(carried.getAllocationId(), described.getAllocationId());
+        assertEquals(associationId, described.getAssociationId());
+        assertEquals(allocated, described.getPublicIp());
+        assertEquals(secondAddress, second.getPublicIpAddress(), "the address of the instance's primary interface");
+    }
+
+    /** An earlier Floci kept the address of the terminated instance on the record. */
+    @Test
+    void anElasticIpStoredWithTheAddressOfAGoneInstanceShowsItsOwnAgain() {
+        Ec2Service service = containerModeService();
+        String region = "us-east-1";
+        String subnetId = publicSubnet(service, region, "10.254.0.0/24");
+        String interfaceId = service.createNetworkInterface(region, subnetId, null, null, List.of(), List.of(),
+                List.of()).getNetworkInterfaceId();
+        Address stored = service.allocateAddress(region);
+        String allocated = stored.getPublicIp();
+        service.associateAddress(region, stored.getAllocationId(), null, interfaceId, null);
+        stored.setAllocatedPublicIp(allocated);
+        stored.setPublicIp("192.0.2.200");
+
+        assertEquals(allocated, service.describeAddresses(region, List.of(stored.getAllocationId()), Map.of())
+                .getFirst().getPublicIp());
+        assertEquals(List.of(interfaceId), interfacesWithPublicIp(service, region, allocated));
+    }
+
+    /** Each container answers on its own address, so a stale one shows. */
+    private static void answerOnAddressesOfTheirOwn(Ec2ContainerManager containerManager) {
+        Map<String, String> reachable = new ConcurrentHashMap<>();
+        doAnswer(invocation -> {
+            Instance instance = invocation.getArgument(0);
+            return instance.getDockerContainerId() == null ? null : reachable.computeIfAbsent(
+                    instance.getDockerContainerId(), container -> "192.0.2." + (reachable.size() + 1));
+        }).when(containerManager).reachablePublicAddress(any());
+    }
+
+    private static List<String> interfacesWithPublicIp(Ec2Service service, String region, String publicIp) {
+        return service.describeNetworkInterfaces(region, List.of(), Map.of("association.public-ip", List.of(publicIp)))
+                .networkInterfaces().stream().map(NetworkInterface::getNetworkInterfaceId).toList();
     }
 
     @Test
@@ -6992,7 +7081,7 @@ class Ec2ServiceTest {
         ParkingStore<Instance> instancesStore = new ParkingStore<>();
         AccountAwareStorageBackend<Instance> instancesBackend =
                 new AccountAwareStorageBackend<>(instancesStore, null, "000000000000");
-        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-instances.json", instancesBackend)));
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory(Map.of("ec2-instances.json", instancesBackend)));
         String subnetId = service.describeSubnets("us-east-1", List.of(), Map.of()).getFirst().getSubnetId();
         String eniId = service.createNetworkInterface("us-east-1", subnetId, null,
                 null, List.of(), List.of(), List.of()).getNetworkInterfaceId();
@@ -8330,7 +8419,7 @@ class Ec2ServiceTest {
         ParkingStore<LaunchTemplate> parking = new ParkingStore<>();
         AccountAwareStorageBackend<LaunchTemplate> store =
                 new AccountAwareStorageBackend<>(parking, null, "000000000000");
-        Ec2Service service = tagTestService(
+        Ec2Service service = serviceWithStorage(
                 new InMemoryStorageFactory(Map.of("ec2-launch-templates.json", store)));
         LaunchTemplate template = service.createLaunchTemplate(
                 "us-east-1", "deleted-while-resolving", new LaunchTemplateData(), List.of());
@@ -9155,7 +9244,7 @@ class Ec2ServiceTest {
     @ParameterizedTest
     @ValueSource(strings = {"us-east-1", "eu-west-1"})
     void runInstancesUsesTheSelectedVpcDefaultSecurityGroup(String region) {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String vpcId = service.createVpc(region, "10.82.0.0/16", false).getVpcId();
         Subnet subnet = service.createSubnet(region, vpcId, "10.82.1.0/24", region + "a");
         String expectedGroupId = service.describeSecurityGroups(region, List.of(), List.of(), Map.of()).stream()
@@ -9176,7 +9265,7 @@ class Ec2ServiceTest {
     @ParameterizedTest
     @ValueSource(strings = {"us-east-1", "eu-west-1"})
     void runInstancesRejectsAnotherVpcGroupBeforeAllocatingResources(String region) {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String selectedVpc = service.createVpc(region, "10.83.0.0/16", false).getVpcId();
         String otherVpc = service.createVpc(region, "10.84.0.0/16", false).getVpcId();
         Subnet subnet = service.createSubnet(region, selectedVpc, "10.83.1.0/28", region + "a");
@@ -9201,7 +9290,7 @@ class Ec2ServiceTest {
 
     @Test
     void securityGroupErrorsPreserveTheOperationAndMissingGroupDistinction() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String region = "us-east-1";
         String vpc = service.createVpc(region, "10.88.0.0/16", false).getVpcId();
         String otherVpc = service.createVpc(region, "10.89.0.0/16", false).getVpcId();
@@ -9221,7 +9310,7 @@ class Ec2ServiceTest {
 
     @Test
     void suppliedPrimaryInterfaceKeepsItsOwnVpcSecurityGroups() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String region = "us-east-1";
         String vpcId = service.createVpc(region, "10.85.0.0/16", false).getVpcId();
         Subnet subnet = service.createSubnet(region, vpcId, "10.85.1.0/24", region + "a");
@@ -17769,7 +17858,7 @@ class Ec2ServiceTest {
     @ParameterizedTest
     @CsvSource({"false,running", "true,running", "false,stopped", "true,stopped"})
     void primaryInterfaceCannotBeDetachedBeforeTermination(boolean force, String state) {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String region = "us-east-1";
         String subnet = privateSubnet(service, region, "10.238.0.0/24");
         NetworkInterface primary = service.createNetworkInterface(region, subnet, null, null,
@@ -17799,7 +17888,7 @@ class Ec2ServiceTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void secondaryInterfaceCanBeDetachedWithoutChangingPrimary(boolean force) {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String region = "us-east-1";
         String subnet = privateSubnet(service, region, "10.239.0.0/24");
         Instance owner = service.runInstances(region, "ami-test", "t3.micro", 1, 1, null,
@@ -17892,7 +17981,7 @@ class Ec2ServiceTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void serviceHeldInterfaceRejectsInstanceClaimsUntilReleased(boolean launch) {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String region = "us-east-1";
         String subnet = privateSubnet(service, region, "10.234.0.0/24");
         Instance owner = service.runInstances(region, "ami-test", "t3.micro", 1, 1, null,
@@ -17926,7 +18015,7 @@ class Ec2ServiceTest {
         ParkingStore<Subnet> parking = new ParkingStore<>();
         AccountAwareStorageBackend<Subnet> subnetStore = new AccountAwareStorageBackend<>(
                 parking, null, "000000000000");
-        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-subnets.json", subnetStore)));
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory(Map.of("ec2-subnets.json", subnetStore)));
         String region = "us-east-1";
         String subnet = privateSubnet(service, region, "10.232.0.0/24");
         NetworkInterface supplied = service.createNetworkInterface(region, subnet, null, null,
@@ -17990,7 +18079,7 @@ class Ec2ServiceTest {
         ParkingStore<Instance> parking = new ParkingStore<>();
         AccountAwareStorageBackend<Instance> instanceStore = new AccountAwareStorageBackend<>(
                 parking, null, "000000000000");
-        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-instances.json", instanceStore)));
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory(Map.of("ec2-instances.json", instanceStore)));
         String region = "us-east-1";
         String subnet = privateSubnet(service, region, "10.233.0.0/24");
         Instance owner = service.runInstances(region, "ami-test", "t3.micro", 1, 1, null,
@@ -18040,7 +18129,7 @@ class Ec2ServiceTest {
 
     @Test
     void terminationDoesNotReleaseAnInterfaceReattachedAfterItsInstanceSnapshot() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String region = "us-east-1";
         String subnet = privateSubnet(service, region, "10.235.0.0/24");
         Instance former = service.runInstances(region, "ami-test", "t3.micro", 1, 1, null,
@@ -18069,7 +18158,7 @@ class Ec2ServiceTest {
         InMemoryStorage<String, NetworkInterface> backing = spy(new InMemoryStorage<>());
         AccountAwareStorageBackend<NetworkInterface> interfaceStore = new AccountAwareStorageBackend<>(
                 backing, null, "000000000000");
-        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-network-interfaces.json", interfaceStore)));
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory(Map.of("ec2-network-interfaces.json", interfaceStore)));
         String region = "us-east-1";
         String subnet = privateSubnet(service, region, "10.237.0.0/24");
         String interfaceId = service.createNetworkInterface(region, subnet, null, null,
@@ -18533,7 +18622,7 @@ class Ec2ServiceTest {
     @Test
     void templateResolutionCopiesVersionBeforeConcurrentDeletion() throws Exception {
         AccountAwareStorageBackend<LaunchTemplate> templates = AccountAwareStorageBackend.inMemory("000000000000");
-        Ec2Service service = tagTestService(
+        Ec2Service service = serviceWithStorage(
                 new InMemoryStorageFactory(Map.of("ec2-launch-templates.json", templates)));
         LaunchTemplateData first = new LaunchTemplateData();
         first.setImageId("ami-first");
@@ -18629,7 +18718,7 @@ class Ec2ServiceTest {
     void versionDeletionRetainsSelectorErrorAfterTemplateDisappears(boolean byId) {
         AccountAwareStorageBackend<LaunchTemplate> templates = spy(
                 AccountAwareStorageBackend.<LaunchTemplate>inMemory("000000000000"));
-        Ec2Service service = tagTestService(
+        Ec2Service service = serviceWithStorage(
                 new InMemoryStorageFactory(Map.of("ec2-launch-templates.json", templates)));
         LaunchTemplate template = service.createLaunchTemplate("us-east-1", "stale-selector",
                 new LaunchTemplateData(), List.of());

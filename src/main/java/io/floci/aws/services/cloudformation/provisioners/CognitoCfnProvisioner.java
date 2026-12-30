@@ -476,7 +476,8 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                     defaultRedirectURI, explicitAuthFlows, accessTokenValidity, idTokenValidity,
                     logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
                     identityProviders, tokenValidityUnits, writeAttributes,
-                    refreshTokenRotation, enableTokenRevocation, authSessionValidity, propagateUserContext);
+                    refreshTokenRotation, enableTokenRevocation, authSessionValidity, propagateUserContext,
+                    ctx.takesFormerValues());
         } else {
             ctx.requireCreate(r, props, prior != null);
             Supplier<UserPoolClient> create = () -> cognitoService.createUserPoolClient(

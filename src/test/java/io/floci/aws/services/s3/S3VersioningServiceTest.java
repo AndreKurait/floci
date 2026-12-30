@@ -1,7 +1,9 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.s3.model.Bucket;
 import io.floci.aws.services.s3.model.CopyObjectOptions;
 import io.floci.aws.services.s3.model.ObjectLockRetention;
 import io.floci.aws.services.s3.model.S3Object;
@@ -9,6 +11,7 @@ import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -63,6 +66,16 @@ class S3VersioningServiceTest {
         s3Service.putBucketVersioning("versioned-bucket", "Suspended");
         assertEquals("Suspended", s3Service.getBucketVersioning("versioned-bucket"));
         assertEquals("Disabled", s3Service.getBucketMfaDelete("versioned-bucket"));
+    }
+
+    @Test
+    void aBucketIsStoredWithMfaDeleteOnlyOnceARequestHasNamedIt() {
+        ObjectMapper stored = JacksonConfig.isoDateMapper();
+        Bucket bucket = new Bucket();
+        assertFalse(stored.valueToTree(bucket).has("mfaDelete"));
+
+        bucket.setMfaDelete("Disabled");
+        assertEquals("Disabled", stored.valueToTree(bucket).get("mfaDelete").stringValue());
     }
 
     @Test

@@ -200,7 +200,7 @@ jobs:
     - name: Build native executable (quick build)
       env:
         MAVEN_RETRY_BUDGET_SECONDS: '300'
-      run: python3 .github/ci/maven_compile.py clean package -Pcompat-clock -Dnative -Dmaven.test.skip=true -B -Dquarkus.native.native-image-xmx=13g -Dquarkus.native.additional-build-args-append="-Ob,-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g"
+      run: python3 .github/ci/maven_compile.py clean package -Pcompat-clock -Dnative -Dmaven.test.skip=true -B -Dquarkus.native.native-image-xmx=13g -Dquarkus.native.additional-build-args-append="-Ob,-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=20,-H:-UnlockExperimentalVMOptions"
     - name: Record native build size
       if: ${{ !cancelled() }}
       run: python3 .github/ci/native-build-report.py "${{ matrix.arch }}, quick build"
@@ -528,7 +528,8 @@ jobs:
         if-no-files-found: warn
     - name: Dump floci logs
       if: failure() || cancelled()
-      run: docker logs floci
+      # The runner takes minutes for a line of 256 KB, as a function under test logs, and the job runs out of time.
+      run: docker logs floci 2>&1 | cut -c1-2000
   native-ec2-containers:
     name: native arm64 / ec2-containers
     needs: build-native
@@ -642,7 +643,8 @@ jobs:
         if-no-files-found: warn
     - name: Dump floci logs
       if: failure() || cancelled()
-      run: docker logs floci
+      # The runner takes minutes for a line of 256 KB, as a function under test logs, and the job runs out of time.
+      run: docker logs floci 2>&1 | cut -c1-2000
   native-ec2-systemd-v1:
     name: native amd64 / EC2 systemd v1 AppArmor
     needs: build-native

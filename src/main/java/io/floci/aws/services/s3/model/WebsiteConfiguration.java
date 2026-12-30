@@ -3,6 +3,8 @@ package io.floci.aws.services.s3.model;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.util.List;
+
 @RegisterForReflection
 public class WebsiteConfiguration {
     private String indexDocument;
@@ -10,11 +12,13 @@ public class WebsiteConfiguration {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private RedirectAllRequestsTo redirectAllRequestsTo;
     /**
-     * The {@code <RoutingRules>} element as the template gave it: stored and returned as it is, and no request is
-     * routed by it.
+     * The {@code <RoutingRules>} element of a stack's bucket as an earlier version stored it: returned as it is, and
+     * no request is routed by it, since that version left the conditions of the rules out.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String routingRulesXml;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private List<WebsiteRoutingRule> routingRules;
 
     public WebsiteConfiguration() {}
 
@@ -38,4 +42,8 @@ public class WebsiteConfiguration {
 
     public RedirectAllRequestsTo getRedirectAllRequestsTo() { return redirectAllRequestsTo; }
     public void setRedirectAllRequestsTo(RedirectAllRequestsTo redirectAllRequestsTo) { this.redirectAllRequestsTo = redirectAllRequestsTo; }
+
+    /** The rules in the order they apply, null when the configuration has none. */
+    public List<WebsiteRoutingRule> getRoutingRules() { return routingRules; }
+    public void setRoutingRules(List<WebsiteRoutingRule> routingRules) { this.routingRules = routingRules; }
 }

@@ -127,6 +127,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -177,6 +178,13 @@ public class Ec2QueryHandler {
      * the snapshots it takes. RegisterImage creates no snapshots, so it allows only the image.
      */
     private static final Set<String> IMAGE_TAG_RESOURCE_TYPES = Set.of(Ec2ResourceType.IMAGE.typeName(), Ec2ResourceType.SNAPSHOT.typeName());
+    /**
+     * The ModifyInstanceAttribute members each holding the new value of the attribute it names, as botocore models the
+     * request ({@code InstanceType.Value}, {@code EnclaveOptions.Enabled}).
+     */
+    private static final List<String> INSTANCE_ATTRIBUTE_MEMBERS = List.of("DisableApiStop", "DisableApiTermination",
+            "EbsOptimized", "EnaSupport", "EnclaveOptions", "InstanceInitiatedShutdownBehavior", "InstanceType",
+            "Kernel", "Ramdisk", "SourceDestCheck", "SriovNetSupport", "UserData");
 
     private final Ec2Service service;
     private final EmulatorConfig config;
@@ -2162,15 +2170,14 @@ public class Ec2QueryHandler {
             blockDeviceMappings.add(new Ec2Service.InstanceBlockDeviceMappingChange(
                     deviceName, volumeId, value == null || value));
         }
-        int changes = given.size() + (userDataEncoded != null ? 1 : 0) + (groupIds.isEmpty() ? 0 : 1)
-                + (blockDeviceMappings.isEmpty() ? 0 : 1);
-        if (changes > 1) {
+        if (namedInstanceAttributes(p, !groupIds.isEmpty(), !blockDeviceMappings.isEmpty()).size() > 1) {
             throw new AwsException("InvalidParameterCombination", "You can specify only one attribute at a time.",
                     400);
         }
         boolean dryRun = dryRun(p);
         // Its value has no condition key of its own, so a policy on the attribute's value could not decide on it.
-        if (changes == 0 && !dryRun && p.getFirst("Value") != null) {
+        if (attrName == null && userDataEncoded == null && groupIds.isEmpty() && blockDeviceMappings.isEmpty()
+                && !dryRun && p.getFirst("Value") != null) {
             throw new AwsException("UnsupportedOperation", "Attribute with Value is not supported. Give the value in"
                     + " the attribute's own parameter, such as DisableApiTermination.Value.", 400);
         }
@@ -2213,6 +2220,34 @@ public class Ec2QueryHandler {
         Ec2InstanceLaunchSettings.requireNoHostResourceGroup(p.getFirst("HostResourceGroupArn"));
         service.modifyInstancePlacement(region, instanceId, InstancePlacementRequest.ofChange(p), dryRun(p));
         return booleanResponse("ModifyInstancePlacement");
+    }
+
+    /**
+     * The attributes a ModifyInstanceAttribute request names, by the names its {@code Attribute} takes: the one its
+     * {@code Attribute} names, the one each member holding an attribute's new value sets
+     * ({@link #INSTANCE_ATTRIBUTE_MEMBERS}), the groups ({@code groupSet}) and the block device mappings
+     * ({@code blockDeviceMapping}). AWS takes "only one attribute at a time", so a request naming two is refused before
+     * either changes: a condition on the attribute a request sets then cannot let one through to change another.
+     */
+    private static Set<String> namedInstanceAttributes(MultivaluedMap<String, String> p, boolean groups,
+                                                       boolean blockDeviceMappings) {
+        Set<String> named = new HashSet<>();
+        String attribute = p.getFirst("Attribute");
+        if (attribute != null) {
+            named.add(attribute);
+        }
+        for (String member : INSTANCE_ATTRIBUTE_MEMBERS) {
+            if (p.keySet().stream().anyMatch(key -> key.startsWith(member + "."))) {
+                named.add(Character.toLowerCase(member.charAt(0)) + member.substring(1));
+            }
+        }
+        if (groups) {
+            named.add("groupSet");
+        }
+        if (blockDeviceMappings) {
+            named.add("blockDeviceMapping");
+        }
+        return named;
     }
 
     private Response handleModifyInstanceMetadataOptions(MultivaluedMap<String, String> p, String region) {
@@ -2536,9 +2571,11 @@ public class Ec2QueryHandler {
                         .start("supportedIpAddressTypeSet");
                 for (String ipType : own.getSupportedIpAddressTypes()) xml.elem("item", ipType);
                 xml.end("supportedIpAddressTypeSet")
-                        .elem("privateDnsName", own.getPrivateDnsName())
+                        .elem("privateDnsName", svc.privateDnsName)
                         .elem("privateDnsNameVerificationState", Ec2PrivateLinkService.privateDnsVerificationState(own))
                         .raw(tagSetXml(svc.tags));
+            } else if (svc.privateDnsName != null) {
+                xml.elem("privateDnsName", svc.privateDnsName);
             }
             xml.end("item");
         }
@@ -2561,13 +2598,14 @@ public class Ec2QueryHandler {
             String serviceRegion,
             List<String> supportedIpAddressTypes,
             VpcEndpointServiceConfiguration endpointService,
+            String privateDnsName,
             List<Tag> tags) {
 
         private ServiceDetail(String serviceName, List<String> serviceTypes, List<String> availabilityZones,
                               String owner, String acceptanceRequired, String managesVpcEndpoints,
-                              String serviceRegion, List<String> supportedIpAddressTypes) {
+                              String serviceRegion, List<String> supportedIpAddressTypes, String privateDnsName) {
             this(serviceName, serviceTypes, availabilityZones, owner, acceptanceRequired, managesVpcEndpoints,
-                    serviceRegion, supportedIpAddressTypes, null, List.of());
+                    serviceRegion, supportedIpAddressTypes, null, privateDnsName, List.of());
         }
     }
 
@@ -2575,7 +2613,7 @@ public class Ec2QueryHandler {
         return new ServiceDetail(own.getServiceName(), List.of(own.getServiceType()),
                 privateLinkService.availabilityZones(own.getRegion(), own),
                 own.getOwnerId(), String.valueOf(own.isAcceptanceRequired()), "false", own.getRegion(),
-                own.getSupportedIpAddressTypes(), own,
+                own.getSupportedIpAddressTypes(), own, own.getPrivateDnsName(),
                 privateLinkService.ownedByCaller(own) ? service.resourceTags(own.getRegion(), own.getServiceId())
                         : List.of());
     }
@@ -2634,13 +2672,34 @@ public class Ec2QueryHandler {
                     "false",
                     "false",
                     region,
-                    List.of("ipv4", "ipv6")));
+                    List.of("ipv4", "ipv6"),
+                    gatewayInterfaces.containsKey(full) || gatewayInterfaces.containsValue(full)
+                            ? null : regionalServicePrivateDnsName(full, region)));
         }
         if (requested.isEmpty() && privateLinkService != null) {
             privateLinkService.visibleServices(region).forEach(own -> services.add(endpointServiceDetail(own)));
         }
 
         return services;
+    }
+
+    /**
+     * The private DNS name of an AWS interface service named the way the region names its services
+     * ({@code com.amazonaws.<region>.<service>}), null for any other name, such as an endpoint
+     * service of another account. The caller leaves out S3 and DynamoDB: their interface endpoints
+     * answer to names floci does not model.
+     */
+    private static String regionalServicePrivateDnsName(String serviceName, String region) {
+        String regionSegment = "." + region + ".";
+        int at = serviceName.indexOf(regionSegment);
+        if (at < 0) {
+            return null;
+        }
+        String service = serviceName.substring(at + regionSegment.length());
+        if (service.isEmpty() || !serviceName.equals(AwsRegionFacts.vpcEndpointServiceName(region, service))) {
+            return null;
+        }
+        return Ec2Service.awsServicePrivateDnsName(serviceName, region);
     }
 
     private List<ServiceDetail> applyVpcEndpointServiceFilters(List<ServiceDetail> services,

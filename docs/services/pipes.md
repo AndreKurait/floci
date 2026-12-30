@@ -361,6 +361,9 @@ target input.
   queue. They refuse a `MessageGroupId` or `MessageDeduplicationId` that starts with `$.` but is not a
   valid JSON path. The errors are reported together in `fieldList`. A stored pipe that still has a
   `MessageDeduplicationId` for a standard queue delivers without it.
+- A Lambda target takes a batch in one request, as a JSON array of the source's records, even when it holds one
+  record. The `InputTemplate` renders on each record apart, and so does an enrichment's, as
+  [AWS documents](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-batching-concurrency.html).
 - A Kinesis stream target writes one record per event, with the event JSON, or the rendered
   `InputTemplate`, as its data. `KinesisStreamParameters` `PartitionKey` is a literal or a JSON path read
   off the event before the `InputTemplate` renders. A number becomes its text. A path that names

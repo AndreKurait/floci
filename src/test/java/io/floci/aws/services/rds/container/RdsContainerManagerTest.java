@@ -444,6 +444,23 @@ class RdsContainerManagerTest {
         assertFalse(revoke.contains("format('GRANT "), revoke);
     }
 
+    /** A backend an earlier version initialized gets it as well, one whose master is the superuser can't. */
+    @ParameterizedTest
+    @CsvSource({"rdsadmin, true", "admin, false"})
+    void eachStartKeepsTheServersFilesFromAMasterThatIsNoSuperuser(String superuser, boolean kept) {
+        ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
+        RdsContainerManager manager = managerOn(recordingDockerClient(execs, superuser + "\n"), 5432);
+
+        manager.start("db1", "vol1", DatabaseEngine.POSTGRES, "postgres:15-alpine", "admin", "password", "db");
+
+        String roles = RdsContainerManager.postgresServerFileRolesSql();
+        assertEquals(kept, execEnvironments(execs).stream().anyMatch(environment -> environment.contains(roles)));
+        assertTrue(RdsContainerManager.postgresRdsRolesSql("admin").contains(roles), "and so does a restore");
+        assertTrue(RdsContainerManager.postgresDatabaseFunctionsScript().contains(
+                RdsContainerManager.postgresServerFileOwnersSql()), "with what these roles own in each database");
+        assertTrue(roles.contains("CREATE ROLE rds_superuser;"), "the owner it gets, which a master may have dropped");
+    }
+
     @Test
     void aChangeOfTheMasterLoginRunsAsTheBootstrapSuperuser() {
         for (boolean iam : List.of(true, false)) {
@@ -456,10 +473,26 @@ class RdsContainerManagerTest {
 
             assertTrue(execCommandLines(execs).getLast().contains("-U rdsadmin -d postgres"),
                     execCommandLines(execs).getLast());
-            assertEquals(PostgresSuperuserSession.ENVIRONMENT + "\n"
+            assertEquals(PostgresSuperuserSession.ENVIRONMENT_WITHOUT_TRIGGERS + "\n"
                     + ExecInput.environment(RdsContainerManager.postgresMasterLoginSql("admin", iam)),
                     execEnvironments(execs).getLast());
         }
+    }
+
+    /** An event trigger enabled for every session fires at each sign-in, where PostgreSQL has it, and the setting. */
+    @ParameterizedTest
+    @CsvSource({"160013, false", "170000, true", "190001, true"})
+    void aStartTurnsEventTriggersOffWherePostgresHasOnesOfASignIn(String version, boolean off) {
+        ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
+        RdsContainerManager manager = managerOn(recordingDockerClient(execs, "rdsadmin\n" + version + "\n"), 5432);
+
+        manager.start("db1", "vol1", DatabaseEngine.POSTGRES, "postgres:17-alpine", "admin", "password", "db");
+
+        String environment = PostgresSuperuserSession.ENVIRONMENT_WITHOUT_TRIGGERS
+                + (off ? " -c event_triggers=off" : "");
+        assertTrue(execEnvironments(execs).contains(environment), "the functions' script: " + execEnvironments(execs));
+        assertTrue(execEnvironments(execs).stream().anyMatch(all -> all.startsWith(environment + "\n")), "the roles");
+        assertEquals("rdsadmin", manager.postgresSuperuser("container-id", "admin"));
     }
 
     @Test
@@ -498,7 +531,9 @@ class RdsContainerManagerTest {
                 CREATE VIEW changes AS SELECT 1;
                 """);
         writeStubPsql("""
+                case "$*" in *"SHOW server_version_num"*) echo 160013 ;; esac
                 while [ $# -gt 0 ]; do
+                  [ "$1" = -o ] && : > "$2"
                   if [ "$1" = -f ]; then
                     printf '%s' "$PGOPTIONS" > "$CAPTURE/options"
                     cp "$2" "$CAPTURE/replayed.sql"
@@ -522,6 +557,32 @@ class RdsContainerManagerTest {
         assertFalse(options.contains("search_path"), "it would be the default path of the extensions' scripts");
     }
 
+    /** What a dump leaves to them fires in no session of the script after its replay. */
+    @ParameterizedTest
+    @CsvSource({"160013, ''", "170000, ' -c event_triggers=off'"})
+    void restoreScriptEndsInEveryDatabaseWithoutTheEventTriggersOfTheDump(String version, String off) throws Exception {
+        Files.writeString(tempDir.resolve("dump.sql"), "SELECT 1;\n");
+        writeStubPsql("""
+                case "$*" in
+                  *"SHOW server_version_num"*) echo %s; exit 0 ;;
+                  *dump.sql*) echo "replay:$PGOPTIONS" >> "$CAPTURE/sessions"; exit 0 ;;
+                esac
+                [ -s "$CAPTURE/sessions" ] || exit 0
+                while [ $# -gt 0 ]; do
+                  [ "$1" = -o ] && printf 'postgres\\0t\\0app\\0t\\0' > "$2"
+                  shift
+                done
+                echo "$PGDATABASE:$PGOPTIONS" >> "$CAPTURE/sessions"
+                """.formatted(version));
+
+        runStubbedScript("export PGOPTIONS=given\n" + RdsContainerManager.postgresRestoreScript());
+
+        assertEquals(List.of("replay:" + PostgresSuperuserSession.OPTIONS_BUT_SEARCH_PATH, ":given" + off,
+                ":given" + off, "postgres:given" + off, "app:given" + off),
+                Files.readAllLines(tempDir.resolve("sessions")),
+                "the closing SQL, the list of the databases, and each of them");
+    }
+
     @Test
     void databaseFunctionsScriptRunsTheSqlAsTheSuperuserInEveryDatabaseItListsWhateverItsName() throws Exception {
         writeStubPsql("""
@@ -530,11 +591,16 @@ class RdsContainerManagerTest {
                     -U) user=$2 ;;
                     -o) out=$2 ;;
                     -c) sql=$2 ;;
+                    -v) variable=$2 ;;
                   esac
                   shift
                 done
                 if [ -n "$out" ]; then
-                  printf 'postgres\\0odd\\nname \\0template1\\0' > "$out"
+                  printf 'postgres\\0t\\0odd\\nname \\0f\\0template1\\0t\\0' > "$out"
+                  exit 0
+                fi
+                if [ -z "$sql" ]; then
+                  printf '%s %s\\0' "$variable" "$(cat)" >> "$CAPTURE/runs"
                   exit 0
                 fi
                 printf '%s:%s\\0' "$user" "$PGDATABASE" >> "$CAPTURE/runs"
@@ -543,10 +609,26 @@ class RdsContainerManagerTest {
 
         runStubbedScript(RdsContainerManager.postgresDatabaseFunctionsScript());
 
-        assertEquals("admin:postgres\0admin:odd\nname \0admin:template1\0",
-                Files.readString(tempDir.resolve("runs")));
+        assertEquals("admin:postgres\0name=odd\nname  ALTER DATABASE :\"name\" ALLOW_CONNECTIONS true\0"
+                        + "admin:odd\nname \0name=odd\nname  ALTER DATABASE :\"name\" ALLOW_CONNECTIONS false\0"
+                        + "admin:template1\0", Files.readString(tempDir.resolve("runs")),
+                "a database closed to connections is open for its own turn");
         assertEquals(RdsContainerManager.postgresDatabaseFunctionsSql().stripTrailing(),
                 Files.readString(tempDir.resolve("sql")));
+    }
+
+    /**
+     * They go to the server as one query, where a BEGIN behind another statement can no longer change the isolation
+     * level that a database's owner set as its default.
+     */
+    @Test
+    void eachPartOfTheDatabaseFunctionsStartsItsOwnTransaction() {
+        String[] parts = RdsContainerManager.postgresDatabaseFunctionsSql().split("(?<=\nCOMMIT;\n)");
+
+        assertTrue(parts.length > 1);
+        for (String part : parts) {
+            assertTrue(part.startsWith("BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE;\n"), part);
+        }
     }
 
     @Test
@@ -676,6 +758,10 @@ class RdsContainerManagerTest {
         assertTrue(sql.contains("ANY ('{" + String.join(",", RdsContainerManager.UNTRUSTED_EXTENSIONS)
                 + "}'::name[])"));
         assertFalse(sql.contains("@UNTRUSTED_EXTENSIONS@"));
+        assertFalse(sql.contains("@USER_EVENT_TRIGGERS@"));
+        assertFalse(sql.contains("@RUNNING_COMMANDS@"));
+        assertTrue(sql.indexOf("GRANT USAGE ON SCHEMA cron") < sql.indexOf("ALTER EVENT TRIGGER %I ENABLE'"),
+                "the superuser's GRANT comes before the event triggers of users fire again");
     }
 
     /**
@@ -1600,8 +1686,9 @@ class RdsContainerManagerTest {
             assertTrue(List.of(calls.get(0)).contains("psql"));
             assertEquals(List.of(ExecInput.command("psql", "-h", "127.0.0.1", "-X", "-q", "-1", "-v",
                     "ON_ERROR_STOP=1", "-U", "admin", "-d", "postgres", "-f", "-")), List.of(calls.get(1)));
-            assertTrue(execEnvironments(docker.execCreateCmd(containerId)).contains(PostgresSuperuserSession.ENVIRONMENT
-                    + "\n" + ExecInput.environment(RdsContainerManager.postgresIamRoleInitSql())));
+            assertTrue(execEnvironments(docker.execCreateCmd(containerId)).contains(
+                    PostgresSuperuserSession.ENVIRONMENT_WITHOUT_TRIGGERS + "\n"
+                            + ExecInput.environment(RdsContainerManager.postgresIamRoleInitSql())));
             assertEquals(List.of("sh", "-c", RdsContainerManager.postgresDatabaseFunctionsScript(), "sh", "admin"),
                     List.of(calls.get(2)));
             assertEquals(List.of("sh", "-c", RdsContainerManager.postgresUntrustedExtensionControlsScript(),
@@ -1634,6 +1721,7 @@ class RdsContainerManagerTest {
         }
 
         List<String> withoutSettings = new ArrayList<>();
+        List<String> withTriggers = new ArrayList<>();
         int clients = 0;
         String command = "";
         String environment = "";
@@ -1647,6 +1735,10 @@ class RdsContainerManagerTest {
                         if (!(environment + " " + command).contains(PostgresSuperuserSession.ENVIRONMENT)) {
                             withoutSettings.add(command);
                         }
+                        if (!(environment + " " + command).contains(
+                                PostgresSuperuserSession.ENVIRONMENT_WITHOUT_TRIGGERS)) {
+                            withTriggers.add(command);
+                        }
                     }
                     environment = "";
                 }
@@ -1655,6 +1747,8 @@ class RdsContainerManagerTest {
         }
         assertEquals(List.of(), withoutSettings);
         assertEquals(10, clients, "the start runs four, each of the calls one");
+        assertEquals(2, withTriggers.size(), "PostgreSQL takes that setting from a superuser alone, and the lookup of"
+                + " the superuser and the change of the password sign in as the master: " + withTriggers);
     }
 
     /**
@@ -1669,7 +1763,8 @@ class RdsContainerManagerTest {
         List<String> asked = new ArrayList<>();
         doAnswer(exec -> {
             String environment = String.join(" ", exec.<List<String>>getArgument(2));
-            assertTrue(environment.startsWith(PostgresSuperuserSession.ENVIRONMENT + " PGCLIENTENCODING="), environment);
+            assertTrue(environment.startsWith(PostgresSuperuserSession.ENVIRONMENT_WITHOUT_TRIGGERS
+                    + " PGCLIENTENCODING="), environment);
             String encoding = environment.substring(environment.lastIndexOf('=') + 1);
             asked.add(encoding);
             exec.<OutputStream>getArgument(4).write(("dump in " + encoding).getBytes(StandardCharsets.UTF_8));
@@ -2628,6 +2723,36 @@ class RdsContainerManagerTest {
                 "Script must not drop the current user");
         assertTrue(script.contains("rolname NOT LIKE 'pg_%'"),
                 "Script must not drop system roles");
+    }
+
+    /** PostgreSQL 11 and 12 have no {@code FORCE}, so there the database is closed and its sessions end first. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            120022 | ALTER DATABASE "app" ALLOW_CONNECTIONS false,SELECT pg_terminate_backend(,DROP DATABASE IF EXISTS "app"
+            130000 | DROP DATABASE IF EXISTS "app" WITH (FORCE)
+            """)
+    void restoreScriptDropsADatabaseInUse(String version, String statements) throws Exception {
+        Files.writeString(tempDir.resolve("dump.sql"), "SELECT 1;\n");
+        writeStubPsql("""
+                case "$*" in
+                  *"SHOW server_version_num"*) echo %s ;;
+                  *"SELECT datname FROM pg_database"*) echo app ;;
+                esac
+                while [ $# -gt 0 ]; do
+                  [ "$1" = -o ] && : > "$2"
+                  [ "$1" = -c ] && printf '%%s\\0' "$2" >> "$CAPTURE/statements"
+                  shift
+                done
+                """.formatted(version));
+
+        runStubbedScript(RdsContainerManager.postgresRestoreScript());
+
+        List<String> run = List.of(Files.readString(tempDir.resolve("statements")).split("\0"));
+        int first = run.indexOf("ALTER DATABASE \"app\" IS_TEMPLATE false") + 1;
+        String[] expected = statements.split(",");
+        for (int i = 0; i < expected.length; i++) {
+            assertTrue(run.get(first + i).startsWith(expected[i]), run.get(first + i));
+        }
     }
 
     @Test

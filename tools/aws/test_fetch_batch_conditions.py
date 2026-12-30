@@ -3,6 +3,8 @@
 and its user guide's markup."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 import fetch_batch_conditions as f
@@ -21,6 +23,10 @@ TYPES = {"ContainerProperties": ["image", "logConfiguration"], "TaskContainerPro
 PARAMETERS = {"SubmitJob": ["jobName", "shareIdentifier"], "SubmitServiceJob": ["shareIdentifier"],
               "UpdateServiceJob": ["jobId"]}
 OPTIONS = ("awslogs-group", "awslogs-stream-prefix")
+SUBMIT = {"Effect": "Allow", "Action": ["batch:SubmitJob"],
+          "Resource": ["arn:aws:batch:us-east-2:555555555555:job-definition/JobDefA",
+                       "arn:aws:batch:us-east-2:555555555555:job-queue/jobqueue1"],
+          "Condition": {"StringEquals": {"batch:ShareIdentifier": ["lowCpu"]}}}
 
 
 def row(first: str, second: str) -> str:
@@ -33,8 +39,10 @@ def reference(rows: dict[str, str]) -> str:
             + "".join(row(key, said) for key, said in rows.items()) + "</table>")
 
 
-def pages(rows=None, types=None, parameters=None, options=OPTIONS) -> dict[str, str]:
+def pages(rows=None, types=None, parameters=None, options=OPTIONS, submits=(SUBMIT,)) -> dict[str, str]:
+    shown = json.dumps({"Version": "2012-10-17", "Statement": list(submits)}, indent=2)
     given = {f.PAGE: reference(ROWS if rows is None else rows),
+             f.SHARE_PAGE: f'<pre class="programlisting"><code class="json ">{shown}</code></pre>',
              f.AWSLOGS_PAGE: "".join(f'<dt><span class="term"><code class="code">{name}</code></span></dt>'
                                      for name in options)}
     for name, members in (TYPES | (types or {})).items():
@@ -80,6 +88,19 @@ def test_a_key_no_page_has_a_member_for_or_two_kinds_of_page_do_is_refused():
         f.build(pages(rows=ROWS | {"batch:Token": "Filters access by the token"}).__getitem__)
     with pytest.raises(ValueError, match="batch:Image the members"):
         f.build(pages(parameters={"SubmitJob": ["image", "shareIdentifier"]}).__getitem__)
+
+
+def test_the_keys_on_every_resource_are_those_the_guides_policy_allows_a_submission_under():
+    assert f.build(pages().__getitem__)["everyResource"] == {"operation": "SubmitJob",
+                                                             "keys": ["batch:ShareIdentifier"]}
+
+
+@pytest.mark.parametrize("submits", [
+    (SUBMIT, SUBMIT), (SUBMIT | {"Effect": "Deny"},), (SUBMIT | {"Condition": {}},), (SUBMIT | {"Resource": "*"},),
+    (SUBMIT | {"Resource": SUBMIT["Resource"][:1]},), (SUBMIT | {"Action": ["batch:SubmitJob", "batch:TagResource"]},)])
+def test_a_policy_not_conditioning_several_resources_is_refused(submits):
+    with pytest.raises(ValueError, match="no longer shows one statement allowing an operation on several resources"):
+        f.build(pages(submits=submits).__getitem__)
 
 
 def test_the_file_is_stale_when_the_pages_say_something_else():

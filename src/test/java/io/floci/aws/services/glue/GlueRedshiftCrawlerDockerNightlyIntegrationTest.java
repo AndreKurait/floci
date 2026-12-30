@@ -5,6 +5,7 @@ import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.GlueRequests;
+import io.floci.aws.testing.PostgresOperatorProbe;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
 
@@ -25,6 +27,8 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * End to end: a Glue crawler with a JDBC target reads a Floci Redshift cluster through a Glue connection
@@ -45,12 +49,14 @@ class GlueRedshiftCrawlerDockerNightlyIntegrationTest {
     @Inject
     RedshiftService redshiftService;
 
+    private Cluster cluster;
+
     @BeforeAll
     void createClusterWithTables() throws Exception {
         Assumptions.assumeTrue(DockerAvailability.isAvailable(),
                 "Docker daemon must be available for Glue Redshift crawler integration tests");
         RestAssuredJsonUtils.configureAwsContentTypes();
-        Cluster cluster = redshiftService.createCluster(CLUSTER_ID, "dc2.large", "admin", "Secret123");
+        cluster = redshiftService.createCluster(CLUSTER_ID, "dc2.large", "admin", "Secret123");
         try (Connection connection = RedshiftConnections.waitForConnection(cluster);
              Statement statement = connection.createStatement()) {
             statement.execute("CREATE SCHEMA sales");
@@ -58,6 +64,9 @@ class GlueRedshiftCrawlerDockerNightlyIntegrationTest {
             statement.execute("CREATE TABLE public.orders_tmp (id integer)");
             statement.execute("CREATE TABLE sales.invoices (id bigint, issued_on date)");
             statement.execute("CREATE VIEW public.recent_orders AS SELECT id FROM public.orders");
+            for (String sql : PostgresOperatorProbe.statements("!~~", "name")) {
+                statement.execute(sql);
+            }
         }
     }
 
@@ -99,7 +108,7 @@ class GlueRedshiftCrawlerDockerNightlyIntegrationTest {
     }
 
     @Test
-    void crawlsTheTablesAndViewsOfTheIncludePathIntoTheCatalog() {
+    void crawlsTheTablesAndViewsOfTheIncludePathIntoTheCatalog() throws Exception {
         createConnection("rs-good", "Secret123");
 
         crawl("rs-crawler", "rs_lake", "rs-good", "dev/%", "\"**_tmp\"");
@@ -120,6 +129,12 @@ class GlueRedshiftCrawlerDockerNightlyIntegrationTest {
                 .body("Table.Parameters.typeOfData", equalTo("view"));
         call("GetCrawlerMetrics", "{\"CrawlerNameList\": [\"rs-crawler\"]}")
                 .body("CrawlerMetricsList[0].TablesCreated", equalTo(3));
+        try (Connection connection = RedshiftConnections.waitForConnection(cluster);
+             Statement statement = connection.createStatement();
+             ResultSet called = statement.executeQuery(PostgresOperatorProbe.CALLED_SQL)) {
+            assertTrue(called.next());
+            assertFalse(called.getBoolean(1), "the crawl called an operator a user made");
+        }
     }
 
     @Test

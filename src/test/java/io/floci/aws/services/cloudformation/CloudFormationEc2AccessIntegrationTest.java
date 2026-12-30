@@ -40,7 +40,9 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 /** A stack does to EC2's resources only what whoever runs it may do to them directly. */
@@ -393,6 +395,34 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
                 .statusCode(200);
         CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
         assertEquals("first-" + suffix, profile(id));
+    }
+
+    /** What a termination does to a volume is an attribute of its instance, and so is putting it back. */
+    @Test
+    void aVolumeIsKeptOrDeletedWithItsInstanceOnlyByWhoMayModifyThat() {
+        String template = resource("AWS::EC2::Instance", "\"ImageId\":\"ami-12345678\",\"BlockDeviceMappings\":"
+                + "[{\"DeviceName\":\"/dev/sdf\",\"Ebs\":{\"VolumeSize\":8,\"DeleteOnTermination\":%s}}]");
+        String modify = "ec2:ModifyInstanceAttribute";
+        deploy("CreateStack", root, template.formatted(true), "CREATE_COMPLETE");
+        String id = ec2.describeInstances().reservations().getFirst().instances().getFirst().instanceId();
+        String on = arn("instance/" + id);
+
+        assertUpdateRefused(template.formatted(false), modify, allow("ec2:*"), statement("Deny", modify, on));
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("on resource: " + on));
+        assertTrue(deletedWith(id));
+        deploy("UpdateStack", deployer(statement("Allow", modify, on)), thenFailing(template.formatted(false)),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertTrue(deletedWith(id));
+        deploy("UpdateStack", deployer(statement("Allow", modify, on)), template.formatted(false), "UPDATE_COMPLETE");
+        assertFalse(deletedWith(id));
+        deleteStack(root);
+    }
+
+    private boolean deletedWith(String instanceId) {
+        return ec2.describeInstances(request -> request.instanceIds(instanceId)).reservations().getFirst().instances()
+                .getFirst().blockDeviceMappings().stream().filter(device -> "/dev/sdf".equals(device.deviceName()))
+                .findFirst().orElseThrow().ebs().deleteOnTermination();
     }
 
     /** The template with a topic that nobody may make here, once its resource is there. */

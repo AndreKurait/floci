@@ -156,6 +156,13 @@ public final class ProvisionContexts {
                 PropertyChanges.between(type, true, before, after));
     }
 
+    /** As {@link #changing}, for a stack that goes back to its last stable state, which has {@code after}. */
+    static ProvisionContext goingBack(String type, String priorPhysicalId, JsonNode before, JsonNode after) {
+        return new ProvisionContext(CloudFormationTemplateEngine.standalone("000000000000", "us-east-1", "my-stack",
+                MAPPER, null), "us-east-1", "000000000000", "my-stack", priorPhysicalId, event -> {}, before,
+                PropertyChanges.between(type, true, before, after).goingBack());
+    }
+
     /** A resource of {@code type} named {@code logicalId}, with no attributes yet, as a provisioner receives it. */
     public static StackResource resource(String type, String logicalId) {
         StackResource r = new StackResource();

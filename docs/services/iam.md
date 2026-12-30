@@ -3068,6 +3068,11 @@ Setting `enforcement-enabled: true` activates the policy evaluator as a JAX-RS r
 
 The startup banner reports the effective state (`IAM: policy enforcement enabled` / `disabled`). If requests you expect to be denied keep succeeding, check that line first: the flag is only read under the name below, and any other spelling (for example `FLOCI_IAM_STRICT_VALIDATION`, which does not exist) is silently ignored, leaving the permissive default in place.
 
+With enforcement on, or with `FLOCI_SERVICES_S3_ENFORCE_AUTH=true`, a request with more than 1,024 query parameters is
+refused with status 414 and the code `InvalidRequest`, except by endpoints that Floci serves outside its REST routes,
+such as CodeArtifact's npm registry. An HTTP/1.1 request line of more than 4,096 characters is refused before that,
+with a 414 that has no body.
+
 Direct calls include `aws:ViaAWSService=false` and `aws:ViaAWSMCPService=false` in the shared authorization
 context, including calls made with service-role credentials or directly by service principals: the IAM User Guide
 says of each that "The request context key also returns false when the principal makes the call directly", and the
@@ -3746,7 +3751,12 @@ routes are checked the same way: a compute environment, a job queue or a job def
 compute environments a job queue's `computeEnvironmentOrder` names, the job definition revision a `name:revision`
 names, and for a job submitted from a definition's name alone the latest active revision it runs ("the request ARN
 includes the revision"), each as Batch resolves it, a job by its id, and each consumable resource that a job or its
-definition needs, for itself or for its nodes, by its name or its ARN. Amazon MSK's routes are checked the same way:
+definition needs, for itself or for its nodes, by its name or its ARN. The job a `SubmitJob` makes is not one of the
+resources it is checked on, as the [AWS Batch user
+guide](https://docs.aws.amazon.com/batch/latest/userguide/iam-example-restrict-job-queue.html) says "you must provide
+both job queue and job definition resource types" and its policy allows it on those two alone
+(`tools/aws/sources/batch-submission-policy.json`, written by `tools/aws/fetch_batch_submission_policy.py`); its tags
+are checked on `job/*`. Amazon MSK's routes are checked the same way:
 a cluster, a configuration, a replicator, a VPC connection or a topic by the ARN its path or body gives, and an
 `aws:ResourceTag` condition reads the tags MSK holds on a cluster. Amazon MWAA's routes are checked the same way: an
 environment by the name its path gives, and an `aws:ResourceTag` condition reads the tags MWAA holds on it.
@@ -4893,8 +4903,9 @@ one it makes alone, the resource of the type it is named after: Cloud Map's `Cre
 checked on its namespace and on `service/*`, and its tags on `service/*`; CodePipeline's
 `PutWebhook` on the webhook and the pipeline it connects to, and its tags on the webhook. An operation
 named with another verb is such a create where the rest of its name is a type's whole name and its response
-answers that type's id, which its request does not give: Batch's `SubmitJob` is checked on its queue, its job
-definition and `job/*`, and its tags on `job/*`, as `SubmitServiceJob`'s are on `service-job/*`. A create
+answers that type's id, which its request does not give: Batch's `SubmitServiceJob` is checked on its queue and
+`service-job/*`, and its tags on `service-job/*`. Its `SubmitJob` is checked on its queue and its job definition, the
+two the AWS Batch user guide's policy allows it on, and its tags on `job/*`. A create
 whose action acts on no resource type is checked on `*`, and its tags on the resource it makes, of the
 type it is named after with the ids its service mints open, where its tagging action acts on that type:
 Resource Explorer's `CreateView` on `view/<ViewName>/*`, OAM's `CreateSink` on `sink/*`, ACM's
@@ -6965,6 +6976,24 @@ floci populates:
   guide's section is vendored by `tools/aws/fetch_ec2_attribute_key.py` to
   `tools/aws/sources/ec2-attribute-condition-key.json`; the actions, members and protocol come from the same
   `request-condition-keys.json`.
+  The Service Reference also lists `ec2:Attribute` on actions whose request has no `Attribute` property
+  (`ModifyVpcAttribute` among them), and no page says what it holds there. Policies AWS gives show it on three: the
+  guide's example denies `ec2:ModifyImageAttribute` where `ec2:Attribute` is `Description` ("The condition key denies
+  all requests that attempt to modify an image's description"), the managed policy
+  `AWS-SSM-RemediationAutomation-ExecutionRolePolicy` allows `ec2:ModifyVpcAttribute` where it is `EnableDnsSupport` or
+  `EnableDnsHostnames`, and `AmazonRDSCustomServiceRolePolicy` `ec2:ModifyInstanceAttribute` where it is `InstanceType`,
+  each the name of a property the request sets, an `AttributeValue` object holding only a `Value`. On an action such a
+  policy compares the key to such names alone, it holds the name of each property of that kind the request carries an
+  `ec2:Attribute/<name>` key for (`propertyNames`, read from the guide's example policies, which
+  `fetch_ec2_attribute_key.py` vendors with its sentences, and from the vendored managed policy documents), after the
+  attribute its `Attribute` property names where it has one. A primitive property is not of that kind: a
+  `ModifyInstanceAttribute` sending `Attribute` and `Value` holds `instanceType` alone, as `Value` sets the attribute
+  `Attribute` names. The key is a `String`, which holds one value, and AWS takes "only one attribute at a time":
+  `ModifyInstanceAttribute` and `ModifyVpcAttribute` refuse a request setting two (`InvalidParameterCombination`), so
+  no request changes an attribute beside the one its check compared. On the other actions the reference lists the key
+  on it stays unread, and a policy conditioned on it refuses them: no source says what it holds there. The `Attribute`
+  property is held as the request sends it (`description`), so the guide's example, which names the property
+  `Description`, does not deny a request naming the attribute that way.
 - `ec2:Region`: the Region the request is made in, the value `aws:RequestedRegion` holds, on every EC2 action. The
   Service Reference lists the key on each action it has ("Filters access by the name of the AWS Region"), and a newer
   one it does not have yet takes it too. The [EC2 User
@@ -7022,7 +7051,10 @@ floci populates:
   and init container of its pod, the pod's own `securityContext` included, and `batch:EKSNamespace` and
   `batch:EKSServiceAccountName` the pod's. A container that leaves a member out has no such key: Floci gives none the
   value AWS Batch would use (`privileged` false, the `awslogs` driver), so an allow bound to one refuses it. A
-  `SubmitJob` or `SubmitServiceJob` has its `shareIdentifier` as `batch:ShareIdentifier`. The
+  `SubmitJob` or `SubmitServiceJob` has its `shareIdentifier` as `batch:ShareIdentifier`, a `SubmitJob` on every
+  resource it is checked on, as the AWS Batch user guide [allows
+  it](https://docs.aws.amazon.com/batch/latest/userguide/iam-example-share-identifier.html) on a job definition and a
+  job queue in one statement with that condition. The
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsbatch.html)
   gives `SubmitJob` `batch:EKSImage` and `batch:EKSNamespace` too, which are not read there: a job takes what it does
   not override from its job definition. A vendored source, `tools/aws/sources/batch-condition-keys.json`, written by

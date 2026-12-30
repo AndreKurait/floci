@@ -23,6 +23,11 @@ public final class Ec2Requests {
                 .formParam("Filter.1.Name", "isDefault").formParam("Filter.1.Value.1", "true")
                 .when().post("/").then().statusCode(200).extract().xmlPath()
                 .getString("DescribeVpcsResponse.vpcSet.item[0].vpcId");
+        return createSecurityGroup(accountId, region, name, vpcId);
+    }
+
+    /** Creates security group {@code name} in VPC {@code vpcId} of {@code accountId} in {@code region}; returns its id. */
+    public static String createSecurityGroup(String accountId, String region, String name, String vpcId) {
         return ec2("CreateSecurityGroup", accountId, region)
                 .formParam("GroupName", name).formParam("GroupDescription", name).formParam("VpcId", vpcId)
                 .when().post("/").then().statusCode(200).extract().xmlPath()

@@ -69,13 +69,6 @@ class SqsQueueAttributesTest {
                 sqs.getQueueAttributes(fifoUrl, names, REGION));
     }
 
-    @Test
-    void aNewFifoQueueTakesNoLimitPerGroupWithoutDeduplicationPerGroup() {
-        assertRefused("InvalidAttributeValue", 400, SqsFifoQueueRefusals.THROUGHPUT_PAIR, () -> sqs.createQueue(
-                "created.fifo", Map.of("FifoQueue", "true", "FifoThroughputLimit", "perMessageGroupId"), REGION));
-        assertFalse(sqs.hasQueue("created.fifo", REGION));
-    }
-
     @ParameterizedTest
     @CsvSource({"SqsManagedSseEnabled, yes", "KmsDataKeyReusePeriodSeconds, 59", "KmsDataKeyReusePeriodSeconds, 86401",
             "KmsDataKeyReusePeriodSeconds, soon"})
@@ -122,6 +115,22 @@ class SqsQueueAttributesTest {
 
         assertEquals(policy(21, 11), attribute("Policy"));
         assertEquals("1", attribute("KmsDataKeyReusePeriodSeconds"));
+    }
+
+    /** The attributes of a stack's last stable state can be from before each of these checks. */
+    @Test
+    void whatAStackGoesBackToIsTakenWhateverARequestMaySay() {
+        Map<String, String> throughput = Map.of("DeduplicationScope", "queue", "FifoThroughputLimit",
+                "perMessageGroupId");
+        sqs.setFormerQueueAttributes(fifoUrl, new HashMap<>(throughput), REGION);
+        sqs.setFormerQueueAttributes(standardUrl, Map.of("Policy", policy(21, 11)), REGION);
+        String created = sqs.recreateQueue("created.fifo", Map.of("FifoQueue", "true", "FifoThroughputLimit",
+                "perMessageGroupId", "Policy", policy(21, 11)), REGION).getQueueUrl();
+
+        assertEquals(throughput, sqs.getQueueAttributes(fifoUrl, List.copyOf(throughput.keySet()), REGION));
+        assertEquals(policy(21, 11), attribute("Policy"));
+        assertEquals(Map.of("FifoThroughputLimit", "perMessageGroupId", "Policy", policy(21, 11)),
+                sqs.getQueueAttributes(created, List.of("FifoThroughputLimit", "Policy"), REGION));
     }
 
     @Test
