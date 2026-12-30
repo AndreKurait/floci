@@ -18,6 +18,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -40,8 +43,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -369,6 +374,79 @@ class S3TablesServiceTest {
         PaginatedResult<S3Table> page = service.listTables(arn, null, null, null, null, REGION);
 
         assertEquals(List.of("first/tab", "second/tab-x", "first/tab0"), qualifiedNames(page.items()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tableBuckets", "namespaces"})
+    void aPagedListResumesWithTheTokenItIssued(String list) {
+        String arn = seedPagedList(list);
+
+        NamePage first = listNames(list, arn, null, 2, null);
+        assertEquals(List.of("alpha1", "alpha2"), first.names());
+        assertNotNull(first.nextToken());
+
+        NamePage second = listNames(list, arn, null, 2, first.nextToken());
+        assertEquals(List.of("beta1", "beta2"), second.names());
+        assertNull(second.nextToken());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tableBuckets", "namespaces"})
+    void aPagedListWithoutAMaximumReturnsEveryEntry(String list) {
+        String arn = seedPagedList(list);
+
+        NamePage page = listNames(list, arn, null, null, null);
+
+        assertEquals(List.of("alpha1", "alpha2", "beta1", "beta2"), page.names());
+        assertNull(page.nextToken());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"tableBuckets,maxBuckets", "namespaces,maxNamespaces"})
+    void aPagedListRefusesAMaximumOutsideOneToAThousand(String list, String maximum) {
+        String arn = seedPagedList(list);
+
+        for (Integer value : List.of(0, 1001)) {
+            assertRefused("BadRequestException", maximum + " must be between 1 and 1000.",
+                    () -> listNames(list, arn, null, value, null));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tableBuckets", "namespaces"})
+    void aPagedListRefusesATokenItDidNotIssue(String list) {
+        String arn = seedPagedList(list);
+
+        assertRefused("BadRequestException", "Invalid continuationToken.",
+                () -> listNames(list, arn, null, 1, "not-a-token"));
+        assertEquals(4, listNames(list, arn, null, null, null).names().size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tableBuckets", "namespaces"})
+    void aPagedListTokenCarriesThePrefixThePageWasCutFrom(String list) {
+        String arn = seedPagedList(list);
+
+        NamePage first = listNames(list, arn, "alpha", 1, null);
+        assertEquals(List.of("alpha1"), first.names());
+        assertNotNull(first.nextToken());
+
+        assertRefused("BadRequestException", "Invalid continuationToken.",
+                () -> listNames(list, arn, null, 1, first.nextToken()));
+        assertEquals(List.of("alpha2"), listNames(list, arn, "alpha", 1, first.nextToken()).names());
+    }
+
+    @Test
+    void aListNamespacesTokenCarriesTheBucketThePageWasCutFrom() {
+        String first = seedPagedList("namespaces");
+        String second = service.createTableBucket("second-bucket", null, null, Map.of(), REGION).getArn();
+        service.createNamespace(second, List.of("alpha1"), REGION);
+        service.createNamespace(second, List.of("alpha2"), REGION);
+
+        NamePage page = listNames("namespaces", first, null, 1, null);
+
+        assertRefused("BadRequestException", "Invalid continuationToken.",
+                () -> listNames("namespaces", second, null, 1, page.nextToken()));
     }
 
     @Test
@@ -882,6 +960,36 @@ class S3TablesServiceTest {
         TableBucket bucket = createBucket();
         service.createNamespace(bucket.getArn(), List.of(namespace), REGION);
         return bucket.getArn();
+    }
+
+    /** The names one page of ListTableBuckets or ListNamespaces holds, and the token that resumes after it. */
+    private record NamePage(List<String> names, String nextToken) {
+    }
+
+    /**
+     * Four entries of the list under test: four table buckets, or four namespaces of one bucket whose ARN is
+     * returned. Both kinds of name are valid for either, and they sort as {@code alpha1, alpha2, beta1, beta2}.
+     */
+    private String seedPagedList(String list) {
+        List<String> names = List.of("beta2", "alpha1", "beta1", "alpha2");
+        if ("tableBuckets".equals(list)) {
+            names.forEach(name -> service.createTableBucket(name, null, null, Map.of(), REGION));
+            return null;
+        }
+        String arn = createBucket().getArn();
+        names.forEach(name -> service.createNamespace(arn, List.of(name), REGION));
+        return arn;
+    }
+
+    private NamePage listNames(String list, String bucketArn, String prefix, Integer maximum, String token) {
+        if ("tableBuckets".equals(list)) {
+            return names(service.listTableBuckets(prefix, maximum, token, REGION), TableBucket::getName);
+        }
+        return names(service.listNamespaces(bucketArn, prefix, maximum, token, REGION), Namespace::getName);
+    }
+
+    private static <T> NamePage names(PaginatedResult<T> page, Function<T, String> name) {
+        return new NamePage(page.items().stream().map(name).toList(), page.nextToken());
     }
 
     private List<String> tableNames(List<S3Table> tables) {
