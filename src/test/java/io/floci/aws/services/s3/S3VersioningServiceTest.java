@@ -3,6 +3,7 @@ package io.floci.aws.services.s3;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.s3.model.CopyObjectOptions;
+import io.floci.aws.services.s3.model.ObjectLockRetention;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.*;
 
 class S3VersioningServiceTest {
@@ -73,6 +75,33 @@ class S3VersioningServiceTest {
         s3Service.putBucketVersioning("versioned-bucket", "Enabled");
         s3Service.putObjectLockConfiguration("versioned-bucket", "GOVERNANCE", "Days", 1);
         assertEquals("GOVERNANCE", s3Service.getObjectLockConfiguration("versioned-bucket").mode());
+    }
+
+    /** A stack's bucket hands its default retention over without a document, so it is judged here too. */
+    @Test
+    void aDefaultRetentionThatIsNotWholeIsRefusedAndKeepsTheOneInPlace() {
+        s3Service.enableObjectLockOnCreate("versioned-bucket");
+        s3Service.putObjectLockConfiguration("versioned-bucket", "GOVERNANCE", "Days", 7);
+
+        String notPositive = "Default retention period must be a positive integer value.";
+        String malformed =
+                "The XML you provided was not well-formed or did not validate against our published schema";
+        assertRefused("InvalidArgument", notPositive, () -> retainByDefault("GOVERNANCE", "Days", 0));
+        assertRefused("InvalidArgument", notPositive, () -> retainByDefault("COMPLIANCE", "Years", -1));
+        assertRefused("InvalidRequest",
+                "DefaultRetention must specify a fixed retention (Days or Years) or a DefaultEventHold.",
+                () -> retainByDefault("GOVERNANCE", null, 0));
+        assertRefused("MalformedXML", malformed, () -> retainByDefault("governance", "Days", 1));
+        assertRefused("MalformedXML", malformed, () -> retainByDefault(null, "Days", 1));
+        assertEquals(new ObjectLockRetention("GOVERNANCE", "Days", 7),
+                s3Service.getObjectLockConfiguration("versioned-bucket"));
+
+        s3Service.putObjectLockConfiguration("versioned-bucket", null, null, 0);
+        assertNull(s3Service.getObjectLockConfiguration("versioned-bucket"));
+    }
+
+    private void retainByDefault(String mode, String unit, int value) {
+        s3Service.putObjectLockConfiguration("versioned-bucket", mode, unit, value);
     }
 
     @Test
