@@ -183,7 +183,8 @@ class StepFunctionsStartSyncExecutionIntegrationTest {
         Response describe = waitForTerminalState(startExecution(parentArn, "{}"));
         assertEquals("FAILED", describe.jsonPath().getString("status"));
         assertEquals("Sfn.StateMachineTypeNotSupportedException", describe.jsonPath().getString("error"));
-        assertTrue(describe.jsonPath().getString("cause").contains("only supported for EXPRESS"));
+        assertTrue(describe.jsonPath().getString("cause")
+                .contains("This operation is not supported by this type of state machine"));
     }
 
     @Test
