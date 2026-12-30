@@ -5,8 +5,10 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testing.SsmRequests;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -14,6 +16,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
@@ -27,7 +30,6 @@ import software.amazon.awssdk.services.ssm.model.TargetNotConnectedException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -70,6 +72,11 @@ class SsmSendCommandInstanceIamIntegrationTest {
 
     @InjectMock
     DockerClient docker;
+
+    @BeforeAll
+    static void configureRestAssured() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
 
     @Test
     void aDocumentAndInstanceGrantCanSendTheCommand() throws Exception {
@@ -236,12 +243,14 @@ class SsmSendCommandInstanceIamIntegrationTest {
     }
 
     /** What the agent of {@code instance} is given when it asks in {@code region}. */
-    private JsonPath messages(String region, String instance) throws Exception {
-        return agentCall("ec2messages", region, "AmazonSSMMessageDeliveryService.GetMessages",
-                Map.of("Destination", instance));
+    private static JsonPath messages(String region, String instance) {
+        return given().filter(AwsRequestSigner.signedAs("test", "test", "ec2messages").inRegion(region))
+                .header("X-Amz-Target", "AmazonSSMMessageDeliveryService.GetMessages")
+                .contentType("application/x-amz-json-1.1").body(Map.of("Destination", instance))
+                .post("/").then().statusCode(200).extract().jsonPath();
     }
 
-    private Fixture fixture() throws Exception {
+    private Fixture fixture() {
         String name = "send-command-iam-" + UUID.randomUUID();
         SsmClient admin = client("test", "test");
         cleanup.register(admin::close);
@@ -258,19 +267,9 @@ class SsmSendCommandInstanceIamIntegrationTest {
         return new Fixture(admin, name, instance);
     }
 
-    /** Registers {@code instanceId} as a managed node, as its agent's UpdateInstanceInformation does. */
-    private void register(String instanceId) throws Exception {
-        agentCall("ssm", "us-east-1", "AmazonSSM.UpdateInstanceInformation", Map.of(
-                "InstanceId", instanceId, "AgentName", "amazon-ssm-agent",
-                "AgentVersion", "3.3.5700.0", "PlatformType", "Linux"));
-    }
-
-    private JsonPath agentCall(String service, String region, String target, Map<String, String> request)
-            throws Exception {
-        byte[] body = MAPPER.writeValueAsString(request).getBytes(StandardCharsets.UTF_8);
-        return given().filter(AwsRequestSigner.signedAs("test", "test", service).inRegion(region).signingContentType())
-                .header("X-Amz-Target", target).contentType("application/x-amz-json-1.1").body(body)
-                .post(endpoint).then().statusCode(200).extract().jsonPath();
+    private static void register(String instanceId) {
+        SsmRequests.heartbeat(given().filter(AwsRequestSigner.signedAs("test", "test", "ssm")), instanceId, Map.of())
+                .statusCode(200);
     }
 
     private String send(Fixture fixture, SsmClient actor, String... instances) {

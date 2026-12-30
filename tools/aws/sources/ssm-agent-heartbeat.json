@@ -1,0 +1,13 @@
+{
+  "_source": {
+    "page": "https://raw.githubusercontent.com/aws/amazon-ssm-agent/mainline/extra/aws-sdk-go-v2/service/ssm/api_op_UpdateInstanceInformation.go",
+    "fetcher": "tools/aws/fetch_ssm_agent_heartbeat.py",
+    "retrieved": "2026-12-25",
+    "note": "The SSM Agent's heartbeat, the service it is sent to and the members of its request the agent's client says are required, copied as the file gives them."
+  },
+  "service": "ssm",
+  "operation": "UpdateInstanceInformation",
+  "required": [
+    "InstanceId"
+  ]
+}

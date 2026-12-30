@@ -516,6 +516,7 @@ import fetch_lambda_cross_account_actions
 import fetch_sns_topic_policy_actions
 import fetch_sqs_owner_accounts
 import fetch_sqs_redrive_permissions
+import fetch_ssm_agent_heartbeat
 import fetch_ssm_conditions
 import fetch_ssm_session_permissions
 import fetch_verifiedpermissions_alias_permissions
@@ -11131,12 +11132,43 @@ def dataset_operations(formats: dict[str, dict[str, str]], acted: dict[str, list
     return found
 
 
+# The SSM Agent's heartbeat (`heartbeat_rows`), as its fetcher copies it from the agent's client.
+HEARTBEAT_SOURCE = fetch_ssm_agent_heartbeat.OUTPUT
+
+
+def heartbeat_rows(namespaces: dict[str, list[str]], formats: dict[str, dict[str, str]], acted: dict[str, list[str]],
+                   data: Path) -> dict[str, dict]:
+    """The row of the SSM Agent's heartbeat, UpdateInstanceInformation, which botocore does not model, checked as the
+    action of its name on the node it reports: the one variable of the types that action acts on, an `instance` and a
+    `managed-instance`, is the `InstanceId` the agent's request requires, and the id's prefix tells the two apart
+    (`patterned_id_prefixes`). Types with another variable, or one whose ids have no prefix, fail the generation. None
+    when the file does not read the namespace."""
+    source = json.loads(HEARTBEAT_SOURCE.read_text(encoding="utf-8"))
+    namespace = source["service"]
+    if namespace not in namespaces:
+        return {}
+    operation = f"{namespace}:{source['operation']}"
+    types = acted.get(operation, [])
+    own = sorted({variable for kind in types for variable in VARIABLE_RE.findall(formats[namespace][kind])
+                  if variable not in KNOWN_VARIABLES})
+    if len(own) != 1 or own[0] not in source["required"]:
+        raise ValueError(f"{operation}: the Service Reference gives the types {types}, whose variables {own} are not "
+                         f"one member the SSM Agent's request requires, {source['required']}")
+    models = load_models(data, set(namespaces[namespace]))
+    own_actions = {action: kinds for action, kinds in acted.items() if namespace_of(action) == namespace}
+    prefixes = patterned_id_prefixes(models, formats[namespace], own_actions)
+    if not set(types) <= set(prefixes):
+        raise ValueError(f"{operation}: botocore gives the ids of {sorted(set(types) - set(prefixes))} no prefix")
+    return {operation: with_read_apis({"action": operation, "types": types, "resources": [
+        node_rule(own[0], {kind: prefixes[kind] for kind in types})]}, operation, models)}
+
+
 def with_dataset_operations(upstream: dict[str, dict], dataset: dict[str, dict]) -> dict[str, dict]:
-    """`upstream` with `dataset`, the rows `dataset_rows` gives against the reference as it is now, for each operation
-    the reference lists under no name of its own (QueryMetrics, GetSeries and GetLabels, which no SDK sends): checked
-    as the action the authorized-actions file gives it, with the resource types the reference gives that action now, so
-    `--verify` reports a type AWS no longer gives it, and one whose action no longer acts on a Dataset as no longer
-    listed. An operation the reference lists keeps what it gives."""
+    """`upstream` with `dataset`, the rows `dataset_rows` and `heartbeat_rows` give against the reference as it is now,
+    for each operation the reference lists under no name of its own (QueryMetrics, GetSeries and GetLabels, which no SDK
+    sends, and the SSM Agent's heartbeat): checked as the action the authorized-actions file gives it, with the resource
+    types the reference gives that action now, so `--verify` reports a type AWS no longer gives it, and one whose action
+    no longer acts on a Dataset as no longer listed. An operation the reference lists keeps what it gives."""
     return {**{operation: {"action": entry["action"], "types": entry["types"], "clients": []}
                for operation, entry in dataset.items()}, **upstream}
 
@@ -11186,7 +11218,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
                                                for action, entry in endpoints.items()}}.items()))
     dataset = dataset_rows(namespaces, formats, acted, data)
     operations = dict(sorted({**operations, **{operation: with_routed(operations.get(operation), entry)
-                                               for operation, entry in dataset.items()}}.items()))
+                                               for operation, entry in dataset.items()},
+                              **heartbeat_rows(namespaces, formats, acted, data)}.items()))
     granted = granted_in_its_account(operations)
     operations = {operation: with_in_its_account(entry, granted) for operation, entry in operations.items()}
     unqualified = unqualified_types(formats, operations, namespaces, data)
@@ -12834,8 +12867,9 @@ def derive(document: dict, data: Path) -> list[str]:
         routes_read = routed_operations(document["arnFormats"], {entry["action"]: entry["types"]
                                                                  for entry in document["operations"].values()},
                                         set(document["namespaces"]))
-        dataset = dataset_rows(document["namespaces"], document["arnFormats"],
-                               {entry["action"]: entry["types"] for entry in document["operations"].values()}, data)
+        acted = {entry["action"]: entry["types"] for entry in document["operations"].values()}
+        dataset = dataset_rows(document["namespaces"], document["arnFormats"], acted, data)
+        heartbeat = heartbeat_rows(document["namespaces"], document["arnFormats"], acted, data)
         granted = granted_in_its_account(document["operations"])
     except ValueError as e:
         return problems + [str(e)]
@@ -12855,7 +12889,7 @@ def derive(document: dict, data: Path) -> list[str]:
             {**document["arnFormats"].get(namespace, {}), **path_formats.get(namespace, {})}, models,
             prefixes[namespace], document["forwardedActions"], routed.get(operation)), operation, models)
         try:
-            for read in (routes_read, dataset):
+            for read in (routes_read, dataset, heartbeat):
                 expected = with_routed(expected, read[operation]) if operation in read else expected
         except ValueError as e:
             problems.append(str(e))
@@ -13087,8 +13121,10 @@ def main(argv: list[str] | None = None) -> int:
             formats = arn_formats(documents, set(document["namespaces"]))
             acted = {f"{reference['Name']}:{action['Name']}": [kind["Name"] for kind in action.get("Resources") or []]
                      for reference in documents for action in reference.get("Actions", [])}
-            upstream = with_dataset_operations(upstream, dataset_rows(document["namespaces"], formats, acted,
-                                                                      resolve_botocore_data(args.botocore_data)[0]))
+            data = resolve_botocore_data(args.botocore_data)[0]
+            upstream = with_dataset_operations(upstream, {
+                **dataset_rows(document["namespaces"], formats, acted, data),
+                **heartbeat_rows(document["namespaces"], formats, acted, data)})
         except (OSError, ValueError) as e:
             print(f"error: could not read the Service Reference ({e})", file=sys.stderr)
             return 2
@@ -13156,6 +13192,8 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources({"ssm": fetch_ssm_conditions.OUTPUT}, {"ssm": fetch_ssm_conditions})
             # EC2's rows are verified with its inherited parameters below.
             untrue += verify_sources({"ram": fetch_ram_conditions.OUTPUT}, {"ram": fetch_ram_conditions})
+            # A call of its own: SSM has the condition source above too.
+            untrue += verify_sources({"ssm": HEARTBEAT_SOURCE}, {"ssm": fetch_ssm_agent_heartbeat})
             # KMS's association source is verified with its other pages (kms-request-shapes-verify).
             untrue += verify_sources({"payment-cryptography": fetch_payment_cryptography_conditions.OUTPUT},
                                      {"payment-cryptography": fetch_payment_cryptography_conditions})

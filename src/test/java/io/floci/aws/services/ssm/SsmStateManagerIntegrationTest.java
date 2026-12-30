@@ -1,7 +1,9 @@
 package io.floci.aws.services.ssm;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.SsmRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -241,15 +243,7 @@ class SsmStateManagerIntegrationTest {
     }
 
     private void registerManagedInstance(String instanceId, String agentVersion) {
-        given()
-                .header("X-Amz-Target", "AmazonSSM.UpdateInstanceInformation")
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
-                        + "/20261211/" + REGION.id() + "/ssm/aws4_request")
-                .contentType("application/x-amz-json-1.1")
-                .body("{\"InstanceId\":\"" + instanceId + "\",\"AgentVersion\":\"" + agentVersion
-                        + "\",\"PlatformType\":\"Linux\"}")
-                .post("/")
-                .then()
-                .statusCode(200);
+        SsmRequests.heartbeat(given().header("Authorization", EnforcementFixtures.auth(ACCOUNT, REGION.id(), "ssm")),
+                instanceId, Map.of("AgentVersion", agentVersion)).statusCode(200);
     }
 }

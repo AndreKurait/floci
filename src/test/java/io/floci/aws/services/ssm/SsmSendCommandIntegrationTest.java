@@ -1,6 +1,7 @@
 package io.floci.aws.services.ssm;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.SsmRequests;
 import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
@@ -57,26 +58,7 @@ class SsmSendCommandIntegrationTest {
     @Test
     @Order(1)
     void agentRegistersViaUpdateInstanceInformation() {
-        given()
-            .header("X-Amz-Target", "AmazonSSM.UpdateInstanceInformation")
-            .contentType(SSM_CT)
-            .body("""
-                {
-                    "InstanceId": "%s",
-                    "AgentName": "amazon-ssm-agent",
-                    "AgentVersion": "3.2.2172.0",
-                    "PlatformType": "Linux",
-                    "PlatformName": "Amazon Linux",
-                    "PlatformVersion": "2023",
-                    "IPAddress": "172.31.10.20",
-                    "Hostname": "ip-172-31-10-20",
-                    "AgentStatus": "Active"
-                }
-                """.formatted(INSTANCE_ID))
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
+        SsmRequests.heartbeat(given(), INSTANCE_ID, Map.of()).statusCode(200);
     }
 
     @Test

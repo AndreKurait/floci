@@ -2,6 +2,7 @@ package io.floci.aws.services.ssm;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.SsmRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,7 @@ import software.amazon.awssdk.services.ssm.model.InstanceInformationStringFilter
 import software.amazon.awssdk.services.ssm.model.SsmException;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
@@ -30,7 +32,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class SsmDescribeInstanceInformationIntegrationTest {
 
-    private static final String SSM_CT = "application/x-amz-json-1.1";
     private static final String ACCOUNT = "000000000000";
 
     @BeforeAll
@@ -39,18 +40,7 @@ class SsmDescribeInstanceInformationIntegrationTest {
     }
 
     private static void register(String instanceId, String platformType) {
-        given()
-            .header("X-Amz-Target", "AmazonSSM.UpdateInstanceInformation")
-            .contentType(SSM_CT)
-            .body("""
-                {"InstanceId": "%s", "AgentName": "amazon-ssm-agent", "AgentVersion": "3.2.2172.0",
-                 "PlatformType": "%s", "PlatformName": "test", "PlatformVersion": "1", "IPAddress": "10.0.0.1",
-                 "Hostname": "host", "AgentStatus": "Active"}
-                """.formatted(instanceId, platformType))
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
+        SsmRequests.heartbeat(given(), instanceId, Map.of("PlatformType", platformType)).statusCode(200);
     }
 
     private static InstanceInformationStringFilter filter(String key, String... values) {

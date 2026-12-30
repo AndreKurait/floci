@@ -9491,6 +9491,36 @@ def test_verify_reads_the_operations_the_guide_logs_on_a_dataset_as_the_referenc
         "AWS no longer lists cloudwatch:GetSeries"]
 
 
+def heartbeat_rows(monkeypatch, types: list[str], formats: dict[str, str] = NODE_FORMATS) -> dict:
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ssm": node_model()})
+    return r.heartbeat_rows({"ssm": ["ssm"]}, {"ssm": formats},
+                            {**NODE_ACTIONS, "ssm:UpdateInstanceInformation": types}, None)
+
+
+def test_the_ssm_agents_heartbeat_is_checked_on_the_node_its_required_member_names(monkeypatch):
+    found = heartbeat_rows(monkeypatch, ["instance", "managed-instance"])
+    recorded = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]["ssm:UpdateInstanceInformation"]
+    row = {"types": ["instance", "managed-instance"], "through": "InstanceId",
+           "prefixes": {"instance": "i-", "managed-instance": "mi-"}}
+    for entry in (found["ssm:UpdateInstanceInformation"], recorded):
+        assert entry["types"] == row["types"]
+        assert [{key: value for key, value in held.items() if key != "apis"} for held in entry["resources"]] == [row]
+    assert r.heartbeat_rows({"ec2": ["ec2"]}, {}, {}, None) == {}
+
+
+@pytest.mark.parametrize("types, formats, message", [
+    ([], NODE_FORMATS, "not one member the SSM Agent's request requires"),
+    (["instance"], {**NODE_FORMATS, "instance": NODE_FORMATS["instance"].replace("InstanceId", "NodeId")},
+     "not one member the SSM Agent's request requires"),
+    (["document", "instance"], NODE_FORMATS, "not one member the SSM Agent's request requires"),
+    (["instance", "node"], {**NODE_FORMATS, "node": NODE_FORMATS["instance"].replace("instance/", "node/")},
+     r"the ids of \['node'] no prefix")])
+def test_a_heartbeat_acting_on_what_its_request_does_not_tell_apart_fails_the_generation(monkeypatch, types, formats,
+                                                                                          message):
+    with pytest.raises(ValueError, match=message):
+        heartbeat_rows(monkeypatch, types, formats)
+
+
 def test_a_row_read_for_a_route_is_a_path_beside_a_fixed_resource():
     types, formats = {"dataset"}, DATASET_FORMATS["cloudwatch"]
     assert r._resource_problems("cloudwatch:PutMetricData", {**DEFAULT_DATASET, "route": "/v1/metrics"}, types,

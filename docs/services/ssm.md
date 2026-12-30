@@ -102,6 +102,12 @@ without a label filter continue to return the latest version of each parameter.
 | `ListCommandInvocations` | List command invocation records, narrowed by the same `Filters` except `ExecutionStage`, which answers `InvalidFilterKey` as on AWS |
 | `CancelCommand` | Cancel pending or in-progress command invocations |
 
+With IAM enforcement on, `ssm:UpdateInstanceInformation`, the heartbeat of the SSM agent, is checked on the node its
+`InstanceId` names, as
+[AWS's reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awssystemsmanager.html) gives
+its resource types: `arn:aws:ec2:<region>:<account>:instance/<id>`, or for an `mi-` ID
+`arn:aws:ssm:<region>:<account>:managed-instance/<id>`.
+
 ### Session Manager
 
 | Action | Description |
