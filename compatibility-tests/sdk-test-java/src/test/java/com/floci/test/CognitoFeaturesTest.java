@@ -169,8 +169,8 @@ class CognitoFeaturesTest {
                 .as("analyticsConfiguration must be null when not set")
                 .isNull();
         assertThat(client.tokenValidityUnits())
-                .as("tokenValidityUnits must be null when not set")
-                .isNull();
+                .as("tokenValidityUnits is an empty object when not set, as AWS answers it")
+                .isEqualTo(TokenValidityUnitsType.builder().build());
         assertThat(client.refreshTokenRotation())
                 .as("refreshTokenRotation must be null when not set")
                 .isNull();
@@ -556,13 +556,13 @@ class CognitoFeaturesTest {
     void describeUserPoolReturnsAllTwentyStandardAttributes() {
         DescribeUserPoolResponse resp = cognito.describeUserPool(b -> b.userPoolId(poolId));
         List<SchemaAttributeType> schema = resp.userPool().schemaAttributes();
-        assertThat(schema).hasSize(20);
+        assertThat(schema).as("the twenty standard attributes and identities").hasSize(21);
         List<String> names = schema.stream().map(SchemaAttributeType::name).toList();
         assertThat(names).contains(
                 "sub", "name", "given_name", "family_name", "middle_name", "nickname",
                 "preferred_username", "profile", "picture", "website", "email",
                 "email_verified", "gender", "birthdate", "zoneinfo", "locale",
-                "phone_number", "phone_number_verified", "address", "updated_at");
+                "phone_number", "phone_number_verified", "address", "updated_at", "identities");
 
         SchemaAttributeType sub = schema.stream().filter(a -> "sub".equals(a.name())).findFirst().orElseThrow();
         assertThat(sub.required()).isTrue();

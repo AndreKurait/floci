@@ -167,12 +167,13 @@ class Gen3AuthSettingsTest {
     void onlyWhatABranchHasOfASignInIsStoredWithAMember() {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn", "b1", "dev", 0,
-                Gen3Branch.READY, null, List.of(), null, null, null);
+                Gen3Branch.READY, null, List.of(), null, null, null, null);
         JsonNode stored = mapper.valueToTree(branch);
         // An earlier version cannot read a member it does not know.
         assertFalse(stored.has("auth"));
         assertFalse(stored.has("emailTemplates"));
         assertFalse(stored.has("authSecrets"));
+        assertFalse(stored.has("deployedAt"));
         assertNull(mapper.treeToValue(stored, Gen3Branch.class).auth());
 
         Map<String, String> templates = Map.of("emailOtp", "{{otp}}");

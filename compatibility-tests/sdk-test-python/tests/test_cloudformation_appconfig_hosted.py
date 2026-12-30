@@ -6,6 +6,8 @@ import boto3
 import pytest
 from botocore.exceptions import ClientError
 
+from test_appconfig_hosted_version_labels import delete_profile
+
 WAITER = {"Delay": 1, "MaxAttempts": 60}
 
 
@@ -110,8 +112,7 @@ def test_hosted_versions_respect_retention_when_their_parent_is_outside_the_stac
         cleanup.callback(client.delete_application, ApplicationId=app)
         profile = client.create_configuration_profile(
             ApplicationId=app, Name="settings", LocationUri="hosted")["Id"]
-        cleanup.callback(client.delete_configuration_profile,
-                         ApplicationId=app, ConfigurationProfileId=profile)
+        cleanup.callback(delete_profile, client, {"ApplicationId": app, "ConfigurationProfileId": profile})
         template = {"Resources": {"Config": {
             "Type": "AWS::AppConfig::HostedConfigurationVersion",
             "DeletionPolicy": "Retain", "UpdateReplacePolicy": "Retain",

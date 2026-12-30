@@ -58,7 +58,11 @@ record ExportColumn(String name, String pgType, boolean builtIn) {
         return isBytea() ? "VARCHAR" : parquetType();
     }
 
-    /** The PostgreSQL expression that stages the value: native, hex for bytea, text otherwise. */
+    /**
+     * The PostgreSQL expression that stages the value: native, hex for bytea, text otherwise. A value of a user's own
+     * type is written by the type's output function: a cast to text could be one the type's owner made, whose
+     * function would run in Floci's session as a superuser.
+     */
     String extractExpression() {
         String column = quoteIdentifier(name);
         if (isBytea()) {
@@ -67,7 +71,8 @@ record ExportColumn(String name, String pgType, boolean builtIn) {
         if (nativeDuckType() != null) {
             return column;
         }
-        return column + "::text";
+        return builtIn ? column + "::text"
+                : "CASE WHEN num_nulls(" + column + ") = 0 THEN format('%s', " + column + ") END";
     }
 
     /** The DuckDB expression that writes the staged value. */

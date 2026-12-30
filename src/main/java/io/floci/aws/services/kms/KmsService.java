@@ -1108,9 +1108,8 @@ public class KmsService implements ResourceProvider {
     }
 
     /**
-     * A key whose material was never imported, or was deleted or expired while it sat pending
-     * deletion, has nothing to come back to: it returns to PendingImport. Every other key comes back
-     * Disabled, whatever its state was before, and is used again after an EnableKey.
+     * Leaves the key disabled until EnableKey. One whose material was never imported, or was deleted or expired while
+     * it sat pending deletion, returns to PendingImport.
      */
     public void cancelKeyDeletion(String keyId, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);

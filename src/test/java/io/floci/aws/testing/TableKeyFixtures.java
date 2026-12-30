@@ -1,6 +1,5 @@
 package io.floci.aws.testing;
 
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.ResourceArnBuilder;
@@ -57,6 +56,6 @@ public final class TableKeyFixtures {
     public static ResourceArnBuilder builder(StoredResourceArns tables, StoredResourceArns keys) {
         Instance<StoredResourceArns> stored = mock(Instance.class);
         when(stored.iterator()).thenAnswer(call -> List.of(tables, keys).iterator());
-        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), stored);
+        return new ResourceArnBuilder(stored);
     }
 }

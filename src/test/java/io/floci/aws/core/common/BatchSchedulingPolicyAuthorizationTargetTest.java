@@ -55,7 +55,7 @@ class BatchSchedulingPolicyAuthorizationTargetTest {
     void resourceBuilderUsesExplicitPartitionAndExactMintedNameThenRestoresBody() throws Exception {
         byte[] bytes = "{\"name\":\"Mixed_Name\",\"tags\":{\"team\":\"blue\"}}".getBytes(StandardCharsets.UTF_8);
         ContainerRequestContext request = body(bytes);
-        ResourceArnBuilder builder = new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, null);
+        ResourceArnBuilder builder = new ResourceArnBuilder(null, null);
         assertEquals(List.of("arn:aws-us-gov:batch:us-gov-west-1:123456789012:scheduling-policy/Mixed_Name"),
                 builder.buildResources("batch", "batch:CreateSchedulingPolicy", request,
                         "us-gov-west-1", "123456789012", "aws-us-gov"));
@@ -75,7 +75,7 @@ class BatchSchedulingPolicyAuthorizationTargetTest {
         when(uri.getRequestUri()).thenReturn(URI.create("http://localhost/v1/tags/"
                 + URLEncoder.encode(arn, StandardCharsets.UTF_8)));
         assertEquals("batch:TagResource", new IamActionRegistry().resolveRoute("batch", request));
-        assertEquals(List.of(arn), new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, null)
+        assertEquals(List.of(arn), new ResourceArnBuilder(null, null)
                 .buildResources("batch", "batch:TagResource", request, "us-east-1", "123456789012", "aws"));
     }
 

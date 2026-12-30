@@ -192,7 +192,7 @@ class WebSocketCombinedAuthorizationMergeTest {
         IamService iam = mock(IamService.class);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam,
                 new IamPolicyEvaluator(JacksonConfig.jsonMapper()), mock(Instance.class),
-                new ResourceArnBuilder(JacksonConfig.jsonMapper(), stores),
+                new ResourceArnBuilder(stores),
                 StoredResourceKeys.resolver(OWNER, REGION, held), new PassedRoleLookups(iam, List.of()));
         ResolvedServiceCatalog catalog = mock(ResolvedServiceCatalog.class);
         when(catalog.canonicalCredentialScope("sqs")).thenReturn("sqs");
