@@ -1181,20 +1181,28 @@ public class AutoScalingService implements PassedRoleLookup {
 
     /** In one call, as each call waits until the network routes have followed. */
     private void terminateOnDeletion(AutoScalingGroup asg, List<String> instanceIds, List<String> terminating) {
-        AutoScalingEventPublisher.Termination termination;
+        AutoScalingEventPublisher.Termination termination = terminationObserver(asg, instanceIds);
         try {
-            termination = terminateEc2Instances(asg, ec2Service, instanceIds);
-        } catch (AwsException e) {
-            if (!"InvalidInstanceID.NotFound".equals(e.getErrorCode())) {
+            terminateEc2Instances(asg, ec2Service, instanceIds, termination);
+        } catch (RuntimeException e) {
+            List<String> ending = termination == null ? List.of() : termination.ending();
+            recordDeletionTerminations(asg, ending, terminating, termination);
+            if (!(e instanceof AwsException aws) || !"InvalidInstanceID.NotFound".equals(aws.getErrorCode())) {
                 throw e;
             }
-            // ForceDelete should remove stale ASG membership even if EC2 no longer has the instance. EC2 has
-            // terminated none of them, so the others go one by one.
+            // ForceDelete should remove stale ASG membership even if EC2 no longer has the instance. EC2 refuses the
+            // whole call for it, so the others go one by one.
             if (instanceIds.size() > 1) {
-                instanceIds.forEach(instanceId -> terminateOnDeletion(asg, List.of(instanceId), terminating));
+                instanceIds.stream().filter(instanceId -> !ending.contains(instanceId))
+                        .forEach(instanceId -> terminateOnDeletion(asg, List.of(instanceId), terminating));
             }
             return;
         }
+        recordDeletionTerminations(asg, instanceIds, terminating, termination);
+    }
+
+    private void recordDeletionTerminations(AutoScalingGroup asg, List<String> instanceIds, List<String> terminating,
+                                            AutoScalingEventPublisher.Termination termination) {
         terminating.addAll(instanceIds);
         if (termination == null) {
             return;
@@ -1216,15 +1224,13 @@ public class AutoScalingService implements PassedRoleLookup {
         }
     }
 
-    AutoScalingEventPublisher.Termination terminateEc2Instances(AutoScalingGroup group, Ec2Service ec2,
-                                                                List<String> instanceIds) {
-        AutoScalingEventPublisher.Termination observer = terminationObserver(group, instanceIds);
+    private static void terminateEc2Instances(AutoScalingGroup group, Ec2Service ec2, List<String> instanceIds,
+                                              AutoScalingEventPublisher.Termination observer) {
         if (observer == null) {
             ec2.terminateInstances(group.getRegion(), instanceIds);
         } else {
             ec2.terminateInstancesWithCompletion(group.getRegion(), instanceIds, observer);
         }
-        return observer;
     }
 
     AutoScalingEventPublisher.Termination terminationObserver(AutoScalingGroup group, List<String> instanceIds) {

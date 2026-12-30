@@ -6,6 +6,7 @@ import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.ec2.Ec2ResourceType;
+import io.floci.aws.services.ec2.TerminationObserver;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import jakarta.annotation.PostConstruct;
@@ -23,12 +24,13 @@ import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
-import java.util.function.Consumer;
 
 /**
  * Best-effort successful scaling and launch lifecycle action events. Immutable events leave the group's lock through a
@@ -49,10 +51,11 @@ public class AutoScalingEventPublisher {
     /** {@code instanceArn} is null for an event whose only resource is the group. */
     private record Event(Group group, String instanceArn, String type, String detail, Instant time) {}
 
-    final class Termination implements Consumer<Instance> {
+    final class Termination implements TerminationObserver {
         private final Group group;
         private final BiConsumer<Instance, ScalingActivity> onceEnded;
         private final Map<String, CompletableFuture<ScalingActivity>> activities = new LinkedHashMap<>();
+        private final Set<String> ending = ConcurrentHashMap.newKeySet();
 
         private Termination(Group group, List<String> instanceIds,
                             BiConsumer<Instance, ScalingActivity> onceEnded) {
@@ -71,6 +74,19 @@ public class AutoScalingEventPublisher {
                     pendingActivity.complete(activity);
                 }
             });
+        }
+
+        @Override
+        public void ending(Instance instance) {
+            ending.add(instance.getInstanceId());
+        }
+
+        /**
+         * The instances that EC2 ends, also when its call failed. Each is told of once {@link #activity} names it, and in
+         * no later call, as it is ending already.
+         */
+        List<String> ending() {
+            return activities.keySet().stream().filter(ending::contains).toList();
         }
 
         @Override
