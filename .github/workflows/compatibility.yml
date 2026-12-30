@@ -194,7 +194,7 @@ jobs:
       run: python3 .github/ci/maven_compile.py -f compatibility-tests/clock/pom.xml clean install -B -ntp
     # Room for native-image's memory outside its heap on a 16 GB runner; see the script.
     - name: Grow swap for the native build
-      run: bash .github/ci/native-build-swap.sh
+      run: .github/ci/native-build-swap.sh
     # The heap, its small young generation and the compact object headers fit the builder into a
     # 16 GB runner: native-build-swap.sh says why and what was measured.
     - name: Build native executable (quick build)

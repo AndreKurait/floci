@@ -22,6 +22,7 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** A JSON request is checked as the enforcement filter checks the same request made directly. */
 class RequestChecksTest {
@@ -444,6 +445,52 @@ class RequestChecksTest {
                 checks.stream().map(RequestChecks.Check::resource).toList());
         assertEquals(List.of("dynamodb:CreateTable"), checks("dynamodb:CreateTable", "{\"TableName\":\"made\"}")
                 .stream().map(RequestChecks.Check::action).toList());
+    }
+
+    /** An Amplify StartJob retries the job it names, or starts a new one of the branch, whose ID the service makes. */
+    @Test
+    void aJobTheServiceMakesHasItsIdOpen() throws Exception {
+        String jobs = "arn:aws:amplify:us-east-1:000000000000:apps/d1/branches/main/jobs/";
+        assertEquals(List.of(jobs + "*"), checks("amplify:StartJob",
+                "{\"appId\":\"d1\",\"branchName\":\"main\",\"jobType\":\"RELEASE\"}").stream()
+                .map(RequestChecks.Check::resource).toList());
+        assertEquals(List.of(jobs + "7"), checks("amplify:StartJob",
+                "{\"appId\":\"d1\",\"branchName\":\"main\",\"jobType\":\"RETRY\",\"jobId\":\"7\"}").stream()
+                .map(RequestChecks.Check::resource).toList());
+    }
+
+    /**
+     * A web ACL is put on a resource with an action of the resource's own service, and on an Amplify app with the
+     * permission policy of the web ACL too, as the guides of AWS WAF and Amplify say.
+     */
+    @Test
+    void aWebAclNeedsTheActionsOfTheServiceItsResourceIsOf() throws Exception {
+        String acl = "arn:aws:wafv2:us-east-1:000000000000:global/webacl/a/1";
+        String app = "arn:aws:amplify:us-east-1:000000000000:apps/d1";
+        assertEquals(Map.of("amplify:AssociateWebACL", app, "wafv2:GetPermissionPolicy", acl,
+                "wafv2:PutPermissionPolicy", acl), companionsOfAWebAcl(acl, app));
+        String gen3 = "arn:aws:amplifygen3:us-east-1:000000000000:app/shop";
+        assertEquals(Map.of("amplifygen3:AssociateWebACL", gen3, "wafv2:GetPermissionPolicy", acl,
+                "wafv2:PutPermissionPolicy", acl), companionsOfAWebAcl(acl, gen3));
+        String pool = "arn:aws:cognito-idp:us-east-1:000000000000:userpool/us-east-1_a";
+        assertEquals(Map.of("cognito-idp:AssociateWebACL", pool), companionsOfAWebAcl(acl, pool));
+
+        String balancer = "arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/app/b/1";
+        assertEquals(Map.of("elasticloadbalancing:CreateWebACLAssociation", balancer,
+                "elasticloadbalancing:SetWebAcl", balancer), companionsOfAWebAcl(acl, balancer));
+        assertTrue(webAclChecks(acl, balancer).stream().filter(check -> !check.action().startsWith("wafv2:"))
+                .allMatch(RequestChecks.Check::anyAction));
+        assertTrue(webAclChecks(acl, app).stream().noneMatch(RequestChecks.Check::anyAction));
+    }
+
+    private static Map<String, String> companionsOfAWebAcl(String acl, String resource) throws Exception {
+        return webAclChecks(acl, resource).stream().filter(check -> !check.action().equals("wafv2:AssociateWebACL"))
+                .collect(Collectors.toMap(RequestChecks.Check::action, RequestChecks.Check::resource));
+    }
+
+    private static List<RequestChecks.Check> webAclChecks(String acl, String resource) throws Exception {
+        return checks("wafv2:AssociateWebACL",
+                "{\"WebACLArn\":\"" + acl + "\",\"ResourceArn\":\"" + resource + "\"}");
     }
 
     /** One the table checks on what a member names is checked on the ARN the body gives there: a Rerank's model. */

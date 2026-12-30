@@ -3,7 +3,6 @@ package io.floci.aws.services.elbv2.model;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,7 +34,7 @@ public class TargetGroup {
     private String ipAddressType;
     private Integer targetControlPort;
     private String region;
-    private Map<String, String> attributes = new LinkedHashMap<>();
+    private volatile Map<String, String> attributes = new LinkedHashMap<>();
     /** Requests and health checks read it while other calls register and deregister targets. */
     private volatile List<TargetDescription> targets = new CopyOnWriteArrayList<>();
 

@@ -12,7 +12,6 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService;
-import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.dynamodb.model.KinesisStreamingDestination;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
@@ -26,7 +25,6 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.provisioners.DynamoDbCreateCalls.onDemandCreate;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
@@ -83,9 +81,7 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
     private DynamoDbCfnProvisioner provisioner(CfnResourceAccess access) {
         return new DynamoDbCfnProvisioner(
                 new DynamoDbFacade(backend, backend, new RegionResolver(REGION, "000000000000")), call -> {
-                    assertEquals("DeleteTable", call.action());
-                    backend.deleteTable(call.scope(), call.body().path("TableName").asText());
-                    return new Reply(200, null, Map.of());
+                    throw new AssertionError("Unexpected DynamoDB wire operation: " + call.action());
                 }, mock(ApplicationAutoScalingService.class), null, access, createdRoles);
     }
 

@@ -1,8 +1,11 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.SystemTags;
+import io.floci.aws.services.ec2.Ec2CustomerGatewayService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -44,6 +47,8 @@ class CloudFormationEc2TaggedResourceIntegrationTest {
 
     private final String suffix = UUID.randomUUID().toString();
     private final String stackName = "cfn-ec2-tagged-" + suffix;
+    @Inject
+    Ec2CustomerGatewayService customerGateways;
     private CloudFormationClient cfn;
     private Ec2Client ec2;
 
@@ -83,6 +88,84 @@ class CloudFormationEc2TaggedResourceIntegrationTest {
 
         CfnStackWaits.deleteStack(cfn, stackName);
         assertEquals("deleted", customerGateway(replacement).state());
+    }
+
+    /** CreateCustomerGateway answers a request like an earlier one with that gateway. */
+    @Test
+    void aGatewayOfSomebodyElseIsNeitherTakenNorDeleted() {
+        String others = createCustomerGateway("17");
+        CfnStackWaits.createStack(cfn, stackName, customerGateway("17", OLD, ""), "ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stackName), containsString(alreadyExists(others)));
+        assertUntouched(others);
+        CfnStackWaits.deleteStack(cfn, stackName);
+        assertUntouched(others);
+
+        String updated = stackName + "-updated";
+        String id = CfnStackWaits.output(CfnStackWaits.createStack(cfn, updated, customerGateway("18", OLD, ""),
+                "CREATE_COMPLETE"), "Id");
+        CfnStackWaits.updateStack(cfn, updated, customerGateway("17", NEW, ""), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(updated), containsString(alreadyExists(others)));
+        assertEquals("available", customerGateway(id).state());
+        assertUntouched(others);
+        CfnStackWaits.deleteStack(cfn, updated);
+        assertEquals("deleted", customerGateway(id).state());
+        assertUntouched(others);
+        ec2.deleteCustomerGateway(request -> request.customerGatewayId(others));
+    }
+
+    /** Floci had made it and stopped before the stack had its ID: only the stack's own tags say whose it is. */
+    @Test
+    void aGatewayThatTheStackItselfMadeIsTakenByItsNextUpdate() {
+        String stackId = CfnStackWaits.createStack(cfn, stackName, placementGroup(OLD), "CREATE_COMPLETE").stackId();
+        Map<String, String> marks = Map.of("aws:cloudformation:stack-name", stackName,
+                "aws:cloudformation:stack-id", stackId, "aws:cloudformation:logical-id", "It2");
+        // The model's Tag by its full name: the SDK's is imported.
+        String made = SystemTags.during(marks.keySet(), () -> customerGateways.create("us-east-1",
+                new Ec2CustomerGatewayService.CreateRequest("ipsec.1", "198.51.100.19", null, 4200000001L, null, suffix),
+                marks.entrySet().stream().map(mark -> new io.floci.aws.services.ec2.model.Tag(mark.getKey(),
+                        mark.getValue())).toList())).customerGatewayId();
+
+        String template = customerGateway("19", NEW, "").replace("\"It\"", "\"It2\"");
+        assertEquals(made, CfnStackWaits.output(CfnStackWaits.updateStack(cfn, stackName, template, "UPDATE_COMPLETE"),
+                "Id"));
+        CfnStackWaits.deleteStack(cfn, stackName);
+        assertEquals("deleted", customerGateway(made).state());
+    }
+
+    /** The default ASN written out asks EC2 for the gateway the stack has, so the update changes its tags alone. */
+    @Test
+    void anUpdateThatAsksForItsOwnGatewayKeepsIt() {
+        String id = CfnStackWaits.output(CfnStackWaits.createStack(cfn, stackName, defaultAsn("", OLD, ""),
+                "CREATE_COMPLETE"), "Id");
+        String written = "\"BgpAsn\": 65000, ";
+        CfnStackWaits.updateStack(cfn, stackName, defaultAsn(written, NEW, CfnStackWaits.failingResourceAfter("It")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("available", customerGateway(id).state());
+        assertEquals(Map.of("stage", "old", "dropped", "x"), tags(customerGateway(id).tags()));
+
+        assertEquals(id, CfnStackWaits.output(CfnStackWaits.updateStack(cfn, stackName,
+                defaultAsn(written, NEW, ""), "UPDATE_COMPLETE"), "Id"));
+        assertEquals("available", customerGateway(id).state());
+        assertEquals(Map.of("stage", "new"), tags(customerGateway(id).tags()));
+        CfnStackWaits.deleteStack(cfn, stackName);
+        assertEquals("deleted", customerGateway(id).state());
+    }
+
+    /** A stack gives its own tags with the token, so EC2 finds that the request is not the one that made it. */
+    @Test
+    void aConnectEndpointOfSomebodyElseIsNeitherTakenNorDeleted() {
+        String vpc = ec2.createVpc(request -> request.cidrBlock("10.7.0.0/16")).vpc().vpcId();
+        String subnet = ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock("10.7.1.0/24")).subnet().subnetId();
+        String others = ec2.createInstanceConnectEndpoint(request -> request.subnetId(subnet).clientToken(suffix))
+                .instanceConnectEndpoint().instanceConnectEndpointId();
+        CfnStackWaits.createStack(cfn, stackName, """
+                {"Resources": {"It": {"Type": "AWS::EC2::InstanceConnectEndpoint", "Properties": {"SubnetId": "%s",
+                  "ClientToken": "%s"}}}}""".formatted(subnet, suffix), "ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stackName),
+                containsString("The client token '" + suffix + "' was already used with different parameters"));
+        CfnStackWaits.deleteStack(cfn, stackName);
+        assertEquals("create-complete", endpoint(others).stateAsString());
+        ec2.deleteInstanceConnectEndpoint(request -> request.instanceConnectEndpointId(others));
     }
 
     @Test
@@ -201,6 +284,27 @@ class CloudFormationEc2TaggedResourceIntegrationTest {
 
         CfnStackWaits.deleteStack(cfn, stackName);
         assertEquals(List.of(), placementGroups(suffix));
+    }
+
+    private String createCustomerGateway(String host) {
+        return ec2.createCustomerGateway(request -> request.type("ipsec.1").ipAddress("198.51.100." + host)
+                .bgpAsnExtended(4200000001L).deviceName(suffix)).customerGateway().customerGatewayId();
+    }
+
+    private void assertUntouched(String gateway) {
+        assertEquals("available", customerGateway(gateway).state());
+        assertEquals(List.of(), customerGateway(gateway).tags());
+    }
+
+    private static String alreadyExists(String gateway) {
+        return "Resource of type 'AWS::EC2::CustomerGateway' with identifier '" + gateway + "' already exists.";
+    }
+
+    private String defaultAsn(String asn, String tags, String more) {
+        return """
+                {"Resources": {"It": {"Type": "AWS::EC2::CustomerGateway", "Properties": {"Type": "ipsec.1",
+                  "IpAddress": "198.51.100.20", "DeviceName": "%s", %s%s}}%s},
+                 "Outputs": {"Id": {"Value": {"Ref": "It"}}}}""".formatted(suffix, asn, tags, more);
     }
 
     private String customerGateway(String host, String tags, String more) {

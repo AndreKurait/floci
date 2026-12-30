@@ -148,15 +148,6 @@ class CloudFormationDynamoDbProtectionIntegrationTest {
         assertEquals(key, dynamoDb.getItem(request -> request.tableName(table).key(key)).item());
     }
 
-    @Test
-    void createRollbackKeepsAProtectedTableUntilExplicitCleanup() {
-        cloudFormation.createStack(request -> request.stackName(stack)
-                .templateBody(TEMPLATE.formatted(table, "before", ",\"DeletionProtectionEnabled\":true",
-                        FAILURE.formatted(stack))));
-        awaitStatus("ROLLBACK_FAILED");
-        assertTrue(describe().deletionProtectionEnabled());
-    }
-
     private void create(String properties) {
         cloudFormation.createStack(request -> request.stackName(stack)
                 .templateBody(TEMPLATE.formatted(table, "before", properties, "")));

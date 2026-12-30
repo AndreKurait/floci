@@ -18,9 +18,6 @@ import io.floci.aws.services.cloudformation.provisioners.DynamoDbCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
-import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
-import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
-import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.RecordingDynamoDbBackend.Invocation;
 import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
@@ -57,7 +54,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -106,9 +102,7 @@ class DynamoDbFacadeTest {
 
     @Test
     void cloudFormationTableUsesTheStackRegion() throws Exception {
-        DynamoDbOperations operations = mock(DynamoDbOperations.class);
-        when(operations.execute(any())).thenReturn(new Reply(200, null, Map.of()));
-        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade, operations,
+        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade, mock(DynamoDbOperations.class),
                 mock(ApplicationAutoScalingService.class), null, CfnResourceAccesses.unchecked(),
                 mock(CreatedServiceLinkedRoles.class));
         StackResource table = cfnResource("Orders", "AWS::DynamoDB::Table");
@@ -120,9 +114,8 @@ class DynamoDbFacadeTest {
 
         assertEquals(List.of(
                 new Invocation("createTable", DEFAULT_ACCOUNT, OTHER_REGION),
-                new Invocation("listTagsOfResource", DEFAULT_ACCOUNT, OTHER_REGION)), backend.invocations());
-        verify(operations).execute(new Call(new Scope(DEFAULT_ACCOUNT, OTHER_REGION),
-                Api.DYNAMODB, "DeleteTable", mapper.readTree("{\"TableName\":\"orders\"}")));
+                new Invocation("listTagsOfResource", DEFAULT_ACCOUNT, OTHER_REGION),
+                new Invocation("deleteTable", DEFAULT_ACCOUNT, OTHER_REGION)), backend.invocations());
     }
 
     @Test

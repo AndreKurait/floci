@@ -132,6 +132,14 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
 
+      # The native build helpers come from the commit this workflow runs on, not from the tag: a
+      # backfill of a release cut before they existed checks out a tree without them.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .workflow-ci
+          sparse-checkout: .github/ci
+          persist-credentials: false
+
       - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
           java-version: '25'
@@ -157,7 +165,7 @@ jobs:
 
       - name: Grow swap for the native build
         # Room for native-image's off-heap memory on a 16 GB runner; see the script.
-        run: bash .github/ci/native-build-swap.sh
+        run: .workflow-ci/.github/ci/native-build-swap.sh
 
       - name: Build native executable
         # Quarkus 3.39 switches on -H:+AOTSingleCallsiteInline for Mandrel 25.0.4+. The generated
@@ -172,7 +180,7 @@ jobs:
       - name: Record native build memory
         # GC share, peak RSS and image size in the job summary, with a warning near the limit.
         if: ${{ !cancelled() }}
-        run: python3 .github/ci/native-build-report.py "amd64"
+        run: python3 .workflow-ci/.github/ci/native-build-report.py "amd64"
 
       - name: Check the x86-64 ISA level of the binary
         # The image and the release asset must run on x86-64-v2 CPUs. The runner's CPU has v3, so
@@ -215,6 +223,14 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
 
+      # The native build helpers come from the commit this workflow runs on, not from the tag: a
+      # backfill of a release cut before they existed checks out a tree without them.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .workflow-ci
+          sparse-checkout: .github/ci
+          persist-credentials: false
+
       - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
           java-version: '25'
@@ -240,7 +256,7 @@ jobs:
 
       - name: Grow swap for the native build
         # Room for native-image's off-heap memory on a 16 GB runner; see the script.
-        run: bash .github/ci/native-build-swap.sh
+        run: .workflow-ci/.github/ci/native-build-swap.sh
 
       - name: Build native executable
         # Quarkus 3.39 switches on -H:+AOTSingleCallsiteInline for Mandrel 25.0.4+. The generated
@@ -255,7 +271,7 @@ jobs:
       - name: Record native build memory
         # GC share, peak RSS and image size in the job summary, with a warning near the limit.
         if: ${{ !cancelled() }}
-        run: python3 .github/ci/native-build-report.py "arm64"
+        run: python3 .workflow-ci/.github/ci/native-build-report.py "arm64"
 
       - name: Smoke-test the standalone binary
         # The same binary is published as a release asset (publish-binaries), so it is checked
@@ -289,6 +305,14 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
 
+      # The native build helpers come from the commit this workflow runs on, not from the tag: a
+      # backfill of a release cut before they existed checks out a tree without them.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .workflow-ci
+          sparse-checkout: .github/ci
+          persist-credentials: false
+
       - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
           java-version: '25'
@@ -314,7 +338,7 @@ jobs:
 
       - name: Grow swap for the native build
         # Room for native-image's off-heap memory on a 16 GB runner; see the script.
-        run: bash .github/ci/native-build-swap.sh
+        run: .workflow-ci/.github/ci/native-build-swap.sh
 
       - name: Build ARMv8.0 baseline native executable
         # Keep the normal arm64 artifact optimized as before. This additional release-only build
@@ -327,7 +351,7 @@ jobs:
       - name: Record native build memory
         # GC share, peak RSS and image size in the job summary, with a warning near the limit.
         if: ${{ !cancelled() }}
-        run: python3 .github/ci/native-build-report.py "arm64, ARMv8.0 baseline"
+        run: python3 .workflow-ci/.github/ci/native-build-report.py "arm64, ARMv8.0 baseline"
 
       - name: Smoke-test the standalone binary
         # The same binary is published as a release asset (publish-binaries), so it is checked

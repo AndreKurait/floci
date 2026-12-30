@@ -30,15 +30,20 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 /**
@@ -76,6 +81,121 @@ class RdsContainerManagerPostgresTest {
             $$""";
     private static final String SLOT_REFUSAL = "ERROR:  permission denied to use replication slots";
 
+    /** What an earlier version's master, a superuser, had: each function refuses to run as the superuser of today. */
+    private static final String OF_A_FORMER_SUPERUSER = """
+            CREATE ROLE former SUPERUSER LOGIN;
+            CREATE ROLE floci_reader LOGIN;
+            CREATE FUNCTION mine(value int) RETURNS int LANGUAGE plpgsql IMMUTABLE AS $$
+            BEGIN
+                IF current_user = 'rdsadmin' THEN
+                    RAISE EXCEPTION 'ran as rdsadmin';
+                END IF;
+                RETURN value;
+            END $$;
+            CREATE FUNCTION watch() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN PERFORM public.mine(1); END';
+            CREATE DOMAIN positive AS int CHECK (public.mine(VALUE) > 0);
+            CREATE TABLE sums (id positive PRIMARY KEY, CONSTRAINT small CHECK (public.mine(id) < 100),
+                twice int GENERATED ALWAYS AS (public.mine(id) * 2) STORED);
+            INSERT INTO sums VALUES (1), (2);
+            CREATE INDEX ON sums (public.mine(twice)) WHERE public.mine(1) = 1;
+            CREATE TABLE parts (id int REFERENCES sums) PARTITION BY LIST ((id + public.mine(1)));
+            CREATE TABLE part PARTITION OF parts FOR VALUES IN (2, 3);
+            INSERT INTO parts VALUES (1), (2);
+            CREATE TABLE of_former AS SELECT 3 AS id;
+            CREATE INDEX ON of_former (public.mine(id));
+            ALTER TABLE of_former OWNER TO former;
+            GRANT SELECT ON of_former TO admin;
+            CREATE MATERIALIZED VIEW totals AS SELECT sum(public.mine(twice)) AS total FROM sums;
+            SELECT lo_from_bytea(4711, 'large');
+            CREATE EVENT TRIGGER watching ON ddl_command_end EXECUTE FUNCTION watch();
+            ALTER EVENT TRIGGER watching ENABLE ALWAYS;
+            """;
+    private static final String RESTORED = """
+            SELECT concat_ws('|', (SELECT string_agg(id || ':' || twice, ',' ORDER BY id) FROM sums),
+                (SELECT sum(id) FROM part), (SELECT sum(id) FROM of_former), (SELECT total FROM totals),
+                convert_from(lo_get(4711), 'UTF8'), (SELECT count(*) FROM pg_index WHERE NOT indisvalid),
+                (SELECT string_agg(evtname || ':' || evtowner::regrole || ':' || evtenabled::text, ',')
+                    FROM pg_event_trigger WHERE evtname !~ '^floci_'),
+                (SELECT string_agg(rolname || ':' || rolsuper || ':' || rolcanlogin || ':'
+                        || pg_has_role(oid, 'rds_superuser', 'MEMBER'), ',' ORDER BY rolname)
+                    FROM pg_roles WHERE rolname IN ('admin', 'former', 'floci_reader')),
+                (SELECT count(*) FROM pg_roles WHERE rolname ~ '^floci_[0-9a-f]{16}')
+                    + (SELECT count(*) FROM pg_namespace WHERE nspname ~ '^floci_[0-9a-f]{16}'))
+            """;
+    /** Alice's function puts a table of her own in the place of Bob's before he gets his rows. */
+    private static final String SWAPPING_DUMP = """
+            CREATE ROLE admin;
+            ALTER ROLE admin WITH NOSUPERUSER LOGIN;
+            CREATE ROLE alice;
+            CREATE ROLE bob;
+            \\connect postgres
+            CREATE SCHEMA s;
+            ALTER SCHEMA s OWNER TO alice;
+            CREATE FUNCTION s.act() RETURNS void LANGUAGE plpgsql
+                AS $$ BEGIN DROP TABLE s.of_bob; CREATE TABLE s.of_bob (secret text); END $$;
+            CREATE FUNCTION s.swap(a integer) RETURNS integer LANGUAGE plpgsql IMMUTABLE
+                AS $$ BEGIN PERFORM s.act(); RETURN a; END $$;
+            CREATE TABLE s.of_alice (a integer, b integer GENERATED ALWAYS AS (s.swap(a)) STORED);
+            ALTER TABLE s.of_alice OWNER TO alice;
+            CREATE TABLE s.of_bob (secret text);
+            ALTER TABLE s.of_bob OWNER TO bob;
+            COPY s.of_alice (a) FROM stdin;
+            1
+            \\.
+            COPY s.of_bob (secret) FROM stdin;
+            of bob
+            \\.
+            """;
+    /** Alice's function tries what she may not, and leaves a session that reads text in another way. */
+    private static final String REACHING_DUMP = """
+            CREATE ROLE admin;
+            ALTER ROLE admin WITH NOSUPERUSER LOGIN;
+            CREATE ROLE alice;
+            CREATE ROLE bob;
+            \\connect postgres
+            SET client_encoding = 'UTF8';
+            SET standard_conforming_strings = on;
+            CREATE SCHEMA closed;
+            ALTER SCHEMA closed OWNER TO bob;
+            CREATE SCHEMA of_alice;
+            ALTER SCHEMA of_alice OWNER TO alice;
+            CREATE SCHEMA s;
+            ALTER SCHEMA s OWNER TO bob;
+            CREATE EXTENSION IF NOT EXISTS adminpack WITH SCHEMA pg_catalog;
+            CREATE FUNCTION closed.power() RETURNS void LANGUAGE plpgsql SECURITY DEFINER
+                AS $$ BEGIN INSERT INTO closed.reached VALUES (1); END $$;
+            ALTER FUNCTION closed.power() OWNER TO bob;
+            CREATE FUNCTION of_alice.try(statement text) RETURNS void LANGUAGE plpgsql
+                AS $$ BEGIN EXECUTE statement; EXCEPTION WHEN OTHERS THEN NULL; END $$;
+            ALTER FUNCTION of_alice.try(text) OWNER TO alice;
+            CREATE FUNCTION of_alice.act(id integer) RETURNS integer LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN
+                PERFORM of_alice.try('SELECT closed.power()');
+                PERFORM of_alice.try('CREATE FUNCTION s.made() RETURNS int LANGUAGE sql AS ''SELECT 1''');
+                PERFORM of_alice.try('SELECT pg_catalog.pg_file_write(''written'', ''x'', false)');
+                PERFORM set_config('standard_conforming_strings', 'off', false);
+                PERFORM set_config('client_encoding', 'LATIN1', false);
+                RETURN id; END $$;
+            ALTER FUNCTION of_alice.act(integer) OWNER TO alice;
+            CREATE FUNCTION of_alice.first(id integer, a text, b text) RETURNS integer LANGUAGE sql IMMUTABLE
+                AS $$ SELECT id $$;
+            ALTER FUNCTION of_alice.first(integer, text, text) OWNER TO alice;
+            CREATE TABLE closed.reached (a integer);
+            ALTER TABLE closed.reached OWNER TO bob;
+            CREATE TABLE s.acting (id integer, acted integer GENERATED ALWAYS AS (of_alice.act(id)) STORED);
+            ALTER TABLE s.acting OWNER TO alice;
+            CREATE TABLE s.after (id integer, name text);
+            ALTER TABLE s.after OWNER TO alice;
+            COPY s.acting (id) FROM stdin;
+            1
+            \\.
+            COPY s.after (id, name) FROM stdin;
+            2	Zoë
+            \\.
+            CREATE INDEX quoting ON s.after USING btree
+                (of_alice.first(id, 'x\\'::text, ' \\! touch /tmp/ran #'::text));
+            GRANT ALL ON SCHEMA of_alice TO PUBLIC;
+            """;
+
     private DockerClient dockerClient;
     private String sourceContainerId;
     private String targetContainerId;
@@ -87,6 +207,10 @@ class RdsContainerManagerPostgresTest {
     private String triggersContainerId;
     private String scriptsContainerId;
     private String filesContainerId;
+    private String formerContainerId;
+    private String restoredContainerId;
+    private String swappedContainerId;
+    private String reachingContainerId;
 
     @BeforeAll
     void setUp() {
@@ -116,6 +240,10 @@ class RdsContainerManagerPostgresTest {
         removeContainer(triggersContainerId);
         removeContainer(scriptsContainerId);
         removeContainer(filesContainerId);
+        removeContainer(formerContainerId);
+        removeContainer(restoredContainerId);
+        removeContainer(swappedContainerId);
+        removeContainer(reachingContainerId);
         if (dockerClient != null) {
             try {
                 dockerClient.close();
@@ -606,6 +734,81 @@ class RdsContainerManagerPostgresTest {
                         + " WHERE evtname !~ '^floci_'").trim());
     }
 
+    /** A snapshot of an earlier version in a backend of today, while its roles try to sign in all through. */
+    @ParameterizedTest
+    @ValueSource(strings = {"postgres:13-alpine", "postgres:17-alpine"})
+    void aRestoreRunsNoFunctionOfAUserAsTheSuperuserAndLetsNobodyInBeforeItsEnd(String image) throws Exception {
+        dockerClient.pullImageCmd(image).start().awaitCompletion(120, TimeUnit.SECONDS);
+        formerContainerId = startPostgresContainer("floci-test-pg-former", image);
+        waitForPostgresReady(formerContainerId, MASTER_USER, DB_NAME, 60);
+        execPsql(formerContainerId, MASTER_USER, DB_NAME, OF_A_FORMER_SUPERUSER);
+        restoredContainerId = startPostgresContainer("floci-test-pg-restored", image, "rdsadmin");
+        waitForPostgresReady(restoredContainerId, "rdsadmin", DB_NAME, 60);
+        execPsql(restoredContainerId, "rdsadmin", "postgres", "CREATE ROLE admin LOGIN");
+        RdsContainerManager manager = managerOfRdsadmin(restoredContainerId);
+        String dump = manager.createPostgresSnapshot(formerContainerId, MASTER_USER);
+
+        CompletableFuture<ContainerExec.Result> signIns = CompletableFuture.supplyAsync(() -> exec(restoredContainerId,
+                new String[]{"sh", "-c", "until [ -e /tmp/restored ]; do for role in admin former; do"
+                        + " psql -U $role -d postgres -tAc \"SELECT count(*) FROM pg_namespace"
+                        + " WHERE nspname ~ '^floci_[0-9a-f]{16}'\" 2>/dev/null || echo refused; done; done"}, 120));
+        try {
+            manager.restorePostgresSnapshot(restoredContainerId, MASTER_USER, dump);
+        } finally {
+            exec(restoredContainerId, new String[]{"touch", "/tmp/restored"}, 30);
+        }
+
+        assertEquals(Set.of("refused", "0"), Set.copyOf(signIns.get(60, TimeUnit.SECONDS).stdout().lines().toList()),
+                "nobody signs in while there is something of the restore");
+        assertEquals("1:2,2:4|3|3|6|large|0|watching:rdsadmin:O"
+                        + "|admin:false:true:true,floci_reader:false:true:false,former:false:true:true|0",
+                queryPsql(restoredContainerId, MASTER_USER, DB_NAME, RESTORED).trim());
+        assertRefused(restoredContainerId, MASTER_USER, DB_NAME, "INSERT INTO sums VALUES (100)",
+                "ERROR:  new row for relation \"sums\" violates check constraint \"small\"");
+        assertRefused(restoredContainerId, MASTER_USER, DB_NAME, "INSERT INTO sums VALUES (0)",
+                "ERROR:  value for domain positive violates check constraint \"positive_check\"");
+    }
+
+    @Test
+    void aRestoreEndsWhereAFunctionPutsAnotherTableInThePlaceOfOneAndNobodySignsInAfterwards() throws Exception {
+        swappedContainerId = startPostgresContainer("floci-test-pg-swapped", IMAGE, "rdsadmin");
+        waitForPostgresReady(swappedContainerId, "rdsadmin", DB_NAME, 60);
+        RdsContainerManager manager = managerOfRdsadmin(swappedContainerId);
+
+        String failure = assertThrows(RuntimeException.class,
+                () -> manager.restorePostgresSnapshot(swappedContainerId, MASTER_USER, SWAPPING_DUMP)).getMessage();
+
+        assertTrue(failure.contains("table s.of_bob of the dump is not there any more"), failure);
+        ContainerExec.Result signIn = exec(swappedContainerId,
+                new String[]{"psql", "-U", MASTER_USER, "-d", "postgres", "-c", "SELECT 1"}, 30);
+        assertTrue(signIn.stderr().contains("role \"admin\" is not permitted to log in"), signIn.stderr());
+    }
+
+    @Test
+    void whatAFunctionDoesWhileItsOwnersRowsGoInReachesNeitherOthersNorTheNextStatement() throws Exception {
+        reachingContainerId = startPostgresContainer("floci-test-pg-reaching", IMAGE, "rdsadmin");
+        waitForPostgresReady(reachingContainerId, "rdsadmin", DB_NAME, 60);
+
+        managerOfRdsadmin(reachingContainerId).restorePostgresSnapshot(reachingContainerId, MASTER_USER, REACHING_DUMP);
+
+        assertEquals("rows of Bob's 0, function in Bob's schema f, file of the server f, command of psql f, 1, Zoë",
+                queryPsql(reachingContainerId, "rdsadmin", "postgres", """
+                        SELECT format('rows of Bob''s %s, function in Bob''s schema %s, file of the server %s, '
+                                || 'command of psql %s, %s, %s',
+                            (SELECT count(*) FROM closed.reached), to_regproc('s.made') IS NOT NULL,
+                            (pg_stat_file('written', true)).size IS NOT NULL,
+                            (pg_stat_file('/tmp/ran', true)).size IS NOT NULL,
+                            (SELECT acted FROM s.acting), (SELECT name FROM s.after))
+                        """).trim());
+    }
+
+    /** One that knows the container as a start leaves it, with {@code rdsadmin} for the bootstrap superuser. */
+    private RdsContainerManager managerOfRdsadmin(String containerId) {
+        RdsContainerManager manager = spy(createManager());
+        doReturn("rdsadmin").when(manager).postgresSuperuser(containerId, MASTER_USER);
+        return manager;
+    }
+
     /** Runs {@code cmd} in the container with the settings of Floci's superuser sessions. */
     private String asFloci(String containerId, String options, String... cmd) {
         List<String> command = new ArrayList<>(List.of("env",
@@ -632,6 +835,10 @@ class RdsContainerManagerPostgresTest {
     }
 
     private String startPostgresContainer(String name, String image) {
+        return startPostgresContainer(name, image, MASTER_USER);
+    }
+
+    private String startPostgresContainer(String name, String image, String superuser) {
         removeContainerByName(name);
 
         ExposedPort pgPort = ExposedPort.tcp(PG_PORT);
@@ -641,7 +848,7 @@ class RdsContainerManagerPostgresTest {
                 .withHostConfig(HostConfig.newHostConfig()
                         .withPortBindings(new Ports(pgPort, Ports.Binding.empty())))
                 .withEnv(
-                        "POSTGRES_USER=" + MASTER_USER,
+                        "POSTGRES_USER=" + superuser,
                         "POSTGRES_PASSWORD=" + MASTER_PASSWORD,
                         "POSTGRES_DB=" + DB_NAME,
                         "POSTGRES_HOST_AUTH_METHOD=md5"

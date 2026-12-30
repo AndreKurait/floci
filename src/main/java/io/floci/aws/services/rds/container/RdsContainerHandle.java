@@ -8,10 +8,12 @@ import java.io.Closeable;
 public class RdsContainerHandle {
 
     /**
-     * A PostgreSQL backend's superuser, and the password Floci set for it when this container started. The password
-     * is null when the superuser is the master user, which logs in with the master's own password.
+     * A PostgreSQL backend's superuser, and the password Floci set for it when this container started. The server was
+     * given {@code verifier}: the password's SCRAM-SHA-256 verifier, or before PostgreSQL 10, which has no SCRAM, the
+     * password itself. Both are null when the superuser is the master user, which logs in with the master's own
+     * password.
      */
-    public record PostgresSuperuser(String user, String password) {
+    public record PostgresSuperuser(String user, String password, String verifier) {
         @Override
         public String toString() {
             return "PostgresSuperuser[user=" + user + "]";

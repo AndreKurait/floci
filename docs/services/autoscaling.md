@@ -6,6 +6,9 @@ Floci implements the EC2 Auto Scaling API — stored-state management for launch
 
 **XML namespace:** `http://autoscaling.amazonaws.com/doc/2011-01-01/`, as declared by the AWS service model.
 
+A boolean parameter that Floci reads takes `true`, `false`, `1` or `0`. Any other value is refused with `MalformedInput`
+before the request changes anything.
+
 **ARN formats:**
 
 - `arn:aws:autoscaling:<region>:<account>:autoScalingGroup:<uuid>:autoScalingGroupName/<name>`
@@ -285,9 +288,10 @@ Launch events follow a newly launched instance reaching `InService`. Desired
 capacity changes, instance termination and replacement, instance refresh, failed
 standby returns and group deletion use their native instance lifecycle paths.
 Attaching an existing instance or returning it from standby does not publish a new
-launch event. Termination events wait for a successful termination request and,
-for container-backed instances, verified native container teardown. An unsuccessful
-request or incomplete teardown does not produce a success event.
+launch event. Each instance that EC2 ends for the group has one termination event,
+also when the request then fails for another instance or because the network routes
+did not follow. For container-backed instances it waits for verified native container
+teardown. An instance that keeps running or whose teardown is incomplete has none.
 
 Delivery is best effort through a bounded in-memory queue. Events pending when
 Floci stops are discarded. This does not implement unsuccessful scaling events,
@@ -575,7 +579,8 @@ existing sessions immediately. An instance waits for every attached Classic
 balancer; an already drained peer can terminate independently.
 
 Deregistration, drain-observation and EC2 termination failures retain membership
-for retry. Selected scale-in members no longer count as active capacity and
+for retry. An instance that EC2 ends although the request fails leaves the group with
+a successful activity. Selected scale-in members no longer count as active capacity and
 cannot return to service when desired capacity increases. Selection survives
 group storage reloads. Successful termination activities are recorded after
 EC2 accepts termination. Standby completion, forced group deletion, ELB v2

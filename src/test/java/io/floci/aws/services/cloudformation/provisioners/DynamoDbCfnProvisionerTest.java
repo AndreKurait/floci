@@ -83,9 +83,7 @@ class DynamoDbCfnProvisionerTest {
     private final ApplicationAutoScalingService scaling = mock(ApplicationAutoScalingService.class);
     private final DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(
             new DynamoDbFacade(backend, backend, new RegionResolver("us-east-1", "000000000000")), call -> {
-                assertEquals("DeleteTable", call.action());
-                backend.deleteTable(call.scope(), call.body().path("TableName").asText());
-                return new Reply(200, null, Map.of());
+                throw new AssertionError("Unexpected DynamoDB wire operation: " + call.action());
             }, scaling, null, CfnResourceAccesses.unchecked(), mock(CreatedServiceLinkedRoles.class));
 
     private ProvisionContext ctx() {
@@ -1158,6 +1156,20 @@ class DynamoDbCfnProvisionerTest {
         assertEquals("LimitExceededException", e.getErrorCode());
         verify(dynamoDb).deleteTable(TABLE_NAME, "us-east-1");
         assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+    }
+
+    /** The backend here has no table service, so turning protection on would fail with another error. */
+    @Test
+    void createThatFailsDeletesTheTableBeforeItIsProtected() throws Exception {
+        createdTableWhoseTimeToLiveCallFails();
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        JsonNode props = props(TTL_PROPS.replaceFirst("\\{", "{\"DeletionProtectionEnabled\":true,"));
+        ProvisionContext ctx = ctx();
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
+
+        assertEquals("LimitExceededException", e.getErrorCode());
+        verify(dynamoDb).deleteTable(TABLE_NAME, "us-east-1");
     }
 
     @Test

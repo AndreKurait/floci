@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -167,6 +170,19 @@ class CloudFormationDynamoDbGlobalTableSettingsIntegrationTest {
                 "dynamodb:index:WriteCapacityUnits 3-9 at 50.0"), scaling());
 
         stack.update(template(ON_DEMAND.formatted(INDEX), ""), "UPDATE_COMPLETE");
+        assertEquals(List.of(), scaling());
+    }
+
+    /** The table is protected last, so one whose scaling is refused goes with its stack. */
+    @Test
+    void aProtectedTableWhoseScalingIsRefusedDoesNotStay() {
+        String settings = SCALED.formatted(10, 2, 7)
+                .replace("'us-east-1'", "'us-east-1','DeletionProtectionEnabled':true");
+
+        stack.create(template(settings, ""), "ROLLBACK_COMPLETE");
+
+        assertThat(CfnStackWaits.failedResourceReason(stack.name()), containsString("MinCapacity <= MaxCapacity"));
+        assertEquals(List.of(), tables());
         assertEquals(List.of(), scaling());
     }
 

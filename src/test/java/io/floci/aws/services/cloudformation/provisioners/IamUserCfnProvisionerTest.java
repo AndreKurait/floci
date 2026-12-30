@@ -26,6 +26,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -787,7 +788,8 @@ class IamUserCfnProvisionerTest {
     @Test
     void updateChangesTheConsolePasswordTheTemplateChanged() {
         StackResource r = adoptExistingUser(null);
-        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "0ld$ecret!", false));
+        when(iam.getLoginProfile("my-user"))
+                .thenReturn(new LoginProfile("my-user", "0ld$ecret!", false, Instant.EPOCH));
 
         provisioner.provision(r, props("""
                 {"UserName": "my-user", "LoginProfile": {"Password": "N3w$ecret!", "PasswordResetRequired": false}}
@@ -800,7 +802,8 @@ class IamUserCfnProvisionerTest {
     @Test
     void updateChangesOnlyTheResetFlagWhenThePasswordIsTheStoredOne() {
         StackResource r = adoptExistingUser(null);
-        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "Sup3r$ecret!", false));
+        when(iam.getLoginProfile("my-user"))
+                .thenReturn(new LoginProfile("my-user", "Sup3r$ecret!", false, Instant.EPOCH));
 
         provisioner.provision(r, props("""
                 {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!", "PasswordResetRequired": true}}
@@ -812,7 +815,7 @@ class IamUserCfnProvisionerTest {
     @Test
     void anUpdateSetsTheLimitOfTheSigninSessionAndItsRollbackTakesItOff() {
         StackResource r = adoptExistingUser(null);
-        LoginProfile profile = new LoginProfile("my-user", "Sup3r$ecret!", false);
+        LoginProfile profile = new LoginProfile("my-user", "Sup3r$ecret!", false, Instant.EPOCH);
         when(iam.getLoginProfile("my-user")).thenReturn(profile);
         provisioner.provision(r, props("""
                 {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!", "MaxSigninSessionDuration": 7200}}
@@ -827,7 +830,7 @@ class IamUserCfnProvisionerTest {
     @Test
     void anUpdateWithoutTheLimitTakesItOffAndItsRollbackPutsItBack() {
         StackResource r = adoptExistingUser(null);
-        LoginProfile profile = new LoginProfile("my-user", "Sup3r$ecret!", false);
+        LoginProfile profile = new LoginProfile("my-user", "Sup3r$ecret!", false, Instant.EPOCH);
         profile.setMaxSigninSessionDuration(7200);
         when(iam.getLoginProfile("my-user")).thenReturn(profile);
         provisioner.provision(r, props("""
@@ -853,7 +856,8 @@ class IamUserCfnProvisionerTest {
     @Test
     void updateLeavesAnUnchangedLoginProfileAlone() {
         StackResource r = adoptExistingUser(null);
-        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "Sup3r$ecret!", true));
+        when(iam.getLoginProfile("my-user"))
+                .thenReturn(new LoginProfile("my-user", "Sup3r$ecret!", true, Instant.EPOCH));
 
         provisioner.provision(r, props("""
                 {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!", "PasswordResetRequired": true}}
@@ -925,7 +929,8 @@ class IamUserCfnProvisionerTest {
     @Test
     void failedPasswordOnAnUpdateRestoresTheEarlierChangesOfThatUpdate() {
         StackResource r = adoptExistingUser(null);
-        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "0ld$ecret!", false));
+        when(iam.getLoginProfile("my-user"))
+                .thenReturn(new LoginProfile("my-user", "0ld$ecret!", false, Instant.EPOCH));
         doThrow(new AwsException("PasswordPolicyViolation", "reused", 400))
                 .when(iam).updateLoginProfile("my-user", "N3w$ecret!", null);
 
@@ -971,7 +976,8 @@ class IamUserCfnProvisionerTest {
     void aCallerRefusedUpdateLoginProfileLeavesThePasswordAsItWas() {
         IamUserCfnProvisioner refusing = provisionerRefusing("iam:UpdateLoginProfile");
         StackResource r = adoptExistingUser(null);
-        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "0ld$ecret!", false));
+        when(iam.getLoginProfile("my-user"))
+                .thenReturn(new LoginProfile("my-user", "0ld$ecret!", false, Instant.EPOCH));
 
         AwsException refused = assertThrows(AwsException.class, () -> refusing.provision(r, props("""
                 {"UserName": "my-user", "LoginProfile": {"Password": "N3w$ecret!"}}
@@ -1392,7 +1398,8 @@ class IamUserCfnProvisionerTest {
         leave(existing, List.of("drop-group"), List.of(DROP_POLICY), Map.of(), Map.of());
         r.getAttributes().put("__FlociGroups", "drop-group");
         r.getAttributes().put("__FlociManagedPolicyArns", DROP_POLICY);
-        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "0ld$ecret!", false));
+        when(iam.getLoginProfile("my-user"))
+                .thenReturn(new LoginProfile("my-user", "0ld$ecret!", false, Instant.EPOCH));
         doThrow(new AwsException("PasswordPolicyViolation", "reused", 400))
                 .when(iam).updateLoginProfile("my-user", "N3w$ecret!", null);
 
@@ -1441,7 +1448,8 @@ class IamUserCfnProvisionerTest {
         r.getAttributes().put("__FlociGroups", "drop-group");
         r.getAttributes().put("__FlociManagedPolicyArns", DROP_POLICY);
         TagFixtures.gave(r, "keep-tag", "drop-tag");
-        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "0ld$ecret!", false));
+        when(iam.getLoginProfile("my-user"))
+                .thenReturn(new LoginProfile("my-user", "0ld$ecret!", false, Instant.EPOCH));
         doThrow(new AwsException("PasswordPolicyViolation", "reused", 400))
                 .when(iam).updateLoginProfile("my-user", "N3w$ecret!", null);
 
@@ -1530,7 +1538,8 @@ class IamUserCfnProvisionerTest {
     /** Runs an update that gives an adopted user without a boundary one, a group and a policy, then fails. */
     private void failUpdateOfAUserThatGotABoundary() {
         StackResource r = adoptExistingUser(null);
-        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "0ld$ecret!", false));
+        when(iam.getLoginProfile("my-user"))
+                .thenReturn(new LoginProfile("my-user", "0ld$ecret!", false, Instant.EPOCH));
         doThrow(new AwsException("PasswordPolicyViolation", "reused", 400))
                 .when(iam).updateLoginProfile("my-user", "N3w$ecret!", null);
 
@@ -1692,7 +1701,8 @@ class IamUserCfnProvisionerTest {
         // on the user.
         StackResource r = adoptedUserWithAnInlinePolicy(tracked, new AtomicBoolean(false));
         IamUser existing = iam.getUser("my-user");
-        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "0ld$ecret!", false));
+        when(iam.getLoginProfile("my-user"))
+                .thenReturn(new LoginProfile("my-user", "0ld$ecret!", false, Instant.EPOCH));
         doThrow(new AwsException("PasswordPolicyViolation", "reused", 400))
                 .when(iam).updateLoginProfile("my-user", "N3w$ecret!", null);
 
@@ -1721,7 +1731,8 @@ class IamUserCfnProvisionerTest {
     void rollbackPutsBackTheResetFlagTheUpdateChanged() {
         // Catches: a failed update leaving the user free of the forced password change it had before it.
         StackResource r = adoptExistingUser(null);
-        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "Sup3r$ecret!", false));
+        when(iam.getLoginProfile("my-user"))
+                .thenReturn(new LoginProfile("my-user", "Sup3r$ecret!", false, Instant.EPOCH));
         provisioner.provision(r, props("""
                 {"UserName": "my-user", "LoginProfile": {"Password": "Sup3r$ecret!", "PasswordResetRequired": true}}
                 """), updateCtx("my-user"));

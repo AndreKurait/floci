@@ -17,6 +17,7 @@ import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.BackendAuthenticator;
 import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
@@ -63,6 +64,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,6 +79,8 @@ import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.regex.MatchResult;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -510,77 +514,75 @@ class RdsContainerManagerTest {
     }
 
     @Test
-    void restoreScriptTakesTheKeptDatabasesFromTheRolesItDropsAndEndsWithTheClosingSql() {
-        String script = RdsContainerManager.postgresRestoreScript("SELECT 'closing';\n");
+    void restoreScriptSignsEveryoneOutAndTakesTheKeptDatabasesFromTheRolesItDrops() {
+        String script = RdsContainerManager.postgresRestoreScript();
 
-        int owners = script.indexOf("ALTER DATABASE template1 OWNER TO CURRENT_USER");
-        int drops = script.indexOf("DROP ROLE IF EXISTS");
-        int replay = script.indexOf("-f /tmp/dump.sql");
-        assertTrue(script.contains("ALTER DATABASE postgres OWNER TO CURRENT_USER"));
-        assertTrue(owners >= 0 && owners < drops, "A kept database must not keep a role from being dropped");
-        assertTrue(script.indexOf("SELECT 'closing';") > replay);
+        int previous = -1;
+        for (String step : List.of("format('ALTER ROLE %I NOLOGIN', role)", "pg_terminate_backend(pid)",
+                "DROP DATABASE IF EXISTS", "ALTER DATABASE postgres OWNER TO CURRENT_USER",
+                "ALTER DATABASE template1 OWNER TO CURRENT_USER", "DROP ROLE IF EXISTS",
+                "-d postgres -f /tmp/dump.sql")) {
+            int at = script.indexOf(step);
+            assertTrue(at > previous, step);
+            previous = at;
+        }
     }
 
+    /** The replay creates extensions, and changes to roles that may not ask for a superuser's settings. */
     @Test
-    void restoreScriptInstallsTheDatabaseFunctionsInEachDatabaseTheDumpConnectsToBeforeItsSchema() throws Exception {
-        Files.writeString(tempDir.resolve("dump.sql"), """
+    void restoreScriptReplaysTheDumpWithTheSettingsAnyRoleMayAskFor() throws Exception {
+        Files.writeString(tempDir.resolve("dump.sql"), "SELECT 1;\n");
+        writeStubPsql("""
+                case "$*" in
+                  *"SHOW server_version_num"*) echo 170000 ;;
+                  *dump.sql*) printf '%s' "$PGOPTIONS" > "$CAPTURE/options" ;;
+                esac
+                """);
+
+        runStubbedScript("export PGOPTIONS=given\n" + RdsContainerManager.postgresRestoreScript());
+
+        assertEquals(PostgresSuperuserSession.OPTIONS_BUT_SEARCH_PATH, Files.readString(tempDir.resolve("options")));
+    }
+
+    /** A view of the dump may name a renamed built-in, and an extension must find Floci's own triggers. */
+    @ParameterizedTest
+    @ValueSource(strings = {"rdsadmin", "admin"})
+    void aRestoreInstallsTheDatabaseFunctionsInEachDatabaseBeforeItsSchema(String superuser) {
+        String script = restored(superuser, """
                 CREATE ROLE other;
                 \\connect template1
                 SELECT 1;
                 \\connect -reuse-previous=on "dbname='app db'"
                 CREATE VIEW changes AS SELECT 1;
                 """);
-        writeStubPsql("""
-                case "$*" in *"SHOW server_version_num"*) echo 160013 ;; esac
-                while [ $# -gt 0 ]; do
-                  [ "$1" = -o ] && : > "$2"
-                  if [ "$1" = -f ]; then
-                    printf '%s' "$PGOPTIONS" > "$CAPTURE/options"
-                    cp "$2" "$CAPTURE/replayed.sql"
-                    cp "$CAPTURE/database-functions.sql" "$CAPTURE/installed.sql"
-                  fi
-                  shift
-                done
-                """);
 
-        runStubbedScript(RdsContainerManager.postgresRestoreScript());
-
-        String install = "\\i " + tempDir + "/database-functions.sql\n";
-        assertEquals("CREATE ROLE other;\n\\connect template1\n" + install + "SELECT 1;\n"
-                        + "\\connect -reuse-previous=on \"dbname='app db'\"\n" + install
-                        + "CREATE VIEW changes AS SELECT 1;\n",
-                Files.readString(tempDir.resolve("replayed.sql")));
-        assertEquals("SET search_path = pg_catalog, pg_temp;\n" + RdsContainerManager.postgresDatabaseFunctionsSql(),
-                Files.readString(tempDir.resolve("installed.sql")));
-        String options = Files.readString(tempDir.resolve("options"));
-        assertTrue(options.contains("-c role=none"), options);
-        assertFalse(options.contains("search_path"), "it would be the default path of the extensions' scripts");
+        String install = "SET search_path = pg_catalog, pg_temp;\n"
+                + RdsContainerManager.postgresDatabaseFunctionsSql();
+        for (String database : List.of("template1", "app db")) {
+            String connect = "\\connect -reuse-previous=on \"dbname='" + database + "' user='" + superuser + "'\"\n";
+            assertTrue(script.contains(connect + install), connect);
+        }
+        assertTrue(script.lastIndexOf(install) < script.indexOf("CREATE VIEW changes"), script);
     }
 
-    /** What a dump leaves to them fires in no session of the script after its replay. */
-    @ParameterizedTest
-    @CsvSource({"160013, ''", "170000, ' -c event_triggers=off'"})
-    void restoreScriptEndsInEveryDatabaseWithoutTheEventTriggersOfTheDump(String version, String off) throws Exception {
-        Files.writeString(tempDir.resolve("dump.sql"), "SELECT 1;\n");
-        writeStubPsql("""
-                case "$*" in
-                  *"SHOW server_version_num"*) echo %s; exit 0 ;;
-                  *dump.sql*) echo "replay:$PGOPTIONS" >> "$CAPTURE/sessions"; exit 0 ;;
-                esac
-                [ -s "$CAPTURE/sessions" ] || exit 0
-                while [ $# -gt 0 ]; do
-                  [ "$1" = -o ] && printf 'postgres\\0t\\0app\\0t\\0' > "$2"
-                  shift
-                done
-                echo "$PGDATABASE:$PGOPTIONS" >> "$CAPTURE/sessions"
-                """.formatted(version));
+    /** What a dump of an earlier version does not have, and in an instance as RDS keeps it what makes it one. */
+    @Test
+    void aRestoreMakesTheRolesADumpLacks() {
+        String ofMaster = restored("admin", "CREATE ROLE other;\n\\connect postgres\n");
+        String ofRdsadmin = restored("rdsadmin", "CREATE ROLE other;\n\\connect postgres\n");
 
-        runStubbedScript("export PGOPTIONS=given\n" + RdsContainerManager.postgresRestoreScript());
+        assertTrue(ofMaster.lastIndexOf("\\connect ") < ofMaster.indexOf(RdsContainerManager.postgresIamRoleInitSql()));
+        assertFalse(ofMaster.contains("rds_superuser TO"), ofMaster);
+        int roles = ofRdsadmin.indexOf(RdsContainerManager.postgresServerFileRolesSql());
+        assertTrue(roles > ofRdsadmin.indexOf("CREATE ROLE other;") && roles < ofRdsadmin.indexOf("COMMIT;"),
+                "in one transaction with those of the dump");
+        assertTrue(ofRdsadmin.contains(RdsContainerManager.postgresServerFileOwnersSql()));
+        assertTrue(ofRdsadmin.lastIndexOf("\\connect ") < ofRdsadmin.indexOf("SELECT 'CREATE DATABASE rdsadmin'"));
+    }
 
-        assertEquals(List.of("replay:" + PostgresSuperuserSession.OPTIONS_BUT_SEARCH_PATH, ":given" + off,
-                ":given" + off, "postgres:given" + off, "app:given" + off),
-                Files.readAllLines(tempDir.resolve("sessions")),
-                "the closing SQL, the list of the databases, and each of them");
+    private static String restored(String superuser, String dump) {
+        return new String(PostgresRestorePlan.script(dump, superuser, "floci_0a1b",
+                RdsContainerManager.postgresRestoreAdditions("admin", superuser)), StandardCharsets.ISO_8859_1);
     }
 
     @Test
@@ -869,7 +871,7 @@ class RdsContainerManagerTest {
     }
 
     @Test
-    void aPostgresBackendsPasswordsStayOffEveryExecCommandLine() {
+    void aPostgresBackendsPasswordsStayOffEveryExecCommandLine() throws Exception {
         ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
         RdsContainerManager manager = managerOn(recordingDockerClient(execs, "rdsadmin\n"), 5432);
 
@@ -880,8 +882,30 @@ class RdsContainerManagerTest {
         String generated = handle.getPostgresSuperuser().password();
         assertEquals("rdsadmin", handle.getPostgresSuperuser().user());
         assertNoCommandLineNames(execs, generated, "Master-Secret-1");
-        assertEquals(2, execEnvironments(execs).stream().filter(env -> env.contains(generated)).count(),
+        assertFalse(execEnvironments(execs).stream().anyMatch(env -> env.contains(generated)),
+                "the server gets the verifier, never the password");
+        Pattern verifier = Pattern.compile("ALTER ROLE \"rdsadmin\" WITH PASSWORD E'(SCRAM-SHA-256\\$4096:([^$]+)\\$.*)';");
+        List<MatchResult> set = execEnvironments(execs).stream().flatMap(env -> verifier.matcher(env).results()).toList();
+        assertEquals(2, set.size(), "the start and the restore each set the generated password");
+        for (MatchResult statement : set) {
+            byte[] salt = Base64.getDecoder().decode(statement.group(2));
+            assertEquals(BackendAuthenticator.scramVerifier(generated, salt, 4096), statement.group(1));
+        }
+    }
+
+    @Test
+    void aPostgresServerWithoutScramGetsTheGeneratedPassword() {
+        ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
+        RdsContainerManager manager = managerOn(recordingDockerClient(execs, "rdsadmin\n90624\n"), 5432);
+
+        RdsContainerHandle handle = manager.start("db1", "vol1", DatabaseEngine.POSTGRES, "postgres:9.6-alpine",
+                "admin", "Master-Secret-1", "db");
+        manager.restorePostgresSnapshot("container-id", "admin", "-- dump\n");
+
+        String statement = "ALTER ROLE \"rdsadmin\" WITH PASSWORD E'" + handle.getPostgresSuperuser().password() + "';";
+        assertEquals(2, execEnvironments(execs).stream().filter(env -> env.contains(statement)).count(),
                 "the start and the restore each set the generated password");
+        assertNoCommandLineNames(execs, handle.getPostgresSuperuser().password());
     }
 
     @Test
@@ -1459,7 +1483,8 @@ class RdsContainerManagerTest {
         String blue = "arn:aws:rds:us-east-1:000000000000:db:blue";
         String green = "arn:aws:rds:us-east-1:000000000000:db:green";
         manager.start(blue, "blue", null, DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db");
-        RdsContainerHandle.PostgresSuperuser login = new RdsContainerHandle.PostgresSuperuser("rdsadmin", "secret");
+        RdsContainerHandle.PostgresSuperuser login = new RdsContainerHandle.PostgresSuperuser("rdsadmin", "secret",
+                "verifier");
         manager.getActiveHandle(blue).setPostgresSuperuser(login);
 
         manager.renameRuntime(blue, green, "green");
@@ -2753,15 +2778,6 @@ class RdsContainerManagerTest {
         for (int i = 0; i < expected.length; i++) {
             assertTrue(run.get(first + i).startsWith(expected[i]), run.get(first + i));
         }
-    }
-
-    @Test
-    void restoreScriptCreatesThePredefinedRolesAfterReplayingTheDump() {
-        String script = RdsContainerManager.postgresRestoreScript();
-
-        int replay = script.indexOf("-f /tmp/dump.sql");
-        int roles = script.indexOf(RdsContainerManager.postgresIamRoleInitSql());
-        assertTrue(replay >= 0 && roles > replay, "Roles a dump lacks must be created after it is replayed");
     }
 
     @Test
