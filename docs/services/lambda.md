@@ -250,6 +250,13 @@ This applies to a `Qualifier` parameter and aliases embedded in a name, full ARN
 or partial ARN. Reading an alias does not change the stored version or the
 identities returned by subsequent unqualified and numeric-version reads.
 
+### Invocation and log type
+
+`Invoke` and `InvokeWithResponseStream` refuse an `X-Amz-Invocation-Type` other than `Event`, `RequestResponse`
+or `DryRun`, and an `X-Amz-Log-Type` other than `None` or `Tail`, with `ValidationException`. The values are
+case-sensitive. `Invoke` checks them before the size of the payload, together with the `Qualifier`, and lists
+every one that breaks its rule in one answer.
+
 ### Invoke payload
 
 `Invoke` and `InvokeWithResponseStream` refuse a payload that is not JSON with
