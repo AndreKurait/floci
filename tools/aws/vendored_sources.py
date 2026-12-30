@@ -39,6 +39,11 @@ WAIT_LIMIT_SECONDS = 120.0
 # for a page another has read. The CI job sets it to a directory of its own. Unset, each page is asked for.
 PAGES_VARIABLE = "FLOCI_AWS_PAGES"
 
+# GitHub's API gives the requests of one address that carry no token 60 answers an hour, and CI runners share theirs. The
+# variable naming a token for it: the CI job sets it to its own, which can only read. Unset, no request carries one.
+TOKEN_VARIABLE = "GITHUB_TOKEN"
+GITHUB_API = "https://api.github.com/"
+
 
 def asked_again_when_refused(error: OSError) -> bool:
     """Whether a failure is one a page is asked for again after: an answer with one of RETRY_STATUSES, or a connection
@@ -86,7 +91,7 @@ def _ask(url: str, agent: str, headers: dict[str, str] | None, attempts: int, re
     now = now or time.time
     waited = 0.0
     for attempt in range(1, attempts + 1):
-        request = urllib.request.Request(url, headers={"User-Agent": agent, **(headers or {})})
+        request = _request(url, agent, headers)
         try:
             with opener(request, timeout=timeout) as response:
                 return response.read()
@@ -101,6 +106,16 @@ def _ask(url: str, agent: str, headers: dict[str, str] | None, attempts: int, re
             sleep(wait)
             waited += wait
     raise AssertionError("unreachable: the last attempt returns or raises")
+
+
+def _request(url: str, agent: str, headers: dict[str, str] | None) -> urllib.request.Request:
+    """The request for the page at `url`. Only one to GitHub's API carries the token (TOKEN_VARIABLE), in a header that
+    urllib leaves out of the request it makes for a redirect."""
+    request = urllib.request.Request(url, headers={"User-Agent": agent, **(headers or {})})
+    token = os.environ.get(TOKEN_VARIABLE)
+    if token and url.startswith(GITHUB_API):
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    return request
 
 
 def fetch_url(url: str) -> str:

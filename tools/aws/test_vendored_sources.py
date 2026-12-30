@@ -8,6 +8,8 @@ import http.client
 import io
 import json
 import urllib.error
+import urllib.request
+import urllib.response
 
 import pytest
 
@@ -331,3 +333,58 @@ def test_the_request_carries_the_agent_and_the_headers_given():
 
     assert requests[0].get_header("User-agent") == "floci-test"
     assert requests[0].get_header("Accept") == "application/json"
+
+
+class _Site(urllib.request.HTTPSHandler):
+    """Stands in for every https host: gives each address in `moved` a redirect and any other a page, and keeps the
+    Authorization header each request came with."""
+
+    def __init__(self, moved: dict[str, str]):
+        super().__init__()
+        self.moved, self.asked = moved, []
+
+    def https_open(self, request):
+        self.asked.append((request.full_url, request.get_header("Authorization")))
+        headers = email.message.Message()
+        if request.full_url in self.moved:
+            headers["Location"] = self.moved[request.full_url]
+        response = urllib.response.addinfourl(io.BytesIO(b"the page"), headers, request.full_url,
+                                              302 if request.full_url in self.moved else 200)
+        response.msg = ""
+        return response
+
+
+def _authorization_sent(url: str, moved: dict[str, str] | None = None) -> list[tuple[str, str | None]]:
+    site = _Site(moved or {})
+    assert vendored_sources.fetch_bytes(url, opener=urllib.request.build_opener(site).open) == b"the page"
+    return site.asked
+
+
+GITHUB_ISSUE = "https://api.github.com/repos/floci-io/floci/issues/1"
+
+
+@pytest.mark.parametrize("token, sent", [("a-token", "Bearer a-token"), ("", None), (None, None)])
+def test_a_request_to_the_api_of_github_carries_the_token_the_run_was_given(token, sent, monkeypatch):
+    if token is None:
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("GITHUB_TOKEN", token)
+
+    assert _authorization_sent(GITHUB_ISSUE) == [(GITHUB_ISSUE, sent)]
+
+
+@pytest.mark.parametrize("url", ["https://raw.githubusercontent.com/aws/aws-emulator/main/README.md",
+                                 "https://github.com/floci-io/floci/issues/1", "https://docs.aws.amazon.com/page",
+                                 "https://api.github.com.pages.test/repos", "https://api.github.com@pages.test/repos",
+                                 "https://api.github.com:8443/repos"])
+def test_no_other_host_gets_the_token(url, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "a-token")
+
+    assert _authorization_sent(url) == [(url, None)]
+
+
+def test_a_redirect_of_the_api_of_github_goes_without_the_token(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "a-token")
+
+    assert _authorization_sent(GITHUB_ISSUE, {GITHUB_ISSUE: "https://pages.test/moved"}) == [
+        (GITHUB_ISSUE, "Bearer a-token"), ("https://pages.test/moved", None)]
