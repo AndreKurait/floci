@@ -74,11 +74,12 @@ class Ec2CapacityReservationMoveServiceTest {
         service = spy(service);
         Instant now = Instant.parse("2026-10-01T00:00:00Z");
         Instant start = now.plus(Duration.ofDays(7));
-        Instant commitmentEnd = start.plusSeconds(3600);
+        Duration commitment = Duration.ofDays(14);
+        Instant commitmentEnd = start.plus(commitment);
         doReturn(now).when(service).capacityReservationNow();
         CapacityReservation future = service.createCapacityReservation(REGION, "t3.micro", "Linux/UNIX",
                 REGION + "a", null, 16, null, null, null, null, null, "targeted", null, null,
-                start, 3600L, "incremental", "future-reservation");
+                start, commitment.toSeconds(), "incremental", "future-reservation");
         CapacityReservation immediate = create(service, 3);
         CapacityReservation source = futureSource ? future : immediate;
         CapacityReservation destination = futureSource ? immediate : future;

@@ -23840,7 +23840,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    private void validateFutureCapacityReservation(String instanceType, int count, String matching) {
+    private void validateFutureCapacityReservation(String instanceType, int count, String matching,
+            long commitmentSeconds) {
         if (!"targeted".equals(matching)) {
             throw new AwsException("InvalidParameterValue",
                     "Future-dated Capacity Reservations require targeted instance matching criteria.", 400);
@@ -23853,6 +23854,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (!supportedFamily) {
             throw new AwsException("InvalidParameterValue",
                     "Future-dated Capacity Reservations support only C, G, I, M, R, T, U and X instance families.", 400);
+        }
+        // https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-reservations-create.html
+        Duration minimumCommitment = Duration.ofDays("ux".indexOf(instanceType.charAt(0)) >= 0 ? 12 * 7 : 14);
+        if (commitmentSeconds < minimumCommitment.toSeconds()) {
+            throw new AwsException("InvalidParameterValue", "CommitmentDuration must be at least "
+                    + minimumCommitment.toSeconds() + " seconds for instance type '" + instanceType + "'.", 400);
         }
         int vcpus = instanceTypeCatalog.defaultVcpus(instanceType)
                 .orElseThrow(() -> new AwsException("InvalidParameterValue",
@@ -24291,7 +24298,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             validateCapacityReservationSchedule(startDate, commitmentDuration, deliveryPreference, endDate, now);
             if (startDate != null) {
-                validateFutureCapacityReservation(instanceType, count, instanceMatchCriteria);
+                validateFutureCapacityReservation(instanceType, count, instanceMatchCriteria, commitmentDuration);
             }
             if (startDate != null) {
                 reservation.setCommitmentEndDate(startDate.plusSeconds(commitmentDuration));
