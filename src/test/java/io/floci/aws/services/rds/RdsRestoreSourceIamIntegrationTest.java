@@ -125,6 +125,31 @@ class RdsRestoreSourceIamIntegrationTest {
         removeTarget();
     }
 
+    /** A deleted instance has what its retained backup holds, though another instance has taken its name and ARN. */
+    @Test
+    void aDeletedSourceNamedByItsResourceIdIsCheckedWithWhatItHad() {
+        String id = named(Source.RESOURCE_ID);
+        root.deleteDBInstance(request -> request.dbInstanceIdentifier(source).skipFinalSnapshot(true)
+                .deleteAutomatedBackups(false));
+        root.createDBInstance(request -> request.dbInstanceIdentifier(source).engine("mysql")
+                .dbInstanceClass("db.t3.large").allocatedStorage(20).masterUsername("dbadmin")
+                .masterUserPassword("Password12345"));
+        try {
+            refuse(CLASS, "db.t3.small");
+            denied(() -> restore(Source.RESOURCE_ID, id, null));
+            refuse(ENGINE, "postgres");
+            denied(() -> restore(Source.RESOURCE_ID, id, null));
+            refuse(CLASS, "db.t3.large");
+            restore(Source.RESOURCE_ID, id, null);
+            removeTarget();
+            refuse(ENGINE, "mysql");
+            restore(Source.RESOURCE_ID, id, null);
+            removeTarget();
+        } finally {
+            root.deleteDBInstanceAutomatedBackup(request -> request.dbiResourceId(id));
+        }
+    }
+
     /** "If this parameter isn't specified, the IOPS value is taken from the backup", and one that has none has 0. */
     @Test
     void aRestoredSnapshotIsCheckedWithItsIops() {

@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
+import org.mockito.stubbing.Answer;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -116,12 +117,15 @@ class ElbV2ZoneBatchTest {
         SecurityGroup group = new SecurityGroup();
         group.setGroupId("sg-node");
         when(ec2.describeSecurityGroups(REGION, List.of("sg-node"), List.of(), Map.of())).thenReturn(List.of(group));
+        Answer<SecurityGroupFirewallManager.Namespace> created = call -> {
+            String zone = last(call.getArgument(1));
+            step("create", zone);
+            return new SecurityGroupFirewallManager.Namespace("helper-" + zone, transport(zone), null, null);
+        };
+        when(firewall.createIpv4Namespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap()))
+                .thenAnswer(created);
         when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap()))
-                .thenAnswer(call -> {
-                    String zone = last(call.getArgument(1));
-                    step("create", zone);
-                    return new SecurityGroupFirewallManager.Namespace("helper-" + zone, transport(zone), null, null);
-                });
+                .thenAnswer(created);
         when(networks.attach(anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenAnswer(call -> {
                     step("attach", last(call.getArgument(4)));
