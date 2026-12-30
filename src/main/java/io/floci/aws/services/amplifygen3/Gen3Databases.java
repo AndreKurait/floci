@@ -1,6 +1,7 @@
 package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.TrustingPostgres;
@@ -307,6 +308,7 @@ public class Gen3Databases {
         String url = JdbcConnections.postgresUrl(endpoint.host(), endpoint.port(), DATABASE, null);
         try (Connection connection = JdbcConnections.open(url, SUPERUSER, "");
              Statement statement = connection.createStatement()) {
+            PostgresSuperuserSession.useCatalogOnly(connection);
             statement.execute(SETUP);
         }
     }

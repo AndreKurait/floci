@@ -14,6 +14,7 @@ import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -801,7 +802,8 @@ class RedshiftContainerManagerTest {
                 commandLines.toString());
         assertEquals(List.of(ExecInput.command("psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "admin",
                 "-d", "dev", "-f", "-")), commandLines.getLast());
-        verify(createCmd).withEnv(List.of(ExecInput.environment("ALTER USER admin PASSWORD 'NewSecret1';")));
+        verify(createCmd).withEnv(List.of(ExecInput.environment("ALTER USER admin PASSWORD 'NewSecret1';"),
+                PostgresSuperuserSession.ENVIRONMENT));
     }
 
     @Test
@@ -970,6 +972,7 @@ class RedshiftContainerManagerTest {
 
         verify(dockerClient).copyArchiveToContainerCmd("cont-bootstrap");
         verify(dockerClient, Mockito.times(2)).execCreateCmd("cont-bootstrap");
+        verify(createCmd, Mockito.times(2)).withEnv(List.of(PostgresSuperuserSession.ENVIRONMENT));
     }
 
     @Test
