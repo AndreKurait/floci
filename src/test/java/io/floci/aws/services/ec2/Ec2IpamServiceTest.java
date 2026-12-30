@@ -10,6 +10,7 @@ import io.floci.aws.services.ec2.model.IpamPool;
 import io.floci.aws.services.ec2.model.IpamPoolAllocation;
 import io.floci.aws.services.ec2.model.IpamPoolCidr;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ram.RamService;
 import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.InMemoryStorage;
@@ -25,11 +26,14 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -95,7 +99,8 @@ class Ec2IpamServiceTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.defaultAccountId()).thenReturn("222222222222");
         Ec2IpamService orgService = new Ec2IpamService(config, new InMemoryStorage<>(),
-                new InMemoryStorage<>(), settings, new InMemoryStorage<>(), mock(Ec2Service.class), contextInstance);
+                new InMemoryStorage<>(), settings, new InMemoryStorage<>(), mock(Ec2Service.class),
+                contextInstance, null);
 
         orgService.enableIpamOrganizationAdminAccount("333333333333");
 
@@ -127,7 +132,8 @@ class Ec2IpamServiceTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.defaultAccountId()).thenReturn("222222222222");
         Ec2IpamService orgService = new Ec2IpamService(config, new InMemoryStorage<>(),
-                new InMemoryStorage<>(), settings, new InMemoryStorage<>(), mock(Ec2Service.class), contextInstance);
+                new InMemoryStorage<>(), settings, new InMemoryStorage<>(), mock(Ec2Service.class),
+                contextInstance, null);
 
         orgService.enableIpamOrganizationAdminAccount("333333333333");
 
@@ -593,7 +599,7 @@ class Ec2IpamServiceTest {
         when(config.defaultAccountId()).thenReturn(workloadAccount);
         Ec2IpamService accountAwareService = new Ec2IpamService(
                 config, ipams, pools, new InMemoryStorage<>(), new InMemoryStorage<>(), mock(Ec2Service.class),
-                contextInstance);
+                contextInstance, sharingWith(workloadAccount));
 
         Ipam ipam = accountAwareService.createIpam(REGION, null, List.of(REGION), ownerAccount);
         IpamPool pool = accountAwareService.createIpamPool(REGION, ipam.getPrivateDefaultScopeId(),
@@ -621,7 +627,7 @@ class Ec2IpamServiceTest {
     private record SharedPoolFixture(Ec2IpamService service, AccountAwareStorageBackend<IpamPool> pools,
                                      AccountAwareStorageBackend<Ipam> ipams, AtomicReference<String> caller,
                                      Ipam ipam, IpamPool pool, Ec2Service ec2,
-                                     AccountAwareStorageBackend<List<Tag>> tags) {}
+                                     AccountAwareStorageBackend<List<Tag>> tags, RamService ram) {}
 
     @SuppressWarnings("unchecked")
     private SharedPoolFixture sharedPoolOwnedByAnotherAccount() {
@@ -643,8 +649,9 @@ class Ec2IpamServiceTest {
                 new InMemoryStorageFactory(Ec2ServiceFixtures.ACCOUNT).withStore("ec2-tags.json", tags));
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.defaultAccountId()).thenReturn(workloadAccount);
+        RamService ram = sharingWith(workloadAccount);
         Ec2IpamService service = new Ec2IpamService(
-                config, ipams, pools, new InMemoryStorage<>(), new InMemoryStorage<>(), ec2, contextInstance);
+                config, ipams, pools, new InMemoryStorage<>(), new InMemoryStorage<>(), ec2, contextInstance, ram);
 
         Ipam ipam = service.createIpam(REGION, null, List.of(REGION), ownerAccount);
         IpamPool pool = service.createIpamPool(REGION, ipam.getPrivateDefaultScopeId(),
@@ -652,7 +659,68 @@ class Ec2IpamServiceTest {
         service.provisionIpamPoolCidr(REGION, pool.getIpamPoolId(), "10.0.0.0/16");
 
         caller.set(workloadAccount);
-        return new SharedPoolFixture(service, pools, ipams, caller, ipam, pool, ec2, tags);
+        return new SharedPoolFixture(service, pools, ipams, caller, ipam, pool, ec2, tags, ram);
+    }
+
+    /** RAM shares that share every resource of {@code REGION} with {@code account}. */
+    private static RamService sharingWith(String account) {
+        RamService ram = mock(RamService.class);
+        when(ram.isResourceSharedWithAccount(anyString(), eq(account), eq(REGION))).thenReturn(true);
+        return ram;
+    }
+
+    @Test
+    void anotherAccountsPoolThatIsNotSharedIsNotFound() {
+        SharedPoolFixture fixture = sharedPoolOwnedByAnotherAccount();
+        String pool = fixture.pool().getIpamPoolId();
+        String allocation = fixture.service().allocateIpamPoolCidr(REGION, pool, 24, null, null)
+                .getIpamPoolAllocationId();
+        when(fixture.ram().isResourceSharedWithAccount(anyString(), anyString(), anyString())).thenReturn(false);
+        List<Executable> uses = List.of(
+                () -> fixture.service().allocateIpamPoolCidr(REGION, pool, 24, null, null),
+                () -> fixture.service().releaseIpamPoolAllocation(REGION, pool, allocation, null),
+                () -> fixture.service().getIpamPoolCidrs(REGION, pool),
+                () -> fixture.service().getIpamPoolAllocations(REGION, pool),
+                () -> fixture.service().describeIpamPools(REGION, List.of(pool), List.of()));
+        for (Executable use : uses) {
+            assertRefused("InvalidIpamPoolId.NotFound", "IPAM pool " + pool + " does not exist.", use);
+        }
+        assertEquals(1, fixture.pools().getForAccount("111111111111", REGION + "|" + pool).orElseThrow()
+                .getAllocations().size());
+    }
+
+    @Test
+    void aSharedPoolIsUsedFromAnotherRegionThroughTheShareInItsOwn() {
+        SharedPoolFixture fixture = sharedPoolOwnedByAnotherAccount();
+
+        assertEquals("10.0.0.0/24", fixture.service().allocateIpamPoolCidr("eu-west-1",
+                fixture.pool().getIpamPoolId(), 24, null, null).getCidr());
+        verify(fixture.ram()).isResourceSharedWithAccount(fixture.pool().getIpamPoolArn(), "222222222222", REGION);
+    }
+
+    @Test
+    void aPoolIsNotMadeWithinAnotherAccountsPoolThoughItIsShared() {
+        SharedPoolFixture fixture = sharedPoolOwnedByAnotherAccount();
+        String shared = fixture.pool().getIpamPoolId();
+        String scope = fixture.service().createIpam(REGION, null, List.of(REGION), "222222222222")
+                .getPrivateDefaultScopeId();
+
+        assertRefused("InvalidIpamPoolId.NotFound", "IPAM pool " + shared + " does not exist.",
+                () -> fixture.service().createIpamPool(REGION, scope, REGION, shared, "ipv4", null, "222222222222"));
+    }
+
+    @Test
+    void aSharedPoolCountsItsOwnersSourcePoolInItsDepth() {
+        SharedPoolFixture fixture = sharedPoolOwnedByAnotherAccount();
+        fixture.caller().set("111111111111");
+        IpamPool child = fixture.service().createIpamPool(REGION, fixture.ipam().getPrivateDefaultScopeId(), REGION,
+                fixture.pool().getIpamPoolId(), "ipv4", null, "111111111111");
+        fixture.caller().set("222222222222");
+        when(fixture.ram().isResourceSharedWithAccount(fixture.pool().getIpamPoolArn(), "222222222222", REGION))
+                .thenReturn(false);
+
+        assertEquals(1, fixture.service().describeIpamPools(REGION, List.of(child.getIpamPoolId()),
+                List.of(Map.entry("pool-depth", List.of("2")))).size());
     }
 
     @Test

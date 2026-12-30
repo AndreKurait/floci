@@ -1,6 +1,8 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RamShares;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ExtractableResponse;
@@ -15,6 +17,8 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ram.RamClient;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -60,7 +64,7 @@ class Ec2IntegrationTest {
 
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
-    /** A second account, which reaches the default account's IPAM pools by id. */
+    /** A second account, with which the default account shares an IPAM pool. */
     private static final String WORKLOAD_AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=000000000002/20260205/us-east-1/ec2/aws4_request";
     private static final String IAM_AUTH_HEADER =
@@ -6515,6 +6519,27 @@ class Ec2IntegrationTest {
             .header("Authorization", AUTH_HEADER)
         .when().post("/")
         .then().statusCode(200);
+
+        String poolArn = given()
+            .formParam("Action", "DescribeIpamPools")
+            .formParam("IpamPoolId.1", poolId)
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200).extract().path("DescribeIpamPoolsResponse.ipamPoolSet.item.ipamPoolArn");
+        for (String action : List.of("AllocateIpamPoolCidr", "GetIpamPoolAllocations", "GetIpamPoolCidrs")) {
+            given()
+                .formParam("Action", action)
+                .formParam("IpamPoolId", poolId)
+                .formParam("NetmaskLength", "24")
+                .header("Authorization", WORKLOAD_AUTH_HEADER)
+            .when().post("/")
+            .then().statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidIpamPoolId.NotFound"));
+        }
+        try (RamClient ownerRam = AwsTestClients.create(RamClient.builder(), "000000000000", Region.US_EAST_1);
+             RamClient workloadRam = AwsTestClients.create(RamClient.builder(), "000000000002", Region.US_EAST_1)) {
+            RamShares.share(ownerRam, workloadRam, "000000000002", poolArn);
+        }
 
         String released = allocateTaggedFromSharedPool(poolId);
         given()

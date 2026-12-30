@@ -14,6 +14,7 @@ import io.floci.aws.services.ec2.model.IpamPoolAllocation;
 import io.floci.aws.services.ec2.model.IpamPoolCidr;
 import io.floci.aws.services.ec2.model.IpamScope;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ram.RamService;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
@@ -44,8 +45,8 @@ import static io.floci.aws.services.ec2.Ec2Ids.randomHex;
  * IPAM admin ({@code Custom::EnableIpamOrganizationAdminAccount}), the Network
  * stages create the IPAM + pool hierarchy through CloudFormation, and the
  * {@code get-ipam-subnet-cidr} custom-resource Lambda allocates subnet CIDRs
- * from pools at Deploy time. Pool lookups deliberately fall back to an
- * id-only scan so RAM-shared pools resolve from workload accounts/regions.</p>
+ * from pools at Deploy time. Pool lookups fall back to an id-only scan so
+ * RAM-shared pools resolve from workload accounts/regions.</p>
  */
 @ApplicationScoped
 public class Ec2IpamService {
@@ -73,16 +74,18 @@ public class Ec2IpamService {
     // Pool and allocation tags live in EC2's tag store, so CreateTags, DeleteTags and DescribeTags see them.
     private final Ec2Service ec2;
     private final Instance<RequestContext> requestContextInstance;
+    // The shares a pool of another account is used through; null in tests that use none of another account.
+    private final RamService ramService;
 
     @Inject
     public Ec2IpamService(EmulatorConfig config, StorageFactory storageFactory, Ec2Service ec2,
-                          Instance<RequestContext> requestContextInstance) {
+                          Instance<RequestContext> requestContextInstance, RamService ramService) {
         this(config,
                 storageFactory.create("ec2", "ec2-ipams.json", new TypeReference<Map<String, Ipam>>() {}),
                 storageFactory.create("ec2", "ec2-ipam-pools.json", new TypeReference<Map<String, IpamPool>>() {}),
                 storageFactory.create("ec2", "ec2-ipam-settings.json", new TypeReference<Map<String, String>>() {}),
                 storageFactory.create("ec2", "ec2-ipam-asn-associations.json", new TypeReference<Map<String, AsnAssociation>>() {}),
-                ec2, requestContextInstance);
+                ec2, requestContextInstance, ramService);
     }
 
     // Package-private for hermetic tests (pass in-memory StorageBackends directly).
@@ -92,7 +95,7 @@ public class Ec2IpamService {
                    StorageBackend<String, String> settings,
                    StorageBackend<String, AsnAssociation> asnAssociations,
                    Ec2Service ec2) {
-        this(config, ipams, pools, settings, asnAssociations, ec2, null);
+        this(config, ipams, pools, settings, asnAssociations, ec2, null, null);
     }
 
     Ec2IpamService(EmulatorConfig config,
@@ -101,7 +104,8 @@ public class Ec2IpamService {
                    StorageBackend<String, String> settings,
                    StorageBackend<String, AsnAssociation> asnAssociations,
                    Ec2Service ec2,
-                   Instance<RequestContext> requestContextInstance) {
+                   Instance<RequestContext> requestContextInstance,
+                   RamService ramService) {
         this.config = config;
         this.ipams = ipams;
         this.pools = pools;
@@ -109,6 +113,7 @@ public class Ec2IpamService {
         this.asnAssociations = asnAssociations;
         this.ec2 = ec2;
         this.requestContextInstance = requestContextInstance;
+        this.ramService = ramService;
     }
 
     /**
@@ -506,7 +511,7 @@ public class Ec2IpamService {
             return replay.get();
         }
         if (sourceIpamPoolId != null) {
-            requirePool(region, sourceIpamPoolId);
+            requireOwnedPoolForMutation(region, sourceIpamPoolId);
         }
         IpamPool pool = new IpamPool();
         pool.setIpamPoolId("ipam-pool-" + randomHex(17));
@@ -652,7 +657,7 @@ public class Ec2IpamService {
         int depth = 1;
         for (IpamPool p = pool; p.getSourceIpamPoolId() != null && depth < 20; depth++) {
             try {
-                p = requirePool(p.getRegion(), p.getSourceIpamPoolId());
+                p = requireOwnedPool(p.getRegion(), p.getSourceIpamPoolId()).pool();
             } catch (AwsException e) {
                 LOG.debugv("Source pool {0} of {1} not found; treating {1} as top-level: {2}",
                         p.getSourceIpamPoolId(), p.getIpamPoolId(), e.getErrorCode());
@@ -710,7 +715,7 @@ public class Ec2IpamService {
             throw new AwsException("MissingParameter", "Cidr is required.", 400);
         }
         if (pool.getSourceIpamPoolId() != null) {
-            IpamPool source = requirePool(region, pool.getSourceIpamPoolId());
+            IpamPool source = requireOwnedPool(region, pool.getSourceIpamPoolId()).pool();
             boolean inSource = source.getProvisionedCidrs().stream()
                     .anyMatch(provisioned -> Ipv4Cidrs.contains(provisioned.getCidr(), cidr));
             if (!inSource) {
@@ -748,7 +753,7 @@ public class Ec2IpamService {
     public IpamPoolAllocation allocateIpamPoolCidr(String region, String ipamPoolId,
                                                    Integer netmaskLength, String cidr,
                                                    String description, String clientToken, List<Tag> tags) {
-        OwnedPool ownedPool = requireOwnedPool(region, ipamPoolId);
+        OwnedPool ownedPool = requireUsablePool(region, ipamPoolId);
         IpamPool pool = ownedPool.pool();
         Optional<IpamPoolAllocation> replay = Ec2ClientTokens.replay(clientToken, () -> pool.getAllocations().stream(),
                 IpamPoolAllocation::getClientToken);
@@ -801,7 +806,7 @@ public class Ec2IpamService {
 
     public boolean releaseIpamPoolAllocation(String region, String ipamPoolId,
                                              String ipamPoolAllocationId, String cidr) {
-        OwnedPool ownedPool = requireOwnedPool(region, ipamPoolId);
+        OwnedPool ownedPool = requireUsablePool(region, ipamPoolId);
         IpamPool pool = ownedPool.pool();
         List<IpamPoolAllocation> released = pool.getAllocations().stream()
                 .filter(a -> (ipamPoolAllocationId != null && ipamPoolAllocationId.equals(a.getIpamPoolAllocationId()))
@@ -936,7 +941,28 @@ public class Ec2IpamService {
     }
 
     private IpamPool requirePool(String region, String ipamPoolId) {
-        return requireOwnedPool(region, ipamPoolId).pool();
+        return requireUsablePool(region, ipamPoolId).pool();
+    }
+
+    /**
+     * The caller's own pool, or one its owner shares with the caller through an accepted RAM share, which lets it
+     * "view the CIDRs and allocations in the shared IPAM pool and allocate/release CIDRs in the pool":
+     * https://docs.aws.amazon.com/vpc/latest/ipam/share-pool-ipam.html
+     */
+    private OwnedPool requireUsablePool(String region, String ipamPoolId) {
+        OwnedPool ownedPool = requireOwnedPool(region, ipamPoolId);
+        String caller = callerAccountId();
+        if (ownedPool.accountId() != null && !ownedPool.accountId().equals(caller)
+                && !isSharedWith(caller, ownedPool.pool())) {
+            throw poolNotFound(ipamPoolId);
+        }
+        return ownedPool;
+    }
+
+    /** A share is made in the pool's own region, whichever region the caller is in. */
+    private boolean isSharedWith(String accountId, IpamPool pool) {
+        return ramService != null
+                && ramService.isResourceSharedWithAccount(pool.getIpamPoolArn(), accountId, pool.getRegion());
     }
 
     /**
@@ -952,6 +978,7 @@ public class Ec2IpamService {
         return ownedPool;
     }
 
+    /** The pool of whichever account has it, with that account. */
     private OwnedPool requireOwnedPool(String region, String ipamPoolId) {
         if (ipamPoolId == null || ipamPoolId.isBlank()) {
             throw new AwsException("MissingParameter", "IpamPoolId is required.", 400);
