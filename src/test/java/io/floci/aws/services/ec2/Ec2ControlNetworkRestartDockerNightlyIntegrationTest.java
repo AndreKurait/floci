@@ -5,6 +5,7 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Network;
+import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.net.Ec2ControlNetwork;
 import io.floci.aws.testing.AwsTestClients;
@@ -32,6 +33,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -49,7 +51,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Floci is killed while an EC2 instance runs on its control network, and started again: the instance, which kept
  * running, reaches its metadata, the AWS endpoint and DNS as before, without a launch to open them, and new instances
- * still start next to it.
+ * still start next to it. And a stopped instance outlives a run in memory on the same port and directory, a state reset
+ * in it included.
  *
  * <p>Floci runs here as a user runs it natively, as a process of its own that starts from what the one before it left
  * on disk and in Docker: the packaged application, which {@code ./mvnw package -DskipTests} makes. In one process a
@@ -135,7 +138,7 @@ class Ec2ControlNetworkRestartDockerNightlyIntegrationTest {
     // endpoint or DNS, or that makes the network again under them.
     @Test
     void anInstanceReachesFlociAgainOnceAKilledFlociIsBack() throws InterruptedException {
-        startFloci();
+        startFloci("persistent");
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, REGION, endpoint())) {
             String vpc = ec2.createVpc(r -> r.cidrBlock("10.195.0.0/16")).vpc().vpcId();
             String subnet = ec2.createSubnet(r -> r.vpcId(vpc).cidrBlock("10.195.1.0/24")).subnet().subnetId();
@@ -147,7 +150,7 @@ class Ec2ControlNetworkRestartDockerNightlyIntegrationTest {
             floci.destroyForcibly().waitFor();
 
             assertNotEquals(0, askFloci(before.getId()).exitCode(), "nothing answers the instance while Floci is gone");
-            startFloci();
+            startFloci("persistent");
             assertFlociAnswers(before.getId(), instance, network);
             InspectContainerResponse after = guestOf(instance);
             assertEquals(before.getId(), after.getId());
@@ -161,25 +164,69 @@ class Ec2ControlNetworkRestartDockerNightlyIntegrationTest {
             assertFlociAnswers(before.getId(), instance, network);
 
             ec2.terminateInstances(r -> r.instanceIds(instance, another));
-            await("both instances terminated").atMost(Duration.ofSeconds(90)).pollInterval(Duration.ofSeconds(1))
-                    .until(() -> "terminated".equals(state(ec2, instance)) && "terminated".equals(state(ec2, another)));
+            awaitState(ec2, instance, "terminated");
+            awaitState(ec2, another, "terminated");
             ec2.deleteSubnet(r -> r.subnetId(subnet));
             ec2.deleteVpc(r -> r.vpcId(vpc));
         }
         // Stopped rather than killed, Floci removes its control network once nothing is on it.
-        floci.destroy();
-        assertTrue(floci.waitFor(60, TimeUnit.SECONDS), () -> "Floci did not stop" + newestLogLines());
+        stopFloci();
         assertFalse(docker.listNetworksCmd().exec().stream().anyMatch(this::isControlNetwork),
                 "a Floci that restarted still removes its control network");
     }
 
+    // Catches: a Floci in memory that takes, as it starts, is reset or stops, the stopped instance the one before it
+    // keeps, with its disk, or the stored state; or that cannot launch in the default VPC, whose network both have under
+    // one name.
+    @Test
+    void aRunInMemoryBetweenTwoOthersLaunchesAndLeavesAStoppedInstanceItsDisk() throws Exception {
+        startFloci("persistent");
+        String instance;
+        String guest;
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, REGION, endpoint())) {
+            instance = launchInTheDefaultVpc(ec2);
+            guest = guestOf(instance).getId();
+            assertEquals(0, ContainerExec.runMerged(docker, guest, new String[]{"sh", "-c", "echo kept > /kept.txt"}, 15)
+                    .exitCode());
+            ec2.stopInstances(r -> r.instanceIds(instance));
+            awaitState(ec2, instance, "stopped");
+        }
+        stopFloci();
+
+        startFloci("memory");
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, REGION, endpoint())) {
+            assertEquals(List.of(), ec2.describeInstances().reservations(), "a run in memory knows no earlier instance");
+            launchInTheDefaultVpc(ec2);
+            HttpRequest reset = HttpRequest.newBuilder(endpoint().resolve("/_floci/state/reset"))
+                    .POST(HttpRequest.BodyPublishers.noBody()).timeout(Duration.ofMinutes(2)).build();
+            assertEquals(200, http.send(reset, HttpResponse.BodyHandlers.discarding()).statusCode());
+        }
+        stopFloci();
+
+        startFloci("persistent");
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, REGION, endpoint())) {
+            assertEquals("stopped", state(ec2, instance));
+            // Its network went to the run in memory, so it does not start again; docker cp still reads its files.
+            assertEquals("kept\n", new String(ContainerFiles.read(docker, guest, "/kept.txt").orElseThrow(),
+                    StandardCharsets.UTF_8));
+            ec2.terminateInstances(r -> r.instanceIds(instance));
+            awaitState(ec2, instance, "terminated");
+        }
+        stopFloci();
+    }
+
+    private void stopFloci() throws InterruptedException {
+        floci.destroy();
+        assertTrue(floci.waitFor(90, TimeUnit.SECONDS), () -> "Floci did not stop" + newestLogLines());
+    }
+
     /** Starts the packaged Floci on what the one before it stored, with its API on loopback, the default. */
-    private void startFloci() {
+    private void startFloci(String storageMode) {
         ProcessBuilder command = new ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "--enable-native-access=ALL-UNNAMED",
                 "-Dfloci.port=" + port,
-                "-Dfloci.storage.mode=persistent",
+                "-Dfloci.storage.mode=" + storageMode,
                 "-Dfloci.storage.persistent-path=" + directory.resolve("data"),
                 "-Dfloci.docker.resource-namespace=" + namespace,
                 "-Dfloci.dns.bridge-listener-enabled=true",
@@ -210,11 +257,19 @@ class Ec2ControlNetworkRestartDockerNightlyIntegrationTest {
         return URI.create("http://127.0.0.1:" + port);
     }
 
+    private String launchInTheDefaultVpc(Ec2Client ec2) {
+        return launch(ec2, null);
+    }
+
     private String launch(Ec2Client ec2, String subnet) {
         String id = ec2.runInstances(r -> r.imageId(AMI).instanceType(InstanceType.T3_MICRO).minCount(1).maxCount(1)
                 .subnetId(subnet)).instances().getFirst().instanceId();
-        awaitOrLog("instance " + id + " to run", Duration.ofMinutes(2), () -> "running".equals(state(ec2, id)));
+        awaitState(ec2, id, "running");
         return id;
+    }
+
+    private void awaitState(Ec2Client ec2, String id, String state) {
+        awaitOrLog("instance " + id + " to be " + state, Duration.ofMinutes(2), () -> state.equals(state(ec2, id)));
     }
 
     private static String state(Ec2Client ec2, String id) {

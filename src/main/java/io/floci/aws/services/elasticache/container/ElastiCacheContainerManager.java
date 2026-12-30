@@ -155,8 +155,8 @@ public class ElastiCacheContainerManager implements ShutdownHook {
     }
 
     /**
-     * Starts a backend container for the given resource id, appending {@code extraServerFlags}
-     * to the Valkey server command line (via the image's {@code VALKEY_EXTRA_FLAGS} hook).
+     * Starts a backend container for the cache of the given {@linkplain CacheRuntimeIds runtime id}, appending
+     * {@code extraServerFlags} to the Valkey server command line (via the image's {@code VALKEY_EXTRA_FLAGS} hook).
      * Cluster-mode nodes use this to pass {@code --cluster-enabled} and announce settings.
      */
     public ElastiCacheContainerHandle start(String groupId, String image, List<String> extraServerFlags,
@@ -182,6 +182,8 @@ public class ElastiCacheContainerManager implements ShutdownHook {
                                             String region, String seedRdbBase64) {
         LOG.infov("Starting ElastiCache backend container for group: {0}", groupId);
         boolean shellLess = isShellLessBackend();
+        String cacheId = CacheRuntimeIds.cacheId(groupId);
+        String accountId = CacheRuntimeIds.accountId(regionResolver, groupId);
 
         String containerName = containerName(groupId);
         Optional<Integer> memoryMb = config.services().elasticache().containerMemoryMb();
@@ -196,7 +198,7 @@ public class ElastiCacheContainerManager implements ShutdownHook {
         // native mode: in Docker mode the JVM reaches the container via its
         // network IP, no host binding needed.
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.ownedIdentityLabels(
-                config, SERVICE, groupId, regionResolver.getAccountId(), region));
+                config, SERVICE, cacheId, accountId, region));
         labels.putAll(BackendNetworks.memberLabels(SERVICE));
         String network = backendNetworks.network(SERVICE, config.services().elasticache().dockerNetwork());
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
@@ -264,10 +266,10 @@ public class ElastiCacheContainerManager implements ShutdownHook {
         String shortId = info.containerId().length() >= 8
                 ? info.containerId().substring(0, 8)
                 : info.containerId();
-        String logGroup = "/aws/elasticache/cluster/" + groupId + "/engine-log";
+        String logGroup = "/aws/elasticache/cluster/" + cacheId + "/engine-log";
         String logStream = logStreamer.generateLogStreamName(shortId);
 
-        Closeable logHandle = logStreamer.attachPolled(
+        Closeable logHandle = logStreamer.attachPolledForAccount(accountId,
                 info.containerId(), logGroup, logStream, region, "elasticache:" + groupId);
         handle.setLogStream(logHandle);
 

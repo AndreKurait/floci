@@ -425,8 +425,8 @@ class ElastiCacheServerlessServiceTest {
         reloadedRuntime.restorePersistedRuntime().join();
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator = ArgumentCaptor.forClass(
                 ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxies).startProxy(eq(original.getBackingCacheClusterId()), any(), anyInt(), anyString(), anyInt(),
-                validator.capture(), eq("account-cache"));
+        verify(proxies).startProxy(eq("111111111111_" + original.getBackingCacheClusterId()), any(), anyInt(),
+                anyString(), anyInt(), validator.capture(), eq("account-cache"));
         assertTrue(validator.getValue().validatePassword("alice", "owner-secret"));
         assertFalse(validator.getValue().validatePassword("alice", "password-a"));
         assertEquals("111111111111", validator.getValue().ownerAccountId());

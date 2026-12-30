@@ -3469,6 +3469,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (vpcNetworkManager != null) {
             vpcNetworkManager.resetNetworks();
         }
+        // Again, with what was made since the teardown: the records are gone when the volume manager deletes the files.
+        reportStoredVolumes();
     }
 
     @Override
@@ -8266,7 +8268,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             eni.setSubnetId(finalSubnetId);
                             eni.setVpcId(vpcId);
                             eni.setOwnerId(callerAccountId());
-                            eni.setDescription(suppliedEni != null ? suppliedEni.getDescription() : null);
+                            eni.setDescription(suppliedEni != null ? suppliedEni.getDescription()
+                                    : launchAddresses.description());
                             eni.setMacAddress(suppliedEni != null ? suppliedEni.getMacAddress() : randomMac());
                             eni.setPrivateIpAddress(privateIp);
                             eni.setPrivateDnsName(AwsRegions.ec2PrivateIpDnsName(privateIp, region));
@@ -11174,6 +11177,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // A reset: the copies started so far belong to the state it wipes. Before the helper is removed (its
             // teardown runs after this one), which cuts short the copies still running.
             ebsDataCopyEpoch.incrementAndGet();
+            reportStoredVolumes();
         }
         if (!config.services().ec2().enabled() || config.services().ec2().mock()) {
             return;
@@ -11247,14 +11251,35 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return;
         }
         volumeBlockDeviceManager.attachedAtShutdown(volumeContainers);
+        reportStoredVolumes();
         if (ephemeral) {
-            volumeBlockDeviceManager.forgottenAtShutdown(
-                    Stream.concat(entriesOfEveryAccount(volumes).stream().map(entry -> entry.value().getVolumeId()),
-                            entriesOfEveryAccount(instances).stream().map(AccountAwareStorageBackend.AccountEntry::value)
-                                    .filter(instance -> instance.getLocalDiskGib() > 0)
-                                    .map(Ec2VolumeBlockDeviceManager::localDiskId)).toList(),
-                    entriesOfEveryAccount(snapshots).stream().map(entry -> entry.value().getSnapshotId()).toList());
+            volumeBlockDeviceManager.forgottenAtShutdown(storedVolumeIds(), storedSnapshotIds());
         }
+    }
+
+    /** Tells the volume manager which volumes and snapshots of its storage are this Floci's: those with a record. */
+    private void reportStoredVolumes() {
+        if (volumeBlockDeviceManager != null) {
+            volumeBlockDeviceManager.stored(storedVolumeIds(), storedSnapshotIds());
+        }
+    }
+
+    /** The IDs of every account's volumes, and those the local disks of its instances have among them. */
+    private List<String> storedVolumeIds() {
+        return Stream.concat(
+                entriesOfEveryAccount(volumes).stream().map(AccountAwareStorageBackend.AccountEntry::value)
+                        .filter(Objects::nonNull).map(Volume::getVolumeId),
+                entriesOfEveryAccount(instances).stream().map(AccountAwareStorageBackend.AccountEntry::value)
+                        .filter(instance -> instance != null && instance.getLocalDiskGib() > 0)
+                        .map(Ec2VolumeBlockDeviceManager::localDiskId)).toList();
+    }
+
+    /** The IDs of every account's snapshots, and those of deleted ones whose file a copy still reads. */
+    private List<String> storedSnapshotIds() {
+        return Stream.concat(
+                entriesOfEveryAccount(snapshots).stream().map(AccountAwareStorageBackend.AccountEntry::value)
+                        .filter(Objects::nonNull).map(Snapshot::getSnapshotId),
+                snapshotFileHolds.deletedWhileHeld().stream()).toList();
     }
 
     /** Whether {@code principal} manages the instance, as its operator says. */
@@ -32122,6 +32147,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(ip -> ip.getAssociation() != null && (ip.isPrimary() || !primaryOnly))
                 .map(ip -> property.apply(ip.getAssociation()))
                 .anyMatch(value -> value != null && matchesValue(values, value));
+    }
+
+    /** Reads the named interface without seeding defaults or persisting a stale attachment's release. */
+    NetworkInterface networkInterfaceForAttribute(String region, String id) {
+        return describeNetworkInterfaces(callerAccountId(), region, List.of(id), List.of(), 0, null, true, false)
+                .networkInterfaces().getFirst();
     }
 
     public NetworkInterfaceListResult describeNetworkInterfaces(String region, List<String> networkInterfaceIds,

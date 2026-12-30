@@ -1977,7 +1977,8 @@ public class VpcNetworkManager implements AccountPurgeable {
         if (enabled()) {
             for (Network network : networksToReset()) {
                 Map<String, String> labels = network.getLabels() == null ? Map.of() : network.getLabels();
-                if (!ALIASES.consistent(network.getName(), labels) || !ownedByThisDeployment(labels)) {
+                if (!ALIASES.consistent(network.getName(), labels) || !ownedByThisDeployment(labels)
+                        || holdsInstanceOfAnotherState(network)) {
                     continue;
                 }
                 disconnectAll(network);
@@ -2276,6 +2277,8 @@ public class VpcNetworkManager implements AccountPurgeable {
                             new VpcNetworkOwner(accountId, region, vpcId), BridgeGatewayRelay.subnetsOfCreated(network));
                     continue;
                 }
+                // Also one with an instance another state directory keeps: a VPC of this Floci, the default one first,
+                // takes the network over by its name, and Docker refuses the addresses the other's containers hold.
                 if (!reap) {
                     continue;
                 }
@@ -2308,6 +2311,16 @@ public class VpcNetworkManager implements AccountPurgeable {
                                 .toList())
                         .exec(),
                 Network::getId);
+    }
+
+    /**
+     * Whether a container is on the network, running or not, that {@link FlociOwnership#keptByAnotherState another
+     * state directory keeps}, such as a stopped instance: Docker does not start a container again whose network is
+     * gone. Without one the network goes, as the other Floci makes it again when it needs it, and its range is free.
+     */
+    private boolean holdsInstanceOfAnotherState(Network network) {
+        return dockerClient.listContainersCmd().withShowAll(true).withNetworkFilter(List.of(network.getId())).exec()
+                .stream().anyMatch(container -> FlociOwnership.keptByAnotherState(config, container.getLabels()));
     }
 
     /**

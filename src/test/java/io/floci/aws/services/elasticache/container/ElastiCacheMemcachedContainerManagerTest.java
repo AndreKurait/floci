@@ -126,7 +126,7 @@ class ElastiCacheMemcachedContainerManagerTest {
             when(elasticache.dockerNetwork()).thenReturn(Optional.empty());
 
             RegionResolver regionResolver = mock(RegionResolver.class);
-            when(regionResolver.getAccountId()).thenReturn("000000000000");
+            when(regionResolver.getDefaultAccountId()).thenReturn("000000000000");
             when(regionResolver.getDefaultRegion()).thenReturn("us-east-1");
 
             ElastiCacheMemcachedContainerManager manager = new ElastiCacheMemcachedContainerManager(
@@ -254,7 +254,7 @@ class ElastiCacheMemcachedContainerManagerTest {
                         new ContainerLifecycleManager.EndpointInfo("127.0.0.1", 11211))));
         when(lifecycleManager.isDockerReachable()).thenReturn(false);
         ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
-        when(logStreamer.attachPolled(any(), any(), any(), any(), any()))
+        when(logStreamer.attachPolledForAccount(any(), any(), any(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("log attach failed after daemon went away"));
 
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
