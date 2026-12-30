@@ -1,5 +1,8 @@
 name: Compatibility Tests
 'on':
+  push:
+    branches:
+    - candidate/compat-*
   pull_request:
     types:
     - opened
