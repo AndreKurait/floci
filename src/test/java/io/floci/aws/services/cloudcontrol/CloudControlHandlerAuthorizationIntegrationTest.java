@@ -22,6 +22,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.time.Duration;
+import java.util.List;
 
 import static io.floci.aws.services.cloudcontrol.CloudControlRequests.JSON;
 import static io.floci.aws.services.cloudcontrol.CloudControlRequests.cloudControl;
@@ -32,6 +33,7 @@ import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -265,6 +267,33 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         assertEquals("SUCCESS", delete("AWS::SSM::Parameter", name, null, ROOT).path("OperationStatus").asString());
     }
 
+    /** AWS reads the resource first, and the answer and the patch's own tests tell what was read. */
+    @Test
+    void anUpdateNeedsTheReadHandlersCallTooBeforeItTellsOrChangesAnything() {
+        String group = uniqueName("cc-group");
+        create("AWS::Logs::LogGroup", properties("LogGroupName", group).put("RetentionInDays", 7), null, ROOT);
+        String retention = statement("Allow", "logs:PutRetentionPolicy", "*");
+        String writer = role(cloudFormationTrust(), retention);
+        String change = "[{\"op\":\"replace\",\"path\":\"/RetentionInDays\",\"value\":14}]";
+
+        for (String patch : List.of("[]", "[{\"op\":\"test\",\"path\":\"/RetentionInDays\",\"value\":1}]", change)) {
+            cloudControl("UpdateResource", request("AWS::Logs::LogGroup", writer).put("Identifier", group)
+                    .put("PatchDocument", patch), ROOT).statusCode(403)
+                    .body("__type", equalTo("AccessDeniedException"))
+                    .body(containsString("DescribeLogGroups"))
+                    .body(not(containsString("RetentionInDays")))
+                    .body(not(containsString("mismatch")));
+        }
+        JsonNode kept = MAPPER.readTree(cloudControl("GetResource", request("AWS::Logs::LogGroup", null)
+                .put("Identifier", group), ROOT).statusCode(200).extract().asString());
+        assertEquals(7, MAPPER.readTree(kept.at("/ResourceDescription/Properties").asString()).path("RetentionInDays")
+                .asInt(), kept::toString);
+
+        String reader = role(cloudFormationTrust(), retention + "," + statement("Allow", "logs:DescribeLogGroups", "*"));
+        JsonNode updated = update("AWS::Logs::LogGroup", group, reader, change);
+        assertEquals("SUCCESS", updated.path("OperationStatus").asString(), updated::toString);
+    }
+
     @Test
     void anUpdateNeedsItsHandlersCallAllowedToTheRole() {
         String name = uniqueName("cc-param");
@@ -473,8 +502,12 @@ class CloudControlHandlerAuthorizationIntegrationTest {
 
     /** The terminal event of an update, made as {@code role}, that replaces the resource's {@code Value}. */
     private static JsonNode update(String type, String identifier, String role) {
+        return update(type, identifier, role, "[{\"op\":\"replace\",\"path\":\"/Value\",\"value\":\"w\"}]");
+    }
+
+    private static JsonNode update(String type, String identifier, String role, String patch) {
         JsonNode accepted = event(cloudControl("UpdateResource", request(type, role).put("Identifier", identifier)
-                .put("PatchDocument", "[{\"op\":\"replace\",\"path\":\"/Value\",\"value\":\"w\"}]"), ROOT));
+                .put("PatchDocument", patch), ROOT));
         assertEquals("IN_PROGRESS", accepted.path("OperationStatus").asString(), accepted::toString);
         return CloudControlWaits.awaitCreateProgress(accepted.path("RequestToken").asString(), JSON, ROOT, TIMEOUT);
     }

@@ -69,8 +69,10 @@ public class CloudControlJsonHandler {
         String identifier = JsonNodes.asText(request.path("Identifier"));
         String roleArn = assumableRole(request, accountId);
         return progressResponse(service.updateResource(region, accountId, typeName, identifier,
-                JsonNodes.asText(request.path("PatchDocument")), (model, before, after) -> authorizer.refusal(
-                        typeName, Handler.UPDATE, identifier, model, roleArn, region, accountId),
+                JsonNodes.asText(request.path("PatchDocument")),
+                model -> authorizer.refusal(typeName, Handler.READ, identifier, model, roleArn, region, accountId),
+                (model, before, after) -> authorizer.refusal(typeName, Handler.UPDATE, identifier, model, roleArn,
+                        region, accountId),
                 asRequested(roleArn, region, accountId)));
     }
 
