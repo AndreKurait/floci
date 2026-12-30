@@ -156,12 +156,17 @@ public class WebIdentityTrustPolicyEvaluator {
         return TrustPolicyStatements.denies(stmt) ? Match.DENY : Match.ALLOW;
     }
 
+    /** Whether a trust policy's statement is about assuming the role with a web identity. */
+    static boolean aboutAssuming(JsonNode statement) {
+        return actionApplies(statement, WEB_IDENTITY_ACTION);
+    }
+
     /**
      * True when the statement's action element covers {@code action}, the assume itself or the
      * {@code sts:TagSession} a tagged assume also needs. Action names are case-insensitive in AWS
      * policy documents, and wildcards are honoured.
      */
-    private boolean actionApplies(JsonNode stmt, String action) {
+    private static boolean actionApplies(JsonNode stmt, String action) {
         JsonNode element = stmt.get("Action");
         if (element != null) {
             return matchesAction(element, action);
@@ -173,7 +178,7 @@ public class WebIdentityTrustPolicyEvaluator {
         return false;
     }
 
-    private boolean matchesAction(JsonNode actionNode, String action) {
+    private static boolean matchesAction(JsonNode actionNode, String action) {
         if (actionNode.isString()) {
             return IamPolicyEvaluator.globMatches(JsonNodes.asText(actionNode), action);
         }

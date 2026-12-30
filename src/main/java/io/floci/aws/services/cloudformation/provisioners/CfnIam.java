@@ -63,13 +63,14 @@ public class CfnIam {
 
     /**
      * Creates a role. {@code owned} says the stack made a role of this name before: while that one is there this
-     * answers as IAM does for a taken name, which an update takes for the role it goes on to change, and
-     * {@code iam:CreateRole} is not asked for, as nothing is created.
+     * answers as IAM does for a taken name, which an update takes for the role it goes on to change. Nothing is
+     * created then, so {@code iam:CreateRole} is not asked for, and no value the role has already is held to what a
+     * new role's has to be.
      */
     IamRole createRole(boolean owned, String roleName, String path, String trustPolicy, String description,
                        int maxSessionDuration, Integer maxSigninSessionDuration, Map<String, String> tags,
                        String permissionsBoundary) {
-        if (owned && access.enforces() && held(() -> iam.getRole(roleName)).isPresent()) {
+        if (owned && held(() -> iam.getRole(roleName)).isPresent()) {
             throw alreadyExists("Role with name " + roleName + " already exists.");
         }
         Map<String, String> form = form("RoleName", roleName, "Path", path, "AssumeRolePolicyDocument", trustPolicy,
@@ -122,16 +123,18 @@ public class CfnIam {
         return limit == null || limit.equals(role.getMaxSigninSessionDuration());
     }
 
-    /** Updates the trust policy and answers it as the role holds it then. */
-    String updateAssumeRolePolicy(String roleName, String document) {
-        if (access.enforces()) {
-            IamRole role = iam.getRole(roleName);
-            if (sameJson(document, iam.renderAssumeRolePolicy(role.getAssumeRolePolicyDocument()))) {
-                return role.getAssumeRolePolicyDocument();
-            }
+    /**
+     * Updates the trust policy and answers it as the role holds it then. One the role has already is not written
+     * again. {@code former} says that the stack goes back to it, so it is not held to what a new one has to be.
+     */
+    String updateAssumeRolePolicy(String roleName, String document, boolean former) {
+        IamRole role = iam.getRole(roleName);
+        if (sameJson(document, iam.renderAssumeRolePolicy(role.getAssumeRolePolicyDocument()))) {
+            return role.getAssumeRolePolicyDocument();
         }
         requireTrustUpdate(roleName, document);
-        return iam.updateAssumeRolePolicy(roleName, document);
+        return former ? iam.updateFormerAssumeRolePolicy(roleName, document)
+                : iam.updateAssumeRolePolicy(roleName, document);
     }
 
     void restoreAssumeRolePolicy(String roleName, String document) {

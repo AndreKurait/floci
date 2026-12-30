@@ -744,6 +744,33 @@ refused with `Invalid principal in policy: "AWS":"<value>"` and `Invalid princip
 error at position (<line>,<column>)`, which is where its value begins. A type in other letters, as
 `service`, is stored as before: no recording tells what AWS answers one.
 
+A trust policy for an OpenID Connect provider that many organizations share has to say whose users it is for. The
+user guide calls this
+[identity-provider controls](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html):
+"For recognized shared OpenID Connect (OIDC) identity providers (IdPs), IAM requires explicit evaluation of specific
+claims in role trust policies." So each statement that lets such a provider's users assume the role, by
+`sts:AssumeRoleWithWebIdentity`, has to compare one of the condition keys the guide lists for the provider:
+
+| Provider | Condition key |
+|---|---|
+| Amazon Cognito (`cognito-identity.amazonaws.com`), Pulumi Cloud, sandboxes.cloud, Vercel's global endpoint | `<provider>:aud` |
+| GitHub Actions (`token.actions.githubusercontent.com`) | `<provider>:sub` or `<provider>:job_workflow_ref` |
+| Azure Sentinel | `sts:RoleSessionName` |
+| Buildkite, Codefresh, DVC Studio, GitHub audit log streaming, GitHub vstoken, GitLab (`gitlab.com`), IBM Turbonomic, Scalr, Shisho Cloud, Terraform Cloud (`app.terraform.io`), Upbound | `<provider>:sub` |
+
+It has to be compared with `StringEquals`, `StringLike` or `StringEqualsIgnoreCase`, and by `StringLike` with something
+other than `*`. Otherwise `CreateRole` and `UpdateAssumeRolePolicy`, and a stack's role, are refused with `Trust
+policy with trusted principal cognito-identity.amazonaws.com must evaluate, using StringEquals, StringLike or
+StringEqualsIgnoreCase, cognito-identity.amazonaws.com:aud which is not scoped to all.`, as AWS's evaluation suite
+[records it](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/cognito-identity__iam/check_cognito_trust_without_an_aud_condition_rejected_by_iam.py)
+for Amazon Cognito; where the guide lists two keys, Floci names both. A role stored before keeps its trust policy, as
+such controls "will not be evaluated by IAM for existing OIDC role trust policies". In the China Regions the guide lists
+Amazon Cognito as `cognito-identity.cn-north-1.amazonaws.com.cn`. An operator with a set qualifier or
+`IfExists` is taken too, and so is `*` beside another value, as neither the guide nor the recording tells what AWS makes
+of them. A stack keeps such a trust policy through an update that leaves it as it is, and `RollbackStack` puts it back.
+The providers and their keys are in `src/main/resources/aws/iam-principal-types.json`, generated from the tables of both
+guides.
+
 A managed policy, on `CreatePolicy` and `CreatePolicyVersion`, has the elements of the
 [policy grammar](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html) and no others. An
 element of another name, `Action` beside `NotAction` or `Resource` beside `NotResource` in one statement, and a

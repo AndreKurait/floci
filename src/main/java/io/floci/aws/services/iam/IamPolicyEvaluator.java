@@ -2487,6 +2487,11 @@ public class IamPolicyEvaluator {
         return new ParsedOperator(quantifier, baseOp, ifExists);
     }
 
+    /** The operator a condition compares with, without its set qualifier and {@code IfExists}. */
+    static String baseOperator(String operator) {
+        return parseOperator(operator).baseOp();
+    }
+
     /**
      * Returns whether {@link #evaluate} understands a condition operator, including its
      * {@code ForAllValues:}/{@code ForAnyValue:} prefix and {@code IfExists} suffix. An unknown
