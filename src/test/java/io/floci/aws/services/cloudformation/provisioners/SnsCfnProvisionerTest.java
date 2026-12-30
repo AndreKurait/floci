@@ -1063,10 +1063,12 @@ class SnsCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(resource));
 
-        verify(sns).setSubscriptionAttribute("arn:prior", "RawMessageDelivery", "true", REGION);
-        verify(sns).setSubscriptionAttribute("arn:prior", "FilterPolicy", "", REGION);
-        verify(sns).setSubscriptionAttribute("arn:prior", "FilterPolicyScope", "MessageAttributes", REGION);
+        verify(sns).restoreSubscriptionAttribute("arn:prior", "RawMessageDelivery", "true", REGION);
+        verify(sns).restoreSubscriptionAttribute("arn:prior", "FilterPolicy", "", REGION);
+        verify(sns).restoreSubscriptionAttribute("arn:prior", "FilterPolicyScope", "MessageAttributes", REGION);
         verify(sns, never()).setSubscriptionAttribute(anyString(), eq("RedrivePolicy"), anyString(), anyString());
+        verify(sns, never()).restoreSubscriptionAttribute(
+                anyString(), eq("RedrivePolicy"), anyString(), anyString());
         assertEquals(Map.of("Arn", "arn:prior"), resource.getAttributes());
     }
 
@@ -1089,8 +1091,8 @@ class SnsCfnProvisionerTest {
         assertRefused("InvalidParameter", "Invalid parameter: RedrivePolicy",
                 () -> provisioner.provision(resource, refused, subscriptionUpdate(null)));
 
-        verify(sns).setSubscriptionAttribute("arn:prior", "FilterPolicy", "", REGION);
-        verify(sns).setSubscriptionAttribute("arn:prior", "FilterPolicyScope", "MessageBody", REGION);
+        verify(sns).restoreSubscriptionAttribute("arn:prior", "FilterPolicy", "", REGION);
+        verify(sns).restoreSubscriptionAttribute("arn:prior", "FilterPolicyScope", "MessageBody", REGION);
         assertEquals(Map.of("Arn", "arn:prior"), resource.getAttributes());
     }
 

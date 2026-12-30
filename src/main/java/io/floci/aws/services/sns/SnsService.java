@@ -1310,6 +1310,10 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (topicMaxMessageSize(topicArn, region) > DEFAULT_MAX_MESSAGE_SIZE) {
             requireLargePayloadProtocol(protocol);
         }
+        if (attributes != null) {
+            SnsFilterPolicyCheck.require(attributes.get("FilterPolicy"), "Attributes Reason: FilterPolicy",
+                    objectMapper);
+        }
 
         String queueOwner = "sqs".equals(protocol) && endpoint != null
                 ? endpointAccount(protocol, endpoint, AwsArnUtils.accountOrDefault(topicArn, subscriber)) : null;
@@ -1933,6 +1937,17 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public void setSubscriptionAttribute(String subscriptionArn, String attributeName,
                                          String attributeValue, String region) {
+        writeSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region, false);
+    }
+
+    /** Gives a subscription back an attribute it had before a stack update that failed. */
+    public void restoreSubscriptionAttribute(String subscriptionArn, String attributeName,
+                                             String attributeValue, String region) {
+        writeSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region, true);
+    }
+
+    private void writeSubscriptionAttribute(String subscriptionArn, String attributeName, String attributeValue,
+                                            String region, boolean restoring) {
         if (SUBSCRIPTION_REDRIVE_POLICY.equals(attributeName)) {
             String caller = regionResolver.getAccountId();
             String owner = RequestScopes.callAs(AwsArnUtils.accountOrDefault(subscriptionArn, caller),
@@ -1942,13 +1957,13 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                     AwsArnUtils.accountOrDefault(subscriptionArn, caller));
         }
         asSubscriptionHolder(subscriptionArn, region, () -> {
-            updateSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region);
+            updateSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region, restoring);
             return null;
         });
     }
 
     private void updateSubscriptionAttribute(String subscriptionArn, String attributeName,
-                                             String attributeValue, String region) {
+                                             String attributeValue, String region, boolean restoring) {
         if (attributeName == null || attributeName.isBlank()) {
             throw new AwsException("InvalidParameter", "AttributeName is required.", 400);
         }
@@ -1962,6 +1977,11 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                     .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist.", 404));
             if ("firehose".equals(sub.getProtocol()) && SUBSCRIPTION_ROLE_ARN.equals(attributeName)) {
                 requireFirehoseRoleArn(attributeValue);
+            }
+            // A policy the subscription has is no change, however it came to have it.
+            if ("FilterPolicy".equals(attributeName) && !restoring
+                    && !Objects.equals(attributeValue, sub.getAttributes().get(attributeName))) {
+                SnsFilterPolicyCheck.require(attributeValue, "FilterPolicy", objectMapper);
             }
             sub.getAttributes().put(attributeName, attributeValue);
             subscriptionStore.put(key, sub);
@@ -2730,7 +2750,12 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
      * ordinary key named {@code $or} and is matched as one.
      */
     private static boolean isOrOperator(String key, JsonNode value) {
-        if (!"$or".equals(key) || value == null || !value.isArray() || value.size() < 2) {
+        return holdsOrClauses(key, value) && value.size() > 1;
+    }
+
+    /** Whether {@code value} is what {@link #isOrOperator} asks for, however few objects it holds. */
+    static boolean holdsOrClauses(String key, JsonNode value) {
+        if (!"$or".equals(key) || value == null || !value.isArray() || value.isEmpty()) {
             return false;
         }
         for (JsonNode clause : value) {
@@ -2745,6 +2770,11 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             }
         }
         return true;
+    }
+
+    /** The match types of event-ruler, which also has {@code exactly}; SNS's guide does not name that one. */
+    static boolean isMatchType(String name) {
+        return "exactly".equals(name) || !"$or".equals(name) && RESERVED_POLICY_KEYWORDS.contains(name);
     }
 
     /**

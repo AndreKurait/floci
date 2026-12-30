@@ -105,7 +105,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     public boolean rollbackUpdate(StackResource resource) {
         JsonNode subscription = CfnRollback.updateSnapshot(resource, SUBSCRIPTION_SNAPSHOT_ATTR);
         if (subscription != null) {
-            subscription.path("attributes").properties().forEach(attribute -> snsService.setSubscriptionAttribute(
+            subscription.path("attributes").properties().forEach(attribute -> snsService.restoreSubscriptionAttribute(
                     CfnRollback.snapshotText(subscription, "subscriptionArn"), attribute.getKey(),
                     JsonNodes.asText(attribute.getValue()), CfnRollback.snapshotText(subscription, "region")));
             resource.getAttributes().remove(SUBSCRIPTION_SNAPSHOT_ATTR);
@@ -497,7 +497,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             Map<String, String> prior = new LinkedHashMap<>();
             CfnRollback.guarded(r, ctx, false, () -> { },
                     () -> prior.forEach((name, value) ->
-                            snsService.setSubscriptionAttribute(subscriptionArn, name, value, ctx.region())),
+                            snsService.restoreSubscriptionAttribute(subscriptionArn, name, value, ctx.region())),
                     () -> {
                         for (String name : SUBSCRIPTION_ATTRIBUTES) {
                             if (attributes.containsKey(name) || ctx.previouslyDeclared(name)) {
