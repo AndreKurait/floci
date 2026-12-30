@@ -824,12 +824,25 @@
     "required": ["FileSystemId", "SecurityGroups", "SubnetId"],
     "types": {"FileSystemId": "string", "Id": "string", "IpAddress": "string", "IpAddressType": "string", "Ipv6Address": "string", "SecurityGroups": "array", "SubnetId": "string"}
   },
+  "AWS::EKS::Addon": {
+    "primaryIdentifier": ["ClusterName", "AddonName"],
+    "readOnly": ["Arn"],
+    "writeOnly": ["ResolveConflicts", "PreserveOnDelete", "PodIdentityAssociations"],
+    "required": ["ClusterName", "AddonName"],
+    "types": {"AddonName": "string", "AddonVersion": "string", "Arn": "string", "ClusterName": "string", "ConfigurationValues": "string", "NamespaceConfig": "object", "PodIdentityAssociations": "array", "PreserveOnDelete": "boolean", "ResolveConflicts": "string", "ServiceAccountRoleArn": "string", "Tags": "array"}
+  },
   "AWS::EKS::Cluster": {
     "primaryIdentifier": ["Name"],
     "readOnly": ["Id", "Arn", "Endpoint", "CertificateAuthorityData", "CertificateAuthority/Data", "CertificateAuthority/Active/Id", "CertificateAuthority/Active/ActivatedBy", "ClusterSecurityGroupId", "EncryptionConfigKeyArn", "OpenIdConnectIssuerUrl", "KubernetesNetworkConfig/ServiceIpv6Cidr"],
     "writeOnly": ["AccessConfig/BootstrapClusterCreatorAdminPermissions", "BootstrapSelfManagedAddons", "Force", "RollbackConfig", "ActiveCertificateAuthorityId"],
     "required": ["RoleArn", "ResourcesVpcConfig"],
     "types": {"AccessConfig": "object", "ActiveCertificateAuthorityId": "string", "Arn": "string", "BootstrapSelfManagedAddons": "boolean", "CertificateAuthority": "object", "CertificateAuthorityData": "string", "ClusterSecurityGroupId": "string", "ComputeConfig": "object", "ControlPlaneScalingConfig": "object", "DeletionProtection": "boolean", "EncryptionConfig": "array", "EncryptionConfigKeyArn": "string", "Endpoint": "string", "Force": "boolean", "Id": "string", "KubeApiServerConfig": "object", "KubeControllerManagerConfig": "object", "KubeSchedulerConfig": "object", "KubernetesNetworkConfig": "object", "Logging": "object", "Name": "string", "OpenIdConnectIssuerUrl": "string", "OutpostConfig": "object", "RemoteNetworkConfig": "object", "ResourcesVpcConfig": "object", "RoleArn": "string", "RollbackConfig": "object", "StorageConfig": "object", "Tags": "array", "UpgradePolicy": "object", "Version": "string", "ZonalShiftConfig": "object"}
+  },
+  "AWS::EKS::FargateProfile": {
+    "primaryIdentifier": ["ClusterName", "FargateProfileName"],
+    "readOnly": ["Arn"],
+    "required": ["ClusterName", "PodExecutionRoleArn", "Selectors"],
+    "types": {"Arn": "string", "ClusterName": "string", "FargateProfileName": "string", "PodExecutionRoleArn": "string", "Selectors": "array", "Subnets": "array", "Tags": "array"}
   },
   "AWS::EKS::Nodegroup": {
     "primaryIdentifier": ["Id"],
