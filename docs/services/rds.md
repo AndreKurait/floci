@@ -2030,22 +2030,25 @@ in one created from `template0` the first time a client connects to it, and make
 The master and the other members of `rds_superuser` can also create `dblink`, `pg_cron`, `pg_stat_statements` and `vector`,
 which PostgreSQL does not mark trusted, on PostgreSQL 13 and later, as on RDS. The master stays a role without
 `SUPERUSER` (`is_superuser` is `off`) and still cannot run `CREATE ROLE ... SUPERUSER`, `ALTER SYSTEM` or
-`COPY ... PROGRAM`. Floci marks the control files of those extensions trusted when the container starts, so
-PostgreSQL runs their script as the bootstrap superuser, which differs from AWS, where the catalog does not report
-them trusted. The event trigger `floci_extension_guard`, installed in every database beside the two above, refuses
-`CREATE EXTENSION` and `ALTER EXTENSION` of them with `42501` and rolls the command back for a role that is neither
-a superuser nor a member of `rds_superuser`, so such a role gets no more than the trusted-extension rules give it. A
-session that cannot be given the guard is refused at login. The guard checks the current role, as PostgreSQL has
-restored it when the command ends, so a role set with `SET ROLE` or the owner of a `SECURITY DEFINER` function that
-runs the command is the one judged. The backend image must ship the extension. To use `pg_cron`, configure PostgreSQL at
-startup to include `pg_cron` in `shared_preload_libraries`. Install it in the database named by
-`cron.database_name` (set this in the same startup configuration to select a different database).
-The master can then grant other users `USAGE` on the `cron` schema. To collect statistics with
-`pg_stat_statements`, preload it through the backend startup configuration as well. Floci does not apply either of these
-settings from DB or DB cluster parameter groups to PostgreSQL. An image
-without `pg_config`, or with read-only control files, still starts: the control files stay untrusted, Floci logs a
-warning with the script's output, and the master gets PostgreSQL's own `must be superuser` refusal for these
-extensions.
+`COPY ... PROGRAM`. Nor can it grant `pg_execute_server_program`, `pg_read_server_files` or
+`pg_write_server_files`, since nobody reaches the host on RDS. PostgreSQL 15 and earlier would let it, so there Floci
+marks these three roles, which cannot sign in, as superusers, which only a superuser may grant. A membership in them
+from an earlier version or a snapshot is revoked, and a function, a view or a table that belongs to one of them goes to
+`rds_superuser`, each with a warning in the instance's log. Floci marks the control files
+of those extensions trusted when the container starts, so PostgreSQL runs their script as the bootstrap superuser,
+which differs from AWS, where the catalog does not report them trusted. The event trigger `floci_extension_guard`,
+installed in every database beside the two above, refuses `CREATE EXTENSION` and `ALTER EXTENSION` of them with
+`42501` and rolls the command back for a role that is neither a superuser nor a member of `rds_superuser`, so such a
+role gets no more than the trusted-extension rules give it. A session that cannot be given the guard is refused at
+login. The guard checks the current role, as PostgreSQL has restored it when the command ends, so a role set with `SET
+ROLE` or the owner of a `SECURITY DEFINER` function that runs the command is the one judged. The backend image must
+ship the extension. To use `pg_cron`, configure PostgreSQL at startup to include `pg_cron` in
+`shared_preload_libraries`. Install it in the database named by `cron.database_name` (set this in the same startup
+configuration to select a different database). The master can then grant other users `USAGE` on the `cron` schema. To
+collect statistics with `pg_stat_statements`, preload it through the backend startup configuration as well. Floci does
+not apply either of these settings from DB or DB cluster parameter groups to PostgreSQL. An image without `pg_config`,
+or with read-only control files, still starts: the control files stay untrusted, Floci logs a warning with the
+script's output, and the master gets PostgreSQL's own `must be superuser` refusal for these extensions.
 
 Like any role that is not a superuser, it also cannot set a parameter PostgreSQL leaves to superusers, such as
 `log_min_duration_statement`, nor store a custom placeholder parameter as a role default.
