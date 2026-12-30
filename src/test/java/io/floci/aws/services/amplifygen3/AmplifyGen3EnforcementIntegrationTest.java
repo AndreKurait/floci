@@ -26,6 +26,7 @@ import java.util.zip.ZipOutputStream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.createBucket;
+import static io.floci.aws.testing.EnforcementFixtures.createRole;
 import static io.floci.aws.testing.EnforcementFixtures.createUser;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.putUserPolicy;
@@ -33,7 +34,6 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
-import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -91,6 +91,7 @@ class AmplifyGen3EnforcementIntegrationTest {
 
     @Test
     void aDeploymentsArnAndTagsDecide() {
+        makeRole();
         String app = app("dev");
         String deployments = "/apps/" + app + "/environments/preview/deployments";
         String upload = gen3(ACCOUNT).body("{\"ZipUpload\":{\"Digest\":\"" + PresignedUploads.sha256(new byte[] {1})
@@ -182,6 +183,7 @@ class AmplifyGen3EnforcementIntegrationTest {
     /** A visitor has no AWS credentials, and IAM decides alone who may route the site. */
     @Test
     void aSiteIsServedToAnyoneAndRoutedByWhoMay() throws Exception {
+        makeRole();
         String app = app("dev");
         String environment = "/apps/" + app + "/environments/preview";
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -227,6 +229,14 @@ class AmplifyGen3EnforcementIntegrationTest {
         gen3(key).body("{\"DomainName\":\"www." + app + ".test\",\"DnsManagementType\":\"MANUAL\",\"Routing\":"
                         + "{\"alias\":{\"AliasArn\":\"" + ARNS + app + "/environment/preview/alias/preview\"}}}").when()
                 .post("/apps/" + app + "/domains").then().statusCode(201);
+    }
+
+    /** The execution role of every app here, which a deployment needs Amplify to assume. */
+    private void makeRole() {
+        createRole(cleanup, endpoint.getPort(), ACCOUNT, "/", ROLE.substring(ROLE.lastIndexOf('/') + 1), """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Principal":{"Service":"amplifygen3.amazonaws.com"},"Action":"sts:AssumeRole"}]}""",
+                policyOf(statement("Deny", "*", "*")));
     }
 
     private String deployment(String deployments, String upload, String stage) {
@@ -358,12 +368,11 @@ class AmplifyGen3EnforcementIntegrationTest {
 
         policy(statement("Allow", "amplifygen3:GetBranch", "*") + ","
                 + statement("Allow", "amplifygen3:Connect", branch.arn() + "-2"));
-        forbidden(signed(branch, key), "is not authorized to perform: amplifygen3:Connect on resource: \""
-                + branch.arn() + "\" because no identity-based policy allows");
+        forbidden(signed(branch, key));
         policy(statement("Allow", "amplifygen3:Connect", branch.arn()));
         connected(signed(branch, key));
         policy(statement("Allow", "*", "*") + "," + statement("Deny", "amplifygen3:Connect", branch.arn()));
-        forbidden(signed(branch, key), "with an explicit deny");
+        forbidden(signed(branch, key));
 
         connected(signed(branch, ACCOUNT));
         connected(backend(branch).header("apikey", "publishable"));
@@ -374,7 +383,7 @@ class AmplifyGen3EnforcementIntegrationTest {
     void aSignedRequestToABackendNeedsAKeyThatIamKnows() {
         Gen3Branch branch = branch("000000000000");
 
-        forbidden(signed(branch, uniqueName("nobody")), "The security token included in the request is invalid");
+        forbidden(signed(branch, uniqueName("nobody")));
         connected(signed(branch, "test"));
     }
 
@@ -402,9 +411,9 @@ class AmplifyGen3EnforcementIntegrationTest {
         request.when().get("/nothing").then().statusCode(404).body("code", equalTo("NOT_FOUND"));
     }
 
-    private static void forbidden(RequestSpecification request, String message) {
+    private static void forbidden(RequestSpecification request) {
         request.when().get("/nothing").then().statusCode(403).body("code", equalTo("FORBIDDEN"))
-                .body("message", containsString(message));
+                .body("message", equalTo("Forbidden"));
     }
 
     private String user() {

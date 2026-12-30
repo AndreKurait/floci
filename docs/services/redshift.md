@@ -10,9 +10,9 @@ Floci emulates Amazon Redshift by managing a real [PostgreSQL](https://www.postg
 
 > **Always read the host and port from `DescribeClusters`** rather than assuming a fixed port. PostgreSQL listens on `5432` *inside* the container; the port you connect to is dynamically assigned on the host and returned as `Clusters[0].Endpoint.Port`. Redshift's conventional port is `5439`, but the emulator does not bind it: use whatever `DescribeClusters` reports.
 
-The PostgreSQL image uses an anonymous volume, which Floci removes with the container and does not reattach to a replacement: if the physical container survives a Floci restart it is adopted and its data is kept, but if the container itself is gone (host reboot, `docker rm`, a pruned dev box) the cluster comes back empty. Use `CreateClusterSnapshot` / `RestoreFromClusterSnapshot` to preserve data explicitly. Failed recovery preserves an adopted container and its volume. Once reboot teardown begins, a failed reboot retains its pre-reboot dump for manual recovery, under `<persistent-path>/redshift-dumps/<account>/reboots/`. A failed proxy stop preserves the original database container.
+The PostgreSQL image uses an anonymous volume, which Floci removes with the container and does not reattach to a replacement: if the physical container survives a Floci restart it is adopted and its data is kept, but if the container itself is gone (host reboot, `docker rm`, a pruned dev box) the cluster comes back empty. Use `CreateClusterSnapshot` / `RestoreFromClusterSnapshot` to preserve data explicitly. Failed recovery preserves an adopted container and its volume. `RebootCluster` restarts the container, so all databases, users and grants stay. A cluster that does not come back is `unavailable` and keeps its container: send `RebootCluster` again. A new `NodeType` changes the connection limit of the clusters that are created or restored with it, not that of a running one.
 
-`POST /_floci/state/reset` removes the clusters of every account with their containers, and all dumps, those of failed reboots included. While it runs, a change to a cluster or snapshot is refused with `ServiceUnavailable` (503). A reset waits up to 15 seconds for changes under way and answers 503 when they take longer. When a container cannot be removed it fails, keeps that cluster and the rest of the state, and can be sent again. A container that Floci has not started or taken over since its own start is left behind, with a warning in the log, when no Docker daemon answers.
+`POST /_floci/state/reset` removes the clusters of every account with their containers, and all dumps. While it runs, a change to a cluster or snapshot is refused with `ServiceUnavailable` (503). A reset waits up to 15 seconds for changes under way and answers 503 when they take longer. When a container cannot be removed it fails, keeps that cluster and the rest of the state, and can be sent again. A container that Floci has not started or taken over since its own start is left behind, with a warning in the log, when no Docker daemon answers.
 
 Snapshot-dump and catalog-seed uploads retry transient Docker I/O failures for up to six attempts with a fresh upload each time. The SQL commands themselves are not retried. An exhausted snapshot upload fails the restore; an exhausted catalog-seed upload retains the warning-only startup behavior.
 
@@ -200,7 +200,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `DisableLogging` | Clear a cluster's audit-logging configuration |
 | `PauseCluster` | Stop a provisioned cluster and its auth proxy while retaining the container and data |
 | `ResumeCluster` | Restart a paused cluster and restore its auth proxy on the same endpoint |
-| `RebootCluster` | Restart a cluster's container |
+| `RebootCluster` | Restart a cluster's container, with the same data, users and endpoint |
 | `GetClusterCredentials` | Issue a short-lived DbUser / DbPassword pair the auth proxy and Data API accept for a non-master user |
 | `GetClusterCredentialsWithIAM` | Issue short-lived credentials with the DbUser derived from the caller's IAM identity |
 <!-- floci:actions:end -->
@@ -1143,6 +1143,7 @@ Floci's Redshift auth proxy inspects frontend queries on the PostgreSQL wire pro
 
 ### Catalog and query compatibility
 
+- Every user reads the system views Floci adds, such as `pg_table_def` and `svv_table_info`. Of PostgreSQL's own catalog a user who is no superuser reads what PostgreSQL lets everybody read, which leaves out `pg_authid` and `pg_shadow`.
 - A query that reads `pg_attrdef` has its `adsrc` column, which Redshift keeps and PostgreSQL 12 removed, read as `pg_get_expr(adbin, adrelid)`. The Spark Redshift connector looks up identity columns this way before a write.
 - An `UNLOAD` query may leave a derived table unnamed, as in `SELECT * FROM (SELECT ...)`, which Redshift accepts and PostgreSQL 15 does not. Floci names such a table before running the query. Only a parenthesized `SELECT` or `WITH` after `JOIN`, or after the `FROM` of a `SELECT`, is named; `EXTRACT(year FROM (...))` and `x IS DISTINCT FROM (...)` are left as written.
 

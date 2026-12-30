@@ -15,6 +15,7 @@ import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -77,7 +78,7 @@ class IamManagedPolicyAccountScopeTest {
         String customerArn = "arn:aws:iam::" + DEFAULT_ACCT + ":policy/customer-policy";
         policies.putForAccount(DEFAULT_ACCT, customerArn,
                 new IamPolicy("ANPACUSTOMER0001", "customer-policy", "/", customerArn,
-                        "customer", CUSTOMER_DOCUMENT));
+                        "customer", CUSTOMER_DOCUMENT, Instant.EPOCH));
 
         IamService service = new IamService(
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
@@ -150,13 +151,13 @@ class IamManagedPolicyAccountScopeTest {
         String customerArn = "arn:aws:iam::" + REQUEST_ACCT + ":policy/app-policy";
         reqPolicies.putForAccount(REQUEST_ACCT, customerArn,
                 new IamPolicy("ANPAAPP000000001", "app-policy", "/", customerArn,
-                        "app", CUSTOMER_DOCUMENT));
+                        "app", CUSTOMER_DOCUMENT, Instant.EPOCH));
 
         // Simulate the seed-time mirror: a managed policy copied into the default account store.
         String mirroredManagedArn = AwsManagedPolicies.arnPrefix("aws") + "/AdministratorAccess";
         reqPolicies.putForAccount(DEFAULT_ACCT, mirroredManagedArn,
                 new IamPolicy("ANPAADMIN0000001", "AdministratorAccess", "/", mirroredManagedArn,
-                        "admin", CUSTOMER_DOCUMENT));
+                        "admin", CUSTOMER_DOCUMENT, Instant.EPOCH));
 
         IamService reqService = new IamService(
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
@@ -201,7 +202,7 @@ class IamManagedPolicyAccountScopeTest {
         String customerArn = "arn:aws:iam::" + REQUEST_ACCT + ":policy/app-policy";
         policies.putForAccount(REQUEST_ACCT, customerArn,
                 new IamPolicy("ANPAAPP000000001", "app-policy", "/", customerArn,
-                        "app", CUSTOMER_DOCUMENT));
+                        "app", CUSTOMER_DOCUMENT, Instant.EPOCH));
 
         IamUser user = new IamUser("AIDAUSER00000001", "app-user", "/",
                 "arn:aws:iam::" + REQUEST_ACCT + ":user/app-user");
@@ -259,7 +260,7 @@ class IamManagedPolicyAccountScopeTest {
         String customerArn = "arn:aws:iam::" + REQUEST_ACCT + ":policy/group-policy";
         policies.putForAccount(REQUEST_ACCT, customerArn,
                 new IamPolicy("ANPAGRP000000001", "group-policy", "/", customerArn,
-                        "grp", CUSTOMER_DOCUMENT));
+                        "grp", CUSTOMER_DOCUMENT, Instant.EPOCH));
 
         IamGroup group = new IamGroup("AGPAGROUP0000001", "app-group", "/",
                 "arn:aws:iam::" + REQUEST_ACCT + ":group/app-group");

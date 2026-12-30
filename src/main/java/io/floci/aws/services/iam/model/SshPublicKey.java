@@ -25,7 +25,7 @@ public class SshPublicKey {
     /** As uploaded: either an {@code ssh-rsa} line or a PEM SubjectPublicKeyInfo. */
     private String sshPublicKeyBody;
     private String status = "Active";
-    private Instant uploadDate = Instant.now();
+    private Instant uploadDate;
 
     public SshPublicKey() {}
 

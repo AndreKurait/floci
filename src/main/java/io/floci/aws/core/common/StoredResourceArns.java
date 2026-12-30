@@ -94,7 +94,8 @@ import java.util.function.Predicate;
  * configuration a name names, whose id it minted; AWS Marketplace, for the tags of a catalog entity, a change set or
  * a deployment parameter; Service Catalog, for the product a name or a provisioning artifact's id names, the portfolio
  * or product a tag option is associated with, and the tags of either; AWS Amplify, for the tags of an app, a branch or a
- * webhook); looked up lazily
+ * webhook; Amplify Gen 3, for the tags of an app, an environment, a deployment, a domain, a network connector or an
+ * integration); looked up lazily
  * by {@code ResourceArnBuilder} and {@code IamConditionContextResolver} through {@code Instance<StoredResourceArns>}
  * for the namespace a request or an ARN is of, so IAM never depends on that service directly.</p>
  *

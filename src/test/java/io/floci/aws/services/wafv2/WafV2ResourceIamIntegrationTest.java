@@ -164,7 +164,10 @@ class WafV2ResourceIamIntegrationTest {
         call(caller, "UpdateWebACL", request(made, rules)).statusCode(200);
     }
 
-    /** The ones about its logging and its associations name a web ACL by its ARN, whoever manages the logging. */
+    /**
+     * The ones about its logging and its associations name a web ACL by its ARN, whoever manages the logging. An
+     * association needs the load balancer's own permission as well.
+     */
     @Test
     void aLoggingOrAssociationCallIsCheckedOnTheWebAclItGives() {
         String own = made("WebACL", "REGIONAL", "blue", "").arn();
@@ -178,12 +181,17 @@ class WafV2ResourceIamIntegrationTest {
         requests.put("DeleteLoggingConfiguration", "{'ResourceArn':'ACL','LogScope':'CUSTOMER'}");
         requests.put("AssociateWebACL", "{'WebACLArn':'ACL','ResourceArn':'" + balancer + "'}");
         requests.forEach((action, body) -> {
-            policy(statement("Allow", "wafv2:" + action, own), statement("Allow", "wafv2:" + action, balancer));
+            policy(statement("Allow", "wafv2:" + action, own), statement("Allow", "wafv2:" + action, balancer),
+                    statement("Allow", "elasticloadbalancing:SetWebAcl", balancer));
             refused(action, body.replace("ACL'", other + "'"), other);
             call(caller, action, body.replace("ACL'", own + "'")).statusCode(200);
             policy(statement("Allow", "wafv2:*", "*"), statement("Deny", "wafv2:" + action, own));
             refused(action, body.replace("ACL'", own + "'"), own);
         });
+        policy(statement("Allow", "wafv2:*", "*"));
+        call(caller, "AssociateWebACL", requests.get("AssociateWebACL").replace("ACL'", own + "'")).statusCode(400)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body(containsString("elasticloadbalancing:CreateWebACLAssociation on resource: " + balancer));
         policy(statement("Allow", "wafv2:*", "*"), statement("Deny", "wafv2:DisassociateWebACL", balancer));
         refused("DisassociateWebACL", "{'ResourceArn':'" + balancer + "'}", balancer);
         call(ACCOUNT, "DisassociateWebACL", "{'ResourceArn':'" + balancer + "'}").statusCode(200);
