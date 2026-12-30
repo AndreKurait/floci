@@ -24,8 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * The versions a weighted alias may join: published ones with the same execution role and the same dead-letter queue,
- * or none. CreateAlias and UpdateAlias refuse any other pair, and a refused call leaves nothing behind.
+ * The versions a weighted alias may join: two published ones with the same execution role and the same dead-letter
+ * queue, or none. CreateAlias and UpdateAlias refuse any other pair, and a refused call leaves nothing behind.
  */
 @QuarkusTest
 class LambdaWeightedAliasVersionsIntegrationTest {
@@ -37,6 +37,8 @@ class LambdaWeightedAliasVersionsIntegrationTest {
     private static final String SAME_ROLE = "Specified versions must be associated with the same execution role";
     private static final String SAME_QUEUE = "Specified versions must be configured with the same DLQ target";
     private static final String NOT_LATEST = "$LATEST is not supported for an alias pointing to more than 1 version";
+
+    private static final String ONE_WEIGHT = "Number of items in AdditionalVersionWeights cannot be greater than 1";
 
     private final String fn = "weighted-alias-" + Long.toString(System.nanoTime(), 36);
     private LambdaClient lambda;
@@ -115,6 +117,24 @@ class LambdaWeightedAliasVersionsIntegrationTest {
     }
 
     @Test
+    void anAliasWeighsOneVersionBesideItsOwn() {
+        String first = publish(ROLE, null);
+        String second = publish(ROLE, null);
+        String third = publish(ROLE, null);
+        assertRefused(ONE_WEIGHT, () -> create("split", first, Map.of(second, 0.1, third, 0.1)));
+        assertRefused(ONE_WEIGHT, () -> create("split", first, Map.of(first, 0.2, "593", 0.2)));
+        assertRefused(ownVersion(first), () -> create("split", first, weigh(first)));
+        assertNoAlias("split");
+        create("live", first, weigh(second));
+
+        assertRefused(ONE_WEIGHT, () -> update("live", null, Map.of(second, 0.1, third, 0.1)));
+        assertRefused(ownVersion(first), () -> update("live", null, weigh(first)));
+        assertRefused(ownVersion(second), () -> update("live", second, null));
+
+        assertRoutes("live", first, Map.of(second, 0.5));
+    }
+
+    @Test
     void aVersionThatDoesNotExistIsNotJoined() {
         String version = publish(ROLE, null);
 
@@ -147,6 +167,11 @@ class LambdaWeightedAliasVersionsIntegrationTest {
         DeadLetterConfig deadLetters = queue == null ? null : DeadLetterConfig.builder().targetArn(queue).build();
         lambda.updateFunctionConfiguration(r -> r.functionName(fn).role(role).deadLetterConfig(deadLetters));
         return lambda.publishVersion(r -> r.functionName(fn)).version();
+    }
+
+    private static String ownVersion(String version) {
+        return "Invalid function version " + version + ". Function version " + version
+                + " is already included in routing configuration.";
     }
 
     private static Map<String, Double> weigh(String version) {
