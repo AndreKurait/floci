@@ -97,10 +97,10 @@ public final class FlociOwnership {
      * data of a cluster. The log says so once for each state directory.
      */
     public static boolean keptByAnotherState(EmulatorConfig config, Map<String, String> labels) {
-        String state = labels == null ? null : labels.get(ContainerStorageHelper.STATE_LABEL);
-        if (state == null || sameState(config, labels)) {
+        if (!ofAnotherState(config, labels)) {
             return false;
         }
+        String state = labels.get(ContainerStorageHelper.STATE_LABEL);
         if (StateDirectoryId.firstLeftAlone(config, state)) {
             LOG.warnv("Floci leaves alone the containers, volumes, networks and images of the state directory whose {0}"
                     + " file has the ID {1}: they are of this API port, but no record of this Floci names them, and a"
@@ -110,6 +110,14 @@ public final class FlociOwnership {
                     state.substring(state.lastIndexOf('/') + 1), ContainerStorageHelper.STATE_LABEL, state);
         }
         return true;
+    }
+
+    /**
+     * Whether {@code labels} name another state directory than this Floci's, or this one before it was moved, copied or
+     * restored: this Floci's records can still name what carries them.
+     */
+    public static boolean ofAnotherState(EmulatorConfig config, Map<String, String> labels) {
+        return labels != null && labels.get(ContainerStorageHelper.STATE_LABEL) != null && !sameState(config, labels);
     }
 
     /** {@code labels} and those of {@link #labels(EmulatorConfig)}, as {@link #list} and {@link #matches} take them. */

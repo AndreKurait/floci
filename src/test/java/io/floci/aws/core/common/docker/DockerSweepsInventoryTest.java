@@ -86,8 +86,8 @@ class DockerSweepsInventoryTest {
             "ImageCacheService.imageWithDigest", "MetadataHosts.at", "NetworkNamespaceLease.requireUnused",
             "PortAllocator.publishedHostPorts", "SecurityGroupFirewallManager.observeDnsOrigins",
             "SecurityGroupFirewallManager.running", "StateDirectoryId.volumes",
-            "TransitGatewayPeeringLinks.ensureNetwork", "VpcNetworkManager.dockerNetworkSubnets",
-            "VpcRoutingManager.validateNativePublicInterfaces");
+            "TransitGatewayPeeringLinks.ensureNetwork", "VpcNetworkManager.addressesOfOtherStates",
+            "VpcNetworkManager.dockerNetworkSubnets", "VpcRoutingManager.validateNativePublicInterfaces");
 
     // Catches: a new sweep that removes what the state directory of another Floci on this port keeps.
     @Test
