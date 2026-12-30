@@ -3401,12 +3401,12 @@ for the request beside those the request names: EC2's `RunInstances`, whose scen
 `EC2-VPC-EBS-Subnet`, `EC2-VPC-InstanceStore` and the others) require a security group in every one, a network
 interface in every VPC one, a volume in each EBS one and a subnet only in the `-Subnet` ones, is checked on
 `volume/*` for each volume it makes, the root every Floci launch makes among them, on `network-interface/*` for the
-interface it makes unless
-it is placed on an existing one, and on the `default` security group of the VPC it is placed in (by its subnet, else
-its zone or its dedicated host's) where it has no group of its own, of its launch template's or of an existing
-interface; a launch naming no subnet is not checked on the default subnet it takes, and is placed in the subnet the
-check took for it, refused if that subnet is gone by then. The EC2 User Guide's policy that "allows users to launch
-instances using only the specified AMIs" lists `volume/*`, `security-group/*` and `network-interface/*` beside the
+interface it makes unless it is placed on an existing one, on the `default` security group of the VPC it is placed in
+(by its subnet, else its zone or its dedicated host's) where it has no group of its own, of its launch template's or of
+an existing interface, and on the subnet it is placed in, the one it names, its existing interface's, or the one it
+takes naming none, as the guide's Subnets example checks it ("The group can't launch instances into any another
+subnet"). A launch naming no subnet is placed in the subnet its check took for it, refused if that subnet is gone by
+then. The EC2 User Guide's policy that "allows users to launch instances using only the specified AMIs" lists `volume/*`, `security-group/*` and `network-interface/*` beside the
 images, so it lets a launch through, a policy leaving out either made resource refuses every launch, and one allowing a
 single group refuses a launch taking the VPC's default. `tools/aws/fetch_required_resource_types.py` copies each
 scenario's starred types from the reference's page, `used` in `iam-request-resources.json` marks each type a scenario
@@ -6168,7 +6168,11 @@ floci populates:
   changing it: a share the caller may see, an invitation sent to it, an application of its account, a deployment or
   revision of its account and the request's Region. A key whose member the record does not hold stays absent: Floci's
   resource shares hold no `resourceShareConfiguration`, so their `ram:RetainSharingOnAccountLeaveOrganization` is
-  absent, and its ElastiCache snapshots no `KmsKeyId`, so their `elasticache:KmsKeyId` is absent.
+  absent, and its ElastiCache snapshots no `KmsKeyId`, so their `elasticache:KmsKeyId` is absent. A key is read for
+  the actions of a service the Service Reference lists it for (`policyConditionKeys`), whatever service the request is
+  of: an EC2 resource's keys for EC2's own actions, but not for `ssm:SendCommand` on the instance it runs on or
+  `ebs:StartSnapshot` on a snapshot, and a KMS key's not for `kinesis:StartStreamEncryption`, whose services list none
+  of them.
 - A VPC peering connection's `ec2:AccepterVpc` and `ec2:RequesterVpc`: the ARN of each VPC it joins, in
   that VPC's own Region and account, from the `AccepterVpcInfo` and `RequesterVpcInfo` it holds, for
   `AcceptVpcPeeringConnection`, `RejectVpcPeeringConnection`, `DeleteVpcPeeringConnection` and

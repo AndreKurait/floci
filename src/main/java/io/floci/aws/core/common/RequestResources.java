@@ -611,9 +611,10 @@ public final class RequestResources {
     /**
      * The ARNs of the resources of each type the table reads as its service uses it ({@code used}) that the service
      * gives for the request, whose own parameters are {@code sent}, as it applies it (the security group a launch
-     * naming none gets, the network interface and volume it makes), each in its type's ARN format from the table: the
-     * format's one variable beside the partition, Region and account holds the id the service gives, and is open for
-     * a resource the operation makes, as is each variable of a format naming more than one.
+     * naming none gets, the subnet it is placed in, the network interface and volume it makes), each in its type's ARN
+     * format from the table: the format's one variable beside the partition, Region and account holds the id the
+     * service gives, and is open for a resource the operation makes, as is each variable of a format naming more than
+     * one. One another account shares with the caller is named in that account ({@link StoredResourceArns#shared}).
      */
     private static List<String> used(String operation, List<RequestResourceMembers.Resource> resources,
                                      Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> sent,
@@ -622,7 +623,7 @@ public final class RequestResources {
         if (stored == null) {
             return List.of();
         }
-        return used(resources, formats, form, body, partition, region, accountId,
+        return used(resources, formats, form, body, partition, region, accountId, stored,
                 type -> stored.used(operation, type, sent, region));
     }
 
@@ -633,6 +634,7 @@ public final class RequestResources {
     private static List<String> used(List<RequestResourceMembers.Resource> resources,
                                      Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
                                      JsonNode body, String partition, String region, String accountId,
+                                     StoredResourceArns stored,
                                      Function<String, List<StoredResourceArns.Used>> uses) {
         Set<String> used = new LinkedHashSet<>();
         for (RequestResourceMembers.Resource resource : resources) {
@@ -649,7 +651,8 @@ public final class RequestResources {
             for (StoredResourceArns.Used each : uses.apply(resource.types().getFirst())) {
                 Map<String, String> filling = each.id() == null || variables.size() != 1 ? Map.of()
                         : Map.of(variables.iterator().next(), each.id());
-                used.add(render(format.format(), filling, partition, region, accountId));
+                String arn = render(format.format(), filling, partition, region, accountId);
+                used.add(filling.isEmpty() ? arn : stored.shared(arn).orElse(arn));
             }
         }
         return List.copyOf(used);
@@ -841,7 +844,7 @@ public final class RequestResources {
             Set<String> taken = new LinkedHashSet<>(taken(as.action(), inheritable, formats, launch.parameters(),
                     partition, region, accountId, stored));
             List<String> used = used(uses, formats, Map.of(), naming(inherits, launch.names()), partition, region,
-                    accountId, type -> launch.used().getOrDefault(type, List.of()));
+                    accountId, stored, type -> launch.used().getOrDefault(type, List.of()));
             launches.add(new Launch(as.action(), new Inheritance(thing, Set.of(), Collections.unmodifiableSet(taken),
                     launch.parameters()), used, launch.made(), request));
         }
