@@ -180,9 +180,11 @@ class ResourceArnBuilderTest {
         String arn = "arn:aws:elasticloadbalancing:us-east-1:000000000000:"
                 + "loadbalancer/app/allowed/0123456789abcdef";
         for (String selector : List.of("Action", "Operation")) {
-            setFormBody(selector + "=DescribeProvisionedCapacity&LoadBalancerArn=" + arn);
-            assertEquals(List.of(arn), builder.buildResources("elasticloadbalancing",
-                    "elasticloadbalancing:DescribeProvisionedCapacity", ctx, "us-east-1", ACCOUNT, "aws"));
+            for (String action : List.of("DescribeProvisionedCapacity", "ModifyProvisionedCapacity")) {
+                setFormBody(selector + "=" + action + "&LoadBalancerArn=" + arn);
+                assertEquals(List.of(arn), builder.buildResources("elasticloadbalancing",
+                        "elasticloadbalancing:" + action, ctx, "us-east-1", ACCOUNT, "aws"));
+            }
         }
     }
 

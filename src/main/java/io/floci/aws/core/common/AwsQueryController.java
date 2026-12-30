@@ -689,7 +689,7 @@ public class AwsQueryController {
             QueryService.modeled("email"),
             new QueryService("cognito-idp", Set.of(), COGNITO_ACTIONS, Map.of()),
             QueryService.modeled("ec2"),
-            QueryService.modeled("elasticloadbalancing", "DescribeProvisionedCapacity"),
+            QueryService.modeled("elasticloadbalancing", "DescribeProvisionedCapacity", "ModifyProvisionedCapacity"),
             QueryService.modeled("autoscaling"),
             QueryService.modeled("elasticbeanstalk"),
             QueryService.modeled("redshift"),

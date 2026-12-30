@@ -236,7 +236,8 @@ public class ResourceArnBuilder {
             if ("apigateway".equals(credentialScope)) {
                 return List.of(buildApiGatewayArn(ctx, region, partition));
             }
-            if ("elasticloadbalancing:DescribeProvisionedCapacity".equals(operation)) {
+            if ("elasticloadbalancing:DescribeProvisionedCapacity".equals(operation)
+                    || "elasticloadbalancing:ModifyProvisionedCapacity".equals(operation)) {
                 String arn = RequestBodyReader.formField(ctx, "LoadBalancerArn");
                 return List.of(arn == null || arn.isBlank() ? "*" : arn);
             }

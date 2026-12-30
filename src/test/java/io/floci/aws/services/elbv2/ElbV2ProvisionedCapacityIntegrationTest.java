@@ -59,6 +59,103 @@ class ElbV2ProvisionedCapacityIntegrationTest {
                         + ".CapacityReservationState.size()", equalTo(1));
     }
 
+    @Test
+    void modifySetsTheReservationThatBothDescribesThenReport() {
+        String arn = loadBalancer();
+        String modified = "ModifyProvisionedCapacityResponse.ModifyProvisionedCapacityResult";
+        // 1 is below ModifyCapacityReservation's 100 LCU minimum: the legacy action takes it.
+        query(ACCOUNT, "ModifyProvisionedCapacity").formParam("LoadBalancerArn", arn)
+                .formParam("MinimumLBCapacityUnits", "1").post("/").then()
+                .statusCode(200).contentType("application/xml")
+                .body(modified + ".ProvisionedCapacity.MinimumLBCapacityUnits", equalTo("1"))
+                .body(modified + ".ProvisionedCapacity.Status", equalTo("provisioned"))
+                .body(modified + ".ProvisionedCapacity.DecreasesRemaining", equalTo("4"))
+                .body("ModifyProvisionedCapacityResponse.ResponseMetadata.RequestId", not(emptyOrNullString()));
+        query(ACCOUNT, ACTION).formParam("LoadBalancerArn", arn).post("/").then().statusCode(200)
+                .body(RESULT + ".ProvisionedCapacity.MinimumLBCapacityUnits", equalTo("1"))
+                .body(RESULT + ".ProvisionedCapacity.Status", equalTo("provisioned"));
+        query(ACCOUNT, "DescribeCapacityReservation").formParam("LoadBalancerArn", arn).post("/").then()
+                .statusCode(200)
+                .body("DescribeCapacityReservationResponse.DescribeCapacityReservationResult"
+                        + ".MinimumLoadBalancerCapacity.CapacityUnits", equalTo("1"));
+        // The public action keeps its own minimum.
+        query(ACCOUNT, "ModifyCapacityReservation").formParam("LoadBalancerArn", arn)
+                .formParam("MinimumLoadBalancerCapacity.CapacityUnits", "1").post("/").then().statusCode(400);
+
+        query(ACCOUNT, "ModifyProvisionedCapacity").formParam("LoadBalancerArn", arn)
+                .formParam("MinimumLBCapacityUnits", "0").post("/").then().statusCode(200)
+                .body(modified + ".ProvisionedCapacity.Status", equalTo("disabled"));
+        query(ACCOUNT, ACTION).formParam("LoadBalancerArn", arn).post("/").then().statusCode(200)
+                .body(RESULT + ".ProvisionedCapacity.MinimumLBCapacityUnits", equalTo("0"))
+                .body(RESULT + ".ProvisionedCapacity.Status", equalTo("disabled"));
+    }
+
+    @Test
+    void modifyAllowsFourDecreasesADay() {
+        String arn = loadBalancer();
+        modify(arn, "50").statusCode(200);
+        for (int units = 40; units > 0; units -= 10) {
+            modify(arn, String.valueOf(units)).statusCode(200);
+        }
+        query(ACCOUNT, ACTION).formParam("LoadBalancerArn", arn).post("/").then().statusCode(200)
+                .body(RESULT + ".ProvisionedCapacity.DecreasesRemaining", equalTo("0"));
+        modify(arn, "5").statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("MinimumLBCapacityUnitsDecreaseThrottling"));
+        modify(arn, "20").statusCode(200);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"missing", "-1", "many", "two", "1.5", "99999999999", ""})
+    void modifyRejectsAMissingOrInvalidMinimum(String unitsCase) {
+        String arn = loadBalancer();
+        RequestSpecification request = query(ACCOUNT, "ModifyProvisionedCapacity").formParam("LoadBalancerArn", arn);
+        if ("two".equals(unitsCase)) {
+            request.formParam("MinimumLBCapacityUnits", List.of("1", "2"));
+        } else if (!"missing".equals(unitsCase)) {
+            request.formParam("MinimumLBCapacityUnits", unitsCase);
+        }
+        request.post("/").then().statusCode(400).body("ErrorResponse.Error.Code", equalTo("ValidationError"));
+        query(ACCOUNT, ACTION).formParam("LoadBalancerArn", arn).post("/").then().statusCode(200)
+                .body(RESULT + ".ProvisionedCapacity.Status", equalTo("disabled"));
+    }
+
+    @Test
+    void anotherAccountOrADeletedLoadBalancerCannotBeModified() {
+        String arn = loadBalancer();
+        // A write to another account's resource is refused by IAM before the service looks for it.
+        query("222222222222", "ModifyProvisionedCapacity").formParam("LoadBalancerArn", arn)
+                .formParam("MinimumLBCapacityUnits", "5").post("/").then()
+                .statusCode(403).body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
+        query(ACCOUNT, ACTION).formParam("LoadBalancerArn", arn).post("/").then().statusCode(200)
+                .body(RESULT + ".ProvisionedCapacity.Status", equalTo("disabled"));
+        query(ACCOUNT, "DeleteLoadBalancer").formParam("LoadBalancerArn", arn).post("/").then().statusCode(200);
+        modify(arn, "5").statusCode(400).body("ErrorResponse.Error.Code", equalTo("LoadBalancerNotFound"));
+    }
+
+    @Test
+    void iamChecksTheNamedLoadBalancerForModify() {
+        String arn = loadBalancer();
+        String other = loadBalancer();
+        String userName = "capacity-" + UUID.randomUUID();
+        String iamAdmin = auth(ACCOUNT, "iam");
+        String key = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), iamAdmin, userName).accessKeyId();
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), iamAdmin, userName, "write", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"elasticloadbalancing:ModifyProvisionedCapacity","Resource":"%s"}
+                ]}
+                """.formatted(arn));
+        query(key, "ModifyProvisionedCapacity").formParam("LoadBalancerArn", arn)
+                .formParam("MinimumLBCapacityUnits", "3").post("/").then().statusCode(200);
+        query(key, "ModifyProvisionedCapacity").formParam("LoadBalancerArn", other)
+                .formParam("MinimumLBCapacityUnits", "3").post("/").then().statusCode(403)
+                .body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
+    }
+
+    private ValidatableResponse modify(String arn, String units) {
+        return query(ACCOUNT, "ModifyProvisionedCapacity").formParam("LoadBalancerArn", arn)
+                .formParam("MinimumLBCapacityUnits", units).post("/").then();
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"Action", "Operation"})
     void iamChecksTheNamedLoadBalancerForBothQuerySelectors(String selector) {

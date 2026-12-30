@@ -576,12 +576,15 @@ class ElbV2ServiceTest {
         assertTrue(arn.startsWith("arn:" + resourcePartition + ":elasticloadbalancing:" + requestRegion + ":"));
         assertEquals(new ElbV2Service.ProvisionedCapacity(0, "disabled", 4),
                 first.describeProvisionedCapacity(requestRegion, arn));
+        assertEquals(new ElbV2Service.ProvisionedCapacity(7, "provisioned", 4),
+                first.modifyProvisionedCapacity(requestRegion, arn, 7));
 
         ElbV2Service reloaded = serviceWithStorage(storage, dataPlane, healthChecker, ec2Service);
         reloaded.regionResolver = resolver;
         assertEquals(arn, reloaded.describeLoadBalancers(
                 requestRegion, List.of(arn), null, null, null).getFirst().getLoadBalancerArn());
-        assertEquals(new ElbV2Service.ProvisionedCapacity(0, "disabled", 4),
+        // The minimum survives a restart: it is the load balancer's stored reservation.
+        assertEquals(new ElbV2Service.ProvisionedCapacity(7, "provisioned", 4),
                 reloaded.describeProvisionedCapacity(requestRegion, arn));
         reloaded.deleteLoadBalancer(requestRegion, arn);
         assertEquals("LoadBalancerNotFound", assertThrows(AwsException.class,

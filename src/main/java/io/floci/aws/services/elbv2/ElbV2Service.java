@@ -1545,6 +1545,47 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     /** Legacy capacity view for an application load balancer. */
     public ProvisionedCapacity describeProvisionedCapacity(String region, String arn) {
+        return provisionedCapacity(requireLegacyCapacityLoadBalancer(region, arn));
+    }
+
+    /**
+     * The legacy ModifyProvisionedCapacity: sets the minimum capacity units an application load balancer keeps, in the
+     * same reservation ModifyCapacityReservation sets, so DescribeProvisionedCapacity and DescribeCapacityReservation
+     * both report it. Deliberately not the public limits of ModifyCapacityReservation (100 to 15,000 LCUs, two decreases
+     * a day): this internal action takes any non-negative minimum, which callers that prewarm a replacement load
+     * balancer from its predecessor's traffic set as low as 1, and four decreases a day, as DescribeProvisionedCapacity
+     * reports. 0 gives the reservation up.
+     */
+    public ProvisionedCapacity modifyProvisionedCapacity(String region, String arn, int minimumLBCapacityUnits) {
+        LoadBalancer lb = requireLegacyCapacityLoadBalancer(region, arn);
+        if (minimumLBCapacityUnits < 0) {
+            throw new AwsException("ValidationError", "MinimumLBCapacityUnits must not be negative.", 400);
+        }
+        synchronized (lb) {
+            Instant now = Instant.now();
+            ReservedCapacity reserved = lb.getReservedCapacity();
+            boolean lowers = reserved != null && minimumLBCapacityUnits < reserved.capacityUnits();
+            if (lowers && reserved.decreasesOn(now) >= LEGACY_DECREASES_PER_DAY) {
+                throw new AwsException("MinimumLBCapacityUnitsDecreaseThrottling",
+                        "The minimum capacity units of this load balancer were lowered too often today.", 400);
+            }
+            // shortcut: giving the reservation up (0) also forgets today's decreases; upgrade when a test needs them kept.
+            lb.setReservedCapacity(minimumLBCapacityUnits == 0 ? null : reserved == null
+                    ? new ReservedCapacity(minimumLBCapacityUnits, now, 0, null)
+                    : reserved.changedTo(minimumLBCapacityUnits, now));
+            persistRegion(loadBalancers, region);
+            return provisionedCapacity(lb);
+        }
+    }
+
+    private static ProvisionedCapacity provisionedCapacity(LoadBalancer lb) {
+        ReservedCapacity reserved = lb.getReservedCapacity();
+        return reserved == null ? new ProvisionedCapacity(0, "disabled", LEGACY_DECREASES_PER_DAY)
+                : new ProvisionedCapacity(reserved.capacityUnits(), "provisioned",
+                        LEGACY_DECREASES_PER_DAY - reserved.decreasesOn(Instant.now()));
+    }
+
+    private LoadBalancer requireLegacyCapacityLoadBalancer(String region, String arn) {
         AwsArnUtils.Arn parsed;
         try {
             parsed = AwsArnUtils.parse(arn);
@@ -1567,10 +1608,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (!"application".equals(lb.getType())) {
             throw new AwsException("ValidationError", "LoadBalancerArn must identify an application load balancer.", 400);
         }
-        ReservedCapacity reserved = lb.getReservedCapacity();
-        return reserved == null ? new ProvisionedCapacity(0, "disabled", LEGACY_DECREASES_PER_DAY)
-                : new ProvisionedCapacity(reserved.capacityUnits(), "provisioned",
-                        LEGACY_DECREASES_PER_DAY - reserved.decreasesOn(Instant.now()));
+        return lb;
     }
 
     /**

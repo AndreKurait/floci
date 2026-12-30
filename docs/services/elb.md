@@ -116,6 +116,7 @@ so a client that tries IPv6 first falls back without a delay.
 | ModifyCapacityReservation | Reserves a [minimum capacity](#capacity-reservations) for a load balancer, or gives it up. |
 | DescribeCapacityReservation | Returns the [capacity reservation](#capacity-reservations) of a load balancer. |
 | DescribeProvisionedCapacity | Legacy capacity view for an application load balancer. |
+| ModifyProvisionedCapacity | Legacy way to set the minimum capacity an application load balancer reserves. |
 | ModifyIpPools | Gives an internet-facing Application Load Balancer another [IPAM pool](#ipam-pools), or takes away the one it has. |
 | SetSecurityGroups | Replaces the security groups associated with a load balancer. Refused without a security group, and for a Network Load Balancer that was [created without one](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_SetSecurityGroups.html). Keeps the [PrivateLink setting](#security-groups-and-privatelink) of a Network Load Balancer. |
 | SetSubnets | Replaces the subnets associated with a load balancer, with the `IpAddressType` and `EnablePrefixForIpv6SourceNat` it names, and returns its Availability Zones. |
@@ -407,6 +408,16 @@ no blank lines, and its comments start with `#` and hold no `-`.
   The public AWS ELBv2 endpoint rejected this action with `InvalidAction` in a live
   comparison using an ordinary account; it is not in the public SDK model. The public
   `DescribeCapacityReservation` action remains separate.
+- `ModifyProvisionedCapacity` is its Floci Query extension counterpart, with the same version,
+  `LoadBalancerArn`, scope and IAM checks (policy action
+  `elasticloadbalancing:ModifyProvisionedCapacity`). It takes one non-negative integer
+  `MinimumLBCapacityUnits`, sets the load balancer's [capacity reservation](#capacity-reservations)
+  to it (`0` gives it up), and answers with the same `ProvisionedCapacity` as
+  `DescribeProvisionedCapacity`. Unlike `ModifyCapacityReservation` it has no 100 LCU minimum or
+  15,000 LCU maximum, and it allows four decreases a day (then
+  `MinimumLBCapacityUnitsDecreaseThrottling`), because callers that size a replacement load
+  balancer from its predecessor's traffic ask for as little as 1. The NLB members
+  (`MinimumNLBCapacity` and the others) are not implemented.
 - A Query list is read at every number the request gives, past a gap and in the bare `Subnets.N` spelling too, so IAM checks each subnet, security group, resource and tag a request acts on. A member numbered 0 is refused with `MalformedInput`, and a tag without a `Key`, a target without an `Id` or an action without a `Type` with `ValidationError`. With IAM enforcement on, `elasticloadbalancing:Subnet` holds each of `Subnets` or the `SubnetId` of each of `SubnetMappings` (see [IAM](iam.md)).
 - EC2 refuses deletion of subnets and VPCs still referenced by load balancers with `DependencyViolation`. These account- and region-scoped dependencies follow persisted load balancer state; changing subnets or deleting the load balancer releases its old references. A CloudFormation update that names other subnets in `Subnets` or `SubnetMappings` moves the load balancer the way `SetSubnets` does, and a rolled-back update moves it back. An independent target group does not prevent subnet or VPC deletion.
 - HTTP listener sockets are preserved when listener actions change and are restarted only when socket-level settings such as port change.

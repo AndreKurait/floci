@@ -93,6 +93,7 @@ public class ElbV2QueryHandler {
                 case "DescribeCapacityReservation"   -> handleDescribeCapacityReservation(params, region);
                 case "ModifyCapacityReservation"     -> handleModifyCapacityReservation(params, region);
                 case "DescribeProvisionedCapacity"   -> handleDescribeProvisionedCapacity(params, region);
+                case "ModifyProvisionedCapacity"     -> handleModifyProvisionedCapacity(params, region);
                 case "ModifyIpPools"                 -> handleModifyIpPools(params, region);
                 case "SetSecurityGroups"             -> handleSetSecurityGroups(params, region);
                 case "SetSubnets"                    -> handleSetSubnets(params, region);
@@ -293,6 +294,29 @@ public class ElbV2QueryHandler {
     }
 
     private Response handleDescribeProvisionedCapacity(MultivaluedMap<String, String> p, String region) {
+        String arn = provisionedCapacityArn(p);
+        return provisionedCapacityResponse("DescribeProvisionedCapacity",
+                service.describeProvisionedCapacity(region, arn));
+    }
+
+    private Response handleModifyProvisionedCapacity(MultivaluedMap<String, String> p, String region) {
+        String arn = provisionedCapacityArn(p);
+        List<String> units = p.get("MinimumLBCapacityUnits");
+        if (units == null || units.size() != 1) {
+            throw new AwsException("ValidationError", "Exactly one MinimumLBCapacityUnits must be specified.", 400);
+        }
+        int minimum;
+        try {
+            minimum = Integer.parseInt(units.get(0));
+        } catch (NumberFormatException e) {
+            throw new AwsException("ValidationError", "MinimumLBCapacityUnits must be an integer.", 400);
+        }
+        return provisionedCapacityResponse("ModifyProvisionedCapacity",
+                service.modifyProvisionedCapacity(region, arn, minimum));
+    }
+
+    // The ELB extension actions take only the 2015-12-01 version and exactly one load balancer.
+    private static String provisionedCapacityArn(MultivaluedMap<String, String> p) {
         List<String> versions = p.get("Version");
         if (versions == null || versions.size() != 1 || !"2015-12-01".equals(versions.get(0))) {
             throw new AwsException("ValidationError", "Version must be 2015-12-01.", 400);
@@ -301,18 +325,21 @@ public class ElbV2QueryHandler {
         if (arns == null || arns.size() != 1) {
             throw new AwsException("ValidationError", "Exactly one LoadBalancerArn must be specified.", 400);
         }
-        ElbV2Service.ProvisionedCapacity capacity = service.describeProvisionedCapacity(region, arns.get(0));
+        return arns.get(0);
+    }
+
+    private static Response provisionedCapacityResponse(String action, ElbV2Service.ProvisionedCapacity capacity) {
         String xml = new XmlBuilder()
-                .start("DescribeProvisionedCapacityResponse", AwsNamespaces.ELB_V2)
-                .start("DescribeProvisionedCapacityResult")
+                .start(action + "Response", AwsNamespaces.ELB_V2)
+                .start(action + "Result")
                   .start("ProvisionedCapacity")
                     .elem("MinimumLBCapacityUnits", capacity.minimumLBCapacityUnits())
                     .elem("Status", capacity.status())
                     .elem("DecreasesRemaining", capacity.decreasesRemaining())
                   .end("ProvisionedCapacity")
-                .end("DescribeProvisionedCapacityResult")
+                .end(action + "Result")
                 .raw(AwsQueryResponse.responseMetadata())
-                .end("DescribeProvisionedCapacityResponse")
+                .end(action + "Response")
                 .build();
         return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
     }
