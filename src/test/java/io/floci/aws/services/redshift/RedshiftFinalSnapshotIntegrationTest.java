@@ -3,6 +3,7 @@ package io.floci.aws.services.redshift;
 import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -28,6 +29,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -126,6 +128,33 @@ class RedshiftFinalSnapshotIntegrationTest {
                 client.deleteCluster(request -> request.clusterIdentifier(source).skipFinalClusterSnapshot(true));
                 assertTrue(client.describeClusterSnapshots(request -> request.clusterIdentifier(source)).snapshots().isEmpty());
                 verify(containerManager, never()).takeSnapshot(eq(ACCOUNT), eq(source), anyString(), any(Path.class));
+            } finally {
+                deleteIfPresent(client, source);
+            }
+        }
+    }
+
+    @Test
+    void sdkSnapshotIsFoundOnlyInItsRegion() {
+        String source = "sdk-region-source";
+        String backup = "sdk-region-backup";
+        try (RedshiftClient client = client(ACCOUNT);
+             RedshiftClient ireland = AwsTestClients.create(RedshiftClient.builder(), ACCOUNT, Region.EU_WEST_1)) {
+            create(client, source);
+            try {
+                client.createClusterSnapshot(request -> request.clusterIdentifier(source).snapshotIdentifier(backup));
+                assertAwsError("ClusterSnapshotNotFound", 404, "Snapshot " + backup + " not found.",
+                        () -> ireland.describeClusterSnapshots(request -> request.snapshotIdentifier(backup)));
+                assertAwsError("ClusterSnapshotNotFound", 404, "ClusterSnapshot not found: " + backup,
+                        () -> ireland.modifyClusterSnapshot(request -> request.snapshotIdentifier(backup)
+                                .manualSnapshotRetentionPeriod(1)));
+                assertAwsError("ClusterSnapshotNotFound", 404, "ClusterSnapshot not found: " + backup,
+                        () -> ireland.deleteClusterSnapshot(request -> request.snapshotIdentifier(backup)));
+                assertTrue(ireland.describeClusterSnapshots(request -> request.clusterIdentifier(source))
+                        .snapshots().isEmpty());
+                assertEquals(-1, client.describeClusterSnapshots(request -> request.snapshotIdentifier(backup))
+                        .snapshots().getFirst().manualSnapshotRetentionPeriod());
+                client.deleteClusterSnapshot(request -> request.snapshotIdentifier(backup));
             } finally {
                 deleteIfPresent(client, source);
             }
