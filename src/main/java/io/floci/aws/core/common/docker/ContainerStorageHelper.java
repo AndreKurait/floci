@@ -519,6 +519,19 @@ public final class ContainerStorageHelper {
     }
 
     /**
+     * Whether {@code labels} say that another Floci made what carries them, by its owner or its resource namespace.
+     * An earlier version's name no owner, or are missing altogether, and say no such thing.
+     */
+    public static boolean namesAnotherFloci(EmulatorConfig config, Map<String, String> labels) {
+        if (labels == null) {
+            return false;
+        }
+        String namespace = labels.get(FlociLabels.RESOURCE_NAMESPACE);
+        return labelValue(labels, OWNER_LABEL) != null && !FlociOwnership.owns(config, labels)
+                || namespace != null && !namespace.equals(resourceNamespace(config));
+    }
+
+    /**
      * The ID of the container a stored record names, for its removal, while it is there. The record tells whose a
      * container from before owner labels is, so the rule of {@link #isAdoptable} applies. One that carries another
      * deployment's owner is logged and left alone, as records can be copied to a second Floci. Empty when the record

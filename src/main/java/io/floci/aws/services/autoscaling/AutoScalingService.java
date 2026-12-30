@@ -1148,16 +1148,13 @@ public class AutoScalingService implements PassedRoleLookup {
                 deregisterFromUnsharedTargetGroups(asg, memberIds(asg), attachedTargetGroups(asg));
                 deregisterFromUnsharedClassicLoadBalancers(asg, memberIds(asg), attachedClassicLoadBalancers(asg));
             } else if (forceDelete && ec2Service != null && !active.isEmpty()) {
-                // The instances leave the group's load balancers before they are terminated, as on a scale-in.
-                List<String> leaving = active.stream().map(AsgInstance::getInstanceId).filter(Objects::nonNull).toList();
-                if (elbV2Service != null) {
-                    deregisterFromTargetGroups(elbV2Service, asg, leaving);
-                }
-                if (elbClassicService != null) {
-                    deregisterFromClassicLoadBalancers(elbClassicService, asg, leaving);
-                }
+                asg.setMinSize(0);
+                asg.setMaxSize(0);
+                asg.setDesiredCapacity(0);
+                groups.put(key, asg);
+                List<AsgInstance> leaving = active.stream().filter(member -> member.getInstanceId() != null).toList();
                 if (!leaving.isEmpty()) {
-                    terminateOnDeletion(asg, leaving, terminating);
+                    terminateOnGroupDeletion(asg, leaving, terminating);
                 }
             }
             active.forEach(instance -> completeStandbyActivity(instance, "Cancelled",
@@ -1176,6 +1173,30 @@ public class AutoScalingService implements PassedRoleLookup {
             }
             warmPools.remove(warmPoolKey(region, name));
             groups.remove(key);
+        }
+    }
+
+    /**
+     * The members leave the load balancers before they are terminated, as on a scale-in. When a load balancer or EC2
+     * refuses, those in service that stay rejoin them.
+     */
+    private void terminateOnGroupDeletion(AutoScalingGroup group, List<AsgInstance> members, List<String> terminating) {
+        List<String> ids = members.stream().map(AsgInstance::getInstanceId).toList();
+        try {
+            if (elbV2Service != null) {
+                deregisterFromTargetGroups(elbV2Service, group, ids);
+            }
+            deregisterFromClassicLoadBalancers(elbClassicService, group, ids);
+            terminateOnDeletion(group, ids, terminating);
+        } catch (RuntimeException failure) {
+            List<String> staying = members.stream()
+                    .filter(member -> "InService".equals(member.getLifecycleState()))
+                    .map(AsgInstance::getInstanceId).filter(id -> !terminating.contains(id)).toList();
+            if (elbV2Service != null) {
+                registerWithTargetGroups(elbV2Service, group, attachedTargetGroups(group), staying, false);
+            }
+            registerWithClassicLoadBalancers(elbClassicService, group, attachedClassicLoadBalancers(group), staying, false);
+            throw failure;
         }
     }
 
