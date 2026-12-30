@@ -3780,6 +3780,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if (aliasStore != null && aliasStore.get(region, functionName, aliasName).isPresent()) {
                 throw new AwsException("ResourceConflictException", "Alias already exists: " + aliasName, 409);
             }
+            requireVersionOfAlias(region, fn, functionVersion);
             validateWeightedAliasVersions(region, fn, functionVersion, routingConfig);
             LambdaAlias alias = new LambdaAlias();
             alias.setName(aliasName);
@@ -3858,6 +3859,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                                    String functionVersion, String description,
                                    Map<String, Double> routingConfig) {
         return rewriteAlias(region, functionName, aliasName, functionVersion, description, (fn, alias) -> {
+            // An alias stored on a version that isn't there can still be given another description.
+            if (functionVersion != null && !functionVersion.equals(alias.getFunctionVersion())) {
+                requireVersionOfAlias(region, fn, functionVersion);
+            }
             warmPool.validateProvisionedAliasUpdate(fn, aliasName, functionVersion);
             if (functionVersion != null || routingConfig != null) {
                 validateWeightedAliasVersions(region, fn,
@@ -3868,6 +3873,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if (description != null) alias.setDescription(description);
             if (routingConfig != null) alias.setRoutingConfig(routingConfig.isEmpty() ? null : routingConfig);
         });
+    }
+
+    /** Refuses a published version the function doesn't have: the alias would lead nowhere. */
+    private void requireVersionOfAlias(String region, LambdaFunction fn, String version) {
+        if (version != null && !version.startsWith("$LATEST")
+                && functionStore.get(region, fn.getFunctionName(), version).isEmpty()) {
+            throw new AwsException("ResourceNotFoundException",
+                    "Function not found: " + fn.getFunctionArn() + ":" + version, 404);
+        }
     }
 
     /**

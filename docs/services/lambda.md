@@ -682,6 +682,9 @@ rejected with `InvalidParameterValueException`. A version referenced by an alias
 version or in `AdditionalVersionWeights`, returns `ResourceConflictException`. Deleting a version that
 does not exist succeeds silently.
 
+`CreateAlias` and `UpdateAlias` answer `404` `ResourceNotFoundException` for a `FunctionVersion` the function does not
+have. An alias stored with one stays, and its description can still be changed.
+
 Lambda [never reuses a version number](https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html),
 and neither does Floci. A function deleted and created again under the same name goes on with the
 number after the last one published, also after a restart with persistent storage. A stack that is

@@ -17,6 +17,7 @@ import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.S3ObjectUpdatedEvent;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.ParallelLocks;
@@ -3489,6 +3490,8 @@ class LambdaServiceTest {
         WarmPool warmPool = mock(WarmPool.class);
         LambdaService guarded = s3BackedService(null, warmPool, new ZipExtractor());
         LambdaFunction fn = guarded.createFunction(REGION, baseRequest("alias-capacity-fn"));
+        guarded.publishVersion(REGION, fn.getFunctionName(), "first");
+        guarded.publishVersion(REGION, fn.getFunctionName(), "second");
         LambdaAlias alias = guarded.createAlias(REGION, fn.getFunctionName(), "live", "1", "original", null);
         AwsException failure = new AwsException("InvalidParameterValueException",
                 "Provisioned Concurrency Configs cannot be applied to unpublished function versions.", 400);
@@ -3937,6 +3940,23 @@ class LambdaServiceTest {
             assertEquals("ResourceNotFoundException", creation.get(5, TimeUnit.SECONDS).getErrorCode());
         }
         assertThrows(AwsException.class, () -> service.getAlias(REGION, name, "live"));
+    }
+
+    @Test
+    void anAliasIsNotMovedToAVersionTheFunctionDoesNotHave() {
+        String name = "alias-absent-version-fn";
+        LambdaAlias stored = aliasWithDescription(name, "before");
+        String absent = "Function not found: " + stored.getAliasArn().replace(":live", ":7");
+        AwsRefusals.assertRefused("ResourceNotFoundException", 404, absent,
+                () -> service.updateAlias(REGION, name, "live", "7", "after", null));
+        assertEquals("before", service.getAlias(REGION, name, "live").getDescription());
+
+        // An alias an earlier version of Floci stored without its version keeps it while its description changes.
+        service.updateAlias(REGION, name, "live", null, null, Map.of());
+        service.deleteVersion(REGION, name, "1");
+        assertEquals("after", service.updateAlias(REGION, name, "live", "1", "after", null).getDescription());
+        AwsRefusals.assertRefused("ResourceNotFoundException", 404, absent,
+                () -> service.updateAlias(REGION, name, "live", "7", null, null));
     }
 
     private LambdaAlias aliasWithDescription(String functionName, String description) {
