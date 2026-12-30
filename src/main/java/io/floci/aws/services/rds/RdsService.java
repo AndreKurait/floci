@@ -4473,6 +4473,26 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         });
     }
 
+    /** Refuses to go on with a DB instance that has gone since its create, whether or not another one has its name. */
+    public void requireCreated(DbInstance created) {
+        DbInstance stored = findInstanceForScope(currentAccountId(),
+                regionResolver.regionOf(created.getDbInstanceArn()), created.getDbInstanceIdentifier());
+        if (stored == null || !created.getDbiResourceId().equals(stored.getDbiResourceId())) {
+            throw new AwsException("DBInstanceNotFound",
+                    "DB instance " + created.getDbInstanceIdentifier() + " not found.", 404);
+        }
+    }
+
+    /** As {@link #requireCreated(DbInstance)}, for a DB cluster. */
+    public void requireCreated(DbCluster created) {
+        DbCluster stored = findClusterForScope(currentAccountId(),
+                regionResolver.regionOf(created.getDbClusterArn()), created.getDbClusterIdentifier());
+        if (stored == null || !created.getDbClusterResourceId().equals(stored.getDbClusterResourceId())) {
+            throw new AwsException("DBClusterNotFoundFault",
+                    "DB cluster " + created.getDbClusterIdentifier() + " not found.", 404);
+        }
+    }
+
     /** As {@link #deleteCreated(DbInstance)}, for a DB cluster, whatever its deletion protection. */
     public void deleteCreated(DbCluster created) {
         String region = regionResolver.regionOf(created.getDbClusterArn());

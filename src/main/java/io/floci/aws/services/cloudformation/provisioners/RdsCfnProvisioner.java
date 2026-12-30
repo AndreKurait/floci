@@ -1524,20 +1524,30 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     operationCaller.caller(region));
         }
         // The calls below answer with whatever has the name by then, and a clean-up is to take this one alone.
-        DbInstance made = instance;
-        if ((created || modifies) && promotionTier != null && promotionTier != instance.getPromotionTier()) {
-            instance = rdsService.setInstancePromotionTier(region, id, promotionTier);
-        }
-        if (networkType != null) {
-            instance = rdsService.setInstanceNetworkType(region, id, networkType);
-        }
-        // A refused list deletes only the new instance: the one it replaces, whether the template
+        // One of them refused deletes only the new instance: the one it replaces, whether the template
         // renamed it or changed what only a new instance can have, stands until the update commits.
-        if (created || !ctx.leaves(r.getResourceType(), props, "AssociatedRoles")) {
-            instance = reconcileInstanceRoles(r, instance, roles, created ? made : null, ctx);
-        }
-        if (created && replication != null) {
-            replicateNewInstanceBackups(r, made, replication, ctx);
+        DbInstance made = created ? instance : null;
+        try {
+            if ((created || modifies) && promotionTier != null && promotionTier != instance.getPromotionTier()) {
+                instance = rdsService.setInstancePromotionTier(region, id, promotionTier);
+            }
+            if (networkType != null) {
+                instance = rdsService.setInstanceNetworkType(region, id, networkType);
+            }
+            if (created || !ctx.leaves(r.getResourceType(), props, "AssociatedRoles")) {
+                instance = reconcileInstanceRoles(r, instance, roles, created, region);
+            }
+            if (made != null) {
+                if (replication != null) {
+                    startBackupReplication(made, replication);
+                }
+                rdsService.requireCreated(made);
+            }
+        } catch (RuntimeException refusal) {
+            if (made != null) {
+                CfnRollback.removeCreated(r, ctx, id, refusal, () -> rdsService.deleteCreated(made));
+            }
+            throw refusal;
         }
         recordRoles(r, props, ctx, attributesBefore, roles, created);
         r.setPhysicalId(instance.getDbInstanceIdentifier());
@@ -1686,6 +1696,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             rdsService.requireInstanceNetworkType(resolveOptional(props, "NetworkType", engine), id, null, region);
+            // The change below brings the template's master password, which is for no other instance of the name.
+            rdsService.requireCreated(copy);
             DbInstance changed = rdsService.modifyDbInstance(id,
                     masterPassword(props, engine, region),
                     null, null, null, blankToNull(resolveOptional(props, "OptionGroupName", engine)), region,
@@ -1696,7 +1708,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                             parseOptionalStrictBoolProp(props, "AllowMajorVersionUpgrade", engine)),
                     parseOptionalStrictBoolProp(props, "DeletionProtection", engine),
                     blankToNull(resolveOptional(props, "DBParameterGroupName", engine)));
-            requireSame("DBInstanceNotFound", "DB instance " + id, copy.getDbiResourceId(), changed.getDbiResourceId());
+            rdsService.requireCreated(copy);
             return changed;
         } catch (RuntimeException refusal) {
             CfnRollback.removeCreated(r, ctx, id, refusal, () -> rdsService.deleteCreated(copy));
@@ -1748,25 +1760,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         blankToNull(resolveOptional(prior, name, ctx.priorEngine()))))
                 || (changedValue(props, "BackupRetentionPeriod", ctx) != null && blankToNull(resolveOptional(props,
                 "AutomaticBackupReplicationRetentionPeriod", ctx.engine())) == null);
-    }
-
-    /** A database that has gone while the stack changed it is not the one that has its name by then. */
-    private static void requireSame(String code, String name, String createdResourceId, String changedResourceId) {
-        if (!Objects.equals(createdResourceId, changedResourceId)) {
-            throw new AwsException(code, name + " not found.", 404);
-        }
-    }
-
-    /** Starts what the template of a new instance declares. A replication RDS refuses takes the instance with it. */
-    private void replicateNewInstanceBackups(StackResource r, DbInstance instance, BackupReplication wanted,
-                                             ProvisionContext ctx) {
-        try {
-            startBackupReplication(instance, wanted);
-        } catch (RuntimeException refusal) {
-            CfnRollback.removeCreated(r, ctx, instance.getDbInstanceIdentifier(), refusal,
-                    () -> rdsService.deleteCreated(instance));
-            throw refusal;
-        }
     }
 
     private void startBackupReplication(DbInstance instance, BackupReplication wanted) {
@@ -2656,6 +2649,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             // change in place; a created one, a replacement included, had them at its first write.
             tagUndo = created ? null
                     : retag(r, ctx, attributesBefore, cluster.getDbClusterArn(), declaredTags);
+            if (made != null) {
+                rdsService.requireCreated(made);
+            }
         } catch (RuntimeException e) {
             if (!created) {
                 restoreFailedClusterUpdate(r, stateBefore, passwordReference, ctx, region, id, roleChanges);
@@ -2883,14 +2879,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     gateway, operationCaller.caller(region));
         }
         try {
+            rdsService.requireCreated(copy);
             DbCluster changed = rdsService.modifyDbCluster(id, masterPassword(props, engine, region),
                     iamAuthentication, parseServerlessV2Capacity(props, "MinCapacity", engine),
                     parseServerlessV2Capacity(props, "MaxCapacity", engine),
                     parseServerlessV2SecondsUntilAutoPause(props, engine),
                     manageMasterUserPassword ? Boolean.TRUE : null, secretKmsKeyId, null, false, false, region,
                     operationCaller.caller(region));
-            requireSame("DBClusterNotFoundFault", "DB cluster " + id, copy.getDbClusterResourceId(),
-                    changed.getDbClusterResourceId());
+            rdsService.requireCreated(copy);
             return changed;
         } catch (RuntimeException refusal) {
             CfnRollback.removeCreated(r, ctx, id, refusal, () -> rdsService.deleteCreated(copy));
@@ -3170,21 +3166,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * As {@link #reconcileClusterRoles}, for an instance; each role is added on its own. {@code made} is the one this
-     * provision created, if it did.
+     * As {@link #reconcileClusterRoles}, for an instance; each role is added on its own.
      */
     private DbInstance reconcileInstanceRoles(StackResource r, DbInstance instance, List<DbRoleAssociation> roles,
-                                              DbInstance made, ProvisionContext ctx) {
-        String region = ctx.region();
+                                              boolean created, String region) {
         String id = instance.getDbInstanceIdentifier();
-        if (made != null) {
-            try {
-                for (DbRoleAssociation role : roles) {
-                    instance = addInstanceRole(instance, id, role, region);
-                }
-            } catch (AwsException e) {
-                CfnRollback.removeCreated(r, ctx, id, e, () -> rdsService.deleteCreated(made));
-                throw e;
+        if (created) {
+            for (DbRoleAssociation role : roles) {
+                instance = addInstanceRole(instance, id, role, region);
             }
         } else {
             List<DbRoleAssociation> current = instance.getAssociatedRoles();

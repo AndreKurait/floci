@@ -9,6 +9,8 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.container.RdsContainerManager;
+import io.floci.aws.services.rds.model.DbCluster;
+import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.proxy.RdsProxyManager;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
@@ -18,6 +20,7 @@ import org.mockito.invocation.InvocationOnMock;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Stream;
 
@@ -38,9 +41,10 @@ class RdsCfnFailedCreateTest {
     private static final String ACCOUNT = "000000000000";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private RdsService rds;
-    /** The method at which another client does something, and whether it is refused then. */
+    /** The method before or after which another client does something, and whether it is refused then. */
     private String method;
     private Runnable before;
+    private Runnable after;
     private boolean refused;
     private Object other;
 
@@ -74,6 +78,11 @@ class RdsCfnFailedCreateTest {
     private Object answer(InvocationOnMock call) throws Throwable {
         if (call.getMethod().getName().equals(method)) {
             method = null;
+            if (before == null) {
+                Object made = call.callRealMethod();
+                after.run();
+                return made;
+            }
             before.run();
             if (refused) {
                 throw new AwsException("InvalidParameterValue", "refused", 400);
@@ -87,11 +96,11 @@ class RdsCfnFailedCreateTest {
         if (type.equals("DBCluster")) {
             rds.setDeletionProtection(REGION, "db", false);
             rds.deleteDbCluster("db", REGION);
-            rds.createDbCluster("db", "aurora-postgresql", "16.3", "other", "password", "app", false, null);
+            rds.createDbCluster("db", "aurora-postgresql", "16.3", "other", "password-of-another", "app", false, null);
         } else {
             rds.deleteDbInstance("db", REGION);
-            rds.createDbInstance("db", "postgres", "16.3", "other", "password", "app", "db.t3.medium", 20, false,
-                    null, null, null);
+            rds.createDbInstance("db", "postgres", "16.3", "other", "password-of-another", "app", "db.t3.medium", 20,
+                    false, null, null, null);
         }
         other = named(type);
     }
@@ -134,20 +143,41 @@ class RdsCfnFailedCreateTest {
         }
     }
 
-    /** The settings of the template that follow would go to the other one, and a failure of theirs would delete it. */
+    /** The settings of the template that follow would go to the other one, and the stack would take it for its own. */
     @ParameterizedTest
-    @CsvSource({"DBInstance, modifyDbInstance, DBSnapshotIdentifier, DB instance db not found.",
-            "DBCluster, modifyDbCluster, SnapshotIdentifier, DB cluster db not found."})
-    void anotherDatabaseOfTheNameIsNotTheOneThatTheStackHasRestored(String type, String method, String source,
-                                                                    String reason) {
+    @CsvSource(delimiter = '|', textBlock = """
+            DBInstance | modifyDbInstance | "DBSnapshotIdentifier":"snap"
+            DBInstance | setInstancePromotionTier | "PromotionTier":3
+            DBInstance | setInstanceNetworkType | "NetworkType":"IPV4"
+            DBInstance | addRoleToDbInstance | "AssociatedRoles":[{"RoleArn":"%s","FeatureName":"s3Import"}]
+            DBInstance | startDbInstanceAutomatedBackupsReplication | "AutomaticBackupReplicationRegion":"us-west-2"
+            DBCluster | modifyDbCluster | "SnapshotIdentifier":"snap"
+            DBCluster | setDbClusterRequestSettings | "DeletionProtection":true
+            """)
+    void anotherDatabaseOfTheNameIsNotTheOneThatTheStackHasMade(String type, String method, String properties) {
         this.method = method;
         before = () -> replace(type);
 
-        StackResource resource = create(type, "\"" + source + "\":\"snap\"");
+        StackResource resource = create(type, properties.replace("%s", "arn:aws:iam::000000000000:role/a"));
 
         assertEquals("CREATE_FAILED", resource.getStatus());
-        assertEquals(reason, resource.getStatusReason());
+        assertEquals(type.replace("DB", "DB ").toLowerCase(Locale.ROOT).replace("db", "DB") + " db not found.",
+                resource.getStatusReason());
         assertSame(other, named(type));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"DBInstance, restoreDbInstanceFromDbSnapshot, DBSnapshotIdentifier",
+            "DBCluster, restoreDbClusterFromSnapshot, SnapshotIdentifier"})
+    void thePasswordOfTheTemplateGoesToNoOtherDatabaseOfTheName(String type, String method, String source) {
+        this.method = method;
+        after = () -> replace(type);
+
+        assertEquals("CREATE_FAILED", create(type, "\"" + source + "\":\"snap\"").getStatus());
+
+        assertSame(other, named(type));
+        assertEquals("password-of-another", other instanceof DbCluster cluster ? cluster.getMasterPassword()
+                : ((DbInstance) other).getMasterPassword());
     }
 
     private Object named(String type) {

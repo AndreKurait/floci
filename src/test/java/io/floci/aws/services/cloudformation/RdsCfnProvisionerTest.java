@@ -2841,7 +2841,7 @@ class RdsCfnProvisionerTest {
     /** As {@link #renameInstance(String)}, run by {@code dispatcher} under {@code updateReplacePolicy}. */
     private StackResource renameInstance(CfnResourceDispatcher dispatcher, String region, String updateReplacePolicy,
                                          Map<String, String> priorAttributes) {
-        DbInstance created = stubCreatedInstance("newdb");
+        stubCreatedInstance("newdb");
         return provisionReplacing(dispatcher, "Db", "AWS::RDS::DBInstance", """
                 {"DBInstanceIdentifier":"newdb","Engine":"postgres","MasterUsername":"admin",
                  "MasterUserPassword":"secret"}
