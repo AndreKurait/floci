@@ -111,6 +111,10 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     /** The extensions RDS supports that PostgreSQL does not mark trusted, which the master user may create. */
     static final List<String> UNTRUSTED_EXTENSIONS = List.of("dblink", "pg_cron", "pg_stat_statements", "vector");
 
+    /** The roles of PostgreSQL that read, write and run files of the server as its own user, as SQL literals. */
+    private static final String SERVER_FILE_ROLES =
+            "'pg_execute_server_program', 'pg_read_server_files', 'pg_write_server_files'";
+
     /** The bootstrap superuser of a PostgreSQL cluster, whatever initdb named it. */
     private static final String POSTGRES_SUPERUSER_SQL = "SELECT rolname FROM pg_catalog.pg_roles WHERE oid = 10";
 
@@ -1141,6 +1145,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      *       PostgreSQL 16 and later, so the master can grant it without becoming a member, which would make the
      *       master an IAM-only role; before 16 {@code CREATEROLE} already lets it.</li>
      *   <li>The {@code rdsadmin} database is closed to everyone but its owner.</li>
+     *   <li>No role but the bootstrap superuser reaches the server's files ({@link #postgresServerFileRolesSql}).</li>
      * </ul>
      */
     static String postgresRdsRolesSql(String masterUsername) {
@@ -1170,6 +1175,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 END
                 $floci$;
                 """
+                + postgresServerFileRolesSql()
                 + "ALTER ROLE " + master + " WITH LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE NOREPLICATION"
                 + " NOBYPASSRLS VALID UNTIL 'infinity';\n"
                 + "GRANT rds_superuser TO " + master + " WITH ADMIN OPTION;\n"
@@ -1179,6 +1185,79 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 + "(SELECT 1 FROM pg_catalog.pg_database WHERE datname = '" + POSTGRES_ADMIN_ROLE + "')\n"
                 + "\\gexec\n"
                 + "REVOKE ALL ON DATABASE " + POSTGRES_ADMIN_ROLE + " FROM PUBLIC;\n";
+    }
+
+    /**
+     * Keeps {@link #SERVER_FILE_ROLES} from every other role: on RDS nobody reaches the host. Before version 16
+     * {@code CREATEROLE} may grant each role that is no superuser. PostgreSQL lets only a superuser grant a superuser,
+     * so there these roles, which cannot sign in, become some. Memberships given earlier, or brought by a dump, are
+     * revoked, which the server's log tells. {@link #postgresServerFileOwnersSql} belongs to it and needs
+     * {@code rds_superuser}, which a master user may have dropped.
+     */
+    static String postgresServerFileRolesSql() {
+        return """
+                DO $floci$
+                DECLARE
+                    reserved name[] := ARRAY[@SERVER_FILE_ROLES@];
+                    many_grants boolean := pg_catalog.current_setting('server_version_num')::int >= 160000;
+                    held record;
+                BEGIN
+                    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'rds_superuser') THEN
+                        CREATE ROLE rds_superuser;
+                    END IF;
+                    IF NOT many_grants THEN
+                        UPDATE pg_catalog.pg_authid SET rolsuper = true WHERE rolname = ANY (reserved) AND NOT rolsuper;
+                    END IF;
+                    FOR held IN SELECT pg_catalog.pg_get_userbyid(roleid) AS role,
+                                pg_catalog.pg_get_userbyid(member) AS member,
+                                pg_catalog.pg_get_userbyid(grantor) AS grantor
+                            FROM pg_catalog.pg_auth_members
+                            WHERE pg_catalog.pg_get_userbyid(roleid) = ANY (reserved)
+                    LOOP
+                        EXECUTE pg_catalog.format('REVOKE %I FROM %I' || CASE WHEN many_grants
+                                THEN ' GRANTED BY %I CASCADE' ELSE '' END, held.role, held.member, held.grantor);
+                        RAISE WARNING 'revoked % from %: only the superuser reaches the files of the server',
+                                held.role, held.member;
+                    END LOOP;
+                END
+                $floci$;
+                """.replace("@SERVER_FILE_ROLES@", SERVER_FILE_ROLES);
+    }
+
+    /**
+     * Gives what {@link #SERVER_FILE_ROLES} own in one database to {@code rds_superuser}, with a warning for each in
+     * the server's log: a routine that runs as its owner, a view and a table's own expressions have the rights of their
+     * owner, whoever made them. {@code REASSIGN OWNED} takes no role that PostgreSQL brings itself. Does nothing in a
+     * backend whose master user is its superuser, which has no {@code rds_superuser}.
+     */
+    static String postgresServerFileOwnersSql() {
+        return """
+                BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE;
+                DO $floci$
+                DECLARE
+                    reserved oid[] := ARRAY(SELECT oid FROM pg_catalog.pg_roles WHERE rolname IN (@SERVER_FILE_ROLES@));
+                    owned record;
+                BEGIN
+                    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'rds_superuser') THEN
+                        RETURN;
+                    END IF;
+                    FOR owned IN
+                        SELECT 'ROUTINE' AS kind, oid::pg_catalog.regprocedure::text AS name, proowner AS owner
+                            FROM pg_catalog.pg_proc WHERE proowner = ANY (reserved)
+                        UNION ALL
+                        SELECT CASE relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW'
+                                WHEN 'f' THEN 'FOREIGN TABLE' ELSE 'TABLE' END, oid::pg_catalog.regclass::text, relowner
+                            FROM pg_catalog.pg_class
+                            WHERE relkind IN ('r', 'p', 'v', 'm', 'f') AND relowner = ANY (reserved)
+                    LOOP
+                        EXECUTE pg_catalog.format('ALTER %s %s OWNER TO rds_superuser', owned.kind, owned.name);
+                        RAISE WARNING '% % in database "%" belongs to rds_superuser now, not to %', owned.kind,
+                                owned.name, pg_catalog.current_database(), pg_catalog.pg_get_userbyid(owned.owner);
+                    END LOOP;
+                END
+                $floci$;
+                COMMIT;
+                """.replace("@SERVER_FILE_ROLES@", SERVER_FILE_ROLES);
     }
 
     /**
@@ -1602,10 +1681,11 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     /**
      * What Floci installs in every database of a PostgreSQL backend: the replication slot functions of
      * {@link #postgresSlotFunctionsSql} and the extension privilege of {@link #postgresExtensionPrivilegeSql}, once
-     * {@link #postgresEventTriggerOwnerSql} has run there.
+     * {@link #postgresEventTriggerOwnerSql} and {@link #postgresServerFileOwnersSql} have run there.
      */
     public static String postgresDatabaseFunctionsSql() {
-        return postgresEventTriggerOwnerSql() + postgresSlotFunctionsSql() + postgresExtensionPrivilegeSql();
+        return postgresEventTriggerOwnerSql() + postgresServerFileOwnersSql() + postgresSlotFunctionsSql()
+                + postgresExtensionPrivilegeSql();
     }
 
     /**
@@ -1779,8 +1859,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         // knows; one whose master user is the bootstrap superuser keeps logging in with the master's password.
         String password = superuser.equals(master) ? null : randomPostgresPassword();
         String sql = postgresIamRoleInitSql() + (password == null ? ""
-                : "ALTER ROLE " + quotePostgresIdentifier(superuser) + " WITH PASSWORD " + postgresLiteral(password)
-                + ";\n");
+                : postgresServerFileRolesSql() + "ALTER ROLE " + quotePostgresIdentifier(superuser)
+                + " WITH PASSWORD " + postgresLiteral(password) + ";\n");
         ExecCommand command = postgresScript(environment, superuser, sql, "-h", "127.0.0.1");
         PostgresIamReadiness.await(lifecycleManager.getDockerClient(), containerName, containerId, command.cmd(),
                 command.env());

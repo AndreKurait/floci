@@ -444,6 +444,23 @@ class RdsContainerManagerTest {
         assertFalse(revoke.contains("format('GRANT "), revoke);
     }
 
+    /** A backend an earlier version initialized gets it as well, one whose master is the superuser can't. */
+    @ParameterizedTest
+    @CsvSource({"rdsadmin, true", "admin, false"})
+    void eachStartKeepsTheServersFilesFromAMasterThatIsNoSuperuser(String superuser, boolean kept) {
+        ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
+        RdsContainerManager manager = managerOn(recordingDockerClient(execs, superuser + "\n"), 5432);
+
+        manager.start("db1", "vol1", DatabaseEngine.POSTGRES, "postgres:15-alpine", "admin", "password", "db");
+
+        String roles = RdsContainerManager.postgresServerFileRolesSql();
+        assertEquals(kept, execEnvironments(execs).stream().anyMatch(environment -> environment.contains(roles)));
+        assertTrue(RdsContainerManager.postgresRdsRolesSql("admin").contains(roles), "and so does a restore");
+        assertTrue(RdsContainerManager.postgresDatabaseFunctionsScript().contains(
+                RdsContainerManager.postgresServerFileOwnersSql()), "with what these roles own in each database");
+        assertTrue(roles.contains("CREATE ROLE rds_superuser;"), "the owner it gets, which a master may have dropped");
+    }
+
     @Test
     void aChangeOfTheMasterLoginRunsAsTheBootstrapSuperuser() {
         for (boolean iam : List.of(true, false)) {

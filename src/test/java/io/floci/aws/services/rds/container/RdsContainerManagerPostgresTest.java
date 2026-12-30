@@ -83,6 +83,7 @@ class RdsContainerManagerPostgresTest {
     private String definerContainerId;
     private String rotationContainerId;
     private String triggersContainerId;
+    private String filesContainerId;
 
     @BeforeAll
     void setUp() {
@@ -110,6 +111,7 @@ class RdsContainerManagerPostgresTest {
         removeContainer(definerContainerId);
         removeContainer(rotationContainerId);
         removeContainer(triggersContainerId);
+        removeContainer(filesContainerId);
         if (dockerClient != null) {
             try {
                 dockerClient.close();
@@ -507,6 +509,52 @@ class RdsContainerManagerPostgresTest {
         execPsql(triggersContainerId, "former", DB_NAME, "DROP FUNCTION watch() CASCADE");
         assertEquals("0", queryPsql(triggersContainerId, "former", DB_NAME,
                 "SELECT count(*) FROM pg_event_trigger WHERE evtname !~ '^floci_'").trim());
+    }
+
+    /**
+     * Before version 16 a role with CREATEROLE may grant every role that is no superuser. A routine and a view that
+     * belong to such a role have its rights.
+     */
+    @Test
+    void noRoleButTheSuperuserGetsTheRolesThatReachTheServersFiles() throws Exception {
+        String image = "postgres:15-alpine";
+        dockerClient.pullImageCmd(image).start().awaitCompletion(120, TimeUnit.SECONDS);
+        filesContainerId = startPostgresContainer("floci-test-pg-files", image);
+        waitForPostgresReady(filesContainerId, MASTER_USER, DB_NAME, 60);
+        execPsql(filesContainerId, MASTER_USER, DB_NAME, "CREATE ROLE rds_superuser;"
+                + "CREATE ROLE master LOGIN CREATEROLE; GRANT rds_superuser TO master;"
+                + "ALTER DATABASE " + DB_NAME + " SET default_transaction_isolation = 'serializable';"
+                + "GRANT CREATE ON SCHEMA public TO PUBLIC");
+        execPsql(filesContainerId, "master", DB_NAME, "GRANT pg_execute_server_program TO master;"
+                + "CREATE ROLE gone CREATEROLE; GRANT gone TO master; CREATE ROLE reader LOGIN; SET ROLE gone;"
+                + "GRANT pg_read_server_files TO reader; RESET ROLE; DROP ROLE gone");
+        execPsql(filesContainerId, "master", DB_NAME, "CREATE FUNCTION run(\"an arg\" int) RETURNS void"
+                + " LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN COPY (SELECT 1) TO PROGRAM 'cat > /dev/null'; END $$;"
+                + "CREATE VIEW \"All roles\" AS SELECT rolname FROM pg_authid;"
+                + "ALTER FUNCTION run(int) OWNER TO pg_execute_server_program;"
+                + "ALTER VIEW \"All roles\" OWNER TO pg_execute_server_program");
+        execPsql(filesContainerId, "master", DB_NAME, "SELECT run(1)");
+
+        for (int run = 0; run < 2; run++) {
+            execPsql(filesContainerId, MASTER_USER, DB_NAME, RdsContainerManager.postgresServerFileRolesSql());
+            ContainerExec.Result databases = exec(filesContainerId, new String[]{"sh", "-c",
+                    RdsContainerManager.postgresDatabaseFunctionsScript(), "sh", MASTER_USER}, 60);
+            assertEquals(0, databases.exitCode(), databases.stderr());
+        }
+
+        assertEquals("0", queryPsql(filesContainerId, MASTER_USER, DB_NAME, "SELECT count(*) FROM pg_auth_members "
+                + "WHERE roleid::regrole::text LIKE '%server%'").trim());
+        String program = "ERROR:  must be superuser or ";
+        assertRefused(filesContainerId, "master", DB_NAME, "COPY (SELECT 1) TO PROGRAM 'cat > /dev/null'", program);
+        assertRefused(filesContainerId, "master", DB_NAME, "SELECT run(1)", program);
+        assertRefused(filesContainerId, "master", DB_NAME, "TABLE \"All roles\"",
+                "ERROR:  permission denied for table pg_authid");
+        execPsql(filesContainerId, "master", DB_NAME, "DROP FUNCTION run(int); DROP VIEW \"All roles\"");
+        for (String role : List.of("pg_execute_server_program", "pg_read_server_files", "pg_write_server_files")) {
+            assertRefused(filesContainerId, "master", DB_NAME, "GRANT " + role + " TO master",
+                    "ERROR:  must be superuser to alter superusers");
+            assertRefused(filesContainerId, "master", DB_NAME, "SET ROLE " + role, "ERROR:  permission denied");
+        }
     }
 
     /** Runs {@code cmd} in the container of the event triggers with the settings of Floci's superuser sessions. */
