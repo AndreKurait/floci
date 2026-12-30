@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.ClusterParameterGroup;
 import io.floci.aws.services.redshift.model.ClusterSubnetGroup;
@@ -459,13 +460,341 @@ class RedshiftQueryHandlerTest {
         params.putSingle("MasterUserPassword", "pw");
         params.putSingle("ClusterParameterGroupName", "custom-pg");
         when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(new Cluster());
-        when(service.modifyCluster("c1", null, null, null, "custom-pg", null, null)).thenThrow(
+        when(service.modifyCluster("c1", null, null, null, "custom-pg", null, null, null, null)).thenThrow(
                 new AwsException("ClusterParameterGroupNotFound", "Cluster parameter group custom-pg not found", 404));
 
         AwsException refused = assertThrows(AwsException.class, () -> handler.handle("CreateCluster", params));
 
         assertEquals("ClusterParameterGroupNotFound", refused.getErrorCode());
         verify(service).deleteCluster("c1");
+    }
+
+    @Test
+    void createClusterRecordsThatItIsPubliclyAccessible() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("PubliclyAccessible", "true");
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(availableCluster("c1"));
+        when(service.modifyCluster("c1", null, null, null, null, null, null, null, true))
+                .thenReturn(publicCluster("c1"));
+
+        String xml = (String) handler.handle("CreateCluster", params).getEntity();
+
+        assertTrue(xml.contains("<PubliclyAccessible>true</PubliclyAccessible>"), xml);
+    }
+
+    @Test
+    void createClusterRefusesAPubliclyAccessibleThatIsNoBooleanBeforeCreatingAnything() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("PubliclyAccessible", "yes");
+
+        AwsException refused = assertThrows(AwsException.class, () -> handler.handle("CreateCluster", params));
+
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        verify(service, never()).createCluster(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void modifyClusterPassesPubliclyAccessibleOnlyWhenTheRequestNamesIt() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "ra3.large");
+        when(service.modifyCluster("c1", "ra3.large", null, null, null, List.of(), null, null, null, null))
+                .thenReturn(publicCluster("c1"));
+        when(service.modifyCluster("c1", "ra3.large", null, null, null, List.of(), null, null, false, null))
+                .thenReturn(availableCluster("c1"));
+
+        String unchanged = (String) handler.handle("ModifyCluster", params).getEntity();
+        params.putSingle("PubliclyAccessible", "false");
+        String madePrivate = (String) handler.handle("ModifyCluster", params).getEntity();
+
+        assertTrue(unchanged.contains("<PubliclyAccessible>true</PubliclyAccessible>"), unchanged);
+        assertTrue(madePrivate.contains("<PubliclyAccessible>false</PubliclyAccessible>"), madePrivate);
+    }
+
+    @Test
+    void createClusterStoresAndReportsTheSettingsTheRequestGives() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("KmsKeyId", "alias/data");
+        params.putSingle("PreferredMaintenanceWindow", "Sun:03:00-Sun:03:30");
+        params.putSingle("AllowVersionUpgrade", "false");
+        params.putSingle("EnhancedVpcRouting", "true");
+        params.putSingle("AvailabilityZone", "us-east-1b");
+        params.putSingle("AvailabilityZoneRelocation", "true");
+        params.putSingle("MaintenanceTrackName", "trailing");
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(availableCluster("c1"));
+        Cluster stored = availableCluster("c1");
+        stored.setMaintenanceTrackName("trailing");
+        stored.setEncrypted(true);
+        stored.setKmsKeyId("alias/data");
+        stored.setPreferredMaintenanceWindow("sun:03:00-sun:03:30");
+        stored.setAllowVersionUpgrade(false);
+        stored.setEnhancedVpcRouting(true);
+        stored.setAvailabilityZone("us-east-1b");
+        stored.setAvailabilityZoneRelocation(true);
+        when(service.applyClusterSettings(eq("c1"), any())).thenReturn(stored);
+
+        String xml = (String) handler.handle("CreateCluster", params).getEntity();
+
+        ArgumentCaptor<RedshiftClusterSettings> settings = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("c1"), settings.capture());
+        // Catches: a setting the request names that never reaches the service, so DescribeClusters cannot report it.
+        assertEquals("alias/data", settings.getValue().kmsKeyId());
+        assertEquals(Boolean.TRUE, settings.getValue().encrypted());
+        assertEquals("sun:03:00-sun:03:30", settings.getValue().preferredMaintenanceWindow());
+        assertEquals(Boolean.FALSE, settings.getValue().allowVersionUpgrade());
+        assertEquals(Boolean.TRUE, settings.getValue().enhancedVpcRouting());
+        assertEquals("us-east-1b", settings.getValue().availabilityZone());
+        assertEquals(Boolean.TRUE, settings.getValue().availabilityZoneRelocation());
+        assertEquals("trailing", settings.getValue().maintenanceTrackName());
+        assertTrue(xml.contains("<MaintenanceTrackName>trailing</MaintenanceTrackName>"), xml);
+        assertTrue(xml.contains("<AvailabilityZone>us-east-1b</AvailabilityZone>"), xml);
+        assertTrue(xml.contains("<PreferredMaintenanceWindow>sun:03:00-sun:03:30</PreferredMaintenanceWindow>"), xml);
+        assertTrue(xml.contains("<AllowVersionUpgrade>false</AllowVersionUpgrade>"), xml);
+        assertTrue(xml.contains("<EnhancedVpcRouting>true</EnhancedVpcRouting>"), xml);
+        assertTrue(xml.contains("<Encrypted>true</Encrypted>"), xml);
+        assertTrue(xml.contains("<KmsKeyId>alias/data</KmsKeyId>"), xml);
+        assertTrue(xml.contains("<AvailabilityZoneRelocationStatus>enabled</AvailabilityZoneRelocationStatus>"), xml);
+        verify(service, never()).modifyCluster(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void createClusterLeavesOutTheSettingsItWasNotGiven() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(availableCluster("c1"));
+
+        String xml = (String) handler.handle("CreateCluster", params).getEntity();
+
+        // Catches: a setting nobody gave reported as if the cluster had one.
+        assertFalse(xml.contains("<KmsKeyId>"), xml);
+        assertFalse(xml.contains("<PreferredMaintenanceWindow>"), xml);
+        assertFalse(xml.contains("<AllowVersionUpgrade>"), xml);
+        // AWS puts a cluster on the current track when no request names one, and DescribeClusters says so.
+        assertTrue(xml.contains("<MaintenanceTrackName>current</MaintenanceTrackName>"), xml);
+        verify(service, never()).applyClusterSettings(any(), any());
+    }
+
+    @Test
+    void createClusterRefusesAnUnknownMaintenanceTrackBeforeCreatingAnything() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("MaintenanceTrackName", "nosuch");
+
+        AwsException refused = assertThrows(AwsException.class, () -> handler.handle("CreateCluster", params));
+
+        // Catches: a cluster created for a track that does not exist, as AWS answers InvalidClusterTrack.
+        assertEquals("InvalidClusterTrack", refused.getErrorCode());
+        assertEquals("Invalid cluster track: nosuch.", refused.getMessage());
+        verify(service, never()).createCluster(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void createClusterStoresAndReportsTheNodeCountOfAMultiNodeCluster() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("ClusterType", "multi-node");
+        params.putSingle("NumberOfNodes", "3");
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(availableCluster("c1"));
+        Cluster stored = availableCluster("c1");
+        stored.setNumberOfNodes(3);
+        when(service.applyClusterSettings(eq("c1"), any())).thenReturn(stored);
+
+        String xml = (String) handler.handle("CreateCluster", params).getEntity();
+
+        ArgumentCaptor<RedshiftClusterSettings> settings = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("c1"), settings.capture());
+        // Catches: a node count the request names that never reaches the service, so the cluster reports one node.
+        assertEquals(3, settings.getValue().numberOfNodes());
+        assertTrue(xml.contains("<NumberOfNodes>3</NumberOfNodes>"), xml);
+    }
+
+    @Test
+    void aClusterNoRequestGaveANodeCountIsReportedWithOneNode() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("ClusterType", "single-node");
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(availableCluster("c1"));
+
+        String xml = (String) handler.handle("CreateCluster", params).getEntity();
+
+        // Catches: a cluster described without NumberOfNodes, which AWS reports as 1 for a single-node cluster.
+        assertTrue(xml.contains("<NumberOfNodes>1</NumberOfNodes>"), xml);
+        verify(service, never()).applyClusterSettings(any(), any());
+    }
+
+    @Test
+    void aClusterNoRequestGaveAVersionIsReportedAsVersionOne() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(availableCluster("c1"));
+
+        String xml = (String) handler.handle("CreateCluster", params).getEntity();
+
+        // Catches: a cluster described without ClusterVersion, which every recorded DescribeClusters answer carries.
+        assertTrue(xml.contains("<ClusterVersion>1.0</ClusterVersion>"), xml);
+        verify(service, never()).applyClusterSettings(any(), any());
+    }
+
+    @Test
+    void createClusterStoresAndReportsTheVersionTheRequestGives() {
+        MultivaluedMap<String, String> create = new MultivaluedHashMap<>();
+        create.putSingle("ClusterIdentifier", "c1");
+        create.putSingle("NodeType", "dc2.large");
+        create.putSingle("MasterUsername", "admin");
+        create.putSingle("MasterUserPassword", "pw");
+        create.putSingle("ClusterVersion", "1.1");
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(availableCluster("c1"));
+        Cluster versioned = availableCluster("c1");
+        versioned.setClusterVersion("1.1");
+        when(service.applyClusterSettings(eq("c1"), any())).thenReturn(versioned);
+
+        String created = (String) handler.handle("CreateCluster", create).getEntity();
+
+        ArgumentCaptor<RedshiftClusterSettings> settings = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("c1"), settings.capture());
+        // Catches: a ClusterVersion the request names that never reaches the service, so the cluster reports 1.0.
+        assertEquals("1.1", settings.getValue().clusterVersion());
+        assertTrue(created.contains("<ClusterVersion>1.1</ClusterVersion>"), created);
+    }
+
+    @Test
+    void modifyClusterStoresAndReportsTheVersionTheRequestGives() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("ClusterVersion", "1.1");
+        when(service.modifyCluster("c1", null, null, null, null, List.of(), null, null, null, null))
+                .thenReturn(availableCluster("c1"));
+        Cluster versioned = availableCluster("c1");
+        versioned.setClusterVersion("1.1");
+        when(service.applyClusterSettings(eq("c1"), any())).thenReturn(versioned);
+
+        String xml = (String) handler.handle("ModifyCluster", params).getEntity();
+
+        ArgumentCaptor<RedshiftClusterSettings> settings = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("c1"), settings.capture());
+        // Catches: a ModifyCluster ClusterVersion that is dropped, so the upgrade the caller asked for never shows.
+        assertEquals("1.1", settings.getValue().clusterVersion());
+        assertTrue(xml.contains("<ClusterVersion>1.1</ClusterVersion>"), xml);
+    }
+
+    @Test
+    void createClusterRefusesAShapeAwsRefusesBeforeCreatingAnything() {
+        String[][] shapes = {
+                {"single-node", "2", "Number of nodes must be 1 or not be supplied for cluster type single-node."},
+                {"multi-node", "1",
+                        "Number of nodes for cluster type multi-node must be greater than or equal to 2."},
+                {"multi-node", null, "Number of nodes must be supplied for cluster type multi-node and must be "
+                        + "greater than or equal to 2."},
+                {"dense", "2", "Invalid cluster type. Cluster type can be one of multi-node or single-node"}};
+        for (String[] shape : shapes) {
+            MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+            params.putSingle("ClusterIdentifier", "c1");
+            params.putSingle("NodeType", "dc2.large");
+            params.putSingle("MasterUsername", "admin");
+            params.putSingle("MasterUserPassword", "pw");
+            params.putSingle("ClusterType", shape[0]);
+            if (shape[1] != null) {
+                params.putSingle("NumberOfNodes", shape[1]);
+            }
+
+            AwsException refused = assertThrows(AwsException.class, () -> handler.handle("CreateCluster", params));
+
+            // Catches: a cluster created for a type and count that AWS answers InvalidParameterValue.
+            assertEquals("InvalidParameterValue", refused.getErrorCode(), shape[2]);
+            assertEquals(shape[2], refused.getMessage());
+        }
+        verify(service, never()).createCluster(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void modifyClusterStoresTheNodeCountAndLeavesTheTypeUnchecked() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("ClusterType", "multi-node");
+        params.putSingle("NumberOfNodes", "4");
+        Cluster resized = availableCluster("c1");
+        resized.setNumberOfNodes(4);
+        when(service.modifyCluster("c1", null, 4, null, null, List.of(), null, null, null, null))
+                .thenReturn(resized);
+
+        String xml = (String) handler.handle("ModifyCluster", params).getEntity();
+
+        // Catches: a resize that answers with the old count, or the create-time shape check applied to a modify.
+        assertTrue(xml.contains("<NumberOfNodes>4</NumberOfNodes>"), xml);
+        verify(service, never()).applyClusterSettings(any(), any());
+    }
+
+    @Test
+    void createClusterRefusesAKmsKeyOnAnUnencryptedClusterBeforeCreatingAnything() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("Encrypted", "false");
+        params.putSingle("KmsKeyId", "alias/data");
+
+        AwsException refused = assertThrows(AwsException.class, () -> handler.handle("CreateCluster", params));
+
+        assertEquals("InvalidParameterCombination", refused.getErrorCode());
+        verify(service, never()).createCluster(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void modifyClusterAppliesTheSettingsTheRequestNames() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("EnhancedVpcRouting", "true");
+        params.putSingle("MaintenanceTrackName", "trailing");
+        when(service.modifyCluster("c1", null, null, null, null, List.of(), null, null, null, null))
+                .thenReturn(availableCluster("c1"));
+        Cluster stored = availableCluster("c1");
+        stored.setEnhancedVpcRouting(true);
+        stored.setMaintenanceTrackName("trailing");
+        when(service.applyClusterSettings(eq("c1"), any())).thenReturn(stored);
+
+        String xml = (String) handler.handle("ModifyCluster", params).getEntity();
+
+        // Catches: ModifyCluster answering with the cluster as it was before the setting changed.
+        assertTrue(xml.contains("<EnhancedVpcRouting>true</EnhancedVpcRouting>"), xml);
+        ArgumentCaptor<RedshiftClusterSettings> settings = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("c1"), settings.capture());
+        assertEquals("trailing", settings.getValue().maintenanceTrackName());
+        assertTrue(xml.contains("<MaintenanceTrackName>trailing</MaintenanceTrackName>"), xml);
     }
 
     @Test
@@ -482,8 +811,8 @@ class RedshiftQueryHandlerTest {
         cluster.setClusterStatus("available");
         cluster.setMasterPasswordSecretArn("arn:aws:secretsmanager:us-east-1:acc:secret:redshift-managed");
         cluster.setMasterPasswordSecretKmsKeyId("arn:aws:kms:us-east-1:acc:key/key-1");
-        when(service.createClusterWithManagedMasterPassword(any(), any(), any(), any(), any(), any(), any(), any(), any()))
-                .thenReturn(cluster);
+        when(service.createClusterWithManagedMasterPassword(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any())).thenReturn(cluster);
 
         Response response = handler.handle("CreateCluster", params,
                 "AWS4-HMAC-SHA256 Credential=test/20260918/us-east-1/redshift/aws4_request");
@@ -495,7 +824,8 @@ class RedshiftQueryHandlerTest {
         assertFalse(xml.contains("<MasterUserSecret>"));
         verify(service).createClusterWithManagedMasterPassword(eq("managed-cluster"), eq("dc2.large"),
                 eq("admin"), isNull(), eq(List.of()), eq(List.of()),
-                eq("arn:aws:kms:us-east-1:acc:key/key-1"), eq("us-east-1"), isNull());
+                eq("arn:aws:kms:us-east-1:acc:key/key-1"), eq("us-east-1"), isNull(), isNull(),
+                eq(Caller.signer("AWS4-HMAC-SHA256 Credential=test/20260918/us-east-1/redshift/aws4_request")));
     }
 
     @Test
@@ -853,6 +1183,65 @@ class RedshiftQueryHandlerTest {
     }
 
     @Test
+    void restoreFromClusterSnapshotRecordsThatTheClusterIsPubliclyAccessible() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "restored");
+        params.putSingle("SnapshotIdentifier", "snap");
+        params.putSingle("PubliclyAccessible", "true");
+        when(service.restoreFromClusterSnapshot("restored", "snap", null, null, null))
+                .thenReturn(availableCluster("restored"));
+        when(service.modifyCluster("restored", null, null, null, null, null, null, null, true))
+                .thenReturn(publicCluster("restored"));
+
+        String xml = (String) handler.handle("RestoreFromClusterSnapshot", params).getEntity();
+
+        assertTrue(xml.contains("<PubliclyAccessible>true</PubliclyAccessible>"), xml);
+    }
+
+    // Catches: a cluster restored into the default VPC, behind that one's default group, whatever its request names.
+    @Test
+    void restoreFromClusterSnapshotPlacesTheClusterInItsSubnetGroupAndSecurityGroups() {
+        when(regionResolver.resolveRegionFromAuth(any())).thenReturn("us-east-1");
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "restored");
+        params.putSingle("SnapshotIdentifier", "snap");
+        params.putSingle("ClusterSubnetGroupName", "placed");
+        params.putSingle("VpcSecurityGroupIds.VpcSecurityGroupId.1", "sg-1");
+        when(service.restoreFromClusterSnapshot("restored", "snap", null, null, null, "placed", false, null,
+                "us-east-1", null)).thenReturn(availableCluster("restored"));
+        Cluster guarded = availableCluster("restored");
+        guarded.setVpcSecurityGroupIds(List.of("sg-1"));
+        when(service.modifyCluster("restored", null, null, null, null, List.of("sg-1"), null, null, null))
+                .thenReturn(guarded);
+
+        String xml = (String) handler.handle("RestoreFromClusterSnapshot", params).getEntity();
+
+        assertTrue(xml.contains("<VpcSecurityGroupId>sg-1</VpcSecurityGroupId>"), xml);
+    }
+
+    @Test
+    void restoreFromClusterSnapshotThatCannotRecordTheSettingLeavesNoCluster() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "restored");
+        params.putSingle("SnapshotIdentifier", "snap");
+        params.putSingle("PubliclyAccessible", "true");
+        when(service.restoreFromClusterSnapshot("restored", "snap", null, null, null))
+                .thenReturn(availableCluster("restored"));
+        when(service.modifyCluster("restored", null, null, null, null, null, null, null, true))
+                .thenThrow(new AwsException("InternalFailure", "The cluster could not be stored", 500));
+
+        assertThrows(AwsException.class, () -> handler.handle("RestoreFromClusterSnapshot", params));
+
+        verify(service).deleteCluster("restored");
+    }
+
+    private Cluster publicCluster(String identifier) {
+        Cluster cluster = availableCluster(identifier);
+        cluster.setPubliclyAccessible(true);
+        return cluster;
+    }
+
+    @Test
     void clusterXmlCarriesDefaultParameterGroupAndMultiAZ() {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("ClusterIdentifier", "c1");
@@ -861,6 +1250,7 @@ class RedshiftQueryHandlerTest {
         String xml = (String) handler.handle("DescribeClusters", params).getEntity();
         assertTrue(xml.contains("<ParameterGroupName>default.redshift-1.0</ParameterGroupName>"));
         assertTrue(xml.contains("<MultiAZ>disabled</MultiAZ>"));
+        assertTrue(xml.contains("<PubliclyAccessible>false</PubliclyAccessible>"));
     }
 
     @Test

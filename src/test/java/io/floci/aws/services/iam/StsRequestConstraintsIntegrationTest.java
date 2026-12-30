@@ -1,8 +1,16 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -22,9 +30,11 @@ import static org.hamcrest.Matchers.not;
  * a value breaking both is answered for both, which is the reading #6402 settled for this package.
  * {@code GetSessionToken} brings members nothing read at all, so a {@code SerialNumber}, a
  * {@code TokenCode} or a {@code MinimumSessionTokenSize} outside its shape answers 400 where it
- * used to be accepted and ignored. {@code GetWebIdentityToken} keeps every message it already
- * answered, {@link WebIdentityTokenIntegrationTest} holding those, and what is new here is where
- * the two signing algorithms the reference names are reported once the model holds the rest.
+ * used to be accepted and ignored. {@code GetWebIdentityToken}'s own refusals are held by
+ * {@link WebIdentityTokenIntegrationTest}, and what is here is where a signing algorithm other than
+ * the two the reference names is refused: after the constraints.
+ *
+ * <p>STS quotes the value beside the member, a list whole and a sensitive value not at all.
  *
  * <p>What the model does not say is what counts as a number: a value that is no number at all
  * stays this package's own {@code InvalidParameterValue}, and a digit string is held to the range
@@ -32,6 +42,9 @@ import static org.hamcrest.Matchers.not;
  */
 @QuarkusTest
 class StsRequestConstraintsIntegrationTest {
+
+    @Inject
+    IamService iam;
 
     private static final String STS_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20261027/us-east-1/sts/aws4_request";
@@ -73,7 +86,7 @@ class StsRequestConstraintsIntegrationTest {
             .body(MESSAGE, equalTo("2 validation errors detected: Value 'bad#serial' at"
                     + " 'serialNumber' failed to satisfy constraint: Member must satisfy regular"
                     + " expression pattern: [\\w+=/:,.@-]*; Value '12345' at 'tokenCode' failed to"
-                    + " satisfy constraint: Member must have length equal to 6"));
+                    + " satisfy constraint: Member must have length greater than or equal to 6"));
 
         sts("GetSessionToken")
             .formParam("TokenCode", "abcdef")
@@ -91,6 +104,44 @@ class StsRequestConstraintsIntegrationTest {
             .formParam("TokenCode", "123456")
         .when().post("/").then().statusCode(200)
             .body(SESSION_KEY, containsString("ASIA"));
+
+        String userName = "mfa-constraints-" + UUID.randomUUID();
+        iam.createUser(userName, "/");
+        AccessKey accessKey = null;
+        try {
+            accessKey = iam.createAccessKey(userName);
+            given().header("Authorization", STS_AUTH.replace("Credential=test/",
+                            "Credential=" + accessKey.getAccessKeyId() + "/"))
+                .formParam("Action", "GetSessionToken")
+                .formParam("SerialNumber", "arn:aws:iam::000000000000:mfa/user")
+                .formParam("TokenCode", "123456")
+            .when().post("/").then().statusCode(403)
+                .body(CODE, equalTo("AccessDenied"));
+        } finally {
+            if (accessKey != null) {
+                iam.deleteAccessKey(userName, accessKey.getAccessKeyId());
+            }
+            iam.deleteUser(userName);
+        }
+    }
+
+    /** The CLI's {@code mfa_serial} profile assumes a role with a device, also on the default credentials. */
+    @Test
+    void anMfaClaimOfTheDefaultCredentialsAssumesARole() {
+        String roleName = "mfa-constraints-" + UUID.randomUUID();
+        String roleArn = iam.createRole(roleName, "/",
+                EnforcementFixtures.trustPolicy("{\"AWS\":\"000000000000\"}"), null, 3600, Map.of()).getArn();
+        try {
+            sts("AssumeRole")
+                .formParam("RoleArn", roleArn)
+                .formParam("RoleSessionName", "with-device")
+                .formParam("SerialNumber", "arn:aws:iam::000000000000:mfa/user")
+                .formParam("TokenCode", "123456")
+            .when().post("/").then().statusCode(200)
+                .body("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId", containsString("ASIA"));
+        } finally {
+            iam.deleteRole(roleName);
+        }
     }
 
     /**
@@ -168,32 +219,39 @@ class StsRequestConstraintsIntegrationTest {
     }
 
     /**
-     * {@code jwtAlgorithmType} publishes a length and no enum, so the two values the reference
-     * names are a reading. It is reported where that member sits in the model rather than after
-     * the members listed below it, and a value the declared length already refuses is not read
-     * against the set as well.
+     * {@code jwtAlgorithmType} publishes a length and no enum, so an algorithm of five characters breaks none of the
+     * constraints and is refused after them, in the sentence AWS is recorded answering. A length broken on either
+     * side is answered with that side's bound.
      */
     @Test
-    void theDocumentedSigningAlgorithmsAreReportedWhereTheMemberSits() {
+    void anUnsupportedSigningAlgorithmIsRefusedAfterTheConstraints() {
         sts("GetWebIdentityToken")
             .formParam("Audience.member.1", "app")
             .formParam("SigningAlgorithm", "HS256")
             .formParam("Tags.member.1.Key", "Team")
         .when().post("/").then().statusCode(400)
             .body(CODE, equalTo("ValidationError"))
-            .body(MESSAGE, equalTo("2 validation errors detected: Value 'HS256' at"
-                    + " 'signingAlgorithm' failed to satisfy constraint: Member must satisfy enum"
-                    + " value set: [RS256, ES384]; Value null at 'tags.1.member.value' failed to"
+            .body(MESSAGE, equalTo("1 validation error detected: Value null at 'tags.1.member.value' failed to"
                     + " satisfy constraint: Member must not be null"));
 
         sts("GetWebIdentityToken")
             .formParam("Audience.member.1", "app")
-            .formParam("SigningAlgorithm", "HS25")
+            .formParam("SigningAlgorithm", "HS256")
         .when().post("/").then().statusCode(400)
-            .body(MESSAGE, equalTo("1 validation error detected: Value 'HS25' at"
-                    + " 'signingAlgorithm' failed to satisfy constraint: Member must have length"
-                    + " equal to 5"))
-            .body(MESSAGE, not(containsString("enum value set")));
+            .body(CODE, equalTo("ValidationError"))
+            .body(MESSAGE, equalTo("Requested SigningAlgorithm is not supported. See the GetWebIdentityToken"
+                    + " documentation for supported algorithms"));
+
+        for (Map.Entry<String, String> broken : Map.of("HS25", "greater than or equal to 5",
+                "HS2567", "less than or equal to 5").entrySet()) {
+            sts("GetWebIdentityToken")
+                .formParam("Audience.member.1", "app")
+                .formParam("SigningAlgorithm", broken.getKey())
+            .when().post("/").then().statusCode(400)
+                .body(MESSAGE, equalTo("1 validation error detected: Value '" + broken.getKey() + "' at"
+                        + " 'signingAlgorithm' failed to satisfy constraint: Member must have length "
+                        + broken.getValue()));
+        }
     }
 
     /**
@@ -307,9 +365,8 @@ class StsRequestConstraintsIntegrationTest {
 
     /**
      * {@code TradeInToken} is required and carries no length at all, so a blank one is a value the
-     * request sent: it reaches the lookup and is answered as a token that cannot be redeemed, where
-     * the check this replaces called it absent. That is Floci's reading, nothing published saying
-     * what AWS answers an empty trade-in token, and the docs record it.
+     * request sent: it reaches the lookup and is answered as a token nobody was given, as AWS is
+     * recorded answering an empty one and an unknown one alike.
      */
     @Test
     void aBlankTradeInTokenIsAValueAndReachesTheLookup() {
@@ -318,10 +375,13 @@ class StsRequestConstraintsIntegrationTest {
             .body(MESSAGE, equalTo("1 validation error detected: Value null at 'tradeInToken'"
                     + " failed to satisfy constraint: Member must not be null"));
 
-        sts("GetDelegatedAccessToken")
-            .formParam("TradeInToken", "")
-        .when().post("/").then().statusCode(400)
-            .body(CODE, equalTo("ExpiredTradeInTokenException"));
+        for (String token : List.of("", "not-a-token")) {
+            sts("GetDelegatedAccessToken")
+                .formParam("TradeInToken", token)
+            .when().post("/").then().statusCode(400)
+                .body(CODE, equalTo("ValidationError"))
+                .body(MESSAGE, equalTo("Invalid trade-in token"));
+        }
     }
 
     /**
@@ -366,5 +426,62 @@ class StsRequestConstraintsIntegrationTest {
         .when().post("/").then().statusCode(400)
             .body(containsString("<Code>ValidationError</Code>"))
             .body(containsString("failed to satisfy constraint: Member must satisfy regular expression pattern:"));
+    }
+
+    /**
+     * STS quotes a list whole, for its size and for a value of it that breaks a rule, and gives every rule of such a
+     * value; the tags of one are quoted as the structures they are.
+     */
+    @Test
+    void aListIsQuotedWhole() {
+        sts("AssumeRole")
+            .formParam("RoleArn", "arn:aws:iam::000000000000:role/Reader")
+            .formParam("RoleSessionName", "session")
+            .formParam("TransitiveTagKeys.member.1", "Team")
+            .formParam("TransitiveTagKeys.member.2", "")
+        .when().post("/").then().statusCode(400)
+            .body(CODE, equalTo("ValidationError"))
+            .body(MESSAGE, equalTo("1 validation error detected: Value '[Team, ]' at 'transitiveTagKeys' failed to"
+                    + " satisfy constraint: Member must satisfy constraint: [Member must have length less than or"
+                    + " equal to 128, Member must have length greater than or equal to 1, Member must satisfy regular"
+                    + " expression pattern: [\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]+]"));
+
+        RequestSpecification tagged = sts("AssumeRole")
+                .formParam("RoleArn", "arn:aws:iam::000000000000:role/Reader")
+                .formParam("RoleSessionName", "session");
+        List<String> tags = new ArrayList<>();
+        for (int tag = 1; tag <= 51; tag++) {
+            tagged.formParam("Tags.member." + tag + ".Key", "k" + tag)
+                    .formParam("Tags.member." + tag + ".Value", "v");
+            tags.add("Tag(key=k" + tag + ", value=v)");
+        }
+        tagged.when().post("/").then().statusCode(400)
+            .body(MESSAGE, equalTo("1 validation error detected: Value '" + tags + "' at 'tags' failed to satisfy"
+                    + " constraint: Member must have length less than or equal to 50"));
+    }
+
+    /** A value the model marks sensitive is not quoted: the member stands alone. */
+    @Test
+    void aSensitiveValueIsLeftOutOfTheMessage() {
+        sts("AssumeRoleWithWebIdentity")
+            .formParam("RoleArn", "arn:aws:iam::000000000000:role/Reader")
+            .formParam("RoleSessionName", "session")
+            .formParam("WebIdentityToken", "abc")
+        .when().post("/").then().statusCode(400)
+            .body(CODE, equalTo("ValidationError"))
+            .body(MESSAGE, equalTo("1 validation error detected: Value at 'webIdentityToken' failed to satisfy"
+                    + " constraint: Member must have length greater than or equal to 4"));
+    }
+
+    /** A character no XML document can carry is answered as U+FFFD, so the refusal of it can be read. */
+    @Test
+    void aControlCharacterIsAnsweredAsTheReplacementCharacter() {
+        sts("AssumeRole")
+            .formParam("RoleArn", "arn:aws:iam::000000000000:role/Reader")
+            .formParam("RoleSessionName", "ses" + (char) 1 + "sion")
+        .when().post("/").then().statusCode(400)
+            .body(CODE, equalTo("ValidationError"))
+            .body(MESSAGE, equalTo("1 validation error detected: Value 'ses\uFFFDsion' at 'roleSessionName' failed to"
+                    + " satisfy constraint: Member must satisfy regular expression pattern: [\\w+=,.@-]*"));
     }
 }

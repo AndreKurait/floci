@@ -79,6 +79,6 @@ final class RedshiftQueryHandlerBuilder {
     RedshiftQueryHandler build() {
         return new RedshiftQueryHandler(service, credentialBroker, config, iamDbUserResolver, regionResolver,
                 zeroEtlConsumer, mock(RedshiftResourcePolicies.class), scheduledActions, tableRestores, usageLimits,
-                endpointAccess);
+                endpointAccess, mock(RedshiftKeyAccess.class));
     }
 }

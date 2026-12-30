@@ -9,6 +9,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
 import io.restassured.path.xml.XmlPath;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -129,6 +130,17 @@ class StsManagedSessionPolicyIntegrationTest {
         assertRefused(federatedSession(arn), DESCRIBE_PARAMETERS);
     }
 
+    /** The Query protocol's short form of a list restricts the session as the long one does. */
+    @Test
+    void aPolicyNamedInTheShortFormOfTheListRestrictsTheSession() {
+        String policy = policy(ACCOUNT, statement("Allow", "ssm:" + DESCRIBE_PARAMETERS, "*"));
+        Session session = session(request(ACCOUNT, "AssumeRole", new ArrayList<>(List.of("RoleArn", role(ACCOUNT),
+                "RoleSessionName", "managed", "PolicyArns.1.arn", policy))), "AssumeRole");
+
+        assertServed(session, DESCRIBE_PARAMETERS);
+        assertRefused(session, LIST_DOCUMENTS);
+    }
+
     @Test
     void aPolicyCreatedAfterTheSessionUnderAnArnItNamesAllowsItNothing() {
         String name = uniqueName("later");
@@ -194,20 +206,33 @@ class StsManagedSessionPolicyIntegrationTest {
     }
 
     private Session federatedSession(String... policyArns) {
+        return session(federatingUser(), "GetFederationToken", new ArrayList<>(List.of("Name", "managed")), policyArns);
+    }
+
+    /** The access key of a user who may do everything. */
+    private String federatingUser() {
         String user = uniqueName("managed");
         String accessKeyId = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user)
                 .accessKeyId();
         EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "all",
                 policyOf(statement("Allow", "*", "*")));
-        return session(accessKeyId, "GetFederationToken", new ArrayList<>(List.of("Name", "managed")), policyArns);
+        return accessKeyId;
     }
 
     private Session session(String caller, String operation, List<String> params, String... policyArns) {
         for (int index = 0; index < policyArns.length; index++) {
             params.addAll(List.of("PolicyArns.member." + (index + 1) + ".arn", policyArns[index]));
         }
-        XmlPath answer = EnforcementFixtures.query(baseUri.getPort(), auth(caller, "sts"), operation,
-                params.toArray(String[]::new)).statusCode(200).extract().xmlPath();
+        return session(request(caller, operation, params), operation);
+    }
+
+    private ValidatableResponse request(String caller, String operation, List<String> params) {
+        return EnforcementFixtures.query(baseUri.getPort(), auth(caller, "sts"), operation,
+                params.toArray(String[]::new));
+    }
+
+    private static Session session(ValidatableResponse made, String operation) {
+        XmlPath answer = made.statusCode(200).extract().xmlPath();
         String credentials = operation + "Response." + operation + "Result.Credentials.";
         return new Session(answer.getString(credentials + "AccessKeyId"),
                 answer.getString(credentials + "SessionToken"));

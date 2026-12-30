@@ -7,6 +7,9 @@ patterns, enum values and ranges, as the model states them. The list grows an op
 each one taken off the hand-written checks in the same change, so a wave is always reviewable
 against the messages it replaces.
 
+A shape the model marks `sensitive` keeps that mark: STS quotes the value a request gave beside the constraint it
+breaks, and leaves a sensitive one out.
+
 Beside them, `sessionLimits` gives, by the operation creating a session, whether MFA information lets the session call
 IAM's operations and the STS operations it can call, from the API reference sentences
 `tools/aws/fetch_sts_session_limits.py` vendors:
@@ -46,6 +49,7 @@ import sys
 from pathlib import Path
 
 import fetch_sts_session_limits
+import http_fetch
 import request_shapes
 from regen_iam_passed_roles import signing_name
 from regen_partitions import resolve_botocore_data
@@ -174,8 +178,8 @@ def readings(model: dict, document: dict) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     return request_shapes.main(argv, script=__file__, model=MODEL, output=OUTPUT,
-                               description=__doc__, operations=OPERATIONS, extend=readings)
+                               description=__doc__, operations=OPERATIONS, sensitive=True, extend=readings)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))
