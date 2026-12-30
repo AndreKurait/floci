@@ -269,8 +269,15 @@ def pages(source: str) -> dict:
         f.RAW + "native/role_permissions.rs": ROLE_PERMISSIONS,
         f.ARCHIVE_URL: '[{"typeName": "AWS::Test::Thing", "primaryIdentifier": ["/properties/Name"], '
                        '"properties": {"Name": {}, "Size": {}, "Arn": {}}, "readOnlyProperties": ["/properties/Arn"], '
-                       '"required": ["Size"]}]',
+                       '"required": ["Size"]}, {"typeName": "AWS::Test::Door", '
+                       '"primaryIdentifier": ["/properties/Arn"], "properties": {"Arn": {}, "HouseId": {}}, '
+                       '"readOnlyProperties": ["/properties/Arn"], "required": ["HouseId"]}]',
     }
+
+
+@pytest.fixture(autouse=True)
+def schema_types(monkeypatch):
+    monkeypatch.setattr(f, "SCHEMA_TYPES", ("AWS::Test::Door", "AWS::Test::Thing"))
 
 
 def test_each_operation_has_its_calls_and_the_type_the_properties_a_request_may_set():
@@ -280,6 +287,13 @@ def test_each_operation_has_its_calls_and_the_type_the_properties_a_request_may_
         "calls": {"create": ["test:PutThing"], "update": ["test:PutThing"], "read": ["test:DescribeThings"]},
         "identifier": ["Name"], "properties": ["Name", "Size"], "required": ["Size"]}}
     assert built["unread"] == []
+
+
+def test_a_type_without_a_provider_has_what_its_schema_says_of_it():
+    built = f.build(pages(provider(CALLS)).__getitem__)
+
+    assert built["schemaTypes"] == {"AWS::Test::Door": {
+        "identifier": ["Arn"], "properties": ["HouseId"], "required": ["HouseId"]}}
 
 
 def test_each_refusal_sentence_is_what_its_function_returns():

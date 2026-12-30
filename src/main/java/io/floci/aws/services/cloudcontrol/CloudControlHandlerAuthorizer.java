@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudcontrol;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamConditionContextResolver;
@@ -22,6 +23,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
@@ -31,7 +33,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * Decides the call a resource handler makes to the service behind its resource. Cloud Control makes it with the
@@ -247,24 +251,22 @@ public class CloudControlHandlerAuthorizer {
      */
     public static boolean leavesNameOut(String typeName, JsonNode desiredState) {
         return CloudControlHandlerRequests.of(typeName, Handler.CREATE).stream()
-                .flatMap(request -> request.members().values().stream())
+                .flatMap(request -> request.generated().stream())
                 .anyMatch(property -> isBlank(JsonNodes.asText(desiredState.path(property), null)));
     }
 
     /**
      * Why the create handler's call for {@code desiredState} is refused as {@code principal}, or empty. A name it
-     * leaves out is {@code generatedName}'s.
+     * leaves out is {@code generatedName}'s, and so is one that is no text or an empty list's.
      */
     public Optional<Refusal> createRefusal(String typeName, JsonNode desiredState, HandlerPrincipal principal,
                                            String region, String accountId, Supplier<String> generatedName) {
+        // A required name the request leaves out is one no policy names, and the handler refuses the request.
         return refusal(typeName, Handler.CREATE, desiredState, principal, region, accountId, request -> {
-            Map<String, String> values = new HashMap<>();
-            for (String property : request.members().values()) {
-                String value = JsonNodes.asText(desiredState.path(property), null);
-                // A required name the request leaves out is one no policy names, and the handler refuses the request.
-                values.put(property, isBlank(value) ? generatedName.get() : value);
-            }
-            return values;
+            ObjectNode body = body(request, property -> JsonNodes.asText(desiredState.path(property), null),
+                    property -> elements(desiredState.path(property)), generatedName);
+            addChanges(body, request, MissingNode.getInstance(), desiredState, generatedName);
+            return body;
         });
     }
 
@@ -272,7 +274,8 @@ public class CloudControlHandlerAuthorizer {
      * Why the call {@code handler} makes for the resource {@code identifier} names is refused, or empty when it is not.
      *
      * @param model the properties the resource was created with, or null when they are not known. They give the
-     *              identifier's other properties where {@code identifier} is one of them alone.
+     *              identifier's other properties where {@code identifier} is one of them alone, but for those the
+     *              service assigns.
      */
     Optional<Refusal> refusal(String typeName, Handler handler, String identifier, JsonNode model, String roleArn,
                               String region, String accountId) {
@@ -283,7 +286,27 @@ public class CloudControlHandlerAuthorizer {
     public Optional<Refusal> refusal(String typeName, Handler handler, String identifier, JsonNode model,
                                      HandlerPrincipal principal, String region, String accountId) {
         return refusal(typeName, handler, null, principal, region, accountId,
-                request -> identified(request.identifier(), identifier, model));
+                request -> body(request, identified(request, identifier, model)));
+    }
+
+    /**
+     * Why the call the update handler makes on the resource {@code identifier} names, to take its properties from
+     * {@code before} to {@code after}, is refused as {@code principal}, or empty: as {@link #refusal} decides it, and
+     * on each resource the update adds to or removes from a list the call names them by.
+     *
+     * @param model  the properties the resource was created with, or null; as for {@link #refusal}
+     * @param before null when it is not known, so that all {@code after} lists is decided as added
+     * @param after  null when it is not known, as where a stack rolls back to a deployment that is not on record; what
+     *               {@code before} lists is then decided as removed
+     */
+    public Optional<Refusal> updateRefusal(String typeName, String identifier, JsonNode model, JsonNode before,
+                                           JsonNode after, HandlerPrincipal principal, String region,
+                                           String accountId) {
+        return refusal(typeName, Handler.UPDATE, null, principal, region, accountId, request -> {
+            ObjectNode body = body(request, identified(request, identifier, model));
+            addChanges(body, request, known(before), known(after), () -> identifier);
+            return body;
+        });
     }
 
     /**
@@ -294,7 +317,7 @@ public class CloudControlHandlerAuthorizer {
     Optional<Refusal> listingRefusal(String typeName, JsonNode resourceModel, String roleArn, String region,
                                      String accountId) {
         return refusal(typeName, Handler.LIST, null, principal(roleArn, region), region, accountId,
-                request -> modelled(request.identifier(), resourceModel));
+                request -> body(request, modelled(request.identifier(), resourceModel)));
     }
 
     /**
@@ -340,9 +363,8 @@ public class CloudControlHandlerAuthorizer {
             return Optional.empty();
         }
         HandlerRequest request = tagging.request();
-        Map<String, String> values = identified(request.identifier(), identifier, model);
+        Map<String, String> values = identified(request, identifier, model);
         ObjectNode body = body(request, values);
-        String namespace = request.call().substring(0, request.call().indexOf(':'));
         tagging.arns().forEach((member, arn) -> {
             Map<String, String> filling = new HashMap<>();
             arn.fill().forEach((variable, property) -> {
@@ -351,7 +373,7 @@ public class CloudControlHandlerAuthorizer {
                     filling.put(variable, value);
                 }
             });
-            RequestResources.namedArn(namespace, arn.type(), filling, AwsRegions.partitionFor(region), region,
+            RequestResources.namedArn(request.namespace(), arn.type(), filling, AwsRegions.partitionFor(region), region,
                     accountId).ifPresent(built -> body.put(member, built));
         });
         return decide(typeName, "update " + change, request, body, tagKeys, principal, region, accountId);
@@ -368,6 +390,8 @@ public class CloudControlHandlerAuthorizer {
             properties.addAll(request.members().values());
             properties.addAll(request.conditions().values());
             properties.addAll(request.identifier());
+            request.added().values().forEach(properties::addAll);
+            request.removed().values().forEach(properties::addAll);
         });
         CfnHandlerPermissions.tagging(typeName).map(CfnHandlerPermissions.Tagging::property)
                 .filter(property -> property.startsWith(SCHEMA_PROPERTIES + "/"))
@@ -376,9 +400,14 @@ public class CloudControlHandlerAuthorizer {
         return properties;
     }
 
-    /** The value of each property of the primary identifier; one that nothing gives is left out. */
-    private static Map<String, String> identified(List<String> properties, String identifier, JsonNode model) {
+    /**
+     * The value of each property of the primary identifier; one that nothing gives is left out. What {@code model} says
+     * of one the service assigns is not the resource's, since a template may name another there.
+     */
+    private static Map<String, String> identified(HandlerRequest request, String identifier, JsonNode model) {
+        List<String> properties = request.identifier();
         Map<String, String> values = modelled(properties, model);
+        values.keySet().removeAll(request.assigned());
         // The model tells a composite identifier from a name that has the separator in it, as a log stream's may.
         String[] parts = identifier.split("\\|", -1);
         if (parts.length == properties.size() && agree(properties, parts, values)) {
@@ -439,10 +468,10 @@ public class CloudControlHandlerAuthorizer {
         return tags;
     }
 
-    /** The values a request's properties take. */
+    /** What a handler sends as its request. */
     @FunctionalInterface
-    private interface PropertyValues {
-        Map<String, String> of(HandlerRequest request);
+    private interface RequestBody {
+        ObjectNode of(HandlerRequest request);
     }
 
     /**
@@ -451,7 +480,7 @@ public class CloudControlHandlerAuthorizer {
      */
     private Optional<Refusal> refusal(String typeName, Handler handler, JsonNode desiredState,
                                       HandlerPrincipal principal, String region, String accountId,
-                                      PropertyValues values) {
+                                      RequestBody sent) {
         if (!enforcement.enforces()) {
             return Optional.empty();
         }
@@ -459,7 +488,7 @@ public class CloudControlHandlerAuthorizer {
         if (request == null) {
             return Optional.empty();
         }
-        ObjectNode body = body(request, values.of(request));
+        ObjectNode body = sent.of(request);
         if (desiredState != null) {
             request.conditions().forEach((member, property) -> {
                 if (desiredState.hasNonNull(property)) {
@@ -489,19 +518,74 @@ public class CloudControlHandlerAuthorizer {
         return refused.map(message -> new Refusal(request, message));
     }
 
+    /** The request's members naming its resource; one {@code values} has no value of is left out. */
     private static ObjectNode body(HandlerRequest request, Map<String, String> values) {
+        return body(request, values::get, property -> Stream.ofNullable(values.get(property)).toList(), () -> null);
+    }
+
+    /**
+     * The request's members naming its resource, each the {@code value} of its property, or, where it is a list, each
+     * of its {@code values}. {@code unnamed} stands for what is blank and for an empty list; null leaves it out.
+     */
+    private static ObjectNode body(HandlerRequest request, Function<String, String> value,
+                                   Function<String, List<String>> values, Supplier<String> unnamed) {
         ObjectNode body = JacksonConfig.jsonMapper().createObjectNode();
         request.members().forEach((member, property) -> {
-            String value = values.get(property);
-            if (value == null) {
+            if (member.endsWith(LIST_MEMBER)) {
+                List<String> given = values.apply(property);
+                add(body, member, given.isEmpty() ? List.of("") : given, unnamed);
                 return;
             }
-            if (member.endsWith(LIST_MEMBER)) {
-                body.putArray(member.substring(0, member.length() - LIST_MEMBER.length())).add(value);
-            } else {
-                body.put(member, value);
+            String given = value.apply(property);
+            String named = isBlank(given) ? unnamed.get() : given;
+            if (named != null) {
+                String type = request.ids().get(member);
+                body.put(member, type == null ? named
+                        : AwsArnUtils.resourceIfArnFor(named, request.namespace(), type).orElse(named));
             }
         });
         return body;
+    }
+
+    /**
+     * Adds to {@code body} what the request says of the change of a list from {@code before} to {@code after}: each
+     * value the change adds, and each it removes.
+     */
+    private static void addChanges(ObjectNode body, HandlerRequest request, JsonNode before, JsonNode after,
+                                   Supplier<String> unnamed) {
+        request.added().forEach((member, properties) -> properties.forEach(property ->
+                add(body, member, without(elements(after.path(property)), elements(before.path(property))), unnamed)));
+        request.removed().forEach((member, properties) -> properties.forEach(property ->
+                add(body, member, without(elements(before.path(property)), elements(after.path(property))), unnamed)));
+    }
+
+    private static JsonNode known(JsonNode properties) {
+        return properties == null ? MissingNode.getInstance() : properties;
+    }
+
+    private static List<String> without(List<String> values, List<String> others) {
+        return values.stream().filter(value -> !others.contains(value)).toList();
+    }
+
+    private static void add(ObjectNode body, String member, List<String> values, Supplier<String> unnamed) {
+        String name = member.substring(0, member.length() - LIST_MEMBER.length());
+        for (String value : values) {
+            String named = isBlank(value) ? unnamed.get() : value;
+            if (named != null) {
+                body.withArray(name).add(named);
+            }
+        }
+    }
+
+    /**
+     * The values the resolved {@code list} holds, as a provisioner reads them: a list in it adds its own, and text,
+     * which a reference to a list parameter resolves to, the parts between its commas.
+     */
+    private static List<String> elements(JsonNode list) {
+        if (list.isArray()) {
+            return list.valueStream().flatMap(element -> elements(element).stream()).toList();
+        }
+        String text = JsonNodes.asText(list, null);
+        return text == null ? List.of() : Stream.of(text.split(",", -1)).map(String::trim).toList();
     }
 }

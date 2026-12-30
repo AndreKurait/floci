@@ -3730,12 +3730,13 @@ public class CloudFormationService implements ResourceProvider {
                                         accountId, generated -> dispatcher.generatedName(type, decided, generated));
                                 refused = createCheck.beforeProvision();
                             } else {
-                                refused = stackHandlers.refusal(type, Handler.UPDATE, priorId, decided, acting,
+                                JsonNode before = priorProps == null || baseline.engine() == null ? null
+                                        : handlerState(baseline.engine().omitNoValue(priorProps), baseline.engine());
+                                refused = stackHandlers.updateRefusal(type, priorId, decided, before, decided, acting,
                                         region, accountId);
-                                if (refused.isEmpty() && priorProps != null && baseline.engine() != null) {
-                                    refused = stackHandlers.taggingRefusal(type, priorId, decided,
-                                            handlerState(baseline.engine().omitNoValue(priorProps),
-                                                    baseline.engine()), decided, acting, region, accountId);
+                                if (refused.isEmpty() && before != null) {
+                                    refused = stackHandlers.taggingRefusal(type, priorId, decided, before, decided,
+                                            acting, region, accountId);
                                 }
                             }
                             if (refused.isPresent()) {
@@ -4652,16 +4653,17 @@ public class CloudFormationService implements ResourceProvider {
                     ownerAccount(stack));
         }
         JsonNode prior = priorHandlerState(resource, previous, deployment);
-        Optional<String> refused = stackHandlers.refusal(resource.getResourceType(), Handler.UPDATE, physicalId,
-                prior, acting, region, ownerAccount(stack));
-        if (refused.isPresent() || resource.getAttributes().containsKey(StackHandlerAuthorizer.FAILED_UPDATE_ATTR)
-                || deployment == null || deployment.previous().engine() == null
-                || deployment.attemptedEngine() == null || deployment.attemptedResources() == null) {
+        boolean putBack = resource.getAttributes().containsKey(StackHandlerAuthorizer.FAILED_UPDATE_ATTR);
+        JsonNode attempted = putBack ? prior : deployment == null || deployment.previous().engine() == null
+                || deployment.attemptedEngine() == null || deployment.attemptedResources() == null ? null
+                : handlerState(deployment.attemptedEngine().omitNoValue(
+                        deployment.attemptedResources().path(resource.getLogicalId()).path("Properties")),
+                        deployment.attemptedEngine());
+        Optional<String> refused = stackHandlers.updateRefusal(resource.getResourceType(), physicalId, prior,
+                attempted, prior, acting, region, ownerAccount(stack));
+        if (refused.isPresent() || putBack || attempted == null) {
             return refused;
         }
-        JsonNode attempted = handlerState(deployment.attemptedEngine().omitNoValue(
-                deployment.attemptedResources().path(resource.getLogicalId()).path("Properties")),
-                deployment.attemptedEngine());
         return stackHandlers.taggingRefusal(resource.getResourceType(), physicalId, prior, attempted, prior, acting,
                 region, ownerAccount(stack));
     }
