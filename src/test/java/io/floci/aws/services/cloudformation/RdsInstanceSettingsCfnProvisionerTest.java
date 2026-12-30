@@ -620,7 +620,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
         assertEquals(changes ? "CREATE_FAILED" : "CREATE_COMPLETE", made.getStatus(), made.getStatusReason());
         if (changes) {
             assertTrue(made.getStatusReason().contains("rds:ModifyDBInstance"), made.getStatusReason());
-            verify(rds, never()).deleteDbInstance(any(), any());
+            verify(rds, never()).deleteCreated(any(DbInstance.class));
             for (String method : List.of("restoreDbInstanceFromDbSnapshot", "restoreDbInstanceFromDbClusterSnapshot",
                     "createDbInstanceReadReplica", "restoreDbInstanceToPointInTime")) {
                 assertEquals(List.of(), arguments(method));
@@ -659,7 +659,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
 
         assertEquals("CREATE_FAILED", refused.getStatus());
         assertEquals("no such type", refused.getStatusReason());
-        verify(rds).deleteDbInstance(onFile.getDbInstanceIdentifier(), "us-east-1");
+        verify(rds).deleteCreated(onFile);
     }
 
     @ParameterizedTest
@@ -743,13 +743,13 @@ class RdsInstanceSettingsCfnProvisionerTest {
         create(template);
         // no caller to check without IAM enforcement
         assertEquals(List.of(Arrays.asList("us-west-2", ARN, 14, "key", null)), arguments(START));
-        verify(rds, never()).deleteDbInstance(anyString(), anyString());
+        verify(rds, never()).deleteCreated(any(DbInstance.class));
 
         doThrow(new AwsException("InvalidDBInstanceState", "Automated backups are not enabled", 400))
                 .when(rds).startDbInstanceAutomatedBackupsReplication(any(), any(), any(), any(), any());
         StackResource refused = provision(template, null, null, Map.of());
         assertEquals("CREATE_FAILED", refused.getStatus());
-        verify(rds).deleteDbInstance(onFile.getDbInstanceIdentifier(), "us-east-1");
+        verify(rds).deleteCreated(onFile);
     }
 
     @Test

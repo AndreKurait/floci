@@ -1741,6 +1741,8 @@ public class RdsQueryHandler {
                         manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode, storageEncrypted,
                         requestedPort, protectedCluster, tags, caller, masterAuthentication);
             }
+            // The calls below answer with whatever has the name by then.
+            DbCluster created = cluster;
             if (kmsKeyId != null) {
                 cluster = service.setNewDbClusterKmsKeyId(region, id, kmsKeyId);
             }
@@ -1767,7 +1769,7 @@ public class RdsQueryHandler {
                     service.createExpressWriter(region, id, RdsExpressConfiguration.writerIdentifier(id));
                 }
             } catch (AwsException e) {
-                service.discardCreated(cluster, e);
+                service.discardCreated(created, e);
                 throw e;
             }
             if (enableHttpEndpoint) {

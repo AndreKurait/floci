@@ -109,10 +109,12 @@ class RdsCfnProvisionerTest {
     private Function<String, String> importResolver;
     private Map<String, Boolean> conditions;
     private Map<String, String> parameters;
+    private final DbCluster restoredCluster = new DbCluster();
 
     @BeforeEach
     void setUp() {
-        rdsService = mock(RdsService.class);
+        rdsService = mock(RdsService.class, call -> call.getMethod().getName().startsWith("restoreDbCluster")
+                ? restoredCluster : Mockito.RETURNS_DEFAULTS.answer(call));
         when(rdsService.instanceCertificate(any())).thenReturn(
                 new RdsService.InstanceCertificate("rds-ca-rsa2048-g1", Instant.parse("2061-05-25T23:34:57Z")));
         secretsManagerService = mock(SecretsManagerService.class);
@@ -333,7 +335,7 @@ class RdsCfnProvisionerTest {
 
         assertEquals("CREATE_FAILED", r.getStatus());
         assertTrue(r.getStatusReason().contains("s3Import is not supported here"), r.getStatusReason());
-        verify(rdsService).deleteDbInstance("mydb", "us-east-1");
+        verify(rdsService).deleteCreated(instance);
     }
 
     @Test
@@ -2815,7 +2817,7 @@ class RdsCfnProvisionerTest {
     void renamedDbInstanceKeepsItsPredecessorWhenTheNewRolesAreRefused() {
         // The roles go on before the renamed instance's predecessor is deleted, so a refused list
         // costs only the new instance.
-        stubCreatedInstance("newdb");
+        DbInstance created = stubCreatedInstance("newdb");
         when(rdsService.addRoleToDbInstance(any(), eq("newdb"), any(), any()))
                 .thenThrow(new AwsException("InvalidParameterValue", "feature not supported", 400));
 
@@ -2826,7 +2828,7 @@ class RdsCfnProvisionerTest {
                 """, "us-east-1", "olddb", Map.of("DBInstanceIdentifier", "olddb"));
 
         assertEquals("CREATE_FAILED", r.getStatus());
-        verify(rdsService).deleteDbInstance("newdb", "us-east-1");
+        verify(rdsService).deleteCreated(created);
         verify(rdsService, never()).deleteDbInstance("olddb");
         verify(rdsService, never()).deleteDbInstance("olddb", "us-east-1");
     }
@@ -2839,7 +2841,7 @@ class RdsCfnProvisionerTest {
     /** As {@link #renameInstance(String)}, run by {@code dispatcher} under {@code updateReplacePolicy}. */
     private StackResource renameInstance(CfnResourceDispatcher dispatcher, String region, String updateReplacePolicy,
                                          Map<String, String> priorAttributes) {
-        stubCreatedInstance("newdb");
+        DbInstance created = stubCreatedInstance("newdb");
         return provisionReplacing(dispatcher, "Db", "AWS::RDS::DBInstance", """
                 {"DBInstanceIdentifier":"newdb","Engine":"postgres","MasterUsername":"admin",
                  "MasterUserPassword":"secret"}
@@ -3538,8 +3540,7 @@ class RdsCfnProvisionerTest {
                 clusterTemplate("SnapshotIdentifier", "nightly"));
 
         assertEquals("CREATE_FAILED", refused.getStatus());
-        String restored = calls("restoreDbClusterFromSnapshot").findFirst().orElseThrow().getArgument(0);
-        verify(rdsService).deleteDbCluster(restored, "us-east-1");
+        verify(rdsService).deleteCreated(restoredCluster);
     }
 
     private void restoredClustersAreChanged() {

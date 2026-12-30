@@ -4434,49 +4434,62 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return zones;
     }
 
-    /**
-     * Deletes a DB instance whose request can't finish it. It goes by its resource ID: someone may have deleted it
-     * meanwhile and made another one of its name.
-     */
+    /** {@link #deleteCreated(DbInstance)} for a request that fails with {@code cause}, which stays the reason. */
     private void discardCreated(DbInstance created, Exception cause) {
-        String region = regionResolver.regionOf(created.getDbInstanceArn());
-        String id = created.getDbInstanceIdentifier();
         try {
-            withInstancePublication(id, region, () -> {
-                synchronized (this) {
-                    DbInstance stored = findInstanceForScope(currentAccountId(), region, id);
-                    if (stored != null && created.getDbiResourceId().equals(stored.getDbiResourceId())) {
-                        doDeleteDbInstance(id, region, true, null);
-                    }
-                }
-                return null;
-            });
+            deleteCreated(created);
         } catch (Exception discardFailure) {
             addSuppressedUnlessSelf(cause, discardFailure);
         }
     }
 
-    /** As {@link #discardCreated(DbInstance, Exception)}, for a DB cluster, whatever its deletion protection. */
+    /** As {@link #discardCreated(DbInstance, Exception)}, for a DB cluster. */
     void discardCreated(DbCluster created, Exception cause) {
-        String region = regionResolver.regionOf(created.getDbClusterArn());
-        String id = created.getDbClusterIdentifier();
         try {
-            DbCluster stored = findClusterForScope(currentAccountId(), region, id);
-            while (stored != null && created.getDbClusterResourceId().equals(stored.getDbClusterResourceId())) {
-                synchronized (stored) {
-                    synchronized (this) {
-                        if (findClusterForScope(currentAccountId(), region, id) == stored) {
-                            stored.setDeletionProtection(false);
-                            putClusterForScope(currentAccountId(), region, id, stored);
-                            doDeleteDbCluster(id, region, true, null, false);
-                            return;
-                        }
-                    }
-                }
-                stored = findClusterForScope(currentAccountId(), region, id);
-            }
+            deleteCreated(created);
         } catch (Exception discardFailure) {
             addSuppressedUnlessSelf(cause, discardFailure);
+        }
+    }
+
+    /**
+     * Deletes a DB instance that whoever created it can't finish, unless it has gone by now. It goes by its resource
+     * ID: someone may have deleted it meanwhile and made another one of its name.
+     */
+    public void deleteCreated(DbInstance created) {
+        String region = regionResolver.regionOf(created.getDbInstanceArn());
+        String id = created.getDbInstanceIdentifier();
+        if (findInstanceForScope(currentAccountId(), region, id) == null) {
+            return;
+        }
+        withInstancePublication(id, region, () -> {
+            synchronized (this) {
+                DbInstance stored = findInstanceForScope(currentAccountId(), region, id);
+                if (stored != null && created.getDbiResourceId().equals(stored.getDbiResourceId())) {
+                    doDeleteDbInstance(id, region, true, null);
+                }
+            }
+            return null;
+        });
+    }
+
+    /** As {@link #deleteCreated(DbInstance)}, for a DB cluster, whatever its deletion protection. */
+    public void deleteCreated(DbCluster created) {
+        String region = regionResolver.regionOf(created.getDbClusterArn());
+        String id = created.getDbClusterIdentifier();
+        DbCluster stored = findClusterForScope(currentAccountId(), region, id);
+        while (stored != null && created.getDbClusterResourceId().equals(stored.getDbClusterResourceId())) {
+            synchronized (stored) {
+                synchronized (this) {
+                    if (findClusterForScope(currentAccountId(), region, id) == stored) {
+                        stored.setDeletionProtection(false);
+                        putClusterForScope(currentAccountId(), region, id, stored);
+                        doDeleteDbCluster(id, region, true, null, false);
+                        return;
+                    }
+                }
+            }
+            stored = findClusterForScope(currentAccountId(), region, id);
         }
     }
 

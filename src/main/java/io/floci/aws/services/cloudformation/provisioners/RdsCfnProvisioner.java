@@ -1523,6 +1523,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     publiclyAccessible, parseOptionalIntProp(props, "Port", engine), deletionProtection,
                     operationCaller.caller(region));
         }
+        // The calls below answer with whatever has the name by then, and a clean-up is to take this one alone.
+        DbInstance made = instance;
         if ((created || modifies) && promotionTier != null && promotionTier != instance.getPromotionTier()) {
             instance = rdsService.setInstancePromotionTier(region, id, promotionTier);
         }
@@ -1532,10 +1534,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // A refused list deletes only the new instance: the one it replaces, whether the template
         // renamed it or changed what only a new instance can have, stands until the update commits.
         if (created || !ctx.leaves(r.getResourceType(), props, "AssociatedRoles")) {
-            instance = reconcileInstanceRoles(r, instance, roles, created, ctx);
+            instance = reconcileInstanceRoles(r, instance, roles, created ? made : null, ctx);
         }
         if (created && replication != null) {
-            replicateNewInstanceBackups(r, instance, replication, ctx);
+            replicateNewInstanceBackups(r, made, replication, ctx);
         }
         recordRoles(r, props, ctx, attributesBefore, roles, created);
         r.setPhysicalId(instance.getDbInstanceIdentifier());
@@ -1643,18 +1645,20 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         Caller keyCaller = operationCaller.caller(region);
         boolean pointInTime = restoreTime != null || Boolean.TRUE.equals(latestTime) || sourceBackups != null
                 || sourceResourceId != null;
+        DbInstance copy;
         if (pointInTime) {
-            rdsService.restoreDbInstanceToPointInTime(new PointInTimeRestoreRequest(id, source, sourceResourceId,
+            copy = rdsService.restoreDbInstanceToPointInTime(new PointInTimeRestoreRequest(id, source, sourceResourceId,
                     sourceBackups, restoreTime, latestTime, instanceClass, port, availabilityZone, multiAz, null,
                     blankToNull(resolveOptional(props, "DBName", engine)), null, null, publiclyAccessible, subnetGroup,
                     groups, null, iamAuthentication, null, null, null, tags, storage.storageType(), null,
                     allocatedStorage, storage.iops(), storage.storageThroughput(), storage.dedicatedLogVolume()),
                     region, null, keyCaller);
         } else if (source != null || sourceCluster != null) {
-            rdsService.createDbInstanceReadReplica(new ReadReplicaRequest(id, source, instanceClass, availabilityZone,
-                    multiAz, null, null, null, publiclyAccessible, subnetGroup, groups, null, iamAuthentication,
-                    allocatedStorage, resolveOptional(props, "ReplicaMode", engine), tags, storage.storageType(), null,
-                    port, storage.iops(), storage.storageThroughput(), storage.dedicatedLogVolume(), sourceCluster),
+            copy = rdsService.createDbInstanceReadReplica(new ReadReplicaRequest(id, source, instanceClass,
+                    availabilityZone, multiAz, null, null, null, publiclyAccessible, subnetGroup, groups, null,
+                    iamAuthentication, allocatedStorage, resolveOptional(props, "ReplicaMode", engine), tags,
+                    storage.storageType(), null, port, storage.iops(), storage.storageThroughput(),
+                    storage.dedicatedLogVolume(), sourceCluster),
                     region, resolveOptional(props, "KmsKeyId", engine), keyCaller);
         } else {
             String snapshot = blankToNull(resolveOptional(props, "DBSnapshotIdentifier", engine));
@@ -1663,13 +1667,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             rdsService.requireSnapshotEngine(resolveOptional(props, "Engine", engine), snapshot, clusterSnapshot,
                     region);
             if (clusterSnapshot != null) {
-                rdsService.restoreDbInstanceFromDbClusterSnapshot(id, clusterSnapshot, instanceClass, availabilityZone,
-                        Boolean.TRUE.equals(multiAz), subnetGroup, vpcSecurityGroups, tags, region, port,
-                        iamAuthentication, storage, null, publiclyAccessible, null, keyCaller);
+                copy = rdsService.restoreDbInstanceFromDbClusterSnapshot(id, clusterSnapshot, instanceClass,
+                        availabilityZone, Boolean.TRUE.equals(multiAz), subnetGroup, vpcSecurityGroups, tags, region,
+                        port, iamAuthentication, storage, null, publiclyAccessible, null, keyCaller);
             } else {
-                rdsService.restoreDbInstanceFromDbSnapshot(id, snapshot, instanceClass, availabilityZone,
-                        Boolean.TRUE.equals(multiAz), subnetGroup, vpcSecurityGroups, tags, region, port,
-                        iamAuthentication, storage, null, publiclyAccessible, null, keyCaller);
+                copy = rdsService.restoreDbInstanceFromDbSnapshot(id, snapshot, instanceClass,
+                        availabilityZone, Boolean.TRUE.equals(multiAz), subnetGroup, vpcSecurityGroups, tags, region,
+                        port, iamAuthentication, storage, null, publiclyAccessible, null, keyCaller);
             }
         }
         // A replica has the windows of its source. A restored instance has the default ones, so where the template gives
@@ -1682,7 +1686,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             rdsService.requireInstanceNetworkType(resolveOptional(props, "NetworkType", engine), id, null, region);
-            return rdsService.modifyDbInstance(id,
+            DbInstance changed = rdsService.modifyDbInstance(id,
                     masterPassword(props, engine, region),
                     null, null, null, blankToNull(resolveOptional(props, "OptionGroupName", engine)), region,
                     parseOptionalStrictBoolProp(props, "AutoMinorVersionUpgrade", engine), settings,
@@ -1692,8 +1696,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                             parseOptionalStrictBoolProp(props, "AllowMajorVersionUpgrade", engine)),
                     parseOptionalStrictBoolProp(props, "DeletionProtection", engine),
                     blankToNull(resolveOptional(props, "DBParameterGroupName", engine)));
+            requireSame("DBInstanceNotFound", "DB instance " + id, copy.getDbiResourceId(), changed.getDbiResourceId());
+            return changed;
         } catch (RuntimeException refusal) {
-            CfnRollback.removeCreated(r, ctx, id, refusal, () -> rdsService.deleteDbInstance(id, region));
+            CfnRollback.removeCreated(r, ctx, id, refusal, () -> rdsService.deleteCreated(copy));
             throw refusal;
         }
     }
@@ -1744,6 +1750,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 "AutomaticBackupReplicationRetentionPeriod", ctx.engine())) == null);
     }
 
+    /** A database that has gone while the stack changed it is not the one that has its name by then. */
+    private static void requireSame(String code, String name, String createdResourceId, String changedResourceId) {
+        if (!Objects.equals(createdResourceId, changedResourceId)) {
+            throw new AwsException(code, name + " not found.", 404);
+        }
+    }
+
     /** Starts what the template of a new instance declares. A replication RDS refuses takes the instance with it. */
     private void replicateNewInstanceBackups(StackResource r, DbInstance instance, BackupReplication wanted,
                                              ProvisionContext ctx) {
@@ -1751,7 +1764,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             startBackupReplication(instance, wanted);
         } catch (RuntimeException refusal) {
             CfnRollback.removeCreated(r, ctx, instance.getDbInstanceIdentifier(), refusal,
-                    () -> rdsService.deleteDbInstance(instance.getDbInstanceIdentifier(), ctx.region()));
+                    () -> rdsService.deleteCreated(instance));
             throw refusal;
         }
     }
@@ -2495,6 +2508,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // the role changes the update made and has not undone, so a failed update puts them back
         RoleReconcile roleChanges = new RoleReconcile(null, new ArrayList<>(), new ArrayList<>());
         TagUndo tagUndo = null;
+        // What this provision created. The later calls answer with whatever has the name by then.
+        DbCluster made = null;
         try {
             if (cluster != null) {
                 if (modifies) {
@@ -2521,6 +2536,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             } else if (restores) {
                 cluster = restoredDbCluster(r, id, props, ctx, availabilityZones, requestedPort, declaredTags,
                         Boolean.TRUE.equals(requestedManage), secretKmsKeyId, gateway);
+                made = cluster;
             } else {
                 Double serverlessV2MinCapacity = parseServerlessV2Capacity(props, "MinCapacity", engine);
                 Double serverlessV2MaxCapacity = parseServerlessV2Capacity(props, "MaxCapacity", engine);
@@ -2574,6 +2590,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                             requestedPort, deletionProtection, declaredTags, operationCaller.caller(region),
                             signIn);
                 }
+                made = cluster;
                 if (kmsKeyArn != null) {
                     cluster = rdsService.setNewDbClusterKmsKeyId(region, cluster.getDbClusterIdentifier(), kmsKeyArn);
                 }
@@ -2642,14 +2659,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         } catch (RuntimeException e) {
             if (!created) {
                 restoreFailedClusterUpdate(r, stateBefore, passwordReference, ctx, region, id, roleChanges);
-            } else if (cluster != null) {
-                String refused = id;
-                CfnRollback.removeCreated(r, ctx, refused, e, () -> {
-                    if (deletionProtection) {
-                        rdsService.setDeletionProtection(region, refused, false);
-                    }
-                    rdsService.deleteDbCluster(refused, region);
-                });
+            } else if (made != null) {
+                DbCluster refused = made;
+                CfnRollback.removeCreated(r, ctx, id, e, () -> rdsService.deleteCreated(refused));
             }
             throw e;
         }
@@ -2852,9 +2864,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String parameterGroup = blankToNull(resolveOptional(props, "DBClusterParameterGroupName", engine));
         String subnetGroup = blankToNull(resolveOptional(props, "DBSubnetGroupName", engine));
         String kmsKeyId = blankToNull(resolveOptional(props, "KmsKeyId", engine));
+        DbCluster copy;
         if (namesSourceCluster(props, engine)) {
             boolean latest = Boolean.TRUE.equals(parseOptionalStrictBoolProp(props, "UseLatestRestorableTime", engine));
-            rdsService.restoreDbClusterToPointInTime(id,
+            copy = rdsService.restoreDbClusterToPointInTime(id,
                     blankToNull(resolveOptional(props, "SourceDBClusterIdentifier", engine)),
                     blankToNull(resolveOptional(props, "SourceDbClusterResourceId", engine)),
                     blankToNull(resolveOptional(props, "RestoreType", engine)),
@@ -2863,21 +2876,24 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     latest ? Boolean.TRUE : null, port, subnetGroup, parameterGroup, iamAuthentication, null, false,
                     tags, region, kmsKeyId, gateway, operationCaller.caller(region));
         } else {
-            rdsService.restoreDbClusterFromSnapshot(id, resolveOptional(props, "SnapshotIdentifier", engine),
+            copy = rdsService.restoreDbClusterFromSnapshot(id, resolveOptional(props, "SnapshotIdentifier", engine),
                     resolveOptional(props, "Engine", engine), resolveOptional(props, "EngineVersion", engine), port,
                     resolveOptional(props, "DatabaseName", engine), subnetGroup, parameterGroup, zones,
                     iamAuthentication, resolveOptional(props, "EngineMode", engine), false, tags, region, kmsKeyId,
                     gateway, operationCaller.caller(region));
         }
         try {
-            return rdsService.modifyDbCluster(id, masterPassword(props, engine, region),
+            DbCluster changed = rdsService.modifyDbCluster(id, masterPassword(props, engine, region),
                     iamAuthentication, parseServerlessV2Capacity(props, "MinCapacity", engine),
                     parseServerlessV2Capacity(props, "MaxCapacity", engine),
                     parseServerlessV2SecondsUntilAutoPause(props, engine),
                     manageMasterUserPassword ? Boolean.TRUE : null, secretKmsKeyId, null, false, false, region,
                     operationCaller.caller(region));
+            requireSame("DBClusterNotFoundFault", "DB cluster " + id, copy.getDbClusterResourceId(),
+                    changed.getDbClusterResourceId());
+            return changed;
         } catch (RuntimeException refusal) {
-            CfnRollback.removeCreated(r, ctx, id, refusal, () -> rdsService.deleteDbCluster(id, region));
+            CfnRollback.removeCreated(r, ctx, id, refusal, () -> rdsService.deleteCreated(copy));
             throw refusal;
         }
     }
@@ -3153,18 +3169,21 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private record RoleReconcile(DbCluster cluster, List<DbRoleAssociation> added, List<DbRoleAssociation> removed) {
     }
 
-    /** As {@link #reconcileClusterRoles}, for an instance; each role is added on its own. */
+    /**
+     * As {@link #reconcileClusterRoles}, for an instance; each role is added on its own. {@code made} is the one this
+     * provision created, if it did.
+     */
     private DbInstance reconcileInstanceRoles(StackResource r, DbInstance instance, List<DbRoleAssociation> roles,
-                                              boolean created, ProvisionContext ctx) {
+                                              DbInstance made, ProvisionContext ctx) {
         String region = ctx.region();
         String id = instance.getDbInstanceIdentifier();
-        if (created) {
+        if (made != null) {
             try {
                 for (DbRoleAssociation role : roles) {
                     instance = addInstanceRole(instance, id, role, region);
                 }
             } catch (AwsException e) {
-                CfnRollback.removeCreated(r, ctx, id, e, () -> rdsService.deleteDbInstance(id, region));
+                CfnRollback.removeCreated(r, ctx, id, e, () -> rdsService.deleteCreated(made));
                 throw e;
             }
         } else {
