@@ -349,6 +349,18 @@ class CloudFormationIamUserIntegrationTest {
         assertThat(createdTags, containsString("<Key>Owner</Key>"));
         assertThat(createdTags, containsString("<Value>platform</Value>"));
 
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", IAM_AUTH)
+            .formParam("Action", "TagUser")
+            .formParam("UserName", userName)
+            .formParam("Tags.member.1.Key", "CostCenter")
+            .formParam("Tags.member.1.Value", "added-outside-the-stack")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
         String updateTemplate = """
                 {
                   "Resources": {
@@ -375,6 +387,8 @@ class CloudFormationIamUserIntegrationTest {
         assertThat(updatedTags, containsString("<Key>Team</Key>"));
         assertThat(updatedTags, containsString("<Value>identity</Value>"));
         assertThat(updatedTags, not(containsString("<Key>Owner</Key>")));
+        assertThat(updatedTags, containsString("<Key>CostCenter</Key>"));
+        assertThat(updatedTags, containsString("<Value>added-outside-the-stack</Value>"));
 
         CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
     }

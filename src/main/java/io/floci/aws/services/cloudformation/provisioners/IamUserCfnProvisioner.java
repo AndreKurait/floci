@@ -42,6 +42,8 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     private static final String INLINE_NAMES_ATTR = "__FlociInlinePolicyNames";
     private static final String MANAGED_ARNS_ATTR = "__FlociManagedPolicyArns";
     private static final String GROUPS_ATTR = "__FlociGroups";
+    /** The tag keys the last deployment wrote, as {@link Ec2Tags#recordKeys} records them. */
+    private static final String TAG_KEYS_ATTR = "__FlociUserTagKeys";
     private static final String SNAPSHOT_ATTR = CfnRollback.USER_UPDATE_SNAPSHOT_ATTR;
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -216,7 +218,8 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
             if (!createdUser || !tags.isEmpty()) {
-                changeTags(resolvedUserName, tags, tagsBefore, tagChanges);
+                Set<String> ownedTagKeys = createdUser ? Set.of() : Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
+                changeTags(resolvedUserName, ownedTagKeys, tags, tagsBefore, tagChanges);
             }
         } catch (RuntimeException failure) {
             recordChanges(snapshot, inlineChanges, attachedByThisAttempt, detachedByThisAttempt,
@@ -247,6 +250,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         CfnTrackedSets.write(r, INLINE_NAMES_ATTR, inlineWrittenByThisAttempt);
         CfnTrackedSets.write(r, MANAGED_ARNS_ATTR, canonicalPolicyArns);
         CfnTrackedSets.write(r, GROUPS_ATTR, groups);
+        Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
     }
 
     /** What {@code user} and its resource have before an update, for {@link #rollbackUpdate}. */
@@ -274,9 +278,12 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         });
     }
 
-    /** Makes the user's tags {@code desired}, and records what that replaces and writes after each call. */
-    private void changeTags(String userName, Map<String, String> desired, Map<String, String> before,
-                            Map<String, String> written) {
+    /**
+     * Gives the user the {@code desired} tags and removes the {@code owned} keys that are not among them, so a tag
+     * added outside the stack stays. Records what that replaces and writes after each call.
+     */
+    private void changeTags(String userName, Set<String> owned, Map<String, String> desired,
+                            Map<String, String> before, Map<String, String> written) {
         iamService.withUser(userName, user -> {
             Map<String, String> live = new HashMap<>(user.getTags());
             Map<String, String> updates = new HashMap<>();
@@ -285,7 +292,11 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                     updates.put(key, value);
                 }
             });
-            List<String> removals = live.keySet().stream().filter(key -> !desired.containsKey(key)).toList();
+            // IAM holds one tag for keys that differ only in case.
+            List<String> removals = live.keySet().stream()
+                    .filter(key -> owned.stream().anyMatch(key::equalsIgnoreCase)
+                            && desired.keySet().stream().noneMatch(key::equalsIgnoreCase))
+                    .toList();
             if (!updates.isEmpty()) {
                 iamService.tagUser(userName, updates);
                 updates.forEach((key, value) -> {

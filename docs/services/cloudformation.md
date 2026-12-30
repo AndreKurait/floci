@@ -61,7 +61,7 @@ tag a template declares that IAM refuses, such as a key or value outside
 `TagRole`'s shape or more than 50 tags, fails the resource the way `CreateRole`
 fails the whole request. An update takes out only the keys the stack applied,
 so a tag added outside the stack stays, and a failed update puts the prior tags
-of the touched keys back.
+of the touched keys back. The `Tags` of an `AWS::IAM::User` are updated in the same way.
 
 ## IAM role update rollback
 

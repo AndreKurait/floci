@@ -298,6 +298,7 @@ class IamUserCfnProvisionerTest {
         r.getAttributes().put("__FlociGroups", "keep-group\ndrop-group");
         r.getAttributes().put("__FlociManagedPolicyArns", "arn:aws:iam::aws:policy/Keep\narn:aws:iam::aws:policy/Drop");
         r.getAttributes().put("__FlociInlinePolicyNames", "keep-inline\ndrop-inline");
+        r.getAttributes().put("__FlociUserTagKeys", "[\"keep-tag\",\"update-tag\",\"drop-tag\"]");
 
         provisioner.provision(r, props("""
                 {
@@ -353,18 +354,59 @@ class IamUserCfnProvisionerTest {
         assertEquals(Map.of("keep-tag", "old", "drop-tag", "restore-me"), realIam.getUser("app-user").getTags());
     }
 
-    /** The update writes the tag under its old key, and fails before it removes that key. */
+    @Test
+    void updateKeepsATagAddedOutsideTheStack() {
+        StackResource r = resource();
+        owner.provision(r, appUser(TEAM_AND_COST), ctx());
+        realIam.tagUser("app-user", Map.of("outside", "mine"));
+
+        owner.provision(r, appUser(TEAM.formatted("after")), updateCtx("app-user"));
+        assertEquals(Map.of("team", "after", "outside", "mine"), realIam.getUser("app-user").getTags());
+
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals(Map.of("team", "before", "cost", "before", "outside", "mine"),
+                realIam.getUser("app-user").getTags());
+
+        owner.provision(r, appUser(""), updateCtx("app-user"));
+        assertEquals(Map.of("outside", "mine"), realIam.getUser("app-user").getTags());
+    }
+
+    /** A stack from before the keys were recorded owns those of the template it was last deployed with. */
+    @Test
+    void updateOfAStackWithoutRecordedTagKeysReadsThePreviousTemplate() {
+        StackResource r = resource();
+        owner.provision(r, appUser(TEAM_AND_COST), ctx());
+        r.getAttributes().remove("__FlociUserTagKeys");
+        realIam.tagUser("app-user", Map.of("outside", "mine"));
+
+        owner.provision(r, appUser(TEAM.formatted("after")),
+                ProvisionContexts.standalone("app-user", appUser(TEAM_AND_COST)));
+
+        assertEquals(Map.of("team", "after", "outside", "mine"), realIam.getUser("app-user").getTags());
+    }
+
+    /** IAM holds one tag for the two keys, so the update must not take it for one the template dropped. */
+    @Test
+    void updateKeepsATagWhoseKeyChangedCase() {
+        StackResource r = updated(TEAM.formatted("before"), "\"Tags\": [{\"Key\": \"TEAM\", \"Value\": \"after\"}]");
+
+        assertEquals(Map.of("team", "after"), realIam.getUser("app-user").getTags());
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals(Map.of("team", "before"), realIam.getUser("app-user").getTags());
+    }
+
+    /** The update writes the tag under its old key, and fails when it removes another one. */
     @Test
     void failedUpdateRestoresATagWhoseKeyChangedCase() {
         StackResource r = resource();
-        owner.provision(r, appUser(TEAM.formatted("before")), ctx());
-        failOnce().when(realIam).untagUser("app-user", List.of("team"));
+        owner.provision(r, appUser(TEAM_AND_COST), ctx());
+        failOnce().when(realIam).untagUser("app-user", List.of("cost"));
 
         AwsException failure = assertThrows(AwsException.class, () -> owner.provision(r,
                 appUser("\"Tags\": [{\"Key\": \"TEAM\", \"Value\": \"after\"}]"), updateCtx("app-user")));
 
         assertEquals(0, failure.getSuppressed().length);
-        assertEquals(Map.of("team", "before"), realIam.getUser("app-user").getTags());
+        assertEquals(Map.of("team", "before", "cost", "before"), realIam.getUser("app-user").getTags());
     }
 
     /** Someone changes the boundary while the update runs, so the undo leaves it and reports that. */
@@ -641,6 +683,8 @@ class IamUserCfnProvisionerTest {
     }
 
     private static final String TEAM = "\"Tags\": [{\"Key\": \"team\", \"Value\": \"%s\"}]";
+    private static final String TEAM_AND_COST =
+            "\"Tags\": [{\"Key\": \"team\", \"Value\": \"before\"}, {\"Key\": \"cost\", \"Value\": \"before\"}]";
 
     private static Stubber failOnce() {
         return doThrow(new AwsException("ServiceFailure", "failed once", 500)).doCallRealMethod();
