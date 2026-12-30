@@ -35,14 +35,23 @@ public class CodeDeployJsonHandler {
 
     private final CodeDeployService service;
     private final ObjectMapper mapper;
+    private final CodeDeployAgentJsonHandler agentHandler;
 
     @Inject
-    public CodeDeployJsonHandler(CodeDeployService service, ObjectMapper mapper) {
+    public CodeDeployJsonHandler(CodeDeployService service, ObjectMapper mapper,
+                                 CodeDeployAgentJsonHandler agentHandler) {
         this.service = service;
         this.mapper = mapper;
+        this.agentHandler = agentHandler;
     }
 
-    public Response handle(String action, JsonNode request, String region) throws Exception {
+    public Response handleAgent(String action, JsonNode request, String region, String account) {
+        return agentHandler.handle(action, request, region, account);
+    }
+
+    /** Handles {@code sent} without its nulls: a null member is one the caller left out. */
+    public Response handle(String action, JsonNode sent, String region) throws Exception {
+        JsonNode request = JsonNodes.withoutNulls(sent);
         return switch (action) {
             case "CreateApplication" -> createApplication(request, region);
             case "GetApplication" -> getApplication(request, region);
@@ -69,9 +78,9 @@ public class CodeDeployJsonHandler {
             case "GetDeploymentConfig" -> getDeploymentConfig(request, region);
             case "DeleteDeploymentConfig" -> deleteDeploymentConfig(request, region);
             case "ListDeploymentConfigs" -> listDeploymentConfigs(request, region);
-            case "TagResource" -> tagResource(request);
-            case "UntagResource" -> untagResource(request);
-            case "ListTagsForResource" -> listTagsForResource(request);
+            case "TagResource" -> tagResource(request, region);
+            case "UntagResource" -> untagResource(request, region);
+            case "ListTagsForResource" -> listTagsForResource(request, region);
             case "CreateDeployment" -> createDeployment(request, region);
             case "GetDeployment" -> getDeployment(request, region);
             case "ListDeployments" -> listDeployments(request, region);
@@ -95,7 +104,7 @@ public class CodeDeployJsonHandler {
 
     private Response createApplication(JsonNode req, String region) {
         String name = JsonNodes.asText(req.path("applicationName"), null);
-        String computePlatform = req.has("computePlatform") ? JsonNodes.asText(req.path("computePlatform")) : null;
+        String computePlatform = req.hasNonNull("computePlatform") ? JsonNodes.asText(req.path("computePlatform")) : null;
         List<Map<String, String>> tags = parseOptionalTags(req, "tags");
         Application app = service.createApplication(region, name, computePlatform, tags);
         return Response.ok(Map.of("applicationId", app.getApplicationId())).build();
@@ -109,7 +118,7 @@ public class CodeDeployJsonHandler {
 
     private Response updateApplication(JsonNode req, String region) {
         String currentName = JsonNodes.asText(req.path("applicationName"), null);
-        String newName = req.has("newApplicationName") ? JsonNodes.asText(req.path("newApplicationName")) : null;
+        String newName = req.hasNonNull("newApplicationName") ? JsonNodes.asText(req.path("newApplicationName")) : null;
         service.updateApplication(region, currentName, newName);
         return Response.ok(Map.of()).build();
     }
@@ -212,8 +221,8 @@ public class CodeDeployJsonHandler {
     private Response createDeploymentGroup(JsonNode req, String region) throws Exception {
         String appName = JsonNodes.asText(req.path("applicationName"), null);
         String groupName = JsonNodes.asText(req.path("deploymentGroupName"), null);
-        String deploymentConfigName = req.has("deploymentConfigName") ? JsonNodes.asText(req.path("deploymentConfigName")) : null;
-        String serviceRoleArn = req.has("serviceRoleArn") ? JsonNodes.asText(req.path("serviceRoleArn")) : null;
+        String deploymentConfigName = req.hasNonNull("deploymentConfigName") ? JsonNodes.asText(req.path("deploymentConfigName")) : null;
+        String serviceRoleArn = req.hasNonNull("serviceRoleArn") ? JsonNodes.asText(req.path("serviceRoleArn")) : null;
         Map<String, Object> fields = extractGroupFields(req);
         List<Map<String, String>> tags = parseOptionalTags(req, "tags");
         DeploymentGroup group = service.createDeploymentGroup(region, appName, groupName,
@@ -232,20 +241,21 @@ public class CodeDeployJsonHandler {
     private Response updateDeploymentGroup(JsonNode req, String region) throws Exception {
         String appName = JsonNodes.asText(req.path("applicationName"), null);
         String currentGroupName = JsonNodes.asText(req.path("currentDeploymentGroupName"), null);
-        String newGroupName = req.has("newDeploymentGroupName") ? JsonNodes.asText(req.path("newDeploymentGroupName")) : null;
-        String deploymentConfigName = req.has("deploymentConfigName") ? JsonNodes.asText(req.path("deploymentConfigName")) : null;
-        String serviceRoleArn = req.has("serviceRoleArn") ? JsonNodes.asText(req.path("serviceRoleArn")) : null;
+        String newGroupName = req.hasNonNull("newDeploymentGroupName") ? JsonNodes.asText(req.path("newDeploymentGroupName")) : null;
+        String deploymentConfigName = req.hasNonNull("deploymentConfigName") ? JsonNodes.asText(req.path("deploymentConfigName")) : null;
+        String serviceRoleArn = req.hasNonNull("serviceRoleArn") ? JsonNodes.asText(req.path("serviceRoleArn")) : null;
         Map<String, Object> fields = extractGroupFields(req);
-        DeploymentGroup group = service.updateDeploymentGroup(region, appName, currentGroupName, newGroupName,
+        CodeDeployService.UpdatedDeploymentGroup result = service.updateDeploymentGroupWithHooks(
+                region, appName, currentGroupName, newGroupName,
                 deploymentConfigName, serviceRoleArn, fields);
-        return Response.ok(Map.of()).build();
+        return Response.ok(Map.of("hooksNotCleanedUp", result.hooksNotCleanedUp())).build();
     }
 
     private Response deleteDeploymentGroup(JsonNode req, String region) {
         String appName = JsonNodes.asText(req.path("applicationName"), null);
         String groupName = JsonNodes.asText(req.path("deploymentGroupName"), null);
-        service.deleteDeploymentGroup(region, appName, groupName);
-        return Response.ok(Map.of("hooksNotCleanedUp", List.of())).build();
+        return Response.ok(Map.of("hooksNotCleanedUp",
+                service.deleteDeploymentGroupWithHooks(region, appName, groupName))).build();
     }
 
     private Response listDeploymentGroups(JsonNode req, String region) {
@@ -280,7 +290,7 @@ public class CodeDeployJsonHandler {
         String name = JsonNodes.asText(req.path("deploymentConfigName"), null);
         Map<String, Object> minimumHealthyHosts = req.has("minimumHealthyHosts")
                 ? mapper.treeToValue(req.get("minimumHealthyHosts"), Map.class) : null;
-        String computePlatform = req.has("computePlatform") ? JsonNodes.asText(req.path("computePlatform")) : null;
+        String computePlatform = req.hasNonNull("computePlatform") ? JsonNodes.asText(req.path("computePlatform")) : null;
         Map<String, Object> trafficRoutingConfig = req.has("trafficRoutingConfig")
                 ? mapper.treeToValue(req.get("trafficRoutingConfig"), Map.class) : null;
         Map<String, Object> zonalConfig = req.has("zonalConfig")
@@ -308,36 +318,92 @@ public class CodeDeployJsonHandler {
         return pagedList("deploymentConfigsList", page, new HashMap<>());
     }
 
-    private Response tagResource(JsonNode req) {
+    private Response tagResource(JsonNode req, String region) {
         String arn = JsonNodes.asText(req.path("ResourceArn"), null);
+        service.requireTaggable(region, arn);
         List<Map<String, String>> tags = parseTags(req, "Tags");
         service.tagResource(arn, tags);
         return Response.ok(Map.of()).build();
     }
 
-    private Response untagResource(JsonNode req) {
+    private Response untagResource(JsonNode req, String region) {
         String arn = JsonNodes.asText(req.path("ResourceArn"), null);
+        service.requireTaggable(region, arn);
         List<String> keys = new ArrayList<>();
         req.path("TagKeys").forEach(k -> keys.add(JsonNodes.asText(k)));
         service.untagResource(arn, keys);
         return Response.ok(Map.of()).build();
     }
 
-    private Response listTagsForResource(JsonNode req) {
+    private Response listTagsForResource(JsonNode req, String region) {
         String arn = JsonNodes.asText(req.path("ResourceArn"), null);
+        service.requireOwnArn(region, arn);
         List<Map<String, String>> tags = service.listTagsForResource(arn);
         return Response.ok(Map.of("Tags", tags)).build();
     }
 
     private Response createDeployment(JsonNode req, String region) throws Exception {
+        String fileExistsBehavior = validateDeploymentOptions(req);
         String appName = JsonNodes.asText(req.path("applicationName"), null);
         String groupName = JsonNodes.asText(req.path("deploymentGroupName"), null);
-        String configName = req.has("deploymentConfigName") ? JsonNodes.asText(req.path("deploymentConfigName")) : null;
-        String description = req.has("description") ? JsonNodes.asText(req.path("description")) : null;
+        String configName = req.hasNonNull("deploymentConfigName") ? JsonNodes.asText(req.path("deploymentConfigName")) : null;
+        String description = req.hasNonNull("description") ? JsonNodes.asText(req.path("description")) : null;
         Map<String, Object> revision = req.has("revision")
                 ? mapper.treeToValue(req.get("revision"), Map.class) : null;
-        String deploymentId = service.createDeployment(region, appName, groupName, configName, revision, description);
+        if (req.hasNonNull("autoRollbackConfiguration") && !req.path("autoRollbackConfiguration").isObject()) {
+            throw new AwsException("InvalidAutoRollbackConfigException",
+                    "autoRollbackConfiguration must be an object", 400);
+        }
+        Map<String, Object> rollback = req.hasNonNull("autoRollbackConfiguration")
+                ? mapper.treeToValue(req.get("autoRollbackConfiguration"), Map.class) : null;
+        String deploymentId = rollback == null
+                ? service.createDeployment(region, appName, groupName, configName, revision, description, fileExistsBehavior)
+                : service.createDeployment(region, appName, groupName, configName, revision, description,
+                        fileExistsBehavior, rollback);
         return Response.ok(Map.of("deploymentId", deploymentId)).build();
+    }
+
+    private String validateDeploymentOptions(JsonNode req) {
+        if (req.hasNonNull("deploymentMode")) {
+            if (!req.path("deploymentMode").isString()
+                    || !List.of("STANDARD", "RESTART").contains(JsonNodes.asText(req.path("deploymentMode")))) {
+                throw new AwsException("InvalidInputException", "deploymentMode must be STANDARD or RESTART", 400);
+            }
+            if ("RESTART".equals(JsonNodes.asText(req.path("deploymentMode")))) {
+                throw new AwsException("UnsupportedOperationException", "Deployment restart is not implemented", 400);
+            }
+        }
+        String behavior = JsonNodes.asText(req.path("fileExistsBehavior"), "DISALLOW");
+        if (!List.of("DISALLOW", "OVERWRITE", "RETAIN").contains(behavior)) {
+            throw new AwsException("InvalidFileExistsBehaviorException",
+                    "fileExistsBehavior must be DISALLOW, OVERWRITE or RETAIN", 400);
+        }
+        if (!"S3".equals(JsonNodes.asText(req.path("revision").path("revisionType")))) {
+            if (!"DISALLOW".equals(behavior)) {
+                throw new AwsException("UnsupportedOperationException",
+                        "File behavior overrides require an S3 Server revision", 400);
+            }
+            return behavior;
+        }
+        for (String option : List.of("overrideAlarmConfiguration",
+                "targetInstances", "ec2DeploymentOptions")) {
+            if (req.hasNonNull(option)) {
+                throw new AwsException("UnsupportedOperationException",
+                        option + " overrides are not implemented for S3 agent deployments", 400);
+            }
+        }
+        for (String option : List.of("ignoreApplicationStopFailures", "updateOutdatedInstancesOnly")) {
+            if (req.hasNonNull(option)) {
+                if (!req.path(option).isBoolean()) {
+                    throw new AwsException("InvalidInputException", option + " must be a boolean", 400);
+                }
+                if (req.path(option).booleanValue()) {
+                    throw new AwsException("UnsupportedOperationException",
+                            option + " is not implemented for S3 agent deployments", 400);
+                }
+            }
+        }
+        return behavior;
     }
 
     private Response getDeployment(JsonNode req, String region) {
@@ -347,8 +413,8 @@ public class CodeDeployJsonHandler {
     }
 
     private Response listDeployments(JsonNode req, String region) {
-        String appName = req.has("applicationName") ? JsonNodes.asText(req.path("applicationName")) : null;
-        String groupName = req.has("deploymentGroupName") ? JsonNodes.asText(req.path("deploymentGroupName")) : null;
+        String appName = req.hasNonNull("applicationName") ? JsonNodes.asText(req.path("applicationName")) : null;
+        String groupName = req.hasNonNull("deploymentGroupName") ? JsonNodes.asText(req.path("deploymentGroupName")) : null;
         List<String> statuses = new ArrayList<>();
         req.path("includeOnlyStatuses").forEach(n -> statuses.add(JsonNodes.asText(n)));
         JsonNode createTimeRange = req.path("createTimeRange");
@@ -363,7 +429,12 @@ public class CodeDeployJsonHandler {
 
     private Response stopDeployment(JsonNode req, String region) {
         String id = JsonNodes.asText(req.path("deploymentId"), null);
-        Map<String, String> result = service.stopDeployment(region, id);
+        if (req.hasNonNull("autoRollbackEnabled") && !req.path("autoRollbackEnabled").isBoolean()) {
+            throw new AwsException("InvalidInputException", "autoRollbackEnabled must be a boolean", 400);
+        }
+        Map<String, String> result = req.hasNonNull("autoRollbackEnabled")
+                ? service.stopDeployment(region, id, req.path("autoRollbackEnabled").booleanValue())
+                : service.stopDeployment(region, id);
         return Response.ok(result).build();
     }
 
@@ -418,8 +489,8 @@ public class CodeDeployJsonHandler {
 
     private Response registerOnPremisesInstance(JsonNode req, String region) {
         String instanceName = JsonNodes.asText(req.path("instanceName"), null);
-        String iamSessionArn = req.has("iamSessionArn") ? JsonNodes.asText(req.path("iamSessionArn")) : null;
-        String iamUserArn = req.has("iamUserArn") ? JsonNodes.asText(req.path("iamUserArn")) : null;
+        String iamSessionArn = req.hasNonNull("iamSessionArn") ? JsonNodes.asText(req.path("iamSessionArn")) : null;
+        String iamUserArn = req.hasNonNull("iamUserArn") ? JsonNodes.asText(req.path("iamUserArn")) : null;
         service.registerOnPremisesInstance(region, instanceName, iamSessionArn, iamUserArn);
         return Response.ok(Map.of()).build();
     }
@@ -444,7 +515,7 @@ public class CodeDeployJsonHandler {
     }
 
     private Response listOnPremisesInstances(JsonNode req, String region) {
-        String registrationStatus = req.has("registrationStatus") ? JsonNodes.asText(req.path("registrationStatus")) : null;
+        String registrationStatus = req.hasNonNull("registrationStatus") ? JsonNodes.asText(req.path("registrationStatus")) : null;
         List<Map<String, String>> tagFilters = parseTagFilters(req);
         String token = nextToken(req);
         List<String> names = service.listOnPremisesInstances(region, registrationStatus, tagFilters);
@@ -475,8 +546,8 @@ public class CodeDeployJsonHandler {
                 "deploymentStyle", "blueGreenDeploymentConfiguration", "loadBalancerInfo",
                 "ec2TagSet", "onPremisesTagSet", "alarmConfiguration", "autoRollbackConfiguration",
                 "triggerConfigurations", "ecsServices", "computePlatform",
-                "outdatedInstancesStrategy", "terminationHookEnabled"}) {
-            if (req.has(field)) {
+                "outdatedInstancesStrategy", "terminationHookEnabled", "deploymentQueue", "ec2DeploymentOptions"}) {
+            if (req.hasNonNull(field)) {
                 fields.put(field, mapper.treeToValue(req.get(field), Object.class));
             }
         }

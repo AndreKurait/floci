@@ -222,7 +222,8 @@ public class SpectrumQueryPreparation {
                              KinesisStreamingViews views, MskStreamingViews mskViews,
                              BiFunction<String, String, String> clusterRegion) {
         this(registry, kinesisSchemas, mskSchemas, inMemoryFederatedSchemas(), functions, udfEvaluator, materializer,
-                parser, glue, metadata, catalogLocks, views, mskViews, clusterRegion, (statement, session, backend) -> {
+                parser, glue, metadata, catalogLocks, views, mskViews, clusterRegion,
+                (statement, session, backend) -> {
                     throw new SpectrumSqlException("0A000", "CREATE DATABASE ... FROM INTEGRATION is not supported");
                 });
     }
@@ -810,6 +811,7 @@ public class SpectrumQueryPreparation {
         }
         List<Partition> requested = statement.partitions().stream()
                 .map(spec -> GlueTableBuilder.toGluePartition(table, spec)).toList();
+        glue.requireMayCreatePartitions(binding, session.roleCaller(), statement.tableName(), requested);
         Set<List<String>> values = new HashSet<>();
         List<Partition> registered = glue.unchecked(binding,
                 catalog -> catalog.getPartitions(binding.glueDatabase(), statement.tableName()));
@@ -864,9 +866,10 @@ public class SpectrumQueryPreparation {
 
     private void dropTableLocked(ExternalStatement.DropTable statement, ExternalSchemaBinding binding,
                                  SpectrumSession session, BackendSql backend) {
+        glue.requireMayDeleteTable(binding, session.roleCaller(), statement.tableName());
         boolean exists = true;
         try {
-            glue.getTable(binding, session.roleCaller(), statement.tableName());
+            glue.unchecked(binding, catalog -> catalog.getTable(binding.glueDatabase(), statement.tableName()));
         } catch (AwsException exception) {
             if (!statement.ifExists() || !"EntityNotFoundException".equals(exception.getErrorCode())) {
                 throw exception;
@@ -892,7 +895,7 @@ public class SpectrumQueryPreparation {
         try (ExternalCatalogLocks.Guard ignored = catalogLocks.write(binding)) {
             requireCurrentBinding(session, binding);
             requireSchemaOwner(backend, binding.schemaName());
-            if (!statement.cascade() && hasGlueTables(binding)) {
+            if (!statement.cascade() && hasGlueTables(session, binding)) {
                 throw new SpectrumSqlException("2BP01", "Cannot drop external schema because it contains external tables");
             }
             // One implicit PostgreSQL transaction keeps the local schema and its SVV metadata in sync.
@@ -904,9 +907,9 @@ public class SpectrumQueryPreparation {
         }
     }
 
-    private boolean hasGlueTables(ExternalSchemaBinding binding) {
+    private boolean hasGlueTables(SpectrumSession session, ExternalSchemaBinding binding) {
         try {
-            return !glue.unchecked(binding, catalog -> catalog.getTables(binding.glueDatabase())).isEmpty();
+            return !glue.getTables(binding, session.roleCaller()).isEmpty();
         } catch (AwsException exception) {
             if (!"EntityNotFoundException".equals(exception.getErrorCode())) {
                 throw exception;

@@ -2,16 +2,22 @@ package io.floci.aws.services.cognito;
 
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testutil.SesMailbox;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.node.ArrayNode;
 
 import java.util.Map;
+import java.util.stream.Stream;
 
-import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -22,6 +28,7 @@ import static org.hamcrest.Matchers.nullValue;
 @QuarkusTest
 class CognitoClientSecretsIntegrationTest {
 
+    private static final String ACCOUNT = "000000000000";
     private static final String PASSWORD = "Perm1234!";
     private static final String USER = "alice";
 
@@ -41,9 +48,15 @@ class CognitoClientSecretsIntegrationTest {
 
     @BeforeEach
     void createTheClient() {
-        pool = send("CreateUserPool", "{\"PoolName\":\"client-secrets\"}").statusCode(200)
+        pool = send("CreateUserPool", """
+                {"PoolName":"client-secrets","AutoVerifiedAttributes":["email"]}""").statusCode(200)
                 .extract().path("UserPool.Id");
         cleanup.register(() -> send("DeleteUserPool", "{\"UserPoolId\":\"" + pool + "\"}").statusCode(200));
+        createTheClientOfThePool();
+        createUser(USER);
+    }
+
+    private void createTheClientOfThePool() {
         ValidatableResponse created = send("CreateUserPoolClient", """
                 {"UserPoolId":"%s","ClientName":"server","GenerateSecret":true,
                 "ExplicitAuthFlows":["ALLOW_USER_PASSWORD_AUTH","ALLOW_REFRESH_TOKEN_AUTH"]}""".formatted(pool))
@@ -52,12 +65,17 @@ class CognitoClientSecretsIntegrationTest {
         first = created.extract().path("UserPoolClient.ClientSecret");
         firstId = send("ListUserPoolClientSecrets", ofTheClient("")).statusCode(200)
                 .extract().path("ClientSecrets[0].ClientSecretId");
-        send("AdminCreateUser", """
-                {"UserPoolId":"%s","Username":"%s","MessageAction":"SUPPRESS"}""".formatted(pool, USER))
-                .statusCode(200);
+    }
+
+    /** A user who can sign in with {@link #PASSWORD}; returns the username in the user's tokens. */
+    private String createUser(String signInName) {
+        String username = send("AdminCreateUser", """
+                {"UserPoolId":"%s","Username":"%s","MessageAction":"SUPPRESS"}""".formatted(pool, signInName))
+                .statusCode(200).extract().path("User.Username");
         send("AdminSetUserPassword", """
-                {"UserPoolId":"%s","Username":"%s","Password":"%s","Permanent":true}""".formatted(pool, USER, PASSWORD))
-                .statusCode(200);
+                {"UserPoolId":"%s","Username":"%s","Password":"%s","Permanent":true}"""
+                .formatted(pool, signInName, PASSWORD)).statusCode(200);
+        return username;
     }
 
     @Test
@@ -69,9 +87,8 @@ class CognitoClientSecretsIntegrationTest {
         deleteTheFirstSecret();
 
         signIn(hash(second)).statusCode(200).body("AuthenticationResult.AccessToken", notNullValue());
-        refused(signIn(hash(first)), "NotAuthorizedException", "SECRET_HASH does not match");
-        refused(signIn(null), "InvalidParameterException",
-                "Client " + client + " has a secret; SECRET_HASH is required");
+        hashRefused(signIn(hash(first)));
+        hashMissing(signIn(null));
     }
 
     @Test
@@ -127,8 +144,128 @@ class CognitoClientSecretsIntegrationTest {
         String given = addSecret();
 
         signIn(hash(given)).statusCode(200);
-        refused(signIn(null), "InvalidParameterException",
-                "Client " + client + " has a secret; SECRET_HASH is required");
+        hashMissing(signIn(null));
+    }
+
+    @Test
+    void newTokensForARefreshTokenTakeEitherSecretAndNotTheDeletedOne() {
+        String refreshToken = signIn(hash(first)).statusCode(200).extract().path("AuthenticationResult.RefreshToken");
+        String second = addSecret();
+        refresh(refreshToken, first).statusCode(200);
+
+        deleteTheFirstSecret();
+
+        refresh(refreshToken, second).statusCode(200).body("AuthenticationResult.AccessToken", notNullValue());
+        for (String secret : new String[] {first, null}) {
+            refresh(refreshToken, secret).statusCode(400).body("__type", equalTo("NotAuthorizedException"))
+                    .body("message", equalTo("Invalid client or secret"));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"InitiateAuth,REFRESH_TOKEN_AUTH", "InitiateAuth,REFRESH_TOKEN",
+            "AdminInitiateAuth,REFRESH_TOKEN_AUTH", "AdminInitiateAuth,REFRESH_TOKEN"})
+    void aTokenRefreshTakesTheHashOfTheUserInTheToken(String operation, String flow) {
+        String refreshToken = signIn(hash(first)).statusCode(200).extract().path("AuthenticationResult.RefreshToken");
+        hashMissing(refreshAuth(operation, flow, refreshToken, null));
+        hashRefused(refreshAuth(operation, flow, refreshToken, secretHash(client, "wrong" + first, USER)));
+        hashRefused(refreshAuth(operation, flow, refreshToken, secretHash(client, first, "nobody")));
+        refreshAuth(operation, flow, refreshToken, hash(first)).statusCode(200)
+                .body("AuthenticationResult.AccessToken", notNullValue());
+        String second = addSecret();
+        deleteTheFirstSecret();
+
+        hashRefused(refreshAuth(operation, flow, refreshToken, hash(first)));
+        hashMissing(refreshAuth(operation, flow, refreshToken, null));
+        refreshAuth(operation, flow, refreshToken, hash(second)).statusCode(200);
+    }
+
+    @Test
+    void aTokenRefreshTakesTheHashOfTheSubWhereUsersSignInWithAnEmailAddress() {
+        pool = send("CreateUserPool", """
+                {"PoolName":"client-secrets-email","UsernameAttributes":["email"]}""").statusCode(200)
+                .extract().path("UserPool.Id");
+        String emailPool = pool;
+        cleanup.register(() -> send("DeleteUserPool", "{\"UserPoolId\":\"" + emailPool + "\"}").statusCode(200));
+        String email = "carol@" + client + ".example";
+        createTheClientOfThePool();
+        String sub = createUser(email);
+        String refreshToken = signIn(email, PASSWORD, secretHash(client, first, email)).statusCode(200)
+                .extract().path("AuthenticationResult.RefreshToken");
+
+        hashRefused(refreshAuth("InitiateAuth", "REFRESH_TOKEN_AUTH", refreshToken, secretHash(client, first, email)));
+        refreshAuth("InitiateAuth", "REFRESH_TOKEN_AUTH", refreshToken, secretHash(client, first, sub))
+                .statusCode(200);
+    }
+
+    /** The operations an app calls with a username, what each needs besides, and its answer for an unknown user. */
+    static Stream<Arguments> operationsOfAUsername() {
+        return Stream.of(
+                Arguments.of("SignUp", ",\"Password\":\"" + PASSWORD + "\",\"UserAttributes\":[{\"Name\":\"email\","
+                        + "\"Value\":\"nobody@shop.example\"}]", null),
+                Arguments.of("ConfirmSignUp", ",\"ConfirmationCode\":\"123456\"", "UserNotFoundException"),
+                Arguments.of("ResendConfirmationCode", "", "UserNotFoundException"),
+                Arguments.of("ForgotPassword", "", "UserNotFoundException"),
+                Arguments.of("ConfirmForgotPassword",
+                        ",\"ConfirmationCode\":\"123456\",\"Password\":\"" + PASSWORD + "\"", "UserNotFoundException"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("operationsOfAUsername")
+    void theHashIsReadBeforeTheUser(String operation, String more, String unknownUser) {
+        hashMissing(send(operation, about("nobody", null, more)));
+        hashRefused(send(operation, about("nobody", secretHash(client, "wrong" + first, "nobody"), more)));
+        hashRefused(send(operation, about("nobody", hash(first), more)));
+        send("AdminGetUser", "{\"UserPoolId\":\"" + pool + "\",\"Username\":\"nobody\"}")
+                .statusCode(400).body("__type", equalTo("UserNotFoundException"));
+
+        ValidatableResponse proven = send(operation, about("nobody", secretHash(client, first, "nobody"), more));
+        if (unknownUser == null) {
+            proven.statusCode(200);
+        } else {
+            proven.statusCode(400).body("__type", equalTo(unknownUser));
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("operationsOfAUsername")
+    void aClientWithoutASecretTakesNoHash(String operation, String more, String unknownUser) {
+        String secret = first;
+        client = send("CreateUserPoolClient", "{\"UserPoolId\":\"" + pool + "\",\"ClientName\":\"app\"}")
+                .statusCode(200).extract().path("UserPoolClient.ClientId");
+
+        send(operation, about("nobody", secretHash(client, secret, "nobody"), more)).statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("App client " + client
+                        + " is not configured for secret but secret hash was received"));
+    }
+
+    @Test
+    void aUserSignsUpAndResetsThePasswordThroughAClientThatProvesItsSecret() {
+        String user = "bob@" + client + ".example";
+        String hash = secretHash(client, first, user);
+        send("SignUp", about(user, hash, ",\"Password\":\"" + PASSWORD
+                + "\",\"UserAttributes\":[{\"Name\":\"email\",\"Value\":\"" + user + "\"}]")).statusCode(200);
+        send("ResendConfirmationCode", about(user, hash, "")).statusCode(200);
+        String confirmation = ",\"ConfirmationCode\":\"" + lastCodeTo(user) + "\"";
+        hashMissing(send("ConfirmSignUp", about(user, null, confirmation)));
+        send("ConfirmSignUp", about(user, hash, confirmation)).statusCode(200);
+
+        send("ForgotPassword", about(user, hash, "")).statusCode(200);
+        String reset = ",\"ConfirmationCode\":\"" + lastCodeTo(user) + "\",\"Password\":\"Changed1234!\"";
+        hashMissing(send("ConfirmForgotPassword", about(user, null, reset)));
+        send("ConfirmForgotPassword", about(user, hash, reset)).statusCode(200);
+        signIn(user, "Changed1234!", hash).statusCode(200);
+    }
+
+    private static String lastCodeTo(String address) {
+        ArrayNode messages = SesMailbox.messagesTo(address);
+        return CognitoCodes.sixDigitCode(messages.get(messages.size() - 1).path("Body").path("text_part").asString());
+    }
+
+    private String about(String username, String hash, String more) {
+        return "{\"ClientId\":\"" + client + "\",\"Username\":\"" + username + "\""
+                + member("SecretHash", hash) + more + "}";
     }
 
     private String addSecret() {
@@ -149,10 +286,26 @@ class CognitoClientSecretsIntegrationTest {
     }
 
     private ValidatableResponse signIn(String hash) {
+        return signIn(USER, PASSWORD, hash);
+    }
+
+    private ValidatableResponse signIn(String username, String password, String hash) {
         return send("InitiateAuth", """
                 {"AuthFlow":"USER_PASSWORD_AUTH","ClientId":"%s",
                 "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"%s}}"""
-                .formatted(client, USER, PASSWORD, member("SECRET_HASH", hash)));
+                .formatted(client, username, password, member("SECRET_HASH", hash)));
+    }
+
+    private ValidatableResponse refreshAuth(String operation, String flow, String refreshToken, String hash) {
+        return send(operation, """
+                {"UserPoolId":"%s","ClientId":"%s","AuthFlow":"%s","AuthParameters":{"REFRESH_TOKEN":"%s"%s}}"""
+                .formatted(pool, client, flow, refreshToken, member("SECRET_HASH", hash)));
+    }
+
+    private ValidatableResponse refresh(String refreshToken, String secret) {
+        return send("GetTokensFromRefreshToken", """
+                {"ClientId":"%s","RefreshToken":"%s"%s}"""
+                .formatted(client, refreshToken, member("ClientSecret", secret)));
     }
 
     private ValidatableResponse describe() {
@@ -180,8 +333,15 @@ class CognitoClientSecretsIntegrationTest {
                 .when().post("/cognito-idp/oauth2/token").then();
     }
 
-    private static void refused(ValidatableResponse response, String code, String message) {
-        response.statusCode(400).body("__type", equalTo(code)).body("message", equalTo(message));
+    private void hashMissing(ValidatableResponse response) {
+        response.statusCode(400).body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Client " + client
+                        + " is configured with secret but SECRET_HASH was not received"));
+    }
+
+    private void hashRefused(ValidatableResponse response) {
+        response.statusCode(400).body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Unable to verify secret hash for client " + client));
     }
 
     private static String member(String name, String value) {
@@ -189,6 +349,6 @@ class CognitoClientSecretsIntegrationTest {
     }
 
     private static ValidatableResponse send(String operation, String body) {
-        return cognitoAction(operation, body).then();
+        return CognitoRequests.send(ACCOUNT, operation, body);
     }
 }

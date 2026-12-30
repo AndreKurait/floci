@@ -519,10 +519,10 @@ class CognitoIntegrationTest {
         JsonNode policy = described.path("UserPool").path("Policies").path("PasswordPolicy");
         assertEquals(7, policy.path("MinimumLength").asInt());
         assertEquals(7, policy.path("TemporaryPasswordValidityDays").asInt());
-        assertFalse(policy.has("RequireUppercase"), "RequireUppercase must not be defaulted on");
-        assertFalse(policy.has("RequireLowercase"), "RequireLowercase must not be defaulted on");
-        assertFalse(policy.has("RequireNumbers"), "RequireNumbers must not be defaulted on");
-        assertFalse(policy.has("RequireSymbols"), "RequireSymbols must not be defaulted on");
+        assertFalse(policy.path("RequireUppercase").asBoolean(true), "RequireUppercase must not be defaulted on");
+        assertFalse(policy.path("RequireLowercase").asBoolean(true), "RequireLowercase must not be defaulted on");
+        assertFalse(policy.path("RequireNumbers").asBoolean(true), "RequireNumbers must not be defaulted on");
+        assertFalse(policy.path("RequireSymbols").asBoolean(true), "RequireSymbols must not be defaulted on");
     }
 
     @Test
@@ -1351,6 +1351,12 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
+        cognitoAction("AdminSetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s", "Password": "Perm1234!", "Permanent": true}
+                """.formatted(pool, user))
+                .then()
+                .statusCode(200);
+
         cognitoAction("ForgotPassword", """
                 {
                   "ClientId": "%s",
@@ -1400,6 +1406,12 @@ class CognitoIntegrationTest {
                   ]
                 }
                 """.formatted(pool, email, email, phone))
+                .then()
+                .statusCode(200);
+
+        cognitoAction("AdminSetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s", "Password": "Perm1234!", "Permanent": true}
+                """.formatted(pool, email))
                 .then()
                 .statusCode(200);
 
@@ -2594,7 +2606,7 @@ class CognitoIntegrationTest {
         cognitoAction("ListUserPoolClients", """
                 { "UserPoolId": "%s", "MaxResults": 0 }
                 """.formatted(pagedPoolId))
-                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+                .then().statusCode(200).body("UserPoolClients.size()", equalTo(3));
         cognitoAction("ListUserPoolClients", """
                 { "UserPoolId": "%s", "NextToken": "" }
                 """.formatted(pagedPoolId))
@@ -3363,12 +3375,12 @@ class CognitoIntegrationTest {
         JsonNode schema = describeResponse.path("UserPool").path("SchemaAttributes");
         boolean hasDevAttr = false;
         for (JsonNode attr : schema) {
-            if ("dev:devattr".equals(attr.path("Name").asString())) {
+            if ("dev:custom:devattr".equals(attr.path("Name").asString())) {
                 hasDevAttr = true;
                 break;
             }
         }
-        assertTrue(hasDevAttr, "dev:devattr should be in the user pool schema with dev: prefix");
+        assertTrue(hasDevAttr, "dev:custom:devattr should be in the user pool schema");
 
         // 2. Reject duplicate attribute
         cognitoAction("AddCustomAttributes", """
@@ -3551,6 +3563,10 @@ class CognitoIntegrationTest {
                 }
                 """);
         String extendedPoolId = poolResponse.path("UserPool").path("Id").asString();
+        cognitoJson("CreateIdentityProvider", """
+                {"UserPoolId":"%s","ProviderName":"Google","ProviderType":"Google","ProviderDetails":
+                 {"client_id":"google-client","client_secret":"google-secret","authorize_scopes":"openid"}}
+                """.formatted(extendedPoolId));
 
         JsonNode createResp = cognitoJson("CreateUserPoolClient", """
                 {
@@ -3568,7 +3584,7 @@ class CognitoIntegrationTest {
                   },
                   "CallbackURLs": ["https://example.com", "http://localhost", "myapp://example"],
                   "DefaultRedirectURI": "https://example.com",
-                  "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
+                  "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_USER_SRP_AUTH"],
                   "AccessTokenValidity": 15,
                   "IdTokenValidity": 20,
                   "LogoutURLs": ["https://example.com/logout"],
@@ -4416,28 +4432,28 @@ class CognitoIntegrationTest {
                 }
                 """.formatted(userAuthClientId));
 
-        String challenge = challengeResult.path("ChallengeName").asString();
-        assertTrue(List.of("PASSWORD", "SMS_OTP").contains(challenge),
-                "the simulated challenge must come from the configured first factors: " + challengeResult);
+        assertEquals("SMS_OTP", challengeResult.path("ChallengeName").asString());
         assertFalse(challengeResult.path("Session").asString().isBlank());
-        assertEquals(List.of("PASSWORD", "SMS_OTP"), textValues(challengeResult.path("AvailableChallenges")));
+        assertEquals("+*********0000",
+                challengeResult.path("ChallengeParameters").path("CODE_DELIVERY_DESTINATION").asString());
+        assertEquals(List.of("PASSWORD", "PASSWORD_SRP", "SMS_OTP"),
+                textValues(challengeResult.path("AvailableChallenges")));
 
-        String answerName = "SMS_OTP".equals(challenge) ? "SMS_OTP_CODE" : "PASSWORD";
         cognitoAction("RespondToAuthChallenge", """
                 {
                   "ClientId": "%s",
-                  "ChallengeName": "%s",
+                  "ChallengeName": "SMS_OTP",
                   "Session": "%s",
                   "ChallengeResponses": {
                     "USERNAME": "+5511900000000",
-                    "%s": "invalid"
+                    "SMS_OTP_CODE": "invalid"
                   }
                 }
-                """.formatted(userAuthClientId, challenge, challengeResult.path("Session").asString(), answerName))
+                """.formatted(userAuthClientId, challengeResult.path("Session").asString()))
                 .then()
                 .statusCode(400)
-                .body("__type", equalTo("NotAuthorizedException"))
-                .body("message", equalTo("Incorrect username or password."));
+                .body("__type", equalTo("CodeMismatchException"))
+                .body("message", equalTo("Invalid verification code provided, please try again."));
     }
 
     /**

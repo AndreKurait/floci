@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection;
 import io.floci.aws.services.rds.container.RdsBackendGate;
@@ -8,6 +9,7 @@ import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.redshift.spectrum.FederatedTargetResolver.ResolvedBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
@@ -37,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -172,7 +175,12 @@ class FederatedMaterializerTest {
 
         verify(connection).setAutoCommit(false);
         verify(txStatement).setQueryTimeout(30);
-        verify(txStatement).execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+        InOrder catalog = inOrder(txStatement, catalogStatement, queryStatement);
+        catalog.verify(txStatement).execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+        catalog.verify(txStatement).execute(PostgresSuperuserSession.CATALOG_ONLY_SQL);
+        catalog.verify(catalogStatement).executeQuery();
+        catalog.verify(txStatement).execute("RESET search_path");
+        catalog.verify(queryStatement).executeQuery(anyString());
         verify(catalogStatement).setQueryTimeout(30);
         verify(queryStatement).setQueryTimeout(30);
         verify(queryStatement).setFetchSize(500);

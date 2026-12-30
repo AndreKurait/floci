@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.spectrum;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -13,7 +14,8 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
  */
 @RegisterForReflection
 public record ExternalSchemaBinding(String accountId, String clusterKey, String databaseName,
-                                   String schemaName, String glueDatabase, String iamRoleArn, String catalogRoleArn)
+                                   String schemaName, String glueDatabase, String iamRoleArn,
+                                   @JsonInclude(JsonInclude.Include.NON_NULL) String catalogRoleArn)
         implements SchemaBinding {
     public ExternalSchemaBinding {
         SchemaBinding.require(accountId, "accountId");

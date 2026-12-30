@@ -13,6 +13,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -36,11 +37,12 @@ class ExternalLifecycleTest {
     private final ExternalCatalogRegistry registry = mock(ExternalCatalogRegistry.class);
     private final ExternalTableMaterializer materializer = mock(ExternalTableMaterializer.class);
     private final GlueService glue = mock(GlueService.class);
+    private final ExternalGlueCatalog.Access glueAccess = mock(ExternalGlueCatalog.Access.class);
     private final BackendSql backend = mock(BackendSql.class);
     private final ExternalMetadataWriter metadata = spy(new ExternalMetadataWriter(UncheckedGlueCatalog.of(glue), JacksonConfig.jsonMapper()));
     private final ExternalCatalogLocks catalogLocks = new ExternalCatalogLocks();
     private final SpectrumQueryPreparation preparation = new SpectrumQueryPreparation(registry, materializer,
-            new ExternalStatementParser(), UncheckedGlueCatalog.of(glue), metadata, catalogLocks);
+            new ExternalStatementParser(), new ExternalGlueCatalog(glue, glueAccess), metadata, catalogLocks);
     private Table table;
 
     @BeforeEach
@@ -67,6 +69,44 @@ class ExternalLifecycleTest {
         assertEquals("s3://bucket/day/", captured.getValue().getStorageDescriptor().getLocation());
         verify(materializer).invalidateTable(SESSION.clusterKey(), "dev", "lake", "sales");
         verify(metadata).refresh(backend, SESSION.roleCaller(), BINDING);
+    }
+
+    @Test
+    void aStatementTheRoleMayNotMakeInGlueReachesNeitherGlueNorPostgres() {
+        when(glueAccess.requestRefusal(any(), anyString(), any())).thenReturn(Optional.of("not authorized"));
+        for (String sql : List.of(ADD, "DROP TABLE lake.sales", "DROP TABLE IF EXISTS lake.sales",
+                "CREATE EXTERNAL TABLE lake.other (id INT) STORED AS TEXTFILE LOCATION 's3://bucket/other/'",
+                "CREATE EXTERNAL SCHEMA other FROM DATA CATALOG DATABASE 'analytics' IAM_ROLE '" + BINDING.iamRoleArn()
+                        + "' CREATE EXTERNAL DATABASE IF NOT EXISTS")) {
+            SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                    () -> preparation.prepare(sql, SESSION, backend));
+            assertEquals("42501", error.sqlState());
+        }
+        verifyNoInteractions(glue, backend, materializer);
+    }
+
+    @Test
+    void creatingTheMissingDatabaseNeedsTheRolesOwnPermission() {
+        when(glue.getDatabase("fresh")).thenThrow(new AwsException("EntityNotFoundException", "gone", 400));
+        when(glueAccess.requestRefusal(any(), eq("CreateDatabase"), any())).thenReturn(Optional.of("not authorized"));
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () -> preparation.prepare(
+                "CREATE EXTERNAL SCHEMA other FROM DATA CATALOG DATABASE 'fresh' IAM_ROLE '" + BINDING.iamRoleArn()
+                        + "' CREATE EXTERNAL DATABASE IF NOT EXISTS", SESSION, backend));
+        assertEquals("42501", error.sqlState());
+        verify(glue, never()).createDatabase(any());
+        verifyNoInteractions(backend);
+    }
+
+    @Test
+    void restrictNeedsTheRolesLeaveToListTheTablesAndCascadeDoesNot() {
+        when(glueAccess.requestRefusal(any(), eq("GetTables"), any())).thenReturn(Optional.of("not authorized"));
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                () -> preparation.prepare("DROP SCHEMA lake", SESSION, backend));
+        assertEquals("42501", error.sqlState());
+        verify(registry, never()).unbind(anyString(), anyString(), anyString(), anyString());
+
+        assertTrue(preparation.prepare("DROP SCHEMA lake CASCADE", SESSION, backend));
+        verifyNoInteractions(glue);
     }
 
     @Test
