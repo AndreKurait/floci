@@ -2267,7 +2267,10 @@ public class SecurityGroupFirewallManager
         updateIpv6Addresses(null, eniId, addresses);
     }
 
-    /** Only where the ENI is {@code accountId}'s in its policy, or whosever it is for null. */
+    /**
+     * Only where the ENI is {@code accountId}'s in its policy, or whosever it is for null. Not forced: a namespace with
+     * no rule that depends on the addresses keeps its policy.
+     */
     public synchronized void updateIpv6Addresses(String accountId, String eniId, List<String> addresses) {
         ProtectedEndpoint current = endpoints.get(eniId);
         if (current == null) {
@@ -2281,7 +2284,7 @@ public class SecurityGroupFirewallManager
                 current.helperId(), current.prefixLists(), current.dnsOrigin());
         endpoints.put(eniId, updated);
         try {
-            reconcileAll();
+            refreshSurvivors();
         } catch (RuntimeException failure) {
             // Keep the caller's prior identity without restoring a helper retired during reconciliation.
             endpoints.replace(eniId, updated, current);
@@ -2303,7 +2306,7 @@ public class SecurityGroupFirewallManager
                     current.device(), current.prefixLists());
             held.put(eniId, updated);
             try {
-                reconcileAll();
+                refreshSurvivors();
             } catch (RuntimeException failure) {
                 held.replace(eniId, updated, current);
                 throw failure;
@@ -2381,8 +2384,8 @@ public class SecurityGroupFirewallManager
     }
 
     /**
-     * The pass after a retirement. Not forced: a namespace whose verdicts never depended on what left keeps its policy,
-     * as it does when a peer comes.
+     * The pass after a retirement or a change of addresses. Not forced: a namespace whose verdicts never depended on what
+     * left keeps its policy, as it does when a peer comes.
      */
     synchronized void refreshSurvivors() {
         policyPass(false);
@@ -3497,6 +3500,8 @@ public class SecurityGroupFirewallManager
         if (Boolean.TRUE.equals(dockerClient.inspectContainerCmd(helperId).exec().getState().getRunning())) {
             return;
         }
+        // The new network namespace holds nothing of what the stopped one enforced.
+        applied.values().removeIf(state -> state.helperId().equals(helperId));
         dockerClient.startContainerCmd(helperId).exec();
         try {
             apply(helperId, SecurityGroupNftCompiler.initialRuleset());
