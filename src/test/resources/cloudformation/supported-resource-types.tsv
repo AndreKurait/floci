@@ -135,7 +135,9 @@ AWS::ECS::TaskDefinition	EcsCfnProvisioner
 AWS::EFS::AccessPoint	EfsCfnProvisioner
 AWS::EFS::FileSystem	EfsCfnProvisioner
 AWS::EFS::MountTarget	EfsCfnProvisioner
+AWS::EKS::Addon	EksAddonCfnProvisioner
 AWS::EKS::Cluster	EksCfnProvisioner
+AWS::EKS::FargateProfile	EksFargateProfileCfnProvisioner
 AWS::EKS::Nodegroup	EksCfnProvisioner
 AWS::EMR::Cluster	EmrCfnProvisioner
 AWS::EMR::InstanceFleetConfig	EmrCfnProvisioner
