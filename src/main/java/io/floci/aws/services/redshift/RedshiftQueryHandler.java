@@ -98,13 +98,6 @@ public class RedshiftQueryHandler {
         this.keyAccess = keyAccess;
     }
 
-    RedshiftQueryHandler(RedshiftService service, RedshiftCredentialBroker credentialBroker,
-                         EmulatorConfig config, RedshiftIamDbUserResolver iamDbUserResolver,
-                         RegionResolver regionResolver, RedshiftKeyAccess keyAccess) {
-        this(service, credentialBroker, config, iamDbUserResolver, regionResolver, null, null, null, null, null,
-                null, keyAccess);
-    }
-
     public Response handle(String action, MultivaluedMap<String, String> params) {
         return handle(action, params, null, null);
     }
@@ -621,7 +614,7 @@ public class RedshiftQueryHandler {
                     encryptionContextMap(params),
                     tagMap(params),
                     region);
-            if (zeroEtlConsumer != null && integration.isPollingEnabled()) {
+            if (integration.isPollingEnabled()) {
                 zeroEtlConsumer.startPolling(integration);
             }
             String xml = new XmlBuilder()
@@ -685,9 +678,7 @@ public class RedshiftQueryHandler {
         }
         case "DeleteIntegration" -> {
             Integration integration = service.deleteIntegration(params.getFirst("IntegrationArn"));
-            if (zeroEtlConsumer != null) {
-                zeroEtlConsumer.stopPolling(integration.getIntegrationArn());
-            }
+            zeroEtlConsumer.stopPolling(integration.getIntegrationArn());
             String xml = new XmlBuilder()
                     .start("DeleteIntegrationResponse")
                       .start("DeleteIntegrationResult")
