@@ -144,6 +144,8 @@ An operation AWS starts paging later needs `make aws-data-sync`, not new handler
 
 A role `Description` is held to the shape AWS publishes for it on every action that takes one, `CreateRole`, `UpdateRole`, `UpdateRoleDescription` and `CreateServiceLinkedRole`: at most 1000 characters of `[\u0009\u000A\u000D\u0020-\u007E\u00A1-\u00FF]`, which admits tab, newline and carriage return and no other control character, otherwise `ValidationError`. The check runs before the role is looked up or created, so a refused description never reaches a stored role, and the `Role` these actions and `GetRole` answer always stays parsable XML.
 
+`MaxSigninSessionDuration`, 3,600 to 7,776,000 seconds, is the longest [AWS Sign-In](#aws-sign-in-login-credentials) session of users who authenticate with the role. `CreateRole` and `UpdateRole` set it, and `ResetMaxSigninSessionDuration` takes it off. `GetRole` and `ListRoles` answer 3600 for a role without one, as AWS does. A value beside a true `ResetMaxSigninSessionDuration` answers `InvalidInput`. The local sign-in always acts as the account's root user, so Floci keeps the limit and applies it to no session.
+
 ### Role Templates
 
 | Action | Description |
@@ -1017,7 +1019,7 @@ validation.
 |--------|-------------|
 | CreateLoginProfile | Creates a console password login profile for a user. |
 | GetLoginProfile | Returns a user's login profile. |
-| UpdateLoginProfile | Updates a user's login profile password and/or reset-required flag. |
+| UpdateLoginProfile | Updates a user's login profile password, reset-required flag and sign-in session limit. |
 | DeleteLoginProfile | Deletes a user's login profile. |
 | ChangePassword | Changes the console password of the user who is calling. |
 
@@ -1028,9 +1030,10 @@ required on `UpdateLoginProfile`, matching the AWS API.
 A user holds at most one login profile: `CreateLoginProfile` on a user that already has one
 returns `EntityAlreadyExists`; `Get`/`Update`/`DeleteLoginProfile` on a user with none return
 `NoSuchEntity`. `Password` is required on `CreateLoginProfile` and optional on
-`UpdateLoginProfile`; an omitted field on `UpdateLoginProfile` (`Password` or
-`PasswordResetRequired`) leaves that field unchanged, unlike `UpdateAccountPasswordPolicy`'s
-wholesale replace. A password must be 1–128 characters from AWS's documented password character
+`UpdateLoginProfile`; an omitted field on `UpdateLoginProfile` (`Password`,
+`PasswordResetRequired` or `MaxSigninSessionDuration`) leaves that field unchanged, unlike `UpdateAccountPasswordPolicy`'s
+wholesale replace. `MaxSigninSessionDuration` is kept and reset as [on a role](#roles), and
+`CreateLoginProfile` and `GetLoginProfile` answer it only where it is set. A password must be 1–128 characters from AWS's documented password character
 class, and when the account has an [account password policy](#account-password-policy) set, it is
 also checked against that policy's length and character-class requirements, with
 `PasswordPolicyViolation` returned on either action if it doesn't comply, naming the one rule the
@@ -6826,7 +6829,8 @@ service-linked. As on AWS, a role carrying that mark is protected: `AttachRolePo
 [Service-linked role refusals](#service-linked-role-refusals) sets out. The description is the one field AWS leaves editable, "from
 the IAM console, API, or CLI", so `UpdateRoleDescription` goes through on a service-linked role and
 so does an `UpdateRole` carrying only a `Description`; `UpdateRole` answers `UnmodifiableEntity`
-once it carries `MaxSessionDuration`, and then writes neither field. `TagRole` and `UntagRole` are
+once it carries `MaxSessionDuration`, `MaxSigninSessionDuration` or a true
+`ResetMaxSigninSessionDuration`, and then writes no field. `TagRole` and `UntagRole` are
 allowed, as on AWS. Within the IAM API `DeleteServiceLinkedRole` is the only way to remove such a
 role — the emulator's own `/_floci/state/reset` still clears it along with everything else.
 

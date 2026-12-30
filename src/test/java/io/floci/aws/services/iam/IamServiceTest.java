@@ -63,6 +63,7 @@ import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.services.iam.InlinePolicyTestHelper.policyWithNonWhitespaceLength;
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static io.floci.aws.testing.IamTestPolicies.IDENTITY_POLICY;
 import static io.floci.aws.testing.IamTestPolicies.policyDocument;
@@ -290,6 +291,22 @@ class IamServiceTest {
         // Refused whole: the description that came with the duration was not written either.
         assertEquals("edited again", iamService.getRole(roleName).getDescription());
         assertEquals(3600, iamService.getRole(roleName).getMaxSessionDuration());
+    }
+
+    /** "You cannot set this value on a service-linked role", and "You cannot reset this value" on one (UpdateRole). */
+    @Test
+    void aServiceLinkedRoleRefusesASigninSessionDurationAndItsReset() {
+        String roleName = iamService.createServiceLinkedRole("es.amazonaws.com", null, "created with")
+                .getRoleName();
+        String message = roleName + " is an AWS service linked role, max signin session duration cannot be changed.";
+
+        assertRefused("UnmodifiableEntity", message,
+                () -> iamService.updateRole(roleName, "edited", 0, 28800, false));
+        assertRefused("UnmodifiableEntity", message,
+                () -> iamService.updateRole(roleName, "edited", 0, null, true));
+
+        assertEquals("created with", iamService.getRole(roleName).getDescription());
+        assertNull(iamService.getRole(roleName).getMaxSigninSessionDuration());
     }
 
     @Test

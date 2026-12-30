@@ -21,6 +21,9 @@ public class IamRole {
     private String assumeRolePolicyDocument;
     private String description;
     private int maxSessionDuration = 3600;
+    /** The longest sign-in session, in seconds, of users who authenticate with the role; null where none is set. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Integer maxSigninSessionDuration;
     private Instant createDate;
     private Map<String, String> tags = new ConcurrentHashMap<>();
     private List<String> attachedPolicyArns = new CopyOnWriteArrayList<>();
@@ -68,6 +71,11 @@ public class IamRole {
 
     public int getMaxSessionDuration() { return maxSessionDuration; }
     public void setMaxSessionDuration(int maxSessionDuration) { this.maxSessionDuration = maxSessionDuration; }
+
+    public Integer getMaxSigninSessionDuration() { return maxSigninSessionDuration; }
+    public void setMaxSigninSessionDuration(Integer maxSigninSessionDuration) {
+        this.maxSigninSessionDuration = maxSigninSessionDuration;
+    }
 
     public Instant getCreateDate() { return createDate; }
     public void setCreateDate(Instant createDate) { this.createDate = createDate; }
