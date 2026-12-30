@@ -10,6 +10,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.RdsRequests.rds;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -67,6 +68,33 @@ class DocDbClusterSettingsIntegrationTest {
                 .when().post("/").then().statusCode(200)
                 .body(containsString("<VpcSecurityGroupId>" + first.getGroupId() + "</VpcSecurityGroupId>"))
                 .body(containsString("<VpcSecurityGroupId>" + second.getGroupId() + "</VpcSecurityGroupId>"));
+    }
+
+    @Test
+    void aSecurityGroupIsDeletedOnlyOnceNoClusterHasIt() {
+        String vpcId = ec2Service.createVpc("us-east-1", "10.10.0.0/16", false).getVpcId();
+        String first = ec2Service.createSecurityGroup("us-east-1", "docdb-pinned-1", "d", vpcId).getGroupId();
+        String second = ec2Service.createSecurityGroup("us-east-1", "docdb-pinned-2", "d", vpcId).getGroupId();
+        rds("CreateDBCluster").formParam("DBClusterIdentifier", ID).formParam("Engine", "docdb")
+                .formParam("MasterUsername", "u").formParam("MasterUserPassword", "secret99password")
+                .formParam("VpcSecurityGroupIds.VpcSecurityGroupId.1", first)
+                .when().post("/").then().statusCode(200);
+        assertInUse(first);
+
+        rds("ModifyDBCluster").formParam("DBClusterIdentifier", ID)
+                .formParam("VpcSecurityGroupIds.VpcSecurityGroupId.1", second)
+                .when().post("/").then().statusCode(200);
+        assertInUse(second);
+        ec2Service.deleteSecurityGroup("us-east-1", first);
+
+        rds("DeleteDBCluster").formParam("DBClusterIdentifier", ID).formParam("SkipFinalSnapshot", "true")
+                .when().post("/").then().statusCode(200);
+        ec2Service.deleteSecurityGroup("us-east-1", second);
+    }
+
+    private void assertInUse(String groupId) {
+        assertRefused("DependencyViolation", "resource " + groupId + " has a dependent object",
+                () -> ec2Service.deleteSecurityGroup("us-east-1", groupId));
     }
 
     /** The group's name is stored lower case by RDS, and the cluster reports that name, not the spelling sent. */

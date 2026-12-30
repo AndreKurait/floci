@@ -5797,9 +5797,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Runs an action that checks subnets and then records a reference to them, holding the lock
-     * {@link #deleteSubnet} and {@link #deleteVpc} take while they ask each
-     * {@link VpcDependencyProvider} whether anything still uses what they delete. Without it the
+     * Runs an action that checks subnets or security groups and then records a reference to them, holding
+     * the lock {@link #deleteSubnet}, {@link #deleteVpc} and {@link #deleteSecurityGroup} take while they ask
+     * each {@link VpcDependencyProvider} whether anything still uses what they delete. Without it the
      * check and the write straddle the delete: the delete sees no reference because the referring
      * resource is not saved yet, removes the subnet, and the resource is then saved pointing at a
      * subnet that is gone.
@@ -16734,9 +16734,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * appear between this check and the delete.
      */
     private void requireNoProviderDependency(Predicate<VpcDependencyProvider> dependsOnIt, String message) {
-        if (vpcDependencyProviders != null && vpcDependencyProviders.stream().anyMatch(dependsOnIt)) {
+        if (hasProviderDependency(dependsOnIt)) {
             throw new AwsException("DependencyViolation", message, 400);
         }
+    }
+
+    private boolean hasProviderDependency(Predicate<VpcDependencyProvider> dependsOnIt) {
+        return vpcDependencyProviders != null && vpcDependencyProviders.stream().anyMatch(dependsOnIt);
     }
 
     /**
@@ -17287,7 +17291,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private boolean hasSecurityGroupDependencies(String region, SecurityGroup selected) {
         String groupId = selected.getGroupId();
-        if (!selected.getAssociatedVpcIds().isEmpty() || securityGroupUsedIn(region, groupId, vpcId -> true)) {
+        if (!selected.getAssociatedVpcIds().isEmpty() || securityGroupUsedIn(region, groupId, vpcId -> true)
+                || hasProviderDependency(provider -> provider.hasSecurityGroupDependency(region, groupId))) {
             return true;
         }
         return securityGroups.scan(k -> k.startsWith(region + "::")).stream()

@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.Ec2ServiceFixtures.securityGroup;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -425,6 +426,10 @@ class DocDbServiceTest {
         when(ec2Service.describeSecurityGroups(any(), eq(List.of("sg-1")), any(), any()))
                 .thenReturn(List.of(securityGroup("sg-1", "app", "vpc-1")));
         when(ec2Service.describeSecurityGroups(any(), eq(List.of("sg-nope")), any(), any())).thenReturn(List.of());
+        Mockito.doAnswer(inv -> {
+            inv.<Runnable>getArgument(1).run();
+            return null;
+        }).when(ec2Service).runWithSubnetReferencesHeld(any(), any());
         KmsKey key = new KmsKey();
         key.setKeyId("k1");
         key.setArn(KEY_ARN);
@@ -454,6 +459,41 @@ class DocDbServiceTest {
         assertTrue(stored.isDeletionProtection());
         assertEquals(Map.of("Name", "c1"), stored.getTags());
         assertEquals(created.getDbClusterArn(), stored.getDbClusterArn());
+    }
+
+    @Test
+    void aClusterPinsItsSecurityGroupsInItsRegionUntilItIsDeleted() {
+        knownReferences();
+        docDbService.createDbCluster("c1", "5.0.0", "u", "pw", false, withSecurityGroup("sg-1"), Map.of());
+
+        assertTrue(docDbService.hasSecurityGroupDependency("us-east-1", "sg-1"));
+        assertFalse(docDbService.hasSecurityGroupDependency("us-east-1", "sg-2"));
+        assertFalse(docDbService.hasSecurityGroupDependency("eu-west-1", "sg-1"));
+
+        docDbService.deleteDbCluster("c1");
+        assertFalse(docDbService.hasSecurityGroupDependency("us-east-1", "sg-1"));
+    }
+
+    @Test
+    void aSecurityGroupDeletedWhileTheContainerStartsLeavesNoCluster() {
+        knownReferences();
+        when(ec2Service.describeSecurityGroups(any(), eq(List.of("sg-1")), any(), any()))
+                .thenReturn(List.of(securityGroup("sg-1", "app", "vpc-1")), List.of());
+        DocDbContainerManager manager = Mockito.mock(DocDbContainerManager.class);
+        when(manager.tryStart(anyString(), anyString(), anyString(), anyString(), anyString(), any()))
+                .thenReturn(new DocDbContainerHandle("container-c1", "c1", "localhost", 27017));
+        DocDbService service = containerBackedService("persistent", manager);
+
+        assertRefused("InvalidParameterValue", "Invalid security group , groupId= sg-1, groupName=.",
+                () -> service.createDbCluster("c1", "5.0.0", "u", "pw", false, withSecurityGroup("sg-1"), Map.of()));
+
+        verify(manager).stop(any());
+        verify(manager).discardStorage(any());
+        assertFalse(service.hasCluster("c1"));
+    }
+
+    private static DocDbClusterSettings withSecurityGroup(String groupId) {
+        return new DocDbClusterSettings(null, null, List.of(groupId), null, null, null, null, null, null, null);
     }
 
     @Test
