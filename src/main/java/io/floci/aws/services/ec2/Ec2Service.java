@@ -10983,11 +10983,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Internal completion notification after the request succeeds and native teardown is complete.
-     * A failed request, failed teardown, or already terminal instance produces no notification.
+     * Internal completion notification, once for each instance that this request ends and whose guest is gone. It follows
+     * also when the request then fails, for this instance or another. An instance that keeps running, one whose guest
+     * cannot be removed, or one that was ending before produces none.
      */
     public List<Map<String, String>> terminateInstancesWithCompletion(String region, List<String> instanceIds,
-                                                                      Consumer<Instance> onTerminated) {
+                                                                      TerminationObserver onTerminated) {
         return terminateInstances(region, instanceIds, null, onTerminated);
     }
 
@@ -10997,15 +10998,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private List<Map<String, String>> terminateInstances(String region, List<String> instanceIds,
-                                                         Runnable afterVolumeDetach, Consumer<Instance> onTerminated) {
+                                                         Runnable afterVolumeDetach,
+                                                         TerminationObserver onTerminated) {
         return operationAdmission.call(() -> terminateInstancesAdmitted(region, instanceIds,
                 afterVolumeDetach, onTerminated));
     }
 
     private List<Map<String, String>> terminateInstancesAdmitted(String region, List<String> instanceIds,
-                                                         Runnable afterVolumeDetach, Consumer<Instance> onTerminated) {
+                                                         Runnable afterVolumeDetach,
+                                                         TerminationObserver onTerminated) {
         ensureDefaultResources(region);
-        CompletableFuture<Void> requestComplete = new CompletableFuture<>();
         List<Map<String, String>> result = new ArrayList<>();
         // Every instance named here is going away, so none of them counts as a live dependant of
         // a capture -- not the ones already processed, which linger as shutting-down while their
@@ -11017,6 +11019,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         String owner = callerAccountId();
         boolean reconcileCapacity = false;
         List<Instance> ending = new ArrayList<>();
+        Map<CompletableFuture<Void>, Instance> named = new LinkedHashMap<>();
         RuntimeException refused = null;
         // Every id is checked before any instance is touched: a request naming one instance that
         // cannot be terminated terminates none of them.
@@ -11032,7 +11035,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
                 InstanceState prev = inst.getState();
                 CompletableFuture<Void> nativeComplete = new CompletableFuture<>();
-                observeTermination(onTerminated, inst, prev, nativeComplete, requestComplete);
+                CompletableFuture<Void> instanceAccepted = new CompletableFuture<>();
+                observeTermination(onTerminated, inst, nativeComplete, instanceAccepted);
+                named.put(instanceAccepted, inst);
                 if (prev == null || !"terminated".equals(prev.getName()) && !"shutting-down".equals(prev.getName())) {
                     notifyInstanceTerminating(owner, region, inst);
                 }
@@ -11044,12 +11049,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         // Termination also disassociates an Elastic IP, so nothing public is left.
                         clearPublicAddress(inst);
                     }
+                    nativeComplete.complete(null);
                     releaseStandaloneInterfacesOnTermination(region, inst);
                     detachAttachedVolumesOnTermination(region, inst);
                     if (afterVolumeDetach != null) {
                         afterVolumeDetach.run();
                     }
-                    nativeComplete.complete(null);
                 } else {
                     // Docker still holds mounted volumes until asynchronous guest teardown completes.
                     containerManager.terminate(inst, () -> RequestScopes.runAs(owner, region, () -> {
@@ -11065,9 +11070,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 afterVolumeDetach.run();
                             }
                         } finally {
+                            nativeComplete.complete(null);
                             reclaimCapturesPinnedBy(region, inst, terminating);
                         }
-                        nativeComplete.complete(null);
                     }));
                     // Termination releases the public address with a container too, under the lock a
                     // DescribeAddresses re-point holds, so one already under way cannot write it back.
@@ -11100,14 +11105,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
                 refused.addSuppressed(failure);
             } finally {
-                if (reconcileCapacity) {
-                    synchronized (capacityReservationLock) {
-                        reconcileCapacityMembership(region);
+                try {
+                    if (reconcileCapacity) {
+                        synchronized (capacityReservationLock) {
+                            reconcileCapacityMembership(region);
+                        }
                     }
+                } finally {
+                    named.forEach((instanceAccepted, instance) -> {
+                        if (isEnding(instance)) {
+                            instanceAccepted.complete(null);
+                        }
+                    });
                 }
             }
         }
-        requestComplete.complete(null);
         return result;
     }
 
@@ -11118,13 +11130,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
 
-    private static void observeTermination(Consumer<Instance> observer, Instance instance, InstanceState previous,
+    private static void observeTermination(TerminationObserver observer, Instance instance,
                                            CompletableFuture<Void> nativeComplete,
-                                           CompletableFuture<Void> requestComplete) {
-        if (observer == null || "terminated".equals(previous.getName()) || "shutting-down".equals(previous.getName())) {
+                                           CompletableFuture<Void> accepted) {
+        if (observer == null || isEnding(instance)) {
             return;
         }
-        nativeComplete.thenCombine(requestComplete, (nativeDone, requestDone) -> instance).thenAccept(completed -> {
+        accepted.thenRun(() -> observer.ending(instance));
+        nativeComplete.thenCombine(accepted, (nativeDone, acceptedDone) -> instance).thenAccept(completed -> {
             if (completed.getState() == null || !"terminated".equals(completed.getState().getName())) {
                 return;
             }

@@ -693,6 +693,7 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         }
     }
 
+    /** Catches: instances that end without their notification, as the pass they share failed. */
     @Test
     void aFailedPassFailsTheCallThatEndedTheInstances() throws Exception {
         VpcRoutingManager routing = mock(VpcRoutingManager.class);
@@ -704,9 +705,12 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         // The passes of the two teardowns, then the call's own.
         doNothing().doNothing().doThrow(new IllegalStateException("Docker is busy")).when(routing).reconcile();
 
-        assertThrows(IllegalStateException.class, () -> service.terminateInstances(REGION, ids));
+        List<String> completed = new ArrayList<>();
+        assertThrows(IllegalStateException.class, () -> service.terminateInstancesWithCompletion(REGION, ids,
+                instance -> completed.add(instance.getInstanceId())));
 
         verify(routing, times(3)).reconcile();
+        assertEquals(ids, completed);
         ids.forEach(id -> assertEquals("terminated", state(service, id)));
     }
 
