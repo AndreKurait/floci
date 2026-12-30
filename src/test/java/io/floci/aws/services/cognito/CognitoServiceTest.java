@@ -3122,14 +3122,37 @@ class CognitoServiceTest {
     void theSubOfAUserOfAPoolWhoseIdStartsTheSameIsUnused() {
         UserPool foo = service.createUserPool(Map.of("PoolName", "Foo",
                 "UserPoolTags", new HashMap<>(Map.of("floci:override-id", "foo"))), "us-east-1");
-        // Stored before such an ID was refused.
-        UserPool fooBar = service.createUserPool(Map.of("PoolName", "FooBar"), "us-east-1");
-        fooBar.setId("foo::bar");
-        poolStore.put(fooBar.getId(), fooBar);
+        UserPool fooBar = poolStoredBeforeItsIdWasRefused("foo::bar");
         service.adminCreateUser(foo.getId(), "bar::alice", Map.of("sub", "shared"), "TempPass1!");
 
         assertEquals("shared", CognitoService.subjectOf(
                 service.adminCreateUser(fooBar.getId(), "bob", Map.of("sub", "shared"), "TempPass1!")));
+    }
+
+    /** The resource servers of both pools are stored under the first one's ID and "::". */
+    @Test
+    void aPoolWhoseIdStartsTheSameListsItsResourceServersAlone() {
+        UserPool foo = service.createUserPool(Map.of("PoolName", "Foo",
+                "UserPoolTags", new HashMap<>(Map.of("floci:override-id", "foo"))), "us-east-1");
+        UserPool fooBar = poolStoredBeforeItsIdWasRefused("foo::bar");
+        for (UserPool pool : List.of(foo, fooBar)) {
+            for (String identifier : List.of("alpha", "beta")) {
+                service.createResourceServer(pool.getId(), identifier, identifier, List.of());
+            }
+        }
+
+        assertEquals(List.of("foo", "foo"),
+                service.listResourceServers("foo").stream().map(ResourceServer::getUserPoolId).toList());
+        String nextOfFooBar = service.listResourceServers("foo::bar", 1, null).nextToken();
+        AwsRefusals.assertRefused("InvalidParameterException", "Invalid NextToken",
+                () -> service.listResourceServers("foo", null, nextOfFooBar));
+    }
+
+    private UserPool poolStoredBeforeItsIdWasRefused(String id) {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "Stored"), "us-east-1");
+        pool.setId(id);
+        poolStore.put(id, pool);
+        return pool;
     }
 
     /** A user of the pool foo::bar would be one of the pool foo too. */
