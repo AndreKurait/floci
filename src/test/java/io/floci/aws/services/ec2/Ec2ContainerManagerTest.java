@@ -913,6 +913,32 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void queuedLaunchLeavesTerminationToTeardownWhenNoPortIsFree() {
+        ExecutorService executor = mock(ExecutorService.class);
+        LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(5));
+        when(harness.portAllocator().allocate(anyInt(), anyInt()))
+                .thenThrow(new RuntimeException("No free port available in range 2200-2299"));
+        Instance instance = instance("i-queued-launch");
+        try {
+            harness.manager().launch(instance, "ubuntu:24.04", null, "us-west-2");
+            ArgumentCaptor<Runnable> launch = ArgumentCaptor.forClass(Runnable.class);
+            verify(executor).execute(launch.capture());
+
+            harness.manager().terminate(instance);
+            launch.getValue().run();
+
+            assertEquals("shutting-down", instance.getState().getName());
+            verify(harness.portAllocator(), never()).allocate(anyInt(), anyInt());
+            ArgumentCaptor<Runnable> workers = ArgumentCaptor.forClass(Runnable.class);
+            verify(executor, times(2)).execute(workers.capture());
+            workers.getValue().run();
+            assertEquals("terminated", instance.getState().getName());
+        } finally {
+            harness.manager().stop();
+        }
+    }
+
+    @Test
     void queuedStartDoesNotRestartTheGuestAfterTerminationBegins() {
         ExecutorService executor = mock(ExecutorService.class);
         LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(5));
