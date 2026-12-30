@@ -103,6 +103,7 @@ import io.floci.aws.services.cloudformation.provisioners.EventsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EventsV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EventsV2ResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.FirehoseCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.GlueSecurityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GuardDutyMalwareProtectionPlanCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamAccessKeyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamInstanceProfileCfnProvisioner;
@@ -200,6 +201,8 @@ import io.floci.aws.services.emrserverless.EmrServerlessService;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.firehose.FirehoseService;
+import io.floci.aws.services.glue.GlueJsonHandler;
+import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.guardduty.GuardDutyService;
 import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import io.floci.aws.services.iam.IamService;
@@ -378,6 +381,7 @@ final class CfnProvisionerFixture {
         private CloudMapService cloudMapService;
         private CodeBuildService codeBuildService;
         private EventBridgeV2Service eventBridgeV2Service;
+        private GlueService glueService;
         private GuardDutyService guardDutyService;
         private BedrockService bedrockService;
         private BedrockAgentCoreControlService bedrockAgentCoreControlService;
@@ -732,6 +736,9 @@ final class CfnProvisionerFixture {
             if (eventBridgeV2Service != null) {
                 discovered.add(new EventsV2CfnProvisioner(eventBridgeV2Service));
                 discovered.add(new EventsV2ResourcePolicyCfnProvisioner(eventBridgeV2Service));
+            }
+            if (glueService != null) {
+                discovered.add(new GlueSecurityCfnProvisioner(glueService, mock(GlueJsonHandler.class)));
             }
             if (guardDutyService != null) {
                 discovered.add(new GuardDutyMalwareProtectionPlanCfnProvisioner(guardDutyService));
@@ -1203,6 +1210,11 @@ final class CfnProvisionerFixture {
 
         public Builder eventBridgeV2(EventBridgeV2Service v) {
             this.eventBridgeV2Service = v;
+            return this;
+        }
+
+        public Builder glue(GlueService v) {
+            this.glueService = v;
             return this;
         }
 

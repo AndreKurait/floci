@@ -168,6 +168,10 @@ AWS::Events::Rule	Arn,RuleName	Description,EventBusName,EventPattern,Name,RoleAr
 AWS::EventsV2::EventBus	CreationTime,EventBusArn,LastModifiedTime,State	Description,EncryptionConfiguration,Name,StorageConfiguration,Tags
 AWS::EventsV2::ResourcePolicy	RevisionId	EventBusArn,PolicyDocument
 AWS::EventsV2::Subscriber	BusName,CreationTime,LastModifiedTime,SubscriberArn	BatchConfiguration,Description,EventBusArn,FilterConfiguration,InvokeConfiguration,LogConfiguration,Name,OnFailureConfiguration,PointInTimeConfiguration,ResumePosition,RetryPolicy,StartingPosition,State,Tags,Transformer,Type
+AWS::Glue::CustomEntityType		ContextWords,Name,RegexString,Tags
+AWS::Glue::DataCatalogEncryptionSettings		CatalogId,DataCatalogEncryptionSettings
+AWS::Glue::DataQualityRuleset		ClientToken,Description,Name,Ruleset,Tags,TargetTable
+AWS::Glue::SecurityConfiguration		EncryptionConfiguration,Name
 AWS::GuardDuty::MalwareProtectionPlan	Arn,CreatedAt,MalwareProtectionPlanId,Status,StatusReasons	Actions,ProtectedResource,Role,Tags
 AWS::IAM::AccessKey	Id,SecretAccessKey	Serial,Status,UserName
 AWS::IAM::InstanceProfile	Arn	InstanceProfileName,Path,Roles

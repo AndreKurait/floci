@@ -321,6 +321,7 @@ AWS::Events::Archive	KmsKeyIdentifier	documented as ignored (docs/services/cloud
 AWS::Events::EventBus	DeadLetterConfig	rejected with a ValidationError, not supported by Floci
 AWS::Events::EventBus	KmsKeyIdentifier	rejected with a ValidationError, not supported by Floci
 AWS::Events::EventBus	LogConfig	rejected with a ValidationError, not supported by Floci
+AWS::Glue::DataQualityRuleset	ClientToken	accepted and ignored: a stack makes the ruleset once and repeats no request
 AWS::IAM::Role	MaxSigninSessionDuration	accepted and ignored
 AWS::IAM::User	LoginProfile	documented as ignored (docs/services/cloudformation.md, IAM)
 AWS::KMS::Key	BypassPolicyLockoutSafetyCheck	accepted and ignored

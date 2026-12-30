@@ -66,6 +66,7 @@ order:
   - AWS::Backup
   - AWS::GuardDuty
   - AWS::Pipes
+  - AWS::Glue
   - AWS::Kinesis
   - AWS::KinesisFirehose
   - AWS::IoT
@@ -182,6 +183,7 @@ service_labels:
   AWS::ElasticLoadBalancingV2: Elastic Load Balancing v2
   AWS::Events: EventBridge
   AWS::EventsV2: EventBridge V2
+  AWS::Glue: Glue
   AWS::GuardDuty: GuardDuty
   AWS::IAM: IAM
   AWS::IoT: IoT Core
@@ -317,6 +319,10 @@ notes:
   AWS::BedrockAgentCore::RuntimeEndpoint: 'Ref returns the endpoint ARN'
   AWS::BedrockAgentCore::Memory: 'Ref returns the memory ARN; MemoryStrategies, IndexedKeys, NamespaceKeys and StreamDeliveryResources are accepted and not stored'
   AWS::KinesisFirehose::DeliveryStream: '`DeliveryStreamName`, `Tags` and, from an S3 destination, `BucketARN`, `RoleARN`, `Prefix`, `ErrorOutputPrefix`, `CompressionFormat`, `BufferingHints`, `CloudWatchLoggingOptions` and, from an extended S3 destination, `ProcessingConfiguration`, `DynamicPartitioningConfiguration`, `FileExtension` and `CustomTimeZone` are applied; other properties are ignored, and a destination member the template drops on update keeps its stored value, as on AWS'
+  AWS::Glue::SecurityConfiguration: 'another `Name` replaces it, and another `EncryptionConfiguration` under the same name fails, as AWS has no update for it'
+  AWS::Glue::DataCatalogEncryptionSettings: 'replaces the settings of the catalog, which a rollback puts back; deleting it puts the defaults back'
+  AWS::Glue::DataQualityRuleset: '`Description`, `Ruleset` and `Tags` update in place, and a dropped `Description` stays; another `TargetTable` is ignored on an update, as `UpdateDataQualityRuleset` has none'
+  AWS::Glue::CustomEntityType: 'an update deletes it and creates it again under its name, as Glue has no update call for it'
 
 # Trailing prose appended to a row after its type list, for behaviour that belongs to the service
 # rather than to one type.

@@ -14,8 +14,9 @@ import java.util.Map;
 
 /**
  * A CloudFormation stack a test creates and updates through the SDK, and the SDK clients the test
- * reads its resources back through, all with the {@code test} credentials in {@code us-east-1}. After
- * each test the stack is deleted, once the test created it, and the clients are closed.
+ * reads its resources back through, all in {@code us-east-1} with the {@code test} credentials or those of
+ * an account of its own. After each test the stack is deleted, once the test created it, and the clients are
+ * closed.
  *
  * <pre>{@code
  * @RegisterExtension
@@ -27,13 +28,22 @@ import java.util.Map;
  */
 public final class CfnTestStack implements AfterEachCallback {
 
+    private static final String DEFAULT_ACCOUNT = "test";
+
     private final String name;
+    private final String account;
     private final Map<Class<?>, SdkClient> clients = new LinkedHashMap<>();
     private boolean created;
 
     /** A stack named {@code namePrefix} plus a suffix unique to the test. */
     public CfnTestStack(String namePrefix) {
+        this(namePrefix, DEFAULT_ACCOUNT);
+    }
+
+    /** The same in {@code account}, whose root credentials the clients have. */
+    public CfnTestStack(String namePrefix, String account) {
         this.name = namePrefix + "-" + Long.toString(System.nanoTime(), 36);
+        this.account = account;
     }
 
     public String name() {
@@ -56,6 +66,16 @@ public final class CfnTestStack implements AfterEachCallback {
         return CfnStackWaits.updateStack(client(CloudFormationClient.builder()), name, template, expectedStatus);
     }
 
+    /** Deletes the stack and waits until it is gone. */
+    public void delete() {
+        if (DEFAULT_ACCOUNT.equals(account)) {
+            CfnStackWaits.deleteStack(name);
+        } else {
+            CfnStackWaits.deleteStack(client(CloudFormationClient.builder()), name);
+        }
+        created = false;
+    }
+
     /**
      * The client {@code builder} builds: made on the test's first call for that kind of builder and
      * handed back on every later one, whatever that builder sets, so a test asks for it where it uses
@@ -64,14 +84,14 @@ public final class CfnTestStack implements AfterEachCallback {
     @SuppressWarnings("unchecked")
     public <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C extends SdkClient> C client(B builder) {
         return (C) clients.computeIfAbsent(builder.getClass(),
-                type -> AwsTestClients.create(builder, "test", Region.US_EAST_1));
+                type -> AwsTestClients.create(builder, account, Region.US_EAST_1));
     }
 
     @Override
     public void afterEach(ExtensionContext context) {
         try {
             if (created) {
-                CfnStackWaits.deleteStack(name);
+                delete();
             }
         } finally {
             clients.values().forEach(SdkClient::close);

@@ -815,6 +815,18 @@
     "StartingPosition",
     "PointInTimeConfiguration"
   ],
+  "AWS::Glue::CustomEntityType": [
+    "Name"
+  ],
+  "AWS::Glue::DataCatalogEncryptionSettings": [
+    "CatalogId"
+  ],
+  "AWS::Glue::DataQualityRuleset": [
+    "Name"
+  ],
+  "AWS::Glue::SecurityConfiguration": [
+    "Name"
+  ],
   "AWS::GuardDuty::MalwareProtectionPlan": [],
   "AWS::IAM::AccessKey": [
     "UserName",

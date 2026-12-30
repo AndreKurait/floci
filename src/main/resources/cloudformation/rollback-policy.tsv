@@ -169,6 +169,10 @@ AWS::Events::Rule	own
 AWS::EventsV2::EventBus	own
 AWS::EventsV2::ResourcePolicy	own
 AWS::EventsV2::Subscriber	own
+AWS::Glue::CustomEntityType	own
+AWS::Glue::DataCatalogEncryptionSettings	own
+AWS::Glue::DataQualityRuleset	own
+AWS::Glue::SecurityConfiguration	own
 AWS::GuardDuty::MalwareProtectionPlan	own
 AWS::IAM::AccessKey	none:the update keeps a property the template drops
 AWS::IAM::InstanceProfile	unchecked:replaying the previous properties is not checked yet

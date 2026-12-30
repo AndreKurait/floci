@@ -187,6 +187,18 @@
   "AWS::EventsV2::ResourcePolicy": [
     "EventBusArn"
   ],
+  "AWS::Glue::CustomEntityType": [
+    "Name"
+  ],
+  "AWS::Glue::DataCatalogEncryptionSettings": [
+    "CatalogId"
+  ],
+  "AWS::Glue::DataQualityRuleset": [
+    "Name"
+  ],
+  "AWS::Glue::SecurityConfiguration": [
+    "Name"
+  ],
   "AWS::IAM::InstanceProfile": [
     "InstanceProfileName"
   ],

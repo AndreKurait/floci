@@ -67,6 +67,20 @@ public final class ProvisionContexts {
                 ctx.priorEngine(), ctx.callerPrincipalArn());
     }
 
+    /** The resource {@code Thing} of {@code type} as {@code owner} makes it for {@code my-stack} in us-east-1. */
+    static StackResource provisionCreate(CfnResourceProvisioner owner, String type, String properties) {
+        StackResource r = resource(type, null, Map.of());
+        owner.provision(r, json(properties), standalone(null, null));
+        return r;
+    }
+
+    /** An update of what {@link #provisionCreate} made, from {@code priorProperties} to {@code properties}. */
+    static StackResource provisionUpdate(CfnResourceProvisioner owner, StackResource previous, String priorProperties,
+                                         String properties) {
+        return provisionUpdate(owner, previous, json(properties),
+                standalone(previous.getPhysicalId(), json(priorProperties)));
+    }
+
     /**
      * A context over a real standalone engine in us-east-1 for stack {@code my-stack}: a create when
      * {@code priorPhysicalId} is null, otherwise an update from {@code priorProperties}, which may be null.

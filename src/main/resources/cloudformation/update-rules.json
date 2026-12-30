@@ -1036,6 +1036,27 @@
     "required": ["Name", "EventBusArn", "InvokeConfiguration"],
     "types": {"BatchConfiguration": "object", "BusName": "string", "CreationTime": "string", "Description": "string", "EventBusArn": "string", "FilterConfiguration": "object", "InvokeConfiguration": "object", "LastModifiedTime": "string", "LogConfiguration": "object", "Name": "string", "OnFailureConfiguration": "object", "PointInTimeConfiguration": "object", "ResumePosition": "string", "RetryPolicy": "object", "StartingPosition": "string", "State": "string", "SubscriberArn": "string", "Tags": "array", "Transformer": "object", "Type": "string"}
   },
+  "AWS::Glue::CustomEntityType": {
+    "primaryIdentifier": ["Name"],
+    "writeOnly": ["Tags"],
+    "types": {"ContextWords": "array", "Name": "string", "RegexString": "string", "Tags": "object"}
+  },
+  "AWS::Glue::DataCatalogEncryptionSettings": {
+    "primaryIdentifier": ["CatalogId"],
+    "required": ["DataCatalogEncryptionSettings", "CatalogId"],
+    "types": {"CatalogId": "string", "DataCatalogEncryptionSettings": "object"}
+  },
+  "AWS::Glue::DataQualityRuleset": {
+    "primaryIdentifier": ["Name"],
+    "writeOnly": ["ClientToken"],
+    "required": ["Name"],
+    "types": {"ClientToken": "string", "Description": "string", "Name": "string", "Ruleset": "string", "Tags": "object", "TargetTable": "object"}
+  },
+  "AWS::Glue::SecurityConfiguration": {
+    "primaryIdentifier": ["Name"],
+    "required": ["EncryptionConfiguration", "Name"],
+    "types": {"EncryptionConfiguration": "object", "Name": "string"}
+  },
   "AWS::GuardDuty::MalwareProtectionPlan": {
     "primaryIdentifier": ["MalwareProtectionPlanId"],
     "readOnly": ["MalwareProtectionPlanId", "Arn", "CreatedAt", "Status", "StatusReasons"],

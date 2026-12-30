@@ -69,6 +69,8 @@ RESOURCE_TYPES = ["AWS::Amplify::App", "AWS::Amplify::Branch", "AWS::Amplify::Do
                   "AWS::EMR::StudioSessionMapping",
                   "AWS::EMRContainers::VirtualCluster", "AWS::EMRServerless::Application",
                   "AWS::Events::Connection", "AWS::Events::Rule", "AWS::EventsV2::ResourcePolicy",
+                  "AWS::Glue::CustomEntityType", "AWS::Glue::DataCatalogEncryptionSettings",
+                  "AWS::Glue::DataQualityRuleset", "AWS::Glue::SecurityConfiguration",
                   "AWS::Lambda::Function", "AWS::Lambda::LayerVersion", "AWS::Lambda::ResourcePolicy",
                   "AWS::MWAA::Environment",
                   "AWS::ObservabilityAdmin::TelemetryEnrichment", "AWS::SES::ConfigurationSetEventDestination",
