@@ -299,9 +299,9 @@ class PipesPollerTest {
         ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
         verify(targetInvoker, times(2)).invoke(eq(pipe), payload.capture(), eq("us-east-1"));
         assertEquals("1000", MAPPER.readTree(payload.getAllValues().get(0))
-                .at("/Records/0/attributes/ApproximateFirstReceiveTimestamp").asString());
+                .at("/0/attributes/ApproximateFirstReceiveTimestamp").asString());
         assertEquals("1010", MAPPER.readTree(payload.getAllValues().get(1))
-                .at("/Records/0/attributes/ApproximateFirstReceiveTimestamp").asString());
+                .at("/0/attributes/ApproximateFirstReceiveTimestamp").asString());
         assertNull(message.getFirstReceiveTimestamp());
     }
 
@@ -467,7 +467,7 @@ class PipesPollerTest {
         poller.pollSqs(pipe, "us-east-1");
         ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
         verify(targetInvoker).invoke(eq(pipe), payload.capture(), eq("us-east-1"));
-        return MAPPER.readTree(payload.getValue()).path("Records").get(0);
+        return MAPPER.readTree(payload.getValue()).get(0);
     }
 
     @Test
@@ -710,6 +710,12 @@ class PipesPollerTest {
         ArgumentCaptor<List<KafkaOffsetDto>> offsetsCaptor = ArgumentCaptor.forClass(List.class);
         verify(kafkaConsumerManager).commit(eq(pipe), offsetsCaptor.capture());
         assertEquals(2L, singleOffset(offsetsCaptor.getValue(), "orders", 0));
+        ArgumentCaptor<String> batches = ArgumentCaptor.forClass(String.class);
+        verify(targetInvoker, times(2)).invoke(eq(pipe), batches.capture(), eq("us-east-1"));
+        JsonNode batch = MAPPER.readTree(batches.getAllValues().getFirst());
+        assertTrue(batch.isArray(), batch::toString);
+        assertEquals(1, batch.size());
+        assertEquals(0, batch.path(0).path("offset").asInt());
     }
 
     // ──────────────────────────── DynamoDB Streams ────────────────────────────
@@ -1564,9 +1570,7 @@ class PipesPollerTest {
         verify(targetInvoker).invoke(eq(pipe), payload.capture(), eq("us-east-1"));
         ObjectNode expected = (ObjectNode) original.deepCopy();
         expected.put("eventSourceARN", STREAM_ARN);
-        ObjectNode event = MAPPER.createObjectNode();
-        event.putArray("Records").add(expected);
-        assertEquals(event, MAPPER.readTree(payload.getValue()));
+        assertEquals(MAPPER.createArrayNode().add(expected), MAPPER.readTree(payload.getValue()));
         assertEquals(original, active.awsRecord(), "the reader's record is never mutated");
     }
 
@@ -1589,7 +1593,7 @@ class PipesPollerTest {
         ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
         verify(targetInvoker).invoke(eq(pipe), payload.capture(), eq("us-east-1"));
         assertEquals(MAPPER.createObjectNode().put("type", "Service").put("principalId", "dynamodb.amazonaws.com"),
-                MAPPER.readTree(payload.getValue()).path("Records").path(0).path("userIdentity"));
+                MAPPER.readTree(payload.getValue()).path(0).path("userIdentity"));
         assertEquals(original, ttlRemoval.awsRecord(), "the reader's record is never mutated");
     }
 
@@ -1907,7 +1911,7 @@ class PipesPollerTest {
     /** Fails every delivery whose batch holds the record {@code sequenceNumber}, and lets the others through. */
     private void failDeliveriesOf(Pipe pipe, String sequenceNumber) {
         doAnswer(invocation -> {
-            for (JsonNode record : MAPPER.readTree((String) invocation.getArgument(1)).path("Records")) {
+            for (JsonNode record : MAPPER.readTree((String) invocation.getArgument(1))) {
                 if (sequenceNumber.equals(record.path("dynamodb").path("SequenceNumber").asString())) {
                     throw new RuntimeException("target refuses " + sequenceNumber);
                 }
@@ -1939,7 +1943,7 @@ class PipesPollerTest {
         List<List<String>> batches = new ArrayList<>();
         for (String payload : payloads.getAllValues()) {
             List<String> batch = new ArrayList<>();
-            for (JsonNode record : MAPPER.readTree(payload).path("Records")) {
+            for (JsonNode record : MAPPER.readTree(payload)) {
                 batch.add(record.path("dynamodb").path("SequenceNumber").asString());
             }
             batches.add(batch);
