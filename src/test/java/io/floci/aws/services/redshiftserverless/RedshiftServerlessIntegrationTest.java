@@ -282,9 +282,9 @@ class RedshiftServerlessIntegrationTest {
         runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> {
             stubRuntime(mock);
             doAnswer(invocation -> {
-                invocation.getArgument(6, Runnable.class).run();
+                invocation.getArgument(7, Runnable.class).run();
                 return null;
-            }).when(mock).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
+            }).when(mock).restoreSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
             doAnswer(invocation -> {
                 Files.writeString(invocation.getArgument(5, Path.class), "-- dump");
                 return null;

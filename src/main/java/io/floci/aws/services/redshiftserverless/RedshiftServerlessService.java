@@ -1321,8 +1321,11 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
             Path dump = trustedDump(snapshot, snapshotAccountId, region).filter(Files::exists).orElseThrow(() -> new AwsException(
                     "InternalServerException", "The data of snapshot " + snapshotName + " is no longer available.",
                     500));
+            // The snapshot has the name the admin user signs in with, and that of the backend's superuser is not known.
+            String dumpedBy = workgroup.getMasterUsername().equals(snapshot.getAdminUsername())
+                    ? workgroup.getMasterUsername() : null;
             runtime.restoreSnapshot(workgroups.accountId(), region, workgroupName, workgroup.getMasterUsername(),
-                    namespace.getDbName(), dump, restoreCredentials);
+                    namespace.getDbName(), dump, dumpedBy, restoreCredentials);
         } else {
             restoreCredentials.run();
         }

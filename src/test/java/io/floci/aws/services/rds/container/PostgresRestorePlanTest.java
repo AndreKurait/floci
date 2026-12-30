@@ -83,6 +83,33 @@ class PostgresRestorePlanTest {
                 "CREATE INDEX of_view", refresh);
     }
 
+    /** A restore ends without its end only where rows themselves cannot be had. */
+    @Test
+    void anIndexItsOwnerMayNotMakeIsLeftOutWithAllThatNamesIt() {
+        String script = script(TABLES + ROWS + """
+                CREATE INDEX i ON s.t USING btree (s.f(a));
+                CREATE INDEX part ON s.u USING btree (s.f(a));
+                ALTER TABLE s.t CLUSTER ON i;
+                ALTER INDEX s.i ATTACH PARTITION s.part;
+                COMMENT ON INDEX s.i IS 'a % b';
+                COMMENT ON TABLE s.t IS 'c';
+                """);
+
+        for (String index : List.of("CREATE INDEX i ON s.t USING btree (s.f(a));|s.t",
+                "CREATE INDEX part ON s.u USING btree (s.f(a));|s.u")) {
+            String[] parts = index.split("\\|");
+            String made = "DO $floci_0a1b$ BEGIN " + parts[0] + " EXCEPTION WHEN insufficient_privilege THEN RAISE"
+                    + " WARNING 'an index of % is left out: %', E'" + parts[1] + "', SQLERRM; END $floci_0a1b$;";
+            assertEquals(List.of("owner of " + parts[1]), sessionsOf(made, script), script);
+        }
+        for (String naming : List.of("ALTER TABLE s.t CLUSTER ON i;", "ALTER INDEX s.i ATTACH PARTITION s.part;",
+                "COMMENT ON INDEX s.i IS 'a % b';")) {
+            assertTrue(script.contains("\nDO $floci_0a1b$ BEGIN " + naming + " EXCEPTION WHEN undefined_table OR"
+                    + " undefined_object THEN RAISE WARNING '%', SQLERRM; END $floci_0a1b$;\n"), naming + script);
+        }
+        assertTrue(script.contains("\nCOMMENT ON TABLE s.t IS 'c';\n"), script);
+    }
+
     @Test
     void aDatabaseIsLoadedInTheOrderThatRunsNoFunctionOfAUserAsTheSuperuser() {
         assertInOrder(script(TABLES + ROWS + "CREATE INDEX i ON s.t USING btree (a);\n"
@@ -135,7 +162,7 @@ class PostgresRestorePlanTest {
         String again = "\\endif\n\\if :floci_0a1b_discards\nDISCARD ALL;\n\\endif\n" + settings
                 + "SET default_tablespace = 'fast';\n";
         assertInOrder(script, "SELECT floci_0a1b.quiet();\n" + settings + "CREATE TABLE s.t", again + "COPY s.t",
-                again + "CREATE INDEX i", again + "CREATE INDEX j");
+                again + "DO $floci_0a1b$ BEGIN CREATE INDEX i", again + "DO $floci_0a1b$ BEGIN CREATE INDEX j");
     }
 
     @Test
@@ -186,7 +213,7 @@ class PostgresRestorePlanTest {
                 + ROWS, true);
 
         assertFalse(script.contains("is a member of rds_superuser now"), script);
-        assertInOrder(script, "SELECT floci_0a1b.prepare(false);\nSELECT floci_0a1b.loud();\n", "COPY s.t");
+        assertInOrder(script, "SELECT floci_0a1b.prepare(false);\nSELECT floci_0a1b.loud_superuser();\n", "COPY s.t");
     }
 
     /** They belong to the superuser and fire in the sessions of users alone. */
@@ -314,7 +341,7 @@ class PostgresRestorePlanTest {
                 functions = "loud";
             } else if (line.startsWith("SELECT * FROM floci_0a1b.turn(")) {
                 table = tables.get(Integer.parseInt(line.replaceAll(".*turn\\(|\\).*", "")));
-            } else if (line.equals(statement)) {
+            } else if (line.equals(statement) || line.startsWith("DO $floci_0a1b$ BEGIN " + statement + " EXC")) {
                 sessions.add(table == null ? "superuser, " + functions : "owner of " + table);
             }
         }
