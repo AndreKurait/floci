@@ -23,6 +23,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -221,6 +222,37 @@ class SecurityGroupFirewallHotAttachTest extends SecurityGroupFirewallPeerFixtur
                         + "flush chain inet floci_sg attached_eni_0attached_fwd_egress\n"));
         assertFalse(installed.get("helper-1").contains("172.31.5.9"));
         assertEquals(Optional.empty(), manager.attachedDevice("eni-0primary", "eni-0attached"));
+    }
+
+    /** Catches: a namespace of no concern that is written for each attachment, so that hundreds of them delay it. */
+    @Test
+    void attachingAndDetachingWriteOnlyTheNamespacesTheDeviceConcerns() {
+        EmulatorConfig config = config(true);
+        SecurityGroupFirewallManager manager = manager(config);
+        register(manager, config, primary(), "helper-0");
+        register(manager, config, client(), "helper-1");
+        register(manager, config, new SecurityGroupNftCompiler.Endpoint(HOME, REGION, "vpc-0elsewhere", "eni-0elsewhere",
+                "10.9.0.10", "172.18.0.4", Set.of("sg-0elsewhere"),
+                List.of(group("sg-0elsewhere", "vpc-0elsewhere", HOME)), Set.of("10.9.0.10")), "helper-2");
+        installs.clear();
+
+        manager.attachDevice("eni-0primary", attached("vpc-0customer"), "eth2", Map.of());
+
+        assertEquals(Set.of("helper-0", "helper-1"), helpersWritten());
+        assertTrue(installed.get("helper-0").contains("jump attached_eni_0attached_ingress"));
+        assertTrue(installed.get("helper-1").contains("ip saddr 172.31.5.9 accept"));
+        installs.clear();
+
+        manager.detachDevice("eni-0primary", "eni-0attached");
+
+        assertEquals(Set.of("helper-0", "helper-1"), helpersWritten());
+        assertFalse(installed.get("helper-0").contains("jump attached_"));
+        assertFalse(installed.get("helper-1").contains("172.31.5.9"));
+        assertEquals(List.of(), violations);
+    }
+
+    private Set<String> helpersWritten() {
+        return List.copyOf(installs).stream().map(install -> install[0]).collect(Collectors.toSet());
     }
 
     @Test
