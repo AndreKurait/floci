@@ -1777,6 +1777,19 @@ class SqsServiceTest {
     }
 
     @Test
+    void aFifoQueueStoredWithoutTheAttributeIsReturnedForTheDefaultOfAnEmptySetting() {
+        SqsService service = reopenWithLegacyFifoQueue(attributes -> {
+            attributes.remove("FifoQueue");
+            attributes.put("DeduplicationScope", "");
+        });
+
+        String queueUrl = assertLegacyFifoQueueWorks(service);
+
+        assertEquals(queueUrl, SqsFifoQueues.create(service, "legacy.fifo",
+                Map.of("DeduplicationScope", "queue"), "us-east-1").getQueueUrl());
+    }
+
+    @Test
     void aFifoQueueStoredWithFifoQueueFalseKeepsWorkingAndTakesFifoQueueTrue() {
         SqsService service = reopenWithLegacyFifoQueue(attributes -> attributes.put("FifoQueue", "false"));
 
@@ -1796,10 +1809,12 @@ class SqsServiceTest {
         return reopenWithStoredAttributes(store, "legacy.fifo", edit);
     }
 
-    /** The queue is found, and sends and receives as a FIFO queue. Returns its URL. */
+    /** The queue is found, reports the FIFO defaults, and sends and receives as a FIFO queue. Returns its URL. */
     private static String assertLegacyFifoQueueWorks(SqsService service) {
         String region = "us-east-1";
         String queueUrl = service.getQueueUrl("legacy.fifo", region);
+        assertEquals(Map.of("DeduplicationScope", "queue", "FifoThroughputLimit", "perQueue"),
+                service.getQueueAttributes(queueUrl, List.of("DeduplicationScope", "FifoThroughputLimit"), region));
         assertNotNull(service.sendMessage(queueUrl, "body", 0, "group", "dedup", region).getSequenceNumber());
         assertEquals("body", service.receiveMessage(queueUrl, 1, 30, 0, region).getFirst().getBody());
         return queueUrl;
