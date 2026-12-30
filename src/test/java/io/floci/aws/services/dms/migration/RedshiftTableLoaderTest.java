@@ -1,19 +1,24 @@
 package io.floci.aws.services.dms.migration;
 
 import io.floci.aws.services.dms.migration.DmsDataType.Name;
+import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
 import io.floci.aws.services.dms.migration.TableTransformations.TargetColumn;
 import io.floci.aws.services.dms.migration.TableTransformations.TargetTable;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.redshift.RedshiftJdbcTargets.Backend;
 import org.h2.Driver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 import java.util.Set;
@@ -59,6 +64,26 @@ class RedshiftTableLoaderTest {
      */
     private static Connection h2(String url) throws SQLException {
         return new Driver().connect(url, new Properties());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"dev", "dev?user=other&x=", "dev?PGHOST=192.0.2.1&x=", "my db+1%/2"})
+    void theEndpointsDatabaseNameIsReadAsANameAlone(String database) {
+        List<Properties> opened = new ArrayList<>();
+        RedshiftTableLoader recording = new RedshiftTableLoader(mock(ServiceRoleAuthorizer.class),
+                mock(IamService.class), (url, properties) -> {
+                    opened.add(org.postgresql.Driver.parseURL(url, properties));
+                    throw new SQLException("not opened here");
+                });
+
+        assertThrows(SQLException.class, () -> recording.openConnection(new RedshiftTarget(
+                new Backend("cluster dw", "127.0.0.1", 5439, database, "admin"), database, "loader", "Secret123")));
+
+        Properties read = opened.getFirst();
+        assertEquals(database, read.getProperty("PGDBNAME"));
+        assertEquals("127.0.0.1", read.getProperty("PGHOST"));
+        assertEquals("loader", read.getProperty("user"));
+        assertEquals("simple", read.getProperty("preferQueryMode"));
     }
 
     @Test
