@@ -58,6 +58,17 @@ class AwsRegionFactsTest {
         assertTrue(AwsRegionFacts.samlSignOnUrl(null).isEmpty());
     }
 
+    /** The entity IDs of the service provider metadata AWS publishes, one document per partition; none for the ISO ones. */
+    @Test
+    void theSamlEntityIdIsThePartitionsOwn() {
+        assertEquals(Optional.of("urn:amazon:webservices"), AwsRegionFacts.samlEntityId("aws"));
+        assertEquals(Optional.of("urn:amazon:webservices"), AwsRegionFacts.samlEntityId("aws-eusc"));
+        assertEquals(Optional.of("urn:amazon:webservices:cn-north-1"), AwsRegionFacts.samlEntityId("aws-cn"));
+        assertEquals(Optional.of("urn:amazon:webservices:govcloud"), AwsRegionFacts.samlEntityId("aws-us-gov"));
+        assertTrue(AwsRegionFacts.samlEntityId("aws-iso").isEmpty());
+        assertTrue(AwsRegionFacts.samlEntityId(null).isEmpty());
+    }
+
     /** The commercial and EUSC IAM guides address an assertion to a Region's sign-in endpoint; no other guide does. */
     @Test
     void theRegionalSamlEndpointIsTheCommercialAndEuscGuidesForm() {

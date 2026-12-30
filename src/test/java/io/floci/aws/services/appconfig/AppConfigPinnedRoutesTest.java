@@ -84,7 +84,7 @@ class AppConfigPinnedRoutesTest {
 
         assertArrayEquals(ORIGINAL, (byte[]) controller.getHostedConfigurationVersion("orders", "p", 1, headers, uri)
                 .getEntity());
-        JsonNode list = (JsonNode) controller.listHostedConfigurationVersions("orders", "p", null, null, uri).getEntity();
+        JsonNode list = (JsonNode) controller.listHostedConfigurationVersions("orders", "p", null, uri).getEntity();
         assertEquals(profile, list.path("Items").get(0).path("ConfigurationProfileId").asString());
         assertEquals(1, list.path("Items").size());
         controller.createHostedConfigurationVersion("orders", "p", "application/json", null, headers, uri,
@@ -123,7 +123,7 @@ class AppConfigPinnedRoutesTest {
         deploy(otherEnv, otherProfile);
 
         assertNotFound(() -> controller.getHostedConfigurationVersion("orders", "p", 1, headers, uri));
-        assertNotFound(() -> controller.listHostedConfigurationVersions("orders", "p", null, null, uri));
+        assertNotFound(() -> controller.listHostedConfigurationVersions("orders", "p", null, uri));
         assertNotFound(() -> controller.createHostedConfigurationVersion("orders", "p", "application/json", null,
                 headers, uri, "second".getBytes(StandardCharsets.UTF_8)));
         assertNotFound(() -> controller.deleteHostedConfigurationVersion("orders", "p", 1));

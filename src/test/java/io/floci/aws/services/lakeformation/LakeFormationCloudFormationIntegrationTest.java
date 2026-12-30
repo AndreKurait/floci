@@ -1,6 +1,7 @@
 package io.floci.aws.services.lakeformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.lakeformation.model.AddLFTagsToResourceRequest;
 import io.floci.aws.services.lakeformation.model.DataLakePrincipal;
 import io.floci.aws.services.lakeformation.model.DataLakeSettings;
 import io.floci.aws.services.lakeformation.model.DescribeResourceRequest;
@@ -9,6 +10,7 @@ import io.floci.aws.services.lakeformation.model.GrantPermissionsRequest;
 import io.floci.aws.services.lakeformation.model.LFTagPair;
 import io.floci.aws.services.lakeformation.model.ListPermissionsRequest;
 import io.floci.aws.services.lakeformation.model.PrincipalResourcePermissions;
+import io.floci.aws.services.lakeformation.model.RemoveLFTagsFromResourceRequest;
 import io.floci.aws.services.lakeformation.model.Resource;
 import io.floci.aws.services.lakeformation.model.ResourceInfo;
 import io.floci.aws.services.lakeformation.model.RevokePermissionsRequest;
@@ -172,6 +174,62 @@ class LakeFormationCloudFormationIntegrationTest {
     }
 
     @Test
+    void aTagUnderAnotherLogicalIdStays() {
+        stack.create(associations("", "Former: kept=v dropped=v"));
+
+        stack.update(associations(CfnStackWaits.failingResourceAfter("Renamed"), "Renamed: kept=w added=w"),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(Map.of("kept", List.of("v"), "dropped", List.of("v")), tags());
+
+        stack.update(associations("", "Renamed: kept=v"), "UPDATE_COMPLETE");
+        assertEquals(Map.of("kept", List.of("v")), tags());
+
+        // Taken off outside the stack: the rollback of the next one leaves nothing of what it put there.
+        removeTags("kept", "v");
+        stack.update(associations(CfnStackWaits.failingResourceAfter("Again"), "Again: kept=w"),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(Map.of(), tags());
+
+        stack.update(associations("", "Again: kept=v"), "UPDATE_COMPLETE");
+        assertEquals(Map.of("kept", List.of("v")), tags());
+        stack.update(associations(""), "UPDATE_COMPLETE");
+        assertEquals(Map.of(), tags());
+    }
+
+    @Test
+    void aTagMovesToAnotherAssociationAndBack() {
+        addTags("outside", "o");
+        stack.create(associations("", "One: kept=v moved=v"));
+        Map<String, List<String>> before =
+                Map.of("kept", List.of("v"), "moved", List.of("v"), "outside", List.of("o"));
+        assertEquals(before, tags());
+
+        String one = "One: kept=v";
+        String two = "Two: moved=w outside=w";
+        stack.update(associations(CfnStackWaits.failingResourceAfter("Two"), one, two), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(before, tags(), "One leaves it before Two takes it");
+        stack.update(associations(CfnStackWaits.failingResourceAfter("One"), two, one), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(before, tags(), "Two takes it before One leaves it");
+
+        stack.update(associations("", two, one), "UPDATE_COMPLETE");
+        assertEquals(Map.of("kept", List.of("v"), "moved", List.of("w"), "outside", List.of("w")), tags());
+        stack.update(associations("", one), "UPDATE_COMPLETE");
+        assertEquals(Map.of("kept", List.of("v")), tags());
+    }
+
+    @Test
+    void aCreateThatFailsPutsBackTheTagItWroteOver() {
+        addTags("taken", "o");
+        addTags("other", "o");
+        String failing = stack.name() + "-failing";
+        CfnStackWaits.createStack(stack.client(CloudFormationClient.builder()), failing,
+                associations(CfnStackWaits.failingResourceAfter("One"), "One: taken=w added=w"), "ROLLBACK_COMPLETE");
+        assertEquals(Map.of("taken", List.of("o"), "other", List.of("o")), tags());
+        CfnStackWaits.deleteStack(failing);
+        assertEquals(Map.of("taken", List.of("o"), "other", List.of("o")), tags());
+    }
+
+    @Test
     void settingsGrowByWhatTheStackAddsAndLoseItAgain() {
         lakeFormation.restoreDataLakeSettings(REGION, Optional.of(mapper.convertValue(Map.of(
                 "DataLakeAdmins", List.of(principal("outside")), "TrustedResourceOwners", List.of("111122223333")),
@@ -194,6 +252,46 @@ class LakeFormationCloudFormationIntegrationTest {
         CfnStackWaits.deleteStack(stack.name());
         assertEquals(List.of(ROLE + "outside"), admins());
         assertNull(stored().getAllowExternalDataFiltering());
+    }
+
+    @Test
+    void settingsUnderAnotherLogicalIdKeepWhatTheyAdded() {
+        lakeFormation.restoreDataLakeSettings(REGION, Optional.of(mapper.convertValue(Map.of(
+                "DataLakeAdmins", List.of(principal("outside"))), DataLakeSettings.class)));
+        stack.create(settings("APPEND", true, "", "first", "second"));
+
+        String failing = CfnStackWaits.failingResourceAfter("Lake");
+        String renamed = settings("APPEND", false, failing, "first", "third").replace("\"Lake\"", "\"Renamed\"");
+        stack.update(renamed, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(ROLE + "outside", ROLE + "first", ROLE + "second"), admins());
+        assertTrue(stored().getAllowExternalDataFiltering());
+
+        stack.update(settings("APPEND", true, "", "first", "third").replace("\"Lake\"", "\"Renamed\""),
+                "UPDATE_COMPLETE");
+        assertEquals(List.of(ROLE + "outside", ROLE + "first", ROLE + "third"), admins());
+        assertTrue(stored().getAllowExternalDataFiltering());
+
+        CfnStackWaits.deleteStack(stack.name());
+        assertEquals(List.of(ROLE + "outside"), admins());
+        assertNull(stored().getAllowExternalDataFiltering());
+    }
+
+    @Test
+    void anAdministratorMovesToOtherSettingsAndBack() {
+        String more = """
+                , "More": {"Type": "AWS::LakeFormation::DataLakeSettings", "DependsOn": "Lake", "Properties": {
+                  "Admins": [{"DataLakePrincipalIdentifier": "%smoved"}]}}""".formatted(ROLE);
+        stack.create(settings("APPEND", false, "", "kept", "moved"));
+
+        stack.update(settings("APPEND", false, more + CfnStackWaits.failingResourceAfter("More"), "kept"),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(Set.of(ROLE + "kept", ROLE + "moved"), Set.copyOf(admins()));
+
+        stack.update(settings("APPEND", false, more, "kept"), "UPDATE_COMPLETE");
+        assertEquals(Set.of(ROLE + "kept", ROLE + "moved"), Set.copyOf(admins()));
+
+        stack.update(settings("APPEND", false, "", "kept"), "UPDATE_COMPLETE");
+        assertEquals(List.of(ROLE + "kept"), admins());
     }
 
     @Test
@@ -242,6 +340,43 @@ class LakeFormationCloudFormationIntegrationTest {
             tags.put(tag.getTagKey(), tag.getTagValues());
         }
         return tags;
+    }
+
+    private void addTags(String key, String value) {
+        AddLFTagsToResourceRequest request = new AddLFTagsToResourceRequest();
+        request.setResource(database());
+        request.setLfTags(List.of(tag(key, value)));
+        lakeFormation.addLFTagsToResource(REGION, request);
+    }
+
+    private void removeTags(String key, String value) {
+        RemoveLFTagsFromResourceRequest request = new RemoveLFTagsFromResourceRequest();
+        request.setResource(database());
+        request.setLfTags(List.of(tag(key, value)));
+        lakeFormation.removeLFTagsFromResource(REGION, request);
+    }
+
+    private LFTagPair tag(String key, String value) {
+        return mapper.convertValue(Map.of("CatalogId", ACCOUNT, "TagKey", key, "TagValues", List.of(value)),
+                LFTagPair.class);
+    }
+
+    /** A template with {@code associations}, such as {@code Tagged: key=value}, each made after the one before. */
+    private String associations(String more, String... associations) {
+        StringBuilder resources = new StringBuilder("""
+                "Kept": {"Type": "AWS::CloudFormation::WaitConditionHandle"}""");
+        String previous = "Kept";
+        for (String association : associations) {
+            String[] parts = association.split(": ");
+            resources.append("""
+                    , "%s": {"Type": "AWS::LakeFormation::TagAssociation", "DependsOn": "%s", "Properties": {
+                      "Resource": {"Database": {"CatalogId": "%s", "Name": "%s"}}, "LFTags": %s}}"""
+                    .formatted(parts[0], previous, ACCOUNT, stack.name(), mapper.writeValueAsString(
+                            Stream.of(parts[1].split(" ")).map(tag -> tag.split("="))
+                                    .map(tag -> tag(tag[0], tag[1])).toList())));
+            previous = parts[0];
+        }
+        return "{\"Resources\": {" + resources + more + "}}";
     }
 
     private Resource database() {

@@ -42,6 +42,7 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
     private static final String DELETE = "dynamodb:DeleteTable";
     private static final String ADD_REPLICA = "dynamodb:CreateTableReplica";
     private static final String REMOVE_REPLICA = "dynamodb:DeleteTableReplica";
+    private static final String DISASSOCIATE = "dynamodb:DisassociateTableReplica";
     private static final String ADD_WITNESS = "dynamodb:CreateGlobalTableWitness";
     private static final String REMOVE_WITNESS = "dynamodb:DeleteGlobalTableWitness";
     private static final String TTL = "dynamodb:UpdateTimeToLive";
@@ -201,6 +202,28 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
         assertEquals(Set.of(WEST, IRELAND), replicas());
         deploy("UpdateStack", caller(STACKS_ONLY, home(UPDATE), removed(WEST)), fewer, "UPDATE_COMPLETE");
         assertEquals(Set.of(IRELAND), replicas());
+        deleteStack(root);
+    }
+
+    /** The protection is a setting of the table, and leaving the global table has an action of its own beside it. */
+    @Test
+    void aReplicaLeavesItsGlobalTableOnlyAsTheCallerMay() {
+        String replica = globalTable("", HOME, WEST);
+        String unprotected = replica.replace("{\"Region\":\"" + HOME + "\"", "{\"Region\":\"" + HOME
+                + "\",\"DisassociationProtectionEnabled\":false");
+        String regional = globalTable("\"TableType\":\"Regional\",", HOME);
+        deploy("CreateStack", root, replica, "CREATE_COMPLETE");
+
+        assertUpdateRefused(unprotected, UPDATE, arn(HOME), home(DISASSOCIATE));
+        assertEquals(true, dynamoDb.describeTable(request -> request.tableName(table)).table()
+                .disassociationProtectionEnabled());
+        deploy("UpdateStack", caller(STACKS_ONLY, home(UPDATE)), unprotected, "UPDATE_COMPLETE");
+
+        assertUpdateRefused(regional, DISASSOCIATE, arn(HOME), home(UPDATE), removed(WEST));
+        assertUpdateRefused(regional, UPDATE, arn(HOME), home(DISASSOCIATE), removed(WEST));
+        assertEquals(Set.of(WEST), replicas());
+        deploy("UpdateStack", caller(STACKS_ONLY, home(UPDATE), home(DISASSOCIATE)), regional, "UPDATE_COMPLETE");
+        assertEquals(Set.of(), replicas());
         deleteStack(root);
     }
 

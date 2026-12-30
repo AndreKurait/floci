@@ -144,6 +144,10 @@ class CognitoIdentityDataPlaneSdkIntegrationTest {
                         .accountId("999999999999")));
                 assertTrue(east.getId(r -> r.identityPoolId(pool)).identityId().startsWith("us-west-2:"),
                         "SDK GetId is unsigned even with a static credentials provider");
+                CognitoIdentityException guest = assertThrows(CognitoIdentityException.class,
+                        () -> publicClient.unlinkIdentity(r -> r.identityId(id)
+                                .logins(Map.of("graph.facebook.com", "token")).loginsToRemove("graph.facebook.com")));
+                assertEquals("Cannot unlink unauthenticated user.", guest.awsErrorDetails().errorMessage());
             } finally {
                 west.deleteIdentityPool(r -> r.identityPoolId(pool));
             }

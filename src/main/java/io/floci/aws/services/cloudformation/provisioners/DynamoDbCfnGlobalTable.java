@@ -28,8 +28,8 @@ final class DynamoDbCfnGlobalTable {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** The settings of a replica that a table has under the same name. */
     private static final List<String> REPLICA_SETTINGS = List.of("ContributorInsightsSpecification",
-            "DeletionProtectionEnabled", "KinesisStreamSpecification", "PointInTimeRecoverySpecification", "TableClass",
-            "Tags");
+            "DeletionProtectionEnabled", DynamoDbCfnReplicaMembership.PROTECTION, "KinesisStreamSpecification",
+            "PointInTimeRecoverySpecification", "TableClass", "Tags");
     private static final String INDEXES = "GlobalSecondaryIndexes";
     private static final String ON_DEMAND = "PAY_PER_REQUEST";
     /** What CreateTable gives a provisioned table that names no capacity. */

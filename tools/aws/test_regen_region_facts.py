@@ -223,6 +223,22 @@ PARTITIONS = {"partitions": [
 ]}
 
 
+def saml_metadata(entity_id: str, *locations: str) -> str:
+    services = "".join(f'<AssertionConsumerService index="{index}" Location="{location}"/>'
+                       for index, location in enumerate(locations, 1))
+    return (f'<?xml version="1.0"?>\n<EntityDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata" '
+            f'entityID="{entity_id}"><SPSSODescriptor>{services}</SPSSODescriptor></EntityDescriptor>')
+
+
+SAML_METADATA = {
+    "aws": saml_metadata("urn:amazon:webservices", "https://signin.aws.amazon.com/saml",
+                         "https://eu-north-1.signin.aws.amazon.com/saml"),
+    "aws-cn": saml_metadata("urn:amazon:webservices:cn-north-1", "https://signin.amazonaws.cn/saml"),
+    "aws-us-gov": saml_metadata("urn:amazon:webservices:govcloud", "https://signin.amazonaws-us-gov.com/saml"),
+    "aws-eusc": saml_metadata("urn:amazon:webservices", "https://eusc-de-east-1.signin.amazonaws-eusc.eu/saml"),
+}
+
+
 def write_sources(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     tf = tmp_path / "terraform"
     cdk = tmp_path / "cdk"
@@ -240,7 +256,8 @@ def write_sources(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
         (guides, r.SAML_REGIONAL_SIGN_IN_SENTENCES["aws-eusc"][0], GUIDE_EUSC_SAML_ASSERTIONS),
         (botocore, r.BOTOCORE_CLOUDFRONT, BOTOCORE_CLOUDFRONT),
         (tmp_path, r.APIGATEWAY_ENDPOINTS_PAGE, GENERAL_REFERENCE_APIGATEWAY),
-    ] + [(guides, r.CONSOLE_HOST_SENTENCES[partition][0], body) for partition, body in GUIDES.items()]:
+    ] + [(guides, r.CONSOLE_HOST_SENTENCES[partition][0], body) for partition, body in GUIDES.items()] \
+            + [(guides, r.SAML_METADATA_PAGES[partition], body) for partition, body in SAML_METADATA.items()]:
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body, encoding="utf-8")
@@ -328,6 +345,27 @@ def test_the_regional_saml_sign_in_urls_are_the_form_without_the_provider_id(tmp
     with pytest.raises(ValueError):
         r.parse_guide_sentence("the sign-in URL format with the optional region-code .\n\n"
                                "https:// region-code .signin.aws.amazon.com/saml/acs/ IdP-ID", sentence, page)
+
+
+def test_the_saml_entity_id_is_the_one_of_the_partitions_service_provider_metadata(tmp_path):
+    _, _, guides, _ = write_sources(tmp_path)
+    sign_on_urls = {"aws": "https://signin.aws.amazon.com/saml", "aws-iso": "https://signin.c2shome.ic.gov/saml"}
+    assert r.parse_saml_entity_ids(guides, sign_on_urls) == {
+        "aws": "urn:amazon:webservices", "aws-cn": "urn:amazon:webservices:cn-north-1",
+        "aws-us-gov": "urn:amazon:webservices:govcloud", "aws-eusc": "urn:amazon:webservices"}
+
+
+@pytest.mark.parametrize("metadata", [
+    saml_metadata("urn:amazon:webservices"),
+    saml_metadata("", "https://signin.aws.amazon.com/saml"),
+    saml_metadata("urn:amazon:webservices", "https://eu-north-1.signin.aws.amazon.com/saml"),
+    '<html entityID="urn:amazon:webservices"/>',
+])
+def test_a_document_that_is_not_the_metadata_of_the_sign_on_url_is_refused(tmp_path, metadata):
+    _, _, guides, _ = write_sources(tmp_path)
+    (guides / r.SAML_METADATA_PAGES["aws"]).write_text(metadata)
+    with pytest.raises(ValueError):
+        r.parse_saml_entity_ids(guides, {"aws": "https://signin.aws.amazon.com/saml"})
 
 
 @pytest.mark.parametrize("partition", ["aws", "aws-eusc"])
@@ -515,6 +553,7 @@ def test_build_merges_sources_with_terraform_winning_the_s3_conflicts(tmp_path):
     assert partitions["aws-cn"] == {"vpcEndpointServiceNamePrefix": "cn.com.amazonaws.vpce",
                                     "cloudfrontHostedZoneId": "Z3RFFRIM2A3IF5",
                                     "samlSignOnUrl": "https://signin.amazonaws.cn/saml",
+                                    "samlEntityId": "urn:amazon:webservices:cn-north-1",
                                     "consoleHost": "console.amazonaws.cn",
                                     "cloudfrontDomainSuffix": "cloudfront.cn"}
     assert partitions["aws"]["cloudfrontDomainSuffix"] == "cloudfront.net"
@@ -522,6 +561,7 @@ def test_build_merges_sources_with_terraform_winning_the_s3_conflicts(tmp_path):
     assert partitions["aws"]["samlRegionalAcsUrl"] == "https://{region}.signin.aws.amazon.com/saml/acs/{id}"
     assert partitions["aws"]["samlRegionalSignInUrl"] == "https://{region}.signin.aws.amazon.com/saml"
     assert partitions["aws-us-gov"] == {"vpcEndpointServiceNamePrefix": "com.amazonaws.vpce",
+                                        "samlEntityId": "urn:amazon:webservices:govcloud",
                                         "consoleHost": "console.amazonaws-us-gov.com"}
     assert regions["us-gov-west-1"] == {"apiGatewayRegionalHostedZoneId": "Z1K6XKP9SAGWDV"}
     assert regions["us-gov-east-1"]["apiGatewayRegionalHostedZoneId"] == "Z3SE9ATJYCRCZJ"
@@ -530,6 +570,7 @@ def test_build_merges_sources_with_terraform_winning_the_s3_conflicts(tmp_path):
     assert document["_source"]["apiGatewayRegionalHostedZones"].startswith(r.APIGATEWAY_ENDPOINTS_URL)
     assert partitions["aws-iso-f"] == {"vpcEndpointServiceNamePrefix": "gov.ic.hci.csp.vpce"}
     assert partitions["aws-eusc"] == {"vpcEndpointServiceNamePrefix": "eu.amazonaws.vpce",
+                                      "samlEntityId": "urn:amazon:webservices",
                                       "samlRegionalAcsUrl": "https://{region}.signin.amazonaws-eusc.eu/saml/acs/{id}",
                                       "samlRegionalSignInUrl": "https://{region}.signin.amazonaws-eusc.eu/saml",
                                       "consoleHost": "eusc-de-east-1.console.amazonaws-eusc.eu"}
