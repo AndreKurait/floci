@@ -402,6 +402,29 @@ class RedshiftContainerManagerTest {
         verify(lifecycleManager, never()).removeIfExistsStrict("floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster", true);
     }
 
+    /** One that Floci could not start again still has the data, and one of another Floci is not the cluster's. */
+    @Test
+    void aContainerIsThereWhetherOrNotItIsHeldHere() {
+        String name = "floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster";
+        assertFalse(manager.hasContainer(ACCOUNT_ID, "test-cluster"));
+        when(lifecycleManager.ownContainerId(eq(name), any())).thenReturn(Optional.of("left-id"));
+        assertTrue(manager.hasContainer(ACCOUNT_ID, "test-cluster"));
+
+        when(containerBuilder.newContainer(anyString()))
+                .thenReturn(mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF));
+        when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(
+                new ContainerInfo("cont-123", Map.of(5432, new EndpointInfo("localhost", 5432))));
+        manager.start(ACCOUNT_ID, "test-cluster", "admin", "pass");
+        assertFalse(manager.hasContainer(ACCOUNT_ID, "test-cluster"), "the one that is held has gone");
+        when(lifecycleManager.ownContainerId(eq("cont-123"), any())).thenReturn(Optional.of("cont-123"));
+        assertTrue(manager.hasContainer(ACCOUNT_ID, "test-cluster"));
+
+        RedshiftContainerManager onSharedDaemon = new RedshiftContainerManager(containerBuilder,
+                SharedDaemon.lifecycleOn(SharedDaemon.holdingAnotherFlocis(name, "redshift")), logStreamer,
+                containerDetector, NOBODY_SIGNED_IN, config);
+        assertFalse(onSharedDaemon.hasContainer(ACCOUNT_ID, "test-cluster"));
+    }
+
     /** With no registered or adopted container, stop removes only a container this Floci created under the name. */
     @Test
     void stopWithNothingRegisteredRemovesOnlyAContainerFlociCreated() {
