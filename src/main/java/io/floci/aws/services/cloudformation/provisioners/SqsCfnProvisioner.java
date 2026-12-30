@@ -409,7 +409,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put(CfnRollback.SQS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
 
             if (!attrs.isEmpty()) {
-                sqsService.setQueueAttributes(ctx.priorPhysicalId(), attrs, ctx.region());
+                setAttributes(ctx.priorPhysicalId(), attrs, ctx);
             }
             queueUrl = ctx.priorPhysicalId();
         } else {
@@ -417,7 +417,8 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             if (sqsService.hasQueue(queueName, ctx.region())) {
                 throw new AwsException("AlreadyExists", "Queue creation failed because the queue already exists", 400);
             }
-            Queue queue = sqsService.createQueue(queueName, attrs, ctx.region());
+            Queue queue = ctx.takesFormerValues() ? sqsService.recreateQueue(queueName, attrs, ctx.region())
+                    : sqsService.createQueue(queueName, attrs, ctx.region());
             queueUrl = queue.getQueueUrl();
         }
         // QueueArn is computed on demand in SqsService#getQueueAttributes and is not stored on the
@@ -440,6 +441,14 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("QueueName", queueName);
         r.getAttributes().put("QueueUrl", queueUrl);
         ReplacementCleanup.record(r, ctx, attributesBefore);
+    }
+
+    private void setAttributes(String queueUrl, Map<String, String> attributes, ProvisionContext ctx) {
+        if (ctx.takesFormerValues()) {
+            sqsService.setFormerQueueAttributes(queueUrl, attributes, ctx.region());
+        } else {
+            sqsService.setQueueAttributes(queueUrl, attributes, ctx.region());
+        }
     }
 
     private static void putUnlessBlank(Map<String, String> attrs, String attribute, String value) {
@@ -568,7 +577,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
                 found = CfnStablePolicies.found(r, key, held, peers).put("wrote", CfnWrittenPolicy.digest(given));
                 CfnStablePolicies.keep(r, key, queueUrl, held, peers);
             }
-            sqsService.setQueueAttributes(queueUrl, Map.of("Policy", given == null ? "" : given), region);
+            setAttributes(queueUrl, Map.of("Policy", given == null ? "" : given), ctx);
             CfnStablePolicies.wrote(r, key, given);
             if (recordApplied) {
                 applied.add(queueUrl);
