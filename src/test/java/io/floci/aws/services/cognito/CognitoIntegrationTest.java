@@ -3363,12 +3363,12 @@ class CognitoIntegrationTest {
         JsonNode schema = describeResponse.path("UserPool").path("SchemaAttributes");
         boolean hasDevAttr = false;
         for (JsonNode attr : schema) {
-            if ("dev:devattr".equals(attr.path("Name").asString())) {
+            if ("dev:custom:devattr".equals(attr.path("Name").asString())) {
                 hasDevAttr = true;
                 break;
             }
         }
-        assertTrue(hasDevAttr, "dev:devattr should be in the user pool schema with dev: prefix");
+        assertTrue(hasDevAttr, "dev:custom:devattr should be in the user pool schema");
 
         // 2. Reject duplicate attribute
         cognitoAction("AddCustomAttributes", """
@@ -3964,6 +3964,20 @@ class CognitoIntegrationTest {
         assertEquals("Google", identity.path("providerType").asString());
         assertTrue(identity.path("issuer").isNull());
         assertFalse(identity.path("primary").asBoolean());
+
+        // The identity is this user's, so a new user of the pool cannot have it too.
+        cognitoAction("AdminCreateUser", """
+                {
+                  "UserPoolId": "%s",
+                  "Username": "another@example.com",
+                  "MessageAction": "SUPPRESS",
+                  "UserAttributes": [{ "Name": "identities", "Value": %s }]
+                }
+                """.formatted(linkPoolId, OBJECT_MAPPER.writeValueAsString(identities)))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Cannot modify the non-mutable attribute identities"));
     }
 
     // ── Issue #2113: InitiateAuth REFRESH_TOKEN_AUTH rejects garbage tokens ─

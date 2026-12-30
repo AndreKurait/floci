@@ -26,6 +26,7 @@ import io.floci.aws.services.cognito.verification.SlowVerificationCodeStore;
 import io.floci.aws.services.cognito.verification.VerificationCode;
 import io.floci.aws.services.cognito.verification.VerificationCodeException;
 import io.floci.aws.services.cognito.verification.VerificationCodeService;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.StorageFactories;
@@ -34,6 +35,7 @@ import io.floci.core.storage.StorageException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
@@ -162,6 +164,50 @@ class CognitoServiceTest {
         assertEquals("InvalidParameterException", error.getErrorCode());
         assertTrue(error.getMessage().contains("Attribute does not exist in the schema"));
         assertFalse(service.adminGetUser(pool.getId(), "alice").getAttributes().containsKey("custom:undeclared"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void attributesOutsideThePoolSchemaAreRefusedOnEveryUserRequest() {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "schema-client", false);
+        Map<String, Object> auth = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!"));
+        String token = (String) ((Map<String, Object>) auth.get("AuthenticationResult")).get("AccessToken");
+        Map<String, String> attributes = Map.of("department", "must-not-be-saved");
+        for (Executable operation : List.<Executable>of(
+                () -> service.adminCreateUser(pool.getId(), "invalid-admin", attributes, "TempPass1!"),
+                () -> service.signUp(client.getClientId(), "invalid-signup", "Pass1234!", attributes,
+                        Map.of(), Map.of()),
+                () -> service.adminUpdateUserAttributes(pool.getId(), "alice", attributes),
+                () -> service.updateUserAttributes(token, attributes),
+                () -> service.adminCreateMigratedUser(pool.getId(), "migrated", "Pass1234!", attributes,
+                        "CONFIRMED"))) {
+            assertUndeclared("department", operation);
+        }
+        assertEquals(1, userStore.keys().size());
+        assertFalse(service.adminGetUser(pool.getId(), "alice").getAttributes().containsKey("department"));
+    }
+
+    private static void assertUndeclared(String attribute, Executable request) {
+        AwsRefusals.assertRefused("InvalidParameterException", "Attributes did not conform to the schema: "
+                + attribute + ": Attribute does not exist in the schema.", request);
+    }
+
+    /** A pool stored before Floci named the attribute as AWS does keeps its users' values and takes AWS's name too. */
+    @Test
+    void anAdministratorWritesADeveloperOnlyAttributeByAwssName() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "DeveloperOnlyPool", "Schema", List.of(Map.of("Name",
+                "plan", "AttributeDataType", "String", "Mutable", true, "DeveloperOnlyAttribute", true))), "us-east-1");
+        service.adminCreateUser(pool.getId(), "pat", Map.of("dev:custom:plan", "gold"), "TempPass1!");
+        assertEquals("gold", service.adminGetUser(pool.getId(), "pat").getAttributes().get("dev:custom:plan"));
+
+        pool.setSchemaAttributes(List.of(Map.of("Name", "dev:plan", "AttributeDataType", "String",
+                "DeveloperOnlyAttribute", true)));
+        service.adminUpdateUserAttributes(pool.getId(), "pat", Map.of("dev:plan", "gold", "dev:custom:plan", "silver"));
+        assertEquals("silver", service.adminGetUser(pool.getId(), "pat").getAttributes().get("dev:custom:plan"));
+        assertUndeclared("dev:custom:other",
+                () -> service.adminUpdateUserAttributes(pool.getId(), "pat", Map.of("dev:custom:other", "gold")));
     }
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -1417,7 +1463,12 @@ class CognitoServiceTest {
 
         UserPool pool = service.createUserPool(request, "us-east-1");
 
-        assertEquals(List.of("custom:tenant_id", "dev:internal"), schemaNames(pool));
+        assertEquals(List.of("custom:tenant_id", "dev:custom:internal"), schemaNames(pool));
+        AwsRefusals.assertRefused("InvalidParameterException",
+                "Entity Type: USER, Message: AttributeName: internal, DataType: STRING, "
+                        + "Error: Attribute name is not unique",
+                () -> service.addCustomAttributes(pool.getId(), List.of(Map.of("Name", "internal",
+                        "AttributeDataType", "String", "DeveloperOnlyAttribute", true))));
     }
 
     @Test
@@ -2639,6 +2690,20 @@ class CognitoServiceTest {
         }
     }
 
+    @Test
+    void idTokenDoesNotCopyAttributesOutsideThePoolSchema() throws Exception {
+        UserPool pool = createPoolAndUser();
+        storeAttribute(pool, "alice", "nickname", "al");
+        storeAttribute(pool, "alice", "department", "sales");
+        UserPoolClient client = openClient(service, pool.getId(), "claims-client", false);
+        String idToken = service.generateSignedJwt(
+                service.adminGetUser(pool.getId(), "alice"), pool, "id", client, null);
+
+        JsonNode claims = CognitoCustomDomainFixtures.jwtPayload(idToken);
+        assertEquals("al", claims.path("nickname").asString());
+        assertFalse(claims.has("department"));
+    }
+
     private void storeAttribute(UserPool pool, String username, String name, String value) {
         CognitoUserFixtures.changeStoredUser(service, userStore, pool.getId(), username,
                 user -> user.getAttributes().put(name, value));
@@ -2759,17 +2824,69 @@ class CognitoServiceTest {
                 service.adminCreateUser(other.getId(), "bob", Map.of("sub", sub), "TempPass1!")));
     }
 
+    /** An identity is that of one user of the pool, as AdminLinkProviderForUser has it. */
+    @Test
+    void aNewUserCannotTakeAnIdentityOfAUserOfThePool() {
+        UserPool pool = createPoolAndUser();
+        service.adminLinkProviderForUser(pool.getId(), "alice", "Google", "alices-subject");
+        Map<String, String> taken = Map.of("identities", """
+                [{"providerName":"Google","userId":"bobs-subject"},{"providerName":"Google","userId":"alices-subject"}]
+                """);
+
+        assertRefused("identities", () -> service.adminCreateUser(pool.getId(), "bob", taken, "TempPass1!"));
+        assertRefused("identities", () -> service.adminCreateMigratedUser(pool.getId(), "carol", "Passw0rd!",
+                taken, null));
+        assertEquals(1, service.listUsers(pool.getId(), null).size());
+
+        service.adminCreateUser(pool.getId(), "bob", Map.of("identities", """
+                [{"providerName":"Google","userId":"bobs-subject"},{"providerName":"Facebook","userId":"alices-subject"}]
+                """), "TempPass1!");
+        UserPool other = service.createUserPool(Map.of("PoolName", "OtherPool"), "us-east-1");
+        service.adminCreateUser(other.getId(), "bob", taken, "TempPass1!");
+        assertEquals("bob", service.findFederatedUser(other.getId(), "Google", "alices-subject")
+                .orElseThrow().getUsername());
+    }
+
+    /** A value that names no identity, as a provider and a subject together do, may be that of several users. */
+    @ParameterizedTest
+    @ValueSource(strings = {"[{\"providerName\":\"Google\"}]", "[{\"providerName\":null,\"userId\":null}]", "[{}]",
+            "[\"Google\"]", "[]", "{}", "", "not-json"})
+    void newUsersMayHaveTheSameIdentitiesWhenTheyNameNone(String identities) {
+        UserPool pool = createPoolAndUser();
+
+        for (String username : List.of("bob", "carol")) {
+            service.adminCreateUser(pool.getId(), username, Map.of("identities", identities), "TempPass1!");
+            assertEquals(identities,
+                    service.adminGetUser(pool.getId(), username).getAttributes().get("identities"));
+        }
+    }
+
+    /** A migration trigger that answers for a user the pool has may name the identity that user has. */
+    @Test
+    void aMigratedUserThatExistsMayNameItsOwnIdentity() {
+        UserPool pool = createPoolAndUser();
+        service.adminLinkProviderForUser(pool.getId(), "alice", "Google", "alices-subject");
+        String identities = service.adminGetUser(pool.getId(), "alice").getAttributes().get("identities");
+
+        service.adminCreateMigratedUser(pool.getId(), "alice", "Passw0rd!",
+                Map.of("identities", identities, "name", "Alice"), null);
+
+        assertEquals("Alice", service.adminGetUser(pool.getId(), "alice").getAttributes().get("name"));
+    }
+
     /** The user bar::alice of the pool foo is stored under the same prefix as the users of the pool foo::bar. */
     @Test
-    void theSubOfAUserOfAPoolWhoseIdStartsTheSameIsUnused() {
+    void theSubAndIdentityOfAUserOfAPoolWhoseIdStartsTheSameAreUnused() {
         UserPool foo = service.createUserPool(Map.of("PoolName", "Foo",
                 "UserPoolTags", new HashMap<>(Map.of("floci:override-id", "foo"))), "us-east-1");
         UserPool fooBar = service.createUserPool(Map.of("PoolName", "FooBar",
                 "UserPoolTags", new HashMap<>(Map.of("floci:override-id", "foo::bar"))), "us-east-1");
-        service.adminCreateUser(foo.getId(), "bar::alice", Map.of("sub", "shared"), "TempPass1!");
+        Map<String, String> attributes = Map.of("sub", "shared",
+                "identities", "[{\"providerName\":\"Google\",\"userId\":\"shared\"}]");
+        service.adminCreateUser(foo.getId(), "bar::alice", attributes, "TempPass1!");
 
         assertEquals("shared", CognitoService.subjectOf(
-                service.adminCreateUser(fooBar.getId(), "bob", Map.of("sub", "shared"), "TempPass1!")));
+                service.adminCreateUser(fooBar.getId(), "bob", attributes, "TempPass1!")));
     }
 
     /** A migration trigger that answers for a user the pool has does not change the user's sub. */
@@ -6318,6 +6435,120 @@ class CognitoServiceTest {
     }
 
     // =========================================================================
+    // WriteAttributes of the app client
+    // =========================================================================
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SignUp", "UpdateUserAttributes", "DeleteUserAttributes", "NEW_PASSWORD_REQUIRED"})
+    void aClientWithAWriteListWritesOnlyTheAttributesItNames(String call) {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "WriteListPool"), "us-east-1");
+        UserPoolClient client = openClient(service, pool.getId(), "profile-writer", false);
+        client.setWriteAttributes(List.of("oidc:profile"));
+        service.adminCreateUser(pool.getId(), "leo", Map.of("address", "1 First Street", "given_name", "Leo"),
+                "Pass1234!");
+        if (!"NEW_PASSWORD_REQUIRED".equals(call)) {
+            service.adminSetUserPassword(pool.getId(), "leo", "Pass1234!", true);
+        }
+        Map<String, Object> signIn = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "leo", "PASSWORD", "Pass1234!"));
+
+        assertWriteRefused(() -> writeThroughClient(call, client, signIn, "address", "2 Second Street"));
+
+        assertEquals("1 First Street", service.adminGetUser(pool.getId(), "leo").getAttributes().get("address"));
+        assertDoesNotThrow(() -> writeThroughClient(call, client, signIn, "given_name", "Leonard"));
+    }
+
+    private void writeThroughClient(String call, UserPoolClient client, Map<String, Object> signIn, String name,
+                                    String value) {
+        String clientId = client.getClientId();
+        String token = signIn.get("AuthenticationResult") instanceof Map<?, ?> tokens
+                ? (String) tokens.get("AccessToken") : null;
+        switch (call) {
+            case "SignUp" -> service.signUp(clientId, "newcomer", "Pass1234!", Map.of(name, value), Map.of(), Map.of());
+            case "UpdateUserAttributes" -> service.updateUserAttributes(token, Map.of(name, value));
+            case "DeleteUserAttributes" -> service.deleteUserAttributes(token, List.of(name));
+            default -> service.respondToAuthChallenge(clientId, call, (String) signIn.get("Session"),
+                    Map.of("USERNAME", "leo", "NEW_PASSWORD", "Permanent99!", "userAttributes." + name, value));
+        }
+    }
+
+    /** Cognito's guide on WriteAttributes: "All app clients can write user pool required attributes." */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aClientWithAWriteListGivesThePoolsRequiredAttributesAValueToo() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "RequiredWritePool",
+                "Schema", List.of(Map.of("Name", "given_name", "AttributeDataType", "String", "Required", true))),
+                "us-east-1");
+        UserPoolClient client = openClient(service, pool.getId(), "name-writer", false);
+        client.setWriteAttributes(List.of("name"));
+
+        service.signUp(client.getClientId(), "mia", "Pass1234!", Map.of("given_name", "Mia", "name", "Mia"),
+                Map.of(), Map.of());
+
+        assertEquals("Mia", service.adminGetUser(pool.getId(), "mia").getAttributes().get("given_name"));
+        service.adminConfirmSignUp(pool.getId(), "mia");
+        String token = (String) ((Map<String, Object>) service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "mia", "PASSWORD", "Pass1234!")).get("AuthenticationResult")).get("AccessToken");
+        service.updateUserAttributes(token, Map.of("given_name", "Maria"));
+        assertWriteRefused(() -> service.updateUserAttributes(token, Map.of("given_name", "")));
+        assertWriteRefused(() -> service.deleteUserAttributes(token, List.of("given_name")));
+        assertEquals("Maria", service.adminGetUser(pool.getId(), "mia").getAttributes().get("given_name"));
+    }
+
+    /** "Developer-only dev: attributes are ... read-only to all app clients" (SchemaAttributeType). */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aDeveloperOnlyAttributeIsWrittenByNoClient() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "DeveloperOnlyPool",
+                "Schema", List.of(Map.of("Name", "plan", "AttributeDataType", "String", "Mutable", true,
+                        "DeveloperOnlyAttribute", true))), "us-east-1");
+        String plan = schemaNames(pool).getFirst();
+        UserPoolClient open = openClient(service, pool.getId(), "open", false);
+        UserPoolClient listed = openClient(service, pool.getId(), "listed", false);
+        listed.setWriteAttributes(List.of("name", plan));
+        service.adminCreateUser(pool.getId(), "pat", Map.of(plan, "gold"), "TempPass1!");
+        assertWriteRefused(() -> service.signUp(open.getClientId(), "eve", "Pass1234!", Map.of(plan, "gold"), Map.of(),
+                Map.of()));
+        String session = (String) service.initiateAuth(open.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "pat", "PASSWORD", "TempPass1!")).get("Session");
+        assertWriteRefused(() -> service.respondToAuthChallenge(open.getClientId(), "NEW_PASSWORD_REQUIRED", session,
+                Map.of("USERNAME", "pat", "NEW_PASSWORD", "Perm1234!", "userAttributes." + plan, "free")));
+        service.adminSetUserPassword(pool.getId(), "pat", "Perm1234!", true);
+
+        for (UserPoolClient client : List.of(open, listed)) {
+            String token = (String) ((Map<String, Object>) service.initiateAuth(client.getClientId(),
+                    "USER_PASSWORD_AUTH", Map.of("USERNAME", "pat", "PASSWORD", "Perm1234!"))
+                    .get("AuthenticationResult")).get("AccessToken");
+            assertWriteRefused(() -> service.updateUserAttributes(token, Map.of(plan, "free")));
+            assertWriteRefused(() -> service.updateUserAttributes(token, Map.of("dev:custom:other", "free")));
+            assertWriteRefused(() -> service.deleteUserAttributes(token, List.of(plan)));
+            service.updateUserAttributes(token, Map.of("name", "Pat"));
+        }
+        assertEquals("gold", service.adminGetUser(pool.getId(), "pat").getAttributes().get(plan));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aDeveloperOnlyAttributeThatThePoolRequiresIsWrittenByNoClientEither(boolean named) {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "RequiredDeveloperOnlyPool",
+                "Schema", List.of(Map.of("Name", "plan", "AttributeDataType", "String", "Required", true,
+                        "DeveloperOnlyAttribute", true))), "us-east-1");
+        String plan = schemaNames(pool).getFirst();
+        UserPoolClient client = openClient(service, pool.getId(), "client", false);
+        if (named) {
+            client.setWriteAttributes(List.of(plan));
+        }
+
+        assertWriteRefused(() -> service.signUp(client.getClientId(), "eve", "Pass1234!", Map.of(plan, "gold"),
+                Map.of(), Map.of()));
+    }
+
+    private static void assertWriteRefused(Executable write) {
+        AwsRefusals.assertRefused("NotAuthorizedException", "A client attempted to write unauthorized attribute",
+                write);
+    }
+
+    // =========================================================================
     // SECRET_HASH validation
     // =========================================================================
 
@@ -7501,6 +7732,25 @@ class CognitoServiceTest {
         assertTrue(id.contains("\"email\":\"reader@example.com\""), "readable attribute present: " + id);
         assertFalse(id.contains("\"name\""), "non-readable attribute must be filtered out: " + id);
     }
+
+    @ParameterizedTest
+    @CsvSource({"email, sub email", "oidc:profile, sub name", ", sub email name"})
+    void getUserReturnsTheAttributesTheClientMayReadAndSub(String readAttribute, String expected) {
+        UserPool pool = createPoolAndUser();
+        service.adminUpdateUserAttributes(pool.getId(), "alice", Map.of("name", "Alice"));
+        UserPoolClient client = openClient(service, pool.getId(), "reader-client", false);
+        client.setReadAttributes(readAttribute == null ? List.of() : List.of(readAttribute));
+        Map<?, ?> tokens = (Map<?, ?>) service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!")).get("AuthenticationResult");
+
+        Set<Object> names = new HashSet<>();
+        for (Object attribute : (List<?>) service.getUser((String) tokens.get("AccessToken")).get("UserAttributes")) {
+            names.add(((Map<?, ?>) attribute).get("Name"));
+        }
+
+        assertEquals(Set.of(expected.split(" ")), names);
+    }
+
     @Test
     void adminSetUserMFAPreferenceUpdatesEmailMfaSettings() {
         UserPool pool = createPoolAndUser();

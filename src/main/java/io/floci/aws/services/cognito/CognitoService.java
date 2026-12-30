@@ -118,12 +118,18 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.core.common.ReservedTags.rejectUnknownReservedTags;
 
 @ApplicationScoped
 public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static final int DEFAULT_REFRESH_TOKEN_VALIDITY_DAYS = 30;
+    /** The attributes that oidc:profile in an app client's attribute list stands for. */
+    private static final List<String> OIDC_PROFILE_ATTRIBUTES = List.of("name", "family_name", "given_name",
+            "middle_name", "nickname", "preferred_username", "profile", "picture", "website", "gender", "birthdate",
+            "zoneinfo", "locale");
     private static final Duration MIN_ACCESS_AND_ID_TOKEN_VALIDITY = Duration.ofMinutes(5);
     private static final Duration MAX_ACCESS_AND_ID_TOKEN_VALIDITY = Duration.ofDays(1);
     private static final Duration MIN_REFRESH_TOKEN_VALIDITY = Duration.ofMinutes(60);
@@ -680,12 +686,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             }
 
             // Strip prefix to validate name length and pattern
-            String strippedName = name;
-            if (strippedName.startsWith("custom:")) {
-                strippedName = strippedName.substring("custom:".length());
-            } else if (strippedName.startsWith("dev:")) {
-                strippedName = strippedName.substring("dev:".length());
-            }
+            String strippedName = CognitoErrors.bareAttributeName(name);
 
             if (strippedName.isEmpty() || strippedName.length() > 20) {
                 throw new AwsException("InvalidParameterException", "Attribute name length must be between 1 and 20 characters.", 400);
@@ -815,7 +816,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (name.startsWith("custom:") || name.startsWith("dev:")) {
             return name;
         }
-        return (developerOnly ? "dev:" : "custom:") + name;
+        return (developerOnly ? "dev:custom:" : "custom:") + name;
     }
 
     private static List<Map<String, Object>> prefixCustomSchemaAttributes(List<Map<String, Object>> schema) {
@@ -2598,6 +2599,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             return withUnusedSub(pool, sub, () -> {
                 String password = initialPassword(pool, temporaryPassword);
                 CognitoUser user = newAdminCreatedUser(pool, username, attributes, password);
+                requireUnusedIdentities(pool, user.getUsername(), user.getAttributes());
 
                 // Before anything is stored, so a trigger that refuses the user leaves the pool unchanged.
                 authFlowHandler.firePreSignUpForAdminCreateUser(pool, user, validationData, clientMetadata);
@@ -2756,7 +2758,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             resolvedAttributes.put("sub", canonicalUsername);
         }
 
-        validateCustomAttributes(pool, resolvedAttributes);
+        validateSchemaAttributes(pool, resolvedAttributes);
         validateEmailAttribute(resolvedAttributes, false);
 
         CognitoUser user = new CognitoUser();
@@ -2854,18 +2856,32 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         // pool may have been deleted or another request may have taken the username.
         UserPool pool = describeUserPool(userPoolId);
         requireUsernameAvailable(pool, username);
-        // Sent once nothing else can refuse the request and before anything is stored, so a failed
-        // delivery leaves no user behind.
+        if (!user.getAttributes().containsKey(IDENTITIES_ATTRIBUTE)) {
+            return deliverAndStore(pool, user, invitation);
+        }
+        synchronized (identityLinkLock) {
+            requireUnusedIdentities(pool, user.getUsername(), user.getAttributes());
+            return deliverAndStore(pool, user, invitation);
+        }
+    }
+
+    /**
+     * The invitation is sent once nothing else can refuse the request and before anything is stored, so a failed
+     * delivery leaves no user behind.
+     */
+    private CognitoUser deliverAndStore(UserPool pool, CognitoUser user, Invitation invitation) {
         deliverInvitation(pool, user, invitation);
-        userStore.put(userKey(userPoolId, user.getUsername()), user);
-        LOG.infov("Created user {0} in pool {1}", user.getUsername(), userPoolId);
+        userStore.put(userKey(pool.getId(), user.getUsername()), user);
+        LOG.infov("Created user {0} in pool {1}", user.getUsername(), pool.getId());
         return user;
     }
 
     void adminCreateMigratedUser(String userPoolId, String username, String password,
                                   Map<String, String> attributes, String finalUserStatus) {
         synchronized (userLock(userPoolId, username)) {
-            adminCreateMigratedUserUnderUserLock(userPoolId, username, password, attributes, finalUserStatus);
+            synchronized (identityLinkLock) {
+                adminCreateMigratedUserUnderUserLock(userPoolId, username, password, attributes, finalUserStatus);
+            }
         }
     }
 
@@ -2876,6 +2892,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
         Map<String, String> resolvedAttributes = attributes == null
                 ? new HashMap<>() : new HashMap<>(attributes);
+        // The trigger may name the user in its attributes; no pool has an attribute of that name.
+        resolvedAttributes.remove("username");
+        validateSchemaAttributes(pool, resolvedAttributes);
 
         CognitoUser existing;
         String canonicalUsername;
@@ -2892,6 +2911,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 resolvedAttributes.put("sub", subjectOf(existing));
             }
         }
+        requireUnusedIdentities(pool, canonicalUsername, resolvedAttributes);
         String key = userKey(userPoolId, canonicalUsername);
 
         CognitoUser user = existing != null ? existing : new CognitoUser();
@@ -3055,6 +3075,62 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return new AwsException("InvalidParameterException", "Cannot modify the non-mutable attribute " + name, 400);
     }
 
+    static void requireWritableByClient(UserPool pool, UserPoolClient client, Map<String, String> attributes) {
+        attributes.forEach((name, value) -> {
+            if (!isWritableByClient(pool, client, name, value)) {
+                throw new AwsException("NotAuthorizedException",
+                        "A client attempted to write unauthorized attribute", 400);
+            }
+        });
+    }
+
+    /**
+     * A client whose WriteAttributes names attributes writes only those and gives values to the pool's required ones:
+     * "All app clients can write user pool required attributes" (Cognito Developer Guide). A blank value deletes, so it
+     * needs the list. An unset or empty list writes all. Developer-only attributes "are read-only to all app clients"
+     * (SchemaAttributeType).
+     */
+    private static boolean isWritableByClient(UserPool pool, UserPoolClient client, String name, String value) {
+        if (name != null && name.startsWith("dev:")
+                || schemaAttributeNames(pool, "DeveloperOnlyAttribute").contains(name)) {
+            return false;
+        }
+        List<String> writable = client == null ? null : client.getWriteAttributes();
+        return writable == null || writable.isEmpty() || writable.contains(name)
+                || name != null && writable.contains("oidc:profile") && OIDC_PROFILE_ATTRIBUTES.contains(name)
+                || value != null && !value.isBlank() && schemaAttributeNames(pool, "Required").contains(name);
+    }
+
+    /**
+     * What a provider's attribute mapping writes through a client: "If your IdP sends a value for a mapped non-writable
+     * attribute, Amazon Cognito doesn't set the attribute value and proceeds with authentication" (Cognito Developer
+     * Guide). No client's list can name email_verified or phone_number_verified, so each goes with what it verifies.
+     */
+    private static Map<String, String> writableByClient(UserPool pool, UserPoolClient client,
+                                                        Map<String, String> mappedAttributes) {
+        Map<String, String> written = new LinkedHashMap<>(mappedAttributes);
+        written.keySet().removeIf(name -> {
+            String asked = switch (name) {
+                case "email_verified" -> "email";
+                case "phone_number_verified" -> "phone_number";
+                default -> name;
+            };
+            return !isWritableByClient(pool, client, asked, mappedAttributes.get(asked));
+        });
+        return written;
+    }
+
+    /** The names of the attributes whose schema sets {@code flag}. */
+    private static Set<String> schemaAttributeNames(UserPool pool, String flag) {
+        Set<String> names = new HashSet<>();
+        for (Map<String, Object> attribute : CognitoStandardAttributes.merge(pool.getSchemaAttributes())) {
+            if (Boolean.parseBoolean(String.valueOf(attribute.get(flag)))) {
+                names.add((String) attribute.get("Name"));
+            }
+        }
+        return names;
+    }
+
     private record SubClaim(String accountId, String userPoolId, String sub) {
     }
 
@@ -3072,16 +3148,41 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw nonMutableAttribute("sub");
         }
         try {
-            String prefix = pool.getId() + "::";
-            // A pool's ID may hold "::" too, so the prefix alone can match a user of another pool.
-            if (userStore.scan(key -> key.startsWith(prefix)).stream()
-                    .anyMatch(user -> pool.getId().equals(user.getUserPoolId()) && sub.equals(subjectOf(user)))) {
+            if (usersOf(pool).anyMatch(user -> sub.equals(subjectOf(user)))) {
                 throw nonMutableAttribute("sub");
             }
             return creation.get();
         } finally {
             subClaims.remove(claim);
         }
+    }
+
+    /**
+     * Refuses {@code attributes} for {@code username} that name an identity another user of the pool has: an identity
+     * is that of one user, as for AdminLinkProviderForUser. Asked under {@link #identityLinkLock} when the user is
+     * stored.
+     */
+    private void requireUnusedIdentities(UserPool pool, String username, Map<String, String> attributes) {
+        ArrayNode identities = readIdentities(username, attributes.get(IDENTITIES_ATTRIBUTE));
+        if (identities.isEmpty()) {
+            return;
+        }
+        List<CognitoUser> others = usersOf(pool).filter(user -> !username.equals(user.getUsername())).toList();
+        for (JsonNode identity : identities) {
+            String providerName = JsonNodes.asText(identity.path("providerName"), "");
+            String userId = JsonNodes.asText(identity.path("userId"), "");
+            if (!providerName.isEmpty() && !userId.isEmpty()
+                    && others.stream().anyMatch(user -> hasIdentity(user, providerName, userId))) {
+                throw nonMutableAttribute(IDENTITIES_ATTRIBUTE);
+            }
+        }
+    }
+
+    private Stream<CognitoUser> usersOf(UserPool pool) {
+        String prefix = pool.getId() + "::";
+        // A pool's ID may hold "::" too, so the prefix alone can match a user of another pool.
+        return userStore.scan(key -> key.startsWith(prefix)).stream()
+                .filter(user -> pool.getId().equals(user.getUserPoolId()));
     }
 
     /** A federated user's sub and identities are Cognito's: a mapping that names one of them is not written. */
@@ -3146,7 +3247,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             Map<String, String> clientMetadata, List<AttributeCodeMessage> messages) {
         CognitoUser currentUser = adminGetUser(userPoolId, username);
         UserPool pool = describeUserPool(userPoolId);
-        validateCustomAttributes(pool, attributes);
+        validateSchemaAttributes(pool, attributes);
         boolean stagesContactUpdate = attributes.entrySet().stream()
                 .anyMatch(attribute -> isVerifiableContactAttribute(attribute.getKey())
                         && shouldVerifyAttribute(pool, attribute.getKey())
@@ -3336,7 +3437,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                         VerificationCodeService.IssuedCode issued) {
     }
 
-    // Serializes adminLinkProviderForUser's check-then-write.
+    // Serializes the check-then-write of every request that gives a user an identity.
     private final Object identityLinkLock = new Object();
 
     // Identity provider mutations are read-modify-write (update) and check-then-act
@@ -3415,16 +3516,19 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     private static ArrayNode readIdentities(CognitoUser user) {
-        String raw = user.getAttributes().get(IDENTITIES_ATTRIBUTE);
+        return readIdentities(user.getUsername(), user.getAttributes().get(IDENTITIES_ATTRIBUTE));
+    }
+
+    private static ArrayNode readIdentities(String username, String raw) {
         if (raw != null && !raw.isBlank()) {
             try {
                 if (MAPPER.readTree(raw) instanceof ArrayNode stored) {
                     stringifyIdentityFields(stored);
                     return stored;
                 }
-                LOG.warnv("Discarding non-array identities attribute for user {0}", user.getUsername());
+                LOG.warnv("Discarding non-array identities attribute for user {0}", username);
             } catch (JacksonException e) {
-                LOG.warnv(e, "Discarding malformed identities attribute for user {0}", user.getUsername());
+                LOG.warnv(e, "Discarding malformed identities attribute for user {0}", username);
             }
         }
         return MAPPER.createArrayNode();
@@ -3461,10 +3565,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         describeUserPool(userPoolId);
         String prefix = userPoolId + "::";
         return userStore.scan(key -> key.startsWith(prefix)).stream()
-                .filter(user -> (providerName.equals(user.getFederatedProviderName())
-                                && subject.equals(user.getFederatedSubject()))
-                        || hasLinkedIdentity(user, providerName, subject))
+                .filter(user -> hasIdentity(user, providerName, subject))
                 .findFirst();
+    }
+
+    /** Whether {@code user} signs in with the identity: created from it, or linked to it. */
+    private boolean hasIdentity(CognitoUser user, String providerName, String subject) {
+        return (providerName.equals(user.getFederatedProviderName()) && subject.equals(user.getFederatedSubject()))
+                || hasLinkedIdentity(user, providerName, subject);
     }
 
     /**
@@ -3479,8 +3587,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public CognitoUser provisionFederatedUser(String userPoolId, String clientId, IdentityProvider provider,
                                                String subject, String issuer, Map<String, String> mappedAttributes) {
         UserPool pool = describeUserPool(userPoolId);
+        UserPoolClient client = clientId == null ? null : clientStore.get(clientId).orElse(null);
+        Map<String, String> writtenAttributes = writableByClient(pool, client, mappedAttributes);
         synchronized (federatedSignInLock(userPoolId, provider.getProviderName(), subject)) {
-            return signInFederatedUser(pool, clientId, provider, subject, issuer, mappedAttributes);
+            return signInFederatedUser(pool, client, provider, subject, issuer, writtenAttributes);
         }
     }
 
@@ -3494,13 +3604,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return federatedSignInLocks[Math.floorMod(key.hashCode(), USER_LOCK_STRIPES)];
     }
 
-    private CognitoUser signInFederatedUser(UserPool pool, String clientId, IdentityProvider provider,
+    private CognitoUser signInFederatedUser(UserPool pool, UserPoolClient client, IdentityProvider provider,
                                             String subject, String issuer, Map<String, String> mappedAttributes) {
         CognitoUser signedIn = reconcileFederatedUser(pool, provider, subject, issuer, mappedAttributes, null);
         if (signedIn != null) {
             return signedIn;
         }
-        FederatedSignUp signUp = federatedSignUp(pool, clientId, provider, subject, mappedAttributes);
+        FederatedSignUp signUp = federatedSignUp(pool, client, provider, subject, mappedAttributes);
         // First sign-ins in one pool take turns from moving an alias to creating its new holder, so two of them
         // cannot both find an alias free.
         synchronized (federatedAliasLocks[Math.floorMod(pool.getId().hashCode(), USER_LOCK_STRIPES)]) {
@@ -3693,14 +3803,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * Runs the pre sign-up trigger for the user a first sign-in would create, named and given its {@code sub} here
      * so the function sees the user that is then created, with the attributes mapped from the provider.
      */
-    private FederatedSignUp federatedSignUp(UserPool pool, String clientId, IdentityProvider provider,
+    private FederatedSignUp federatedSignUp(UserPool pool, UserPoolClient client, IdentityProvider provider,
                                             String subject, Map<String, String> mappedAttributes) {
         CognitoUser user = new CognitoUser();
         user.setUsername(generatedFederatedUsername(pool, provider, subject));
         user.setUserPoolId(pool.getId());
         user.getAttributes().put("sub", UUID.randomUUID().toString());
         putFederatedAttributes(user, mappedAttributes);
-        UserPoolClient client = clientId == null ? null : clientStore.get(clientId).orElse(null);
         try {
             return new FederatedSignUp(user, authFlowHandler.firePreSignUp(pool, client, user, null, null,
                     "PreSignUp_ExternalProvider"));
@@ -4282,6 +4391,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         Map<String, String> resolvedAttributes = attributes == null
                 ? new HashMap<>() : new HashMap<>(attributes);
         requireMutableAttributes(resolvedAttributes.keySet());
+        requireWritableByClient(pool, client, resolvedAttributes);
         String canonicalUsername = username;
         if (aliasPool) {
             String aliasAttribute = aliasAttributeForValue(pool, username);
@@ -4290,7 +4400,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             resolvedAttributes.put("sub", canonicalUsername);
         }
 
-        validateCustomAttributes(pool, resolvedAttributes);
+        validateSchemaAttributes(pool, resolvedAttributes);
         validateEmailAttribute(resolvedAttributes, false);
 
         String key = userKey(userPoolId, canonicalUsername);
@@ -5527,10 +5637,16 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         String poolId = token.poolId();
 
         CognitoUser user = adminGetUser(poolId, username);
+        UserPoolClient client = describeUserPoolClient(token.clientId());
         Map<String, Object> result = new HashMap<>();
         result.put("Username", user.getUsername());
         List<Map<String, String>> attrs = new ArrayList<>();
-        user.getAttributes().forEach((k, v) -> attrs.add(Map.of("Name", k, "Value", v)));
+        user.getAttributes().forEach((k, v) -> {
+            // The ID token carries sub whatever the list names, and so does this answer.
+            if ("sub".equals(k) || isReadableByClient(k, client)) {
+                attrs.add(Map.of("Name", k, "Value", v));
+            }
+        });
         result.put("UserAttributes", attrs);
         putMfaSettings(result, describeUserPool(token.poolId()), user);
         return result;
@@ -5678,6 +5794,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         requireMutableAttributes(attributes.keySet());
         String username = token.username();
         String poolId = token.poolId();
+        requireWritableByClient(describeUserPool(poolId), describeUserPoolClient(token.clientId()), attributes);
 
         String verificationStatusAttribute = attributes.containsKey("email_verified")
                 ? "email_verified"
@@ -5707,7 +5824,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             Map<String, String> clientMetadata, List<AttributeCodeMessage> messages) {
         UserPool pool = describeUserPool(poolId);
         CognitoUser currentUser = adminGetUser(poolId, username);
-        validateCustomAttributes(pool, attributes);
+        validateSchemaAttributes(pool, attributes);
         validateEmailAttribute(attributes, true);
 
         // Validate every entry (alias availability) before mutating the user or issuing any
@@ -5807,11 +5924,27 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return deliveryDetails;
     }
 
-    static void validateCustomAttributes(UserPool pool, Map<String, String> attributes) {
-        List<Map<String, Object>> schema = pool.getSchemaAttributes();
+    /**
+     * The names of the attributes a pool's users can have, among them {@code identities}, which AWS has in every pool's
+     * schema. A developer-only attribute stored as {@code dev:} and its name, before Floci named it as AWS does, has
+     * AWS's name too.
+     */
+    private static Set<String> schemaAttributeNames(UserPool pool) {
+        Set<String> names = new HashSet<>(Set.of(IDENTITIES_ATTRIBUTE));
+        for (Map<String, Object> attribute : CognitoStandardAttributes.merge(pool.getSchemaAttributes())) {
+            String name = (String) attribute.get("Name");
+            names.add(name);
+            if (name != null && name.startsWith("dev:")) {
+                names.add(prefixedAttributeName(CognitoErrors.bareAttributeName(name), true));
+            }
+        }
+        return names;
+    }
+
+    static void validateSchemaAttributes(UserPool pool, Map<String, String> attributes) {
+        Set<String> declared = schemaAttributeNames(pool);
         for (String name : attributes.keySet()) {
-            if (name != null && name.startsWith("custom:")
-                    && (schema == null || schema.stream().noneMatch(attribute -> name.equals(attribute.get("Name"))))) {
+            if (name != null && !declared.contains(name)) {
                 throw new AwsException("InvalidParameterException", "Attributes did not conform to the schema: "
                         + name + ": Attribute does not exist in the schema.", 400);
             }
@@ -5854,6 +5987,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         requireMutableAttributes(attributeNames);
         String username = token.username();
         String poolId = token.poolId();
+        requireWritableByClient(describeUserPool(poolId), describeUserPoolClient(token.clientId()),
+                attributeNames.stream().collect(Collectors.toMap(name -> name, name -> "", (first, again) -> first)));
 
         adminDeleteUserAttributes(poolId, username, attributeNames);
     }
@@ -6306,7 +6441,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             claims.put("cognito:groups", new ArrayList<>(user.getGroupNames()));
         }
         if ("id".equals(type)) {
-            addUserAttributeClaims(claims, user, client);
+            addUserAttributeClaims(claims, user, client, pool);
         }
 
         applyClaimsOverride(claims, override, type);
@@ -6315,17 +6450,16 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     private static void addUserAttributeClaims(Map<String, Object> claims, CognitoUser user,
-            UserPoolClient client) {
-        // AWS: "Your user's ID token only contains claims that correspond to the readable
-        // attributes." An unset/empty ReadAttributes list means all attributes are readable.
-        List<String> readable = client == null ? null : client.getReadAttributes();
-        boolean filterByReadable = readable != null && !readable.isEmpty();
+            UserPoolClient client, UserPool pool) {
+        // AWS: "Your user's ID token only contains claims that correspond to the readable attributes."
+        Set<String> schemaNames = schemaAttributeNames(pool);
         for (Map.Entry<String, String> e : user.getAttributes().entrySet()) {
             String name = e.getKey();
             String value = e.getValue();
             if (name == null || name.isEmpty() || value == null) continue;
+            if (!schemaNames.contains(name)) continue;
             if (claims.containsKey(name)) continue;
-            if (filterByReadable && !isReadableAttribute(name, readable)) continue;
+            if (!isReadableByClient(name, client)) continue;
             switch (name) {
                 case "email_verified", "phone_number_verified" -> claims.put(name, Boolean.parseBoolean(value));
                 case "updated_at" -> {
@@ -6341,8 +6475,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    private static boolean isReadableAttribute(String name, List<String> readable) {
-        if (readable.contains(name)) {
+    /** Whether the client's ReadAttributes let its users read the attribute; an unset or empty list reads all. */
+    private static boolean isReadableByClient(String name, UserPoolClient client) {
+        List<String> readable = client == null ? null : client.getReadAttributes();
+        if (readable == null || readable.isEmpty() || readable.contains(name)
+                || readable.contains("oidc:profile") && OIDC_PROFILE_ATTRIBUTES.contains(name)) {
             return true;
         }
         // The verification flags travel with their base attribute's read permission.
