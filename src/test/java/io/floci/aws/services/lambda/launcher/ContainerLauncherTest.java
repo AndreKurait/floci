@@ -1142,16 +1142,19 @@ class ContainerLauncherTest {
     @ParameterizedTest
     @CsvSource({
             "true, true, true, false",
-            "false, true, true, true",
-            "true, false, true, true",
-            "true, true, false, true"
+            "true, true, false, true",
+            "true, false, true, false",
+            "false, true, false, true"
     })
-    void sdkEndpointOverrideFollowsThePreparedVpc(boolean attached, boolean routed, boolean publicApis,
-                                                 boolean override) throws Exception {
+    void sdkEndpointOverrideIsLeftOutOnlyWhereFlociAnswersTheAwsNames(boolean attached, boolean publicApis,
+                                                 boolean spoofed, boolean override) throws Exception {
+        if (spoofed) {
+            spoofAwsEndpoints();
+        }
         if (attached) {
             protectedNetwork();
         }
-        lenient().when(config.network().vpcRouting().enabled()).thenReturn(routed);
+        lenient().when(config.network().vpcRouting().enabled()).thenReturn(true);
         lenient().when(config.network().vpcRouting().publicAwsApi()).thenReturn(publicApis);
 
         launcher.launch(protectedFunction());
