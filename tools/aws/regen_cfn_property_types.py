@@ -59,6 +59,7 @@ RESOURCE_TYPES = ["AWS::Amplify::App", "AWS::Amplify::Branch", "AWS::Amplify::Do
                   "AWS::AmplifyGen3::IntegrationConnection", "AWS::AmplifyGen3::NetworkConnector",
                   "AWS::AmplifyUIBuilder::Component", "AWS::AmplifyUIBuilder::Form", "AWS::AmplifyUIBuilder::Theme",
                   "AWS::ApiGateway::DocumentationPart", "AWS::ApiGateway::DocumentationVersion",
+                  "AWS::ApiGateway::VpcLink",
                   "AWS::AutoScaling::LaunchConfiguration", "AWS::CloudWatch::OTelEnrichment",
                   "AWS::CloudWatch::ResourceMetricsConfiguration", "AWS::DSQL::Cluster", "AWS::EC2::Instance",
                   "AWS::EC2::LaunchTemplate", "AWS::ECR::PullTimeUpdateExclusion",

@@ -181,6 +181,12 @@
     "required": ["KeyType", "UsagePlanId", "KeyId"],
     "types": {"Id": "string", "KeyId": "string", "KeyType": "string", "UsagePlanId": "string"}
   },
+  "AWS::ApiGateway::VpcLink": {
+    "primaryIdentifier": ["VpcLinkId"],
+    "readOnly": ["VpcLinkId"],
+    "required": ["Name", "TargetArns"],
+    "types": {"Description": "string", "Name": "string", "Tags": "array", "TargetArns": "array", "VpcLinkId": "string"}
+  },
   "AWS::ApiGatewayV2::Api": {
     "primaryIdentifier": ["ApiId"],
     "readOnly": ["ApiId", "ApiEndpoint", "ExecuteApiArn"],

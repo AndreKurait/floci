@@ -114,6 +114,9 @@
     "UsagePlanId",
     "KeyType"
   ],
+  "AWS::ApiGateway::VpcLink": [
+    "TargetArns"
+  ],
   "AWS::ApiGatewayV2::Api": [
     "ProtocolType"
   ],
