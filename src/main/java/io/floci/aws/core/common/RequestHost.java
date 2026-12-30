@@ -54,6 +54,21 @@ public final class RequestHost {
         return authority != null ? authority.toString() : null;
     }
 
+    /** {@code host} without a {@code :<digits>} at its end, and unchanged when it has none or nothing before it. */
+    public static String withoutPort(String host) {
+        int colon = host.lastIndexOf(':');
+        if (colon <= 0 || colon == host.length() - 1) {
+            return host;
+        }
+        for (int i = colon + 1; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (c < '0' || c > '9') {
+                return host;
+            }
+        }
+        return host.substring(0, colon);
+    }
+
     /** API endpoint names remain with the API when a service resolves public DNS aliases. */
     public static boolean isEmulatorHost(String name, EmulatorConfig config) {
         String host = normalizedHost(name);
@@ -72,7 +87,7 @@ public final class RequestHost {
         if (host == null) {
             return false;
         }
-        String name = normalizedHost(withoutPort(host.trim()));
+        String name = normalizedHost(hostName(host.trim()));
         return isIpLiteral(name) || isNumericSpelling(name)
                 || ownNames(config).stream().anyMatch(name::equals);
     }
@@ -106,7 +121,7 @@ public final class RequestHost {
     }
 
     /** {@code authority} without its port. A bracketed IPv6 literal loses its brackets, a bare one keeps its colons. */
-    private static String withoutPort(String authority) {
+    private static String hostName(String authority) {
         if (authority.startsWith("[")) {
             int close = authority.indexOf(']');
             return close > 0 ? authority.substring(1, close) : authority;

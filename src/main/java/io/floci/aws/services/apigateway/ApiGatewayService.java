@@ -5540,7 +5540,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         if (isOwnHost(host)) {
             return null;
         }
-        String hostname = stripPort(host);
+        String hostname = RequestHost.withoutPort(host);
         CustomDomainRoute domain = findDomainByRegionalHostname(hostname);
         return domain != null ? domain : findDomainByName(hostname);
     }
@@ -5548,17 +5548,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     /** Whether {@code host} is one of Floci's own names, which no custom domain may take. */
     boolean isOwnHost(String host) {
         return RequestHost.isOwnName(host, config);
-    }
-
-    private static String stripPort(String host) {
-        int colonIndex = host.lastIndexOf(':');
-        if (colonIndex > 0) {
-            String maybePort = host.substring(colonIndex + 1);
-            if (!maybePort.isEmpty() && maybePort.chars().allMatch(Character::isDigit)) {
-                return host.substring(0, colonIndex);
-            }
-        }
-        return host;
     }
 
     /**
