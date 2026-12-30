@@ -749,7 +749,7 @@ New security groups in a VPC with an IPv6 CIDR block include the default `::/0` 
 |--------|-------------|
 | CreateSecurityGroup | Creates a security group in a VPC, the default VPC when `VpcId` is absent or empty. `DryRun=true` is answered with `DryRunOperation` and creates nothing. A tag specification error or a missing `GroupName`, `GroupDescription` or VPC keeps its own error; a taken group name is checked only without `DryRun`. |
 | DescribeSecurityGroups | Lists or returns stored security groups. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
-| DeleteSecurityGroup | Deletes a group and its rules by ID, or by name within the account and region's default VPC. Name lookup reports `VPCIdNotSpecified` when no default VPC exists. Default groups cannot be deleted. Existing network-interface, active-instance and other same-VPC group references report `DependencyViolation`; self-references do not prevent deletion. `DryRun` reports `DryRunOperation` without deleting the group or rules. Blank or malformed boolean values are rejected before deletion. |
+| DeleteSecurityGroup | Deletes a group and its rules by ID, or by name within the account and region's default VPC. Name lookup reports `VPCIdNotSpecified` when no default VPC exists. Default groups cannot be deleted. Existing network-interface, active-instance and other same-VPC group references report `DependencyViolation`, and so do the groups of a Client VPN endpoint with an associated subnet and of a DocumentDB cluster; self-references do not prevent deletion. `DryRun` reports `DryRunOperation` without deleting the group or rules. Blank or malformed boolean values are rejected before deletion. |
 | AuthorizeSecurityGroupIngress | Adds inbound permissions. Sources may be IPv4 ranges, IPv6 ranges, or another security group (`UserIdGroupPairs`, sent on the wire as `Groups`); prefix list sources are not stored. One rule is stored per source, each carrying its own description. |
 | AuthorizeSecurityGroupEgress | Adds outbound permissions, with the same source types as the inbound call. |
 | RevokeSecurityGroupIngress | Removes inbound permissions. Matches on protocol and port range only, so it removes every permission on that port regardless of source. Protocol numbers and names match each other (`6` is `tcp`), and an all-traffic (`-1`) permission matches whatever ports the request names, as on AWS (Terraform revokes the default egress rule as `-1` with ports `0`). |
@@ -1912,8 +1912,9 @@ groups, the VPC's default security group.
   `Default Route` to the VPC's CIDR through the subnet (`origin` `associate`, `type` `Nat`), which
   goes with the association. An endpoint created without a VPC takes the first subnet's VPC and its
   default security group.
-- An association pins its subnet and VPC, as the network interface AWS places in the subnet does:
-  `DeleteSubnet` and `DeleteVpc` answer `DependencyViolation` until it is disassociated.
+- An association pins its subnet and VPC and the endpoint's security groups, as the network interface
+  AWS places in the subnet does: `DeleteSubnet`, `DeleteVpc` and `DeleteSecurityGroup` answer
+  `DependencyViolation` until it is disassociated.
 - An endpoint with associated target networks cannot be deleted (`IncorrectState`).
 - Security groups named on create, modify or `ApplySecurityGroupsToClientVpnTargetNetwork` must
   exist (`InvalidGroup.NotFound`) and be in the endpoint's VPC.

@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.testing.Ec2Requests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
@@ -247,6 +248,39 @@ class Ec2ClientVpnIntegrationTest {
         ec2("DeleteClientVpnEndpoint").formParam("ClientVpnEndpointId", portal).post("/").then().statusCode(200);
     }
 
+    /** The endpoint's security groups are on the network interfaces that its associations place. */
+    @Test
+    void anAssociationPinsTheSecurityGroupsOfTheEndpoint() {
+        String vpcId = ec2("CreateVpc").formParam("CidrBlock", "10.82.0.0/16").post("/").then().statusCode(200)
+                .extract().path("CreateVpcResponse.vpc.vpcId");
+        String subnetId = subnet(vpcId, "10.82.1.0/24", "us-east-1a");
+        String applied = Ec2Requests.createSecurityGroup(ACCOUNT, REGION, "vpn-applied", vpcId);
+        String modified = Ec2Requests.createSecurityGroup(ACCOUNT, REGION, "vpn-modified", vpcId);
+        String unassociated = Ec2Requests.createSecurityGroup(ACCOUNT, REGION, "vpn-unassociated", vpcId);
+        String certificateArn = "arn:aws:acm:us-east-1:000000000000:certificate/" + UUID.randomUUID();
+        String id = endpoint(certificateArn, "udp").formParam("VpcId", vpcId)
+                .formParam("SecurityGroupId.1", unassociated).post("/").then().statusCode(200)
+                .extract().path("CreateClientVpnEndpointResponse.clientVpnEndpointId");
+
+        deleteSecurityGroup(unassociated).then().statusCode(200);
+        ec2("ApplySecurityGroupsToClientVpnTargetNetwork").formParam("ClientVpnEndpointId", id)
+                .formParam("VpcId", vpcId).formParam("SecurityGroupId.1", applied).post("/").then().statusCode(200);
+        String associationId = ec2("AssociateClientVpnTargetNetwork").formParam("ClientVpnEndpointId", id)
+                .formParam("SubnetId", subnetId).post("/").then().statusCode(200)
+                .extract().path("AssociateClientVpnTargetNetworkResponse.associationId");
+        inUse(applied);
+
+        ec2("ModifyClientVpnEndpoint").formParam("ClientVpnEndpointId", id).formParam("VpcId", vpcId)
+                .formParam("SecurityGroupId.1", modified).post("/").then().statusCode(200);
+        inUse(modified);
+        deleteSecurityGroup(applied).then().statusCode(200);
+
+        ec2("DisassociateClientVpnTargetNetwork").formParam("ClientVpnEndpointId", id)
+                .formParam("AssociationId", associationId).post("/").then().statusCode(200);
+        deleteSecurityGroup(modified).then().statusCode(200);
+        ec2("DeleteClientVpnEndpoint").formParam("ClientVpnEndpointId", id).post("/").then().statusCode(200);
+    }
+
     @Test
     void unknownAndMalformedEndpointIdsAreRefusedWithAwsErrors() {
         refused(ec2("DescribeClientVpnEndpoints").formParam("ClientVpnEndpointId.1", "cvpn-endpoint-0123456789abcdef0"),
@@ -265,6 +299,15 @@ class Ec2ClientVpnIntegrationTest {
         return ec2("CreateSubnet").formParam("VpcId", vpcId).formParam("CidrBlock", cidr)
                 .formParam("AvailabilityZone", zone).post("/").then().statusCode(200)
                 .extract().path("CreateSubnetResponse.subnet.subnetId");
+    }
+
+    private static void inUse(String groupId) {
+        refused(ec2("DeleteSecurityGroup").formParam("GroupId", groupId), "DependencyViolation",
+                "The security group '" + groupId + "' has a dependent object");
+    }
+
+    private static Response deleteSecurityGroup(String groupId) {
+        return ec2("DeleteSecurityGroup").formParam("GroupId", groupId).post("/");
     }
 
     private static RequestSpecification endpoint(String certificateArn, String transport) {

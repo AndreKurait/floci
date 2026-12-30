@@ -39,8 +39,9 @@ import static io.floci.aws.services.ec2.Ec2Ids.randomHex;
  *
  * <p>An endpoint's target networks, authorization rules and routes are replaced, never changed in
  * place, so a describe reading them while another request writes sees one whole list or the other.
- * An association pins its subnet and VPC, as the network interface AWS places in the subnet does:
- * {@code DeleteSubnet} and {@code DeleteVpc} refuse them until it is disassociated.
+ * An association pins its subnet and VPC and the endpoint's security groups, as the network interface
+ * AWS places in the subnet does: {@code DeleteSubnet}, {@code DeleteVpc} and {@code DeleteSecurityGroup}
+ * refuse them until it is disassociated.
  */
 @ApplicationScoped
 public class Ec2ClientVpnService implements VpcDependencyProvider {
@@ -169,6 +170,12 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
 
     public synchronized void modifyEndpoint(String region, String id, EndpointChange change,
                                            boolean dryRun) {
+        // Held while the security groups are checked and saved, so a DeleteSecurityGroup cannot pass its
+        // dependency check in between.
+        ec2.runWithSubnetReferencesHeld(region, () -> modifyWithSecurityGroupsHeld(region, id, change, dryRun));
+    }
+
+    private void modifyWithSecurityGroupsHeld(String region, String id, EndpointChange change, boolean dryRun) {
         ClientVpnEndpoint endpoint = require(region, id);
         String vpcId = change.vpcId() != null ? change.vpcId() : endpoint.getVpcId();
         if (change.vpcId() != null && !change.vpcId().equals(endpoint.getVpcId())) {
@@ -359,11 +366,14 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
         if (endpoint.getVpcId() != null && !endpoint.getVpcId().equals(vpcId)) {
             throw invalid("VPC " + vpcId + " is not the endpoint's VPC " + endpoint.getVpcId() + ".");
         }
-        List<String> groups = securityGroupsOf(region, vpcId, securityGroupIds);
-        endpoint.setVpcId(vpcId);
-        endpoint.setSecurityGroupIds(new ArrayList<>(groups));
-        endpoints.put(key(region, id), endpoint);
-        return groups;
+        // Held as in modifyEndpoint.
+        return ec2.supplyWithSubnetReferencesHeld(region, () -> {
+            List<String> groups = securityGroupsOf(region, vpcId, securityGroupIds);
+            endpoint.setVpcId(vpcId);
+            endpoint.setSecurityGroupIds(new ArrayList<>(groups));
+            endpoints.put(key(region, id), endpoint);
+            return groups;
+        });
     }
 
     // ── Authorization rules ──
@@ -548,7 +558,7 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
         return List.copyOf(requested);
     }
 
-    // ── Subnet and VPC references ──
+    // ── Subnet, VPC and security group references ──
 
     /** A plain read over the stored endpoints, taking no lock of this service, as the interface requires. */
     @Override
@@ -559,6 +569,13 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
     @Override
     public boolean hasVpcDependency(String region, String vpcId) {
         return associations(region).anyMatch(network -> vpcId.equals(network.getVpcId()));
+    }
+
+    @Override
+    public boolean hasSecurityGroupDependency(String region, String groupId) {
+        return endpoints.scan(key -> key.startsWith(region + "::")).stream()
+                .anyMatch(endpoint -> !endpoint.getTargetNetworks().isEmpty()
+                        && endpoint.getSecurityGroupIds().contains(groupId));
     }
 
     private Stream<TargetNetwork> associations(String region) {

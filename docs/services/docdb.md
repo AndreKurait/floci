@@ -46,6 +46,7 @@ parameter group are the RDS records, security groups are EC2's, the key must exi
 and so are the windows (30-minute minimum, no overlap). Omitted values take the AWS defaults —
 `default`, `default.docdb<family>`, the VPC's default security group, one day of backups — with
 deterministic windows `04:00-06:00` / `mon:00:00-mon:03:00` where AWS picks random ones.
+While a cluster has a security group, EC2's `DeleteSecurityGroup` answers `DependencyViolation` for it.
 `AvailabilityZones` is reported as a live account reports it: the region's three zones (`<region>a`,
 `b`, `c`, as EC2 `DescribeAvailabilityZones` lists them) for every cluster, snapshot and restore,
 whichever zones the request names and whatever its subnet group holds. The zones a create or restore
