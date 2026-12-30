@@ -306,16 +306,7 @@ class CfnChangedTypeTest {
             "change, ann", "change, team"})
     void aResourceThatAnEarlierRollbackSkippedIsNeverDeleted(String how, String physicalId) throws Exception {
         run("CREATE", resources("Member", group("team")));
-        iam.createGroup("ann", "/");
-        iam.createUser("ann", "/");
-        StackResource member = resource("Member");
-        member.setResourceType("AWS::IAM::User");
-        member.setPhysicalId(physicalId);
-        member.setStatus("UPDATE_COMPLETE");
-        member.setStatusReason("Resource skipped during UpdateRollback");
-        if ("ann".equals(physicalId)) {
-            member.getAttributes().put(CfnRollback.REPLACEMENT_CLEANUP_ATTR, DISPLACED);
-        }
+        skipped(physicalId);
 
         ObjectNode updated = resources("Other", group("other"));
         switch (how) {
@@ -340,9 +331,94 @@ class CfnChangedTypeTest {
         service.deleteStack(STACK, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
         assertEquals(Set.of("ann", "team"), groups());
         assertEquals(Set.of("ann", "team"), users());
-        assertTrue(stack.eventsSnapshot().stream()
-                .anyMatch(event -> "DELETE_SKIPPED".equals(event.getResourceStatus())
-                        && "Member".equals(event.getLogicalResourceId())));
+        assertTrue(hasEvent(stack, "Member", "DELETE_SKIPPED"));
+    }
+
+    /** The preview of the update cannot tell that the ARN it reads moves. */
+    @ParameterizedTest
+    @CsvSource({"true, UPDATE_COMPLETE", "false, UPDATE_ROLLBACK_COMPLETE"})
+    void aSkippedResourceThatReadsWhatTheUpdateMovesIsMadeAnew(boolean succeeds, String ended) throws Exception {
+        run("CREATE", clockAndReaders("/a/"));
+        skipped("ann");
+        iam.deleteGroup("team");
+
+        ObjectNode updated = clockAndReaders("/b/");
+        ObjectNode later = group(succeeds ? "later" : "not a name");
+        later.put("DependsOn", "Reader");
+        updated.set("Later", later);
+        run("UPDATE", updated);
+
+        Stack stack = stack();
+        assertEquals(ended, status());
+        assertTrue(hasEvent(stack, "Member", "DELETE_SKIPPED"));
+        assertTrue(hasEvent(stack, "Reader", "UPDATE_COMPLETE"));
+        assertEquals(succeeds, groups().contains("team"));
+        service.deleteStack(STACK, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
+        assertEquals(Set.of("ann"), groups());
+        assertEquals(Set.of("ann", "team"), users());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aSkippedResourceOfAStackThatIsLeftFailedIsNeverDeleted(boolean updates) throws Exception {
+        run("CREATE", resources("Member", group("team")));
+        skipped("ann");
+        ObjectNode failing = resources("Member", group("team"));
+        failing.set("Later", group("not a name"));
+        paused(failing);
+        assertEquals("UPDATE_FAILED", status());
+
+        Stack stack = stack();
+        if (updates) {
+            paused(resources("Member", group("renamed")));
+            assertEquals("UPDATE_COMPLETE", status());
+            assertEquals("renamed", resource("Member").getPhysicalId());
+        }
+        service.deleteStack(STACK, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
+        assertEquals(Set.of("ann", "team"), groups());
+        assertEquals(Set.of("ann", "team"), users());
+        assertTrue(hasEvent(stack, "Member", "DELETE_SKIPPED"));
+    }
+
+    private void paused(ObjectNode resources) throws Exception {
+        String name = "paused-" + System.nanoTime();
+        request(name, false, template(resources));
+        execute(name, true);
+    }
+
+    private ObjectNode clockAndReaders(String path) {
+        ObjectNode clock = group("clock");
+        ((ObjectNode) clock.path("Properties")).put("Path", path);
+        ObjectNode resources = resources("Clock", clock);
+        resources.set("Member", groupUnder("team", "{\"Fn::GetAtt\": [\"Clock\", \"Arn\"]}"));
+        resources.set("Reader", groupUnder("reader", "{\"Ref\": \"Member\"}"));
+        return resources;
+    }
+
+    private ObjectNode groupUnder(String name, String value) {
+        ObjectNode group = group(name);
+        ((ObjectNode) group.path("Properties")).set("Path",
+                mapper.readTree("{\"Fn::Join\": [\"\", [\"/\", " + value + ", \"/\"]]}"));
+        return group;
+    }
+
+    /** As an earlier image left a resource whose type the update had changed, when its rollback skipped it. */
+    private void skipped(String physicalId) {
+        iam.createGroup("ann", "/");
+        iam.createUser("ann", "/");
+        StackResource member = resource("Member");
+        member.setResourceType("AWS::IAM::User");
+        member.setPhysicalId(physicalId);
+        member.setStatus("UPDATE_COMPLETE");
+        member.setStatusReason("Resource skipped during UpdateRollback");
+        if ("ann".equals(physicalId)) {
+            member.getAttributes().put(CfnRollback.REPLACEMENT_CLEANUP_ATTR, DISPLACED);
+        }
+    }
+
+    private static boolean hasEvent(Stack stack, String logicalId, String status) {
+        return stack.eventsSnapshot().stream().anyMatch(event -> logicalId.equals(event.getLogicalResourceId())
+                && status.equals(event.getResourceStatus()));
     }
 
     private void leaveFailedWithTheUser(String name) throws Exception {
