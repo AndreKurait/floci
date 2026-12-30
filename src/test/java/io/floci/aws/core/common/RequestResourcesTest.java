@@ -47,7 +47,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -1716,21 +1715,6 @@ class RequestResourcesTest {
     }
 
     /**
-     * An association's node, named by its InstanceId, is checked as the EC2 instance or the managed node its prefix
-     * gives.
-     */
-    @ParameterizedTest
-    @CsvSource({"i-0123456789abcdef0,arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0",
-            "mi-0123456789abcdef0,arn:aws:ssm:us-east-1:000000000000:managed-instance/mi-0123456789abcdef0"})
-    void createAssociationChecksTheNodeItsInstanceIdNames(String instanceId, String node) {
-        StoredResourceArns stored = mock(StoredResourceArns.class);
-        when(stored.through("InstanceId", instanceId, "us-east-1")).thenReturn(List.of(node));
-        List<String> arns = of("ssm:CreateAssociation",
-                json("{\"Name\":\"AWS-RunShellScript\",\"InstanceId\":\"" + instanceId + "\"}"), stored);
-        assertTrue(arns.contains(node), arns.toString());
-    }
-
-    /**
      * A Targets entry keyed InstanceIds names nodes, each read by its prefix; one keyed by a tag names none until the
      * association runs, so its values are never read, whatever they look like.
      */
@@ -1739,20 +1723,16 @@ class RequestResourcesTest {
         String ec2 = "arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0";
         String managed = "arn:aws:ssm:us-east-1:000000000000:managed-instance/mi-0123456789abcdef0";
         String tagged = "arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef1";
-        StoredResourceArns stored = mock(StoredResourceArns.class);
-        when(stored.through("Targets[].Values[]", "i-0123456789abcdef0", "us-east-1")).thenReturn(List.of(ec2));
-        when(stored.through("Targets[].Values[]", "mi-0123456789abcdef0", "us-east-1")).thenReturn(List.of(managed));
-        when(stored.through("Targets[].Values[]", "i-0123456789abcdef1", "us-east-1")).thenReturn(List.of(tagged));
         String targets = """
                 "Targets":[{"Key":"InstanceIds","Values":["i-0123456789abcdef0","mi-0123456789abcdef0"]},
                   {"Key":"tag:Env","Values":["i-0123456789abcdef1"]}]""";
 
         List<String> created = of("ssm:CreateAssociation",
-                json("{\"Name\":\"AWS-RunShellScript\"," + targets + "}"), stored);
+                json("{\"Name\":\"AWS-RunShellScript\"," + targets + "}"), null);
         List<String> updated = of("ssm:UpdateAssociation",
-                json("{\"AssociationId\":\"a1b2c3d4-5678-90ab-cdef-EXAMPLE11111\"," + targets + "}"), stored);
+                json("{\"AssociationId\":\"a1b2c3d4-5678-90ab-cdef-EXAMPLE11111\"," + targets + "}"), null);
         List<String> sent = of("ssm:SendCommand", json("{\"DocumentName\":\"AWS-RunShellScript\"," + targets + "}"),
-                stored);
+                null);
 
         for (List<String> arns : List.of(created, updated, sent)) {
             assertTrue(arns.contains(ec2), arns.toString());
@@ -1767,17 +1747,15 @@ class RequestResourcesTest {
      */
     @Test
     void targetsWithNoEntryKeyedInstanceIdsReadNoNodeAndKeepTheOtherResources() {
-        StoredResourceArns stored = mock(StoredResourceArns.class);
         String body = "{\"AssociationId\":\"a1b2c3d4-5678-90ab-cdef-EXAMPLE11111\","
                 + "\"Targets\":[{\"Key\":\"tag:Env\",\"Values\":[\"i-0123456789abcdef0\"]},"
                 + "{\"Key\":\"resource-groups:Name\",\"Values\":[\"web\"]}]}";
-        List<String> withTargets = of("ssm:UpdateAssociation", json(body), stored);
+        List<String> withTargets = of("ssm:UpdateAssociation", json(body), null);
         List<String> withoutTargets = of("ssm:UpdateAssociation",
-                json("{\"AssociationId\":\"a1b2c3d4-5678-90ab-cdef-EXAMPLE11111\"}"), stored);
+                json("{\"AssociationId\":\"a1b2c3d4-5678-90ab-cdef-EXAMPLE11111\"}"), null);
 
         assertEquals(withoutTargets, withTargets);
         assertFalse(withTargets.isEmpty());
-        verify(stored, never()).through(eq("Targets[].Values[]"), anyString(), anyString());
     }
 
     @Test
@@ -1786,7 +1764,6 @@ class RequestResourcesTest {
         String instance = "arn:aws:ssm:us-east-1:000000000000:managed-instance/" + target;
         String document = "arn:aws:ssm:us-east-1:000000000000:document/SSM-SessionManagerRunShell";
         StoredResourceArns stored = mock(StoredResourceArns.class);
-        when(stored.through("Target", target, "us-east-1")).thenReturn(List.of(instance));
         when(stored.findDefault("document", "us-east-1")).thenReturn(Optional.of(document));
         assertEquals(List.of(document, instance),
                 of("ssm:StartSession", json("{\"Target\":\"" + target + "\"}"), stored));
@@ -1800,10 +1777,56 @@ class RequestResourcesTest {
         String instance = "arn:aws:ec2:us-east-1:000000000000:instance/" + target;
         String document = "arn:aws:ssm:us-east-1:000000000000:document/SSM-SessionManagerRunShell";
         StoredResourceArns stored = mock(StoredResourceArns.class);
-        when(stored.through("Target", target, "us-east-1")).thenReturn(List.of(instance));
         when(stored.findDefault("document", "us-east-1")).thenReturn(Optional.of(document));
         assertEquals(List.of(document, instance),
                 of("ssm:StartSession", json("{\"Target\":\"" + target + "\"}"), stored));
+    }
+
+    /**
+     * A node an SSM request names by its id is the EC2 instance or the managed node whose id prefix botocore's id
+     * patterns give the id, in the request's partition, Region and account.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "ssm:StartSession, Target, i-01234567, arn:aws-us-gov:ec2:us-gov-west-1:111122223333:instance/i-01234567",
+            "ssm:StartSession, Target, mi-0123456789abcdef0,"
+                    + " arn:aws-us-gov:ssm:us-gov-west-1:111122223333:managed-instance/mi-0123456789abcdef0",
+            "ssm:CreateAssociation, InstanceId, i-0123456789abcdef0,"
+                    + " arn:aws-us-gov:ec2:us-gov-west-1:111122223333:instance/i-0123456789abcdef0",
+            "ssm:CreateAssociation, InstanceId, mi-0123456789abcdef0,"
+                    + " arn:aws-us-gov:ssm:us-gov-west-1:111122223333:managed-instance/mi-0123456789abcdef0",
+            "ssm:DescribeInstanceAssociationsStatus, InstanceId, mi-0123456789abcdef0,"
+                    + " arn:aws-us-gov:ssm:us-gov-west-1:111122223333:managed-instance/mi-0123456789abcdef0"})
+    void aNodeNamedByItsIdIsTheTypeItsPrefixGivesInTheRequestsPartition(String operation, String member, String id,
+                                                                        String node) {
+        List<String> arns = RequestResources.of(operation, json("{\"" + member + "\":\"" + id + "\"}"),
+                "aws-us-gov", "us-gov-west-1", "111122223333");
+        assertTrue(arns.contains(node), arns.toString());
+    }
+
+    /** Each entry of a batch of associations is one, its node read by its {@code InstanceId}'s prefix. */
+    @Test
+    void eachEntryOfAnAssociationBatchNamesItsNodeByItsPrefix() {
+        List<String> arns = RequestResources.of("ssm:CreateAssociationBatch", json("{\"Entries\":["
+                + "{\"Name\":\"doc\",\"InstanceId\":\"mi-0123456789abcdef0\"},"
+                + "{\"Name\":\"doc\",\"InstanceId\":\"i-0123456789abcdef0\"}]}"), "aws", "us-east-1", "111122223333");
+        assertTrue(arns.containsAll(List.of(
+                "arn:aws:ssm:us-east-1:111122223333:managed-instance/mi-0123456789abcdef0",
+                "arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0")), arns.toString());
+    }
+
+    /** An id beginning with neither node's prefix, a session's ECS target or an ARN among them, names no node. */
+    @ParameterizedTest
+    @CsvSource({
+            "ssm:StartSession, Target, ecs:cluster_container_runtime",
+            "ssm:StartSession, Target, arn:aws:ec2:us-east-1:111122223333:instance/i-0123",
+            "ssm:CreateAssociation, InstanceId, ecs:cluster_container_runtime",
+            "ssm:CreateAssociation, InstanceId, arn:aws:ec2:us-east-1:111122223333:instance/i-0123",
+            "ssm:DescribeInstanceAssociationsStatus, InstanceId, x-0123456789abcdef0"})
+    void anIdOfNeitherNodesPrefixNamesNoNode(String operation, String member, String id) {
+        List<String> arns = RequestResources.of(operation, json("{\"" + member + "\":\"" + id + "\"}"),
+                "aws", "us-east-1", "111122223333");
+        assertTrue(arns.stream().noneMatch(arn -> arn.contains("instance/")), arns.toString());
     }
 
     /**

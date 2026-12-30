@@ -168,9 +168,12 @@ A policy can name an instance by its ARN or by a tag, as in the
 }
 ```
 
-The same node checks apply to the node IDs `CreateAssociation` and `UpdateAssociation` name:
-an `InstanceId`, and each value of a `Targets` entry keyed `InstanceIds`, as for
-`SendCommand`'s `Targets` too. A `Targets` entry keyed by a tag (`tag:<key>`, `tag-key`) or a
+The same node checks apply to the `InstanceId` of `CreateAssociation`, `UpdateAssociationStatus`,
+`DescribeInstanceAssociationsStatus`, `DescribeEffectiveInstanceAssociations` and `DescribeInstancePatches`, to each
+entry's of `CreateAssociationBatch`, and to each value of a `Targets` entry keyed `InstanceIds` that
+`CreateAssociation`, `UpdateAssociation` or `SendCommand` gives. An `InstanceId` of neither form names no node; AWS
+refuses it with a `ValidationException`, which Floci does not answer.
+A `Targets` entry keyed by a tag (`tag:<key>`, `tag-key`) or a
 resource group names no node until the command or association runs, so it is not checked
 against node resources. Neither is an association on every node (`InstanceIds` with the value `*`):
 State Manager's resources "are only enforced based on the passed-in request", as AWS's page
@@ -615,8 +618,9 @@ aws --endpoint-url "$FLOCI_ENDPOINT" --region us-east-1 ssm start-session \
 	--target "$INSTANCE_ID"
 ```
 
-With IAM enforcement on, `ssm:StartSession` requires permission on both the target EC2 instance
-and the session document. `ssm:GetConnectionStatus` requires permission on the target EC2 instance.
+With IAM enforcement on, `ssm:StartSession` requires permission on both the target and the session document, and
+`ssm:GetConnectionStatus` on the target: the EC2 instance of an `i-` target, the managed node of an `mi-` one, the
+prefixes the guide tells them apart by. A target of neither, such as an ECS container's, is not checked.
 If the caller omits `DocumentName`, grant access to `document/SSM-SessionManagerRunShell` in the
 caller's account and request region, even when the document has yet to be created. Grant the other
 Session Manager actions the caller uses. For a client that signs its stream upgrade, grant
