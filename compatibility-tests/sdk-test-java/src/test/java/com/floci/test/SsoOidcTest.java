@@ -120,6 +120,10 @@ class SsoOidcTest {
                     .applicationProviderArn(TestFixtures.globalArn("sso", "aws", "applicationProvider/custom"))
                     .name("Floci IAM OIDC SDK"))
                     .applicationArn();
+            // The browser signs in as the emulator's local principal, which nothing assigns to the application.
+            sso.putApplicationAssignmentConfiguration(request -> request
+                    .applicationArn(applicationArn)
+                    .assignmentRequired(false));
 
             Document statement = Document.mapBuilder()
                     .putString("Effect", "Allow")

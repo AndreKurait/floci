@@ -22,12 +22,12 @@ def hosted_profile(aws_config, client_config, unique_name):
             client.delete_application(ApplicationId=app)
 
 
-def delete_profile(client, profile):
+def delete_profile(client, profile, **options):
     """Deletes the profile after its versions, since AppConfig keeps a profile that still has one."""
     for page in client.get_paginator("list_hosted_configuration_versions").paginate(**profile):
         for version in page["Items"]:
             client.delete_hosted_configuration_version(**profile, VersionNumber=version["VersionNumber"])
-    client.delete_configuration_profile(**profile)
+    client.delete_configuration_profile(**profile, **options)
 
 
 def create_version(client, profile, **options):
