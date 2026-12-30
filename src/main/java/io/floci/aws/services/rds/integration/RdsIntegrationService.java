@@ -6,11 +6,13 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.rds.RdsResourceType;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.Integration;
+import io.floci.aws.services.redshift.RedshiftResourceType;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.RedshiftZeroEtlEndpoints;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
@@ -116,7 +118,7 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
 
         Integration integration = new Integration();
         integration.setIntegrationArn(regionResolver.buildArn("rds", effectiveRegion, accountId,
-                "integration:" + UUID.randomUUID()));
+                RdsResourceType.INTEGRATION.prefix() + UUID.randomUUID()));
         integration.setIntegrationName(request.integrationName());
         integration.setSourceArn(request.sourceArn());
         integration.setTargetArn(request.targetArn());
@@ -150,7 +152,7 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
 
     @Override
     public String resourceType() {
-        return "integration";
+        return RdsResourceType.INTEGRATION.stem();
     }
 
     @Override
@@ -243,6 +245,27 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
             integrations.put(key(effectiveRegion, updated.integrationId()), updated);
             LOG.infov("Modified RDS integration {0}", updated.getIntegrationArn());
             return withStatus(updated, Integration.STATUS_MODIFYING);
+        }
+    }
+
+    /**
+     * Puts back the name, data filter and description an integration had, whatever its status. ModifyIntegration
+     * keeps a value it is not given; here a null one is unset.
+     */
+    public Integration replaceIntegrationSettings(String integrationArn, String integrationName, String dataFilter,
+                                                  String description, String region) {
+        String effectiveRegion = effectiveRegion(region);
+        synchronized (lock) {
+            Integration restored = new Integration(requireIntegration(effectiveRegion, integrationArn));
+            if (!integrationName.equals(restored.getIntegrationName())
+                    && findByName(effectiveRegion, integrationName).isPresent()) {
+                throw alreadyExists(integrationName);
+            }
+            restored.setIntegrationName(integrationName);
+            restored.setDataFilter(dataFilter);
+            restored.setDescription(description);
+            integrations.put(key(effectiveRegion, restored.integrationId()), restored);
+            return new Integration(restored);
         }
     }
 
@@ -603,10 +626,10 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
         if (identifier.isBlank()) {
             throw invalidSource();
         }
-        switch (type) {
-            case "cluster" -> requireClusterSource(rdsService.getDbCluster(identifier, region));
-            case "db" -> requireInstanceSource(rdsService.getDbInstance(identifier, region));
-            default -> throw invalidSource();
+        switch (RdsResourceType.forKind(type)) {
+            case DB_CLUSTER -> requireClusterSource(rdsService.getDbCluster(identifier, region));
+            case DB_INSTANCE -> requireInstanceSource(rdsService.getDbInstance(identifier, region));
+            case null, default -> throw invalidSource();
         }
     }
 
@@ -620,6 +643,7 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
         if (!AURORA_POSTGRESQL.equals(engine)) {
             throw unsupportedSource("DB cluster " + cluster.getDbClusterIdentifier(), engine);
         }
+        RdsService.requireVpcNetworking(cluster, "a zero-ETL integration");
     }
 
     private static void requireInstanceSource(DbInstance instance) {
@@ -657,7 +681,7 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
     private void requireTarget(String targetArn, String region, String accountId) {
         AwsArnUtils.Arn arn = parseArn(targetArn, "TargetArn");
         boolean namespace = RedshiftZeroEtlEndpoints.isNamespaceArn(targetArn);
-        boolean cluster = "redshift".equals(arn.service()) && arn.resource().startsWith("cluster:");
+        boolean cluster = "redshift".equals(arn.service()) && arn.resource().startsWith(RedshiftResourceType.CLUSTER.prefix());
         if (!namespace && !cluster) {
             throw new AwsException("InvalidParameterValue",
                     "TargetArn must identify a Redshift Serverless namespace or a provisioned Redshift cluster.", 400);
@@ -726,6 +750,12 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
         return regionIntegrations(region).stream()
                 .filter(integration -> integrationName.equals(integration.getIntegrationName()))
                 .findFirst();
+    }
+
+    /** Whether the DB cluster or instance {@code sourceArn} is the source of an integration. */
+    public boolean hasIntegrationOf(String sourceArn) {
+        return regionIntegrations(regionResolver.regionOf(sourceArn)).stream()
+                .anyMatch(integration -> sourceArn.equals(integration.getSourceArn()));
     }
 
     private Optional<Integration> findBySourceAndTarget(String region, String sourceArn, String targetArn) {

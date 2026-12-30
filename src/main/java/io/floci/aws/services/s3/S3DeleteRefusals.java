@@ -16,12 +16,12 @@ final class S3DeleteRefusals {
 
     private static final int MAX_BATCH_ENTRIES = 1000;
     private static final String IF_MATCH = "If-Match";
-    /** The object sub-resources S3 has no delete for, with the name its refusal gives each. */
-    private static final List<Map.Entry<String, String>> SUBRESOURCES = List.of(
-            Map.entry("acl", "ACL"),
-            Map.entry("retention", "OBJECT_LOCK_RETENTION"),
-            Map.entry("legal-hold", "OBJECT_LOCK_LEGALHOLD"),
-            Map.entry("torrent", "TORRENT"));
+    /** The names S3's refusal gives the object sub-resources it was recorded refusing a delete of. */
+    private static final Map<String, String> RESOURCE_TYPES = Map.of(
+            "acl", "ACL",
+            "retention", "OBJECT_LOCK_RETENTION",
+            "legal-hold", "OBJECT_LOCK_LEGALHOLD",
+            "torrent", "TORRENT");
     /** The conditions of a delete that only directory buckets have. */
     private static final List<String> DIRECTORY_BUCKET_HEADERS =
             List.of("x-amz-if-match-size", "x-amz-if-match-last-modified-time");
@@ -30,20 +30,23 @@ final class S3DeleteRefusals {
     private S3DeleteRefusals() {
     }
 
-    /** Refuses a DELETE of an object's sub-resource that would otherwise remove the object itself. */
+    /** Refuses a DELETE of an object's sub-resource S3 has no delete for, which would remove the object itself. */
     static void requireNoSubresource(S3QueryParams params) {
-        for (Map.Entry<String, String> subresource : SUBRESOURCES) {
-            if (!params.has(subresource.getKey())) {
+        S3BucketSubresources subresources = S3BucketSubresources.ofObjects();
+        for (String name : subresources.names()) {
+            if (!params.has(name) || !subresources.operations("DELETE", name).isEmpty()) {
                 continue;
             }
             String versionId = params.first("versionId");
-            if ("acl".equals(subresource.getKey()) && versionId != null) {
+            if ("acl".equals(name) && versionId != null) {
                 throw S3ArgumentRefusals.invalidArgument("This operation does not accept a version-id.",
                         "versionId", versionId);
             }
+            String resourceType = RESOURCE_TYPES.get(name);
             throw new AwsException("MethodNotAllowed",
                     "The specified method is not allowed against this resource.", 405,
-                    Map.of("Method", "DELETE", "ResourceType", subresource.getValue()));
+                    resourceType == null ? Map.of("Method", "DELETE")
+                            : Map.of("Method", "DELETE", "ResourceType", resourceType));
         }
     }
 
