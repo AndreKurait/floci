@@ -273,7 +273,9 @@ replication group cannot share one. Two of them would have `DescribeCacheCluster
 id twice, and for a cache cluster against a replication group it is worse, since Floci names both
 their containers `valkey-<id>` and keys both their proxies by it. Whichever create arrives second
 is refused, whether it is `CreateCacheCluster` or `CreateReplicationGroup`, rather than allowed to
-remove the first's container.
+remove the first's container. The nodes of a cluster-mode group (`<id>-0001-001` and so on) count too,
+each by its own id: no other cache can take one, and a group whose node would get the id of a cache
+that is there is refused with `ReplicationGroupAlreadyExists`.
 
 Two accounts can each have a cache of the same id. The containers of every account but the default
 one have the account's id before the cache's: `valkey-111111111111_<id>`.

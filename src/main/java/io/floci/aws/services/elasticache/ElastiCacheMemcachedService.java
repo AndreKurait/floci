@@ -148,7 +148,8 @@ public class ElastiCacheMemcachedService implements AccountPurgeable {
         // an id would have one describe report it twice, each with a different engine.
         if (clusters.get(clusterId).isPresent()
                 || redisClusters.get(clusterId).isPresent()
-                || groups.get(clusterId).isPresent()) {
+                || groups.get(clusterId).isPresent()
+                || ElastiCacheService.isClusterNode(groups, clusterId)) {
             throw new AwsException("CacheClusterAlreadyExists",
                     "Cache cluster " + clusterId + " already exists.", 400);
         }

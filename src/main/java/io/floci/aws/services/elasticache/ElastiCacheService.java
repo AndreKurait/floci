@@ -447,6 +447,10 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         String zoneOfNode(int node) {
             return node < zones.size() ? zones.get(node) : null;
         }
+
+        String nodeId(String groupId, int node) {
+            return groupId + "-" + nodeGroupId + "-" + String.format("%03d", node + 1);
+        }
     }
 
     /**
@@ -651,21 +655,19 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         // DeleteCacheParameterGroup sees the dependency before the stored-groups scan can.
         String parameterGroupReservation = reserveParameterGroup(request.cacheParameterGroupName(), request.region());
         try {
-            // A standalone cache cluster of that id counts as taken, memcached included: see
-            // provisioningIds, and cacheClusterIdTaken for the same test the other way round.
-            if (groups.get(groupId).isPresent() || cacheClusters.get(groupId).isPresent()
-                    || memcachedClusters.get(groupId).isPresent()) {
-                throw new AwsException("ReplicationGroupAlreadyExists",
-                        "Replication group " + groupId + " already exists.", 400);
-            }
             // Claim the id for the whole provisioning attempt so a concurrent create can't race
-            // ahead and be stopped by this request's handle-less rollback fallback.
+            // ahead and be stopped by this request's handle-less rollback fallback. Claimed before
+            // the stores are read, so that a create which ends in between is seen there.
             if (!provisioningIds.claim(runtimeId(groupId))) {
                 throw new AwsException("ReplicationGroupAlreadyExists",
                         "Replication group " + groupId + " is already being created.", 400);
             }
 
             try {
+                if (cacheClusterIdTaken(groupId)) {
+                    throw new AwsException("ReplicationGroupAlreadyExists",
+                            "Replication group " + groupId + " already exists.", 400);
+                }
                 String engine = engineFor(request);
                 String engineVersion = request.engineVersion() != null ? request.engineVersion() : defaultEngineVersion(engine);
                 if (request.authMode() == AuthMode.IAM) {
@@ -676,7 +678,13 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                     }
                 }
                 if (resolveClusterEnabled(request)) {
-                    return provisionClusterModeGroup(request, resolvedSettings);
+                    List<NodeGroupLayout> nodeGroups = clusterModeNodeGroups(request);
+                    List<String> nodeIds = claimNodeIds(groupId, nodeGroups);
+                    try {
+                        return provisionClusterModeGroup(request, nodeGroups, resolvedSettings);
+                    } finally {
+                        nodeIds.forEach(id -> provisioningIds.release(runtimeId(id)));
+                    }
                 }
                 return provisionSingleNodeGroup(request, resolvedSettings, seed);
             } finally {
@@ -845,11 +853,38 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         return layout;
     }
 
+    /**
+     * Claims the ids of a cluster-mode group's nodes for its create: their containers and proxies go by them, so one
+     * that another cache has, or is being created with, refuses the create before anything is started.
+     */
+    private List<String> claimNodeIds(String groupId, List<NodeGroupLayout> nodeGroups) {
+        List<String> claimed = new ArrayList<>();
+        try {
+            for (NodeGroupLayout nodeGroup : nodeGroups) {
+                for (int member = 0; member <= nodeGroup.replicaCount(); member++) {
+                    String nodeId = nodeGroup.nodeId(groupId, member);
+                    boolean free = provisioningIds.claim(runtimeId(nodeId));
+                    if (free) {
+                        claimed.add(nodeId);
+                    }
+                    if (!free || cacheClusterIdTaken(nodeId)) {
+                        throw new AwsException("ReplicationGroupAlreadyExists", "Replication group " + groupId
+                                + " cannot be created: cache cluster " + nodeId + " already exists.", 400);
+                    }
+                }
+            }
+            return claimed;
+        } catch (RuntimeException e) {
+            claimed.forEach(id -> provisioningIds.release(runtimeId(id)));
+            throw e;
+        }
+    }
+
     private ReplicationGroup provisionClusterModeGroup(CreateReplicationGroupRequest request,
+                                                       List<NodeGroupLayout> nodeGroups,
                                                        ReplicationGroupSettings resolvedSettings) {
         String groupId = request.replicationGroupId();
         AuthMode authMode = request.authMode();
-        List<NodeGroupLayout> nodeGroups = clusterModeNodeGroups(request);
         int numNodeGroups = nodeGroups.size();
         int replicasPerNodeGroup = nodeGroups.getFirst().replicaCount();
         String image = config.services().elasticache().defaultImage();
@@ -866,7 +901,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         try {
             for (NodeGroupLayout nodeGroup : nodeGroups) {
                 for (int member = 0; member <= nodeGroup.replicaCount(); member++) {
-                    String memberId = groupId + "-" + nodeGroup.nodeGroupId() + "-" + String.format("%03d", member + 1);
+                    String memberId = nodeGroup.nodeId(groupId, member);
                     // The group's Port is reported from the first node's proxy port, so only that
                     // node can honor a requested port; the rest take whatever is free.
                     Integer requestedPort = nodes.isEmpty() ? request.port() : null;
@@ -2494,15 +2529,15 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         SnapshotSeed seed = cacheClusterSeed(request);
         String parameterGroupReservation = reserveParameterGroup(request.cacheParameterGroupName(), request.region());
         try {
-            if (cacheClusterIdTaken(clusterId)) {
-                throw new AwsException("CacheClusterAlreadyExists",
-                        "Cache cluster " + clusterId + " already exists.", 400);
-            }
             if (!provisioningIds.claim(runtimeId(clusterId))) {
                 throw new AwsException("CacheClusterAlreadyExists",
                         "Cache cluster " + clusterId + " is already being created.", 400);
             }
             try {
+                if (cacheClusterIdTaken(clusterId)) {
+                    throw new AwsException("CacheClusterAlreadyExists",
+                            "Cache cluster " + clusterId + " already exists.", 400);
+                }
                 return provisionCacheCluster(request, engine, cacheName, accountId, userGroupId, seed);
             } finally {
                 provisioningIds.release(runtimeId(clusterId));
@@ -2513,14 +2548,22 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     }
 
     /**
-     * Whether any of the three stores already answers for that id. A Memcached cluster of the
-     * same name is only a describe that reports one id twice, but a replication group is worse:
-     * see provisioningIds for what its container and proxy would lose.
+     * Whether any of the three stores already answers for that id, as a node of a cluster-mode
+     * group too. A Memcached cluster of the same name is only a describe that reports one id twice,
+     * but a replication group is worse: see provisioningIds for what its container and proxy would lose.
      */
     private boolean cacheClusterIdTaken(String clusterId) {
         return cacheClusters.get(clusterId).isPresent()
                 || groups.get(clusterId).isPresent()
-                || memcachedClusters.get(clusterId).isPresent();
+                || memcachedClusters.get(clusterId).isPresent()
+                || isClusterNode(groups, clusterId);
+    }
+
+    /** Whether a node of a cluster-mode group has that id. */
+    static boolean isClusterNode(StorageBackend<String, ReplicationGroup> groups, String clusterId) {
+        return groups.scan(groupId -> clusterId.startsWith(groupId + "-")).stream()
+                .flatMap(group -> group.getClusterNodes().stream())
+                .anyMatch(node -> clusterId.equals(node.getMemberClusterId()));
     }
 
     /**

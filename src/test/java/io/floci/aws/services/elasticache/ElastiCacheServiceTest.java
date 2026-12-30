@@ -32,6 +32,7 @@ import io.floci.aws.services.elasticache.proxy.ElastiCacheAuthProxy;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.NamedVpcs;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
@@ -81,6 +82,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -2967,6 +2969,82 @@ class ElastiCacheServiceTest {
         verify(containerManager, times(1)).tryStart(eq("shared"), anyString(), any());
         verify(containerManager, never()).stopByGroupId("shared");
         assertEquals("shared", service.findCacheClusters("shared").getFirst().getCacheClusterId());
+    }
+
+    @Test
+    void noOtherCacheTakesTheIdOfANodeOfALiveClusterModeGroup() {
+        // A node's container and proxy go by its id, as those of a cache of its own do.
+        stubPerNodeContainers();
+        service.createReplicationGroup(clusterRequest("orders", 1, 1));
+        ElastiCacheMemcachedService memcached = memcachedService();
+
+        AwsRefusals.assertRefused("CacheClusterAlreadyExists", "Cache cluster orders-0001-002 already exists.",
+                () -> service.createCacheCluster(cacheClusterRequest("orders-0001-002", "redis", 1)));
+        AwsRefusals.assertRefused("CacheClusterAlreadyExists", "Cache cluster orders-0001-002 already exists.",
+                () -> memcached.createCacheCluster(ElastiCacheMemcachedServiceTest.request("orders-0001-002")));
+        AwsRefusals.assertRefused("ReplicationGroupAlreadyExists",
+                "Replication group orders-0001-002 already exists.",
+                () -> service.createReplicationGroup(singleNodeRequest("orders-0001-002", null)));
+
+        verify(containerManager, never()).tryStart(anyString(), anyString(), any());
+        verify(memcachedContainerManager, never()).tryStart(anyString(), anyString(), any());
+        service.createCacheCluster(cacheClusterRequest("orders-0001-003", "redis", 1));
+    }
+
+    @Test
+    void aClusterModeGroupCannotTakeTheIdOfALiveCacheForANode() {
+        stubPerNodeContainers();
+        service.createCacheCluster(cacheClusterRequest("orders-0001-002", "redis", 1));
+
+        AwsRefusals.assertRefused("ReplicationGroupAlreadyExists",
+                "Replication group orders cannot be created: cache cluster orders-0001-002 already exists.",
+                () -> service.createReplicationGroup(clusterRequest("orders", 1, 1)));
+        verify(containerManager, never()).start(anyString(), anyString(), any(), any());
+
+        service.deleteCacheCluster("orders-0001-002");
+        assertEquals(2, service.createReplicationGroup(clusterRequest("orders", 1, 1)).getClusterNodes().size());
+    }
+
+    @Test
+    void theIdOfANodeIsTakenWhileItsGroupIsBeingCreated() {
+        stubPerNodeContainers();
+        doAnswer(inv -> {
+            AwsRefusals.assertRefused("CacheClusterAlreadyExists",
+                    "Cache cluster orders-0001-001 is already being created.",
+                    () -> service.createCacheCluster(cacheClusterRequest("orders-0001-001", "redis", 1)));
+            return null;
+        }).when(clusterFormation).form(eq("orders"), any(), eq(1));
+
+        service.createReplicationGroup(clusterRequest("orders", 1, 0));
+
+        verify(clusterFormation).form(eq("orders"), any(), eq(1));
+        verify(containerManager, never()).tryStart(anyString(), anyString(), any());
+    }
+
+    @Test
+    void aCreateSeesTheCacheStoredBetweenItsStartAndItsClaim() {
+        AtomicReference<Runnable> before = new AtomicReference<>();
+        provisioningIds = new ElastiCacheProvisioningIds() {
+            @Override
+            public boolean claim(String id) {
+                Runnable other = before.getAndSet(null);
+                if (other != null) {
+                    other.run();
+                }
+                return super.claim(id);
+            }
+        };
+        service = serviceAfterRestart();
+
+        before.set(() -> service.createCacheCluster(cacheClusterRequest("sessions", "redis", 1)));
+        AwsRefusals.assertRefused("CacheClusterAlreadyExists", "Cache cluster sessions already exists.",
+                () -> service.createCacheCluster(cacheClusterRequest("sessions", "redis", 1)));
+        before.set(() -> service.createReplicationGroup(singleNodeRequest("orders", null)));
+        AwsRefusals.assertRefused("ReplicationGroupAlreadyExists", "Replication group orders already exists.",
+                () -> service.createReplicationGroup(singleNodeRequest("orders", null)));
+
+        verify(containerManager, times(1)).tryStart(eq("sessions"), anyString(), any());
+        verify(containerManager, times(1)).tryStart(eq("orders"), anyString(), any());
     }
 
     @Test
