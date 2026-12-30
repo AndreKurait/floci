@@ -3,6 +3,7 @@ package io.floci.aws.services.cognito;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.cognito.model.CognitoUser;
+import io.floci.aws.services.cognito.model.UserPoolClient;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
@@ -18,8 +19,10 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Implements the Cognito hosted-UI {@code /oauth2/userInfo} endpoint. Real
@@ -34,7 +37,8 @@ import java.util.Map;
  *
  * <p>The response shape mirrors real AWS Cognito: snake_case keys for OIDC
  * standard claims and string-valued {@code email_verified} /
- * {@code phone_number_verified}. Error responses follow the OAuth 2.0
+ * {@code phone_number_verified}. The token must carry the {@code openid} scope, and its
+ * scopes and the app client's {@code ReadAttributes} choose the attributes. Error responses follow the OAuth 2.0
  * Bearer-token error convention — status code plus a {@code WWW-Authenticate}
  * header with {@code error} / {@code error_description} parameters and no
  * response body — matching the behaviour documented for Cognito.
@@ -80,6 +84,10 @@ public class CognitoUserInfoController {
         if (domainPoolId != null && !domainPoolId.equals(poolId)) {
             return bearerError(401, "invalid_token", "Token was not issued by the user pool of this domain");
         }
+        Set<String> scopes = cognitoService.extractScopesFromToken(token);
+        if (!scopes.contains("openid")) {
+            return bearerError(401, "invalid_token", "Access token does not contain the 'openid' scope");
+        }
 
         CognitoUser user;
         try {
@@ -93,8 +101,11 @@ public class CognitoUserInfoController {
                     "invalid_token", e.getMessage());
         }
 
+        UserPoolClient client = cognitoService.describeUserPoolClient(verified.clientId());
         ObjectNode body = objectMapper.createObjectNode();
-        Map<String, String> attrs = user.getAttributes();
+        Map<String, String> attrs = new HashMap<>(user.getAttributes());
+        attrs.keySet().removeIf(name -> !"sub".equals(name)
+                && !(isSelected(name, scopes) && CognitoService.isReadableByClient(name, client)));
         body.put("sub", attrs.getOrDefault("sub", sub));
         body.put("username", user.getUsername());
         putIfPresent(body, "email", attrs.get("email"));
@@ -121,6 +132,22 @@ public class CognitoUserInfoController {
     public Response userInfoByPost(@HeaderParam("Authorization") String authorization,
                                    @Context ContainerRequestContext requestContext) {
         return userInfo(authorization, requestContext);
+    }
+
+    /**
+     * Whether the scopes choose the attribute. {@code openid} alone returns "all user attributes that the app client
+     * can read"; {@code profile}, {@code email} and {@code phone} each add their own, and "address" is in none of them.
+     */
+    private static boolean isSelected(String name, Set<String> scopes) {
+        if (!scopes.contains("profile") && !scopes.contains("email") && !scopes.contains("phone")) {
+            return true;
+        }
+        return switch (name) {
+            case "email", "email_verified" -> scopes.contains("email");
+            case "phone_number", "phone_number_verified" -> scopes.contains("phone");
+            case "address" -> false;
+            default -> scopes.contains("profile");
+        };
     }
 
     private static final List<String> OIDC_PROFILE_CLAIMS = List.of(

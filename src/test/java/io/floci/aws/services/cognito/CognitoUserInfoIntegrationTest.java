@@ -5,16 +5,21 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.Set;
 import java.util.UUID;
 
+import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.grantedAccessToken;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
 import static io.restassured.RestAssured.given;
@@ -24,6 +29,9 @@ import static org.junit.jupiter.api.Assertions.*;
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class CognitoUserInfoIntegrationTest {
+
+    @Inject
+    CognitoService cognitoService;
 
     private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
@@ -90,17 +98,7 @@ class CognitoUserInfoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        JsonNode authResp = cognitoJson("InitiateAuth", """
-                {
-                  "ClientId": "%s",
-                  "AuthFlow": "USER_PASSWORD_AUTH",
-                  "AuthParameters": {
-                    "USERNAME": "%s",
-                    "PASSWORD": "%s"
-                  }
-                }
-                """.formatted(clientId, USERNAME, PASSWORD));
-        accessToken = authResp.path("AuthenticationResult").path("AccessToken").asString();
+        accessToken = grantedAccessToken(cognitoService, poolId, clientId, USERNAME, "openid");
         assertNotNull(accessToken);
         assertFalse(accessToken.isBlank());
     }
@@ -257,7 +255,7 @@ class CognitoUserInfoIntegrationTest {
 
     @Test
     @Order(11)
-    void userInfoFromRefreshedAccessToken() throws Exception {
+    void accessTokensOfAnApiSignInAndItsRefreshAreRefusedForWantOfOpenId() throws Exception {
         JsonNode initialAuth = cognitoJson("InitiateAuth", """
                 {
                   "ClientId": "%s",
@@ -281,18 +279,45 @@ class CognitoUserInfoIntegrationTest {
         String refreshedAccess = refreshed.path("AuthenticationResult").path("AccessToken").asString();
         assertNotNull(refreshedAccess);
 
-        String refreshedResponse = given()
-                .header("Authorization", "Bearer " + refreshedAccess)
+        for (String token : new String[] {
+                initialAuth.path("AuthenticationResult").path("AccessToken").asString(), refreshedAccess}) {
+            given()
+                    .header("Authorization", "Bearer " + token)
+            .when()
+                    .get("/cognito-idp/oauth2/userInfo")
+            .then()
+                    .statusCode(401)
+                    .header("WWW-Authenticate", containsString("Access token does not contain the 'openid' scope"));
+        }
+    }
+
+    /** What each scope returns besides {@code sub} and {@code username}, for a client that may read all or a part. */
+    @ParameterizedTest
+    @CsvSource({
+            "openid email, , email email_verified",
+            "openid phone, , phone_number phone_number_verified",
+            "openid profile, , given_name family_name preferred_username custom:tenant_id",
+            "openid aws.cognito.signin.user.admin, email, email email_verified",
+            "openid profile, custom:tenant_id, custom:tenant_id"})
+    @Order(15)
+    void theScopesAndTheClientsReadListChooseTheAttributes(String scopes, String readAttribute, String expected)
+            throws Exception {
+        String client = cognitoJson("CreateUserPoolClient", """
+                {"UserPoolId": "%s", "ClientName": "scope-client"%s}
+                """.formatted(poolId, readAttribute == null ? "" : ", \"ReadAttributes\": [\"" + readAttribute + "\"]"))
+                .path("UserPoolClient").path("ClientId").asString();
+
+        JsonNode body = OBJECT_MAPPER.readTree(given()
+                .header("Authorization", "Bearer "
+                        + grantedAccessToken(cognitoService, poolId, client, USERNAME, scopes.split(" ")))
         .when()
                 .get("/cognito-idp/oauth2/userInfo")
         .then()
                 .statusCode(200)
                 .extract()
-                .asString();
-        JsonNode refreshedBody = OBJECT_MAPPER.readTree(refreshedResponse);
-        assertEquals(USERNAME, refreshedBody.path("username").asString());
-        assertEquals("true", refreshedBody.path("email_verified").asString());
-        assertEquals("tenant-42", refreshedBody.path("custom:tenant_id").asString());
+                .asString());
+
+        assertEquals(Set.of(("sub username " + expected).split(" ")), Set.copyOf(body.propertyNames()));
     }
 
     @Test

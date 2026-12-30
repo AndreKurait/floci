@@ -9,6 +9,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
 
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
@@ -90,9 +91,11 @@ final class CognitoCustomDomainFixtures {
                 .post("/");
     }
 
-    /** A public client, a confirmed user and the access token USER_PASSWORD_AUTH issues for it. */
-    static String signInNewUser(String poolId) throws Exception {
-        return signIn(poolId).accessToken();
+    /** A public client, a confirmed user and the access token a grant of openid and email issues for it. */
+    static String openIdTokenOfNewUser(CognitoService service, String poolId) throws Exception {
+        SignedInUser user = signIn(poolId);
+        String username = jwtPayload(user.accessToken()).path("username").asString();
+        return grantedAccessToken(service, poolId, user.clientId(), username, "openid", "email");
     }
 
     /** A confirmed user signed in through a new public client with USER_PASSWORD_AUTH. */
@@ -127,6 +130,14 @@ final class CognitoCustomDomainFixtures {
                 """.formatted(publicClient, username, PASSWORD)).path("AuthenticationResult");
         return new SignedInUser(publicClient, tokens.path("AccessToken").asString(),
                 tokens.path("RefreshToken").asString());
+    }
+
+    /** The access token an authorization code grant of {@code scopes} issues to a user. */
+    static String grantedAccessToken(CognitoService service, String poolId, String clientId, String username,
+                                     String... scopes) {
+        return (String) service.accessAndIdTokens(service.adminGetUser(poolId, username),
+                service.describeUserPool(poolId), service.describeUserPoolClient(clientId), null, null,
+                List.of(scopes), System.currentTimeMillis() / 1000L).get("AccessToken");
     }
 
     /** The REFRESH_TOKEN_AUTH call that renews a signed-in user's tokens. */

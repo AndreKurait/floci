@@ -567,7 +567,7 @@ final class CognitoAuthFlowHandler {
                 synchronized (state) {
                     requireCustomSession(pool, client, session, challengeName);
                     validateCustomUsername(pool, client, state, responses);
-                    changePassword(pool, responses);
+                    changePassword(pool, client, responses);
                     consumeCustomSession(session, state);
                     state.history.get(state.history.size() - 1).put("challengeResult", true);
                 }
@@ -586,7 +586,7 @@ final class CognitoAuthFlowHandler {
                 if (passwordChangeSessions.get(session) != pending || sessionExpired(pending.expiresAt())) {
                     throw new AwsException("NotAuthorizedException", "Session not found", 400);
                 }
-                changePassword(pool, responses);
+                changePassword(pool, client, responses);
                 passwordChangeSessions.remove(session, pending);
             }
             CognitoUser user = applyNewPasswordAttributes(pool, pending.username(), responses);
@@ -596,15 +596,16 @@ final class CognitoAuthFlowHandler {
         throw new AwsException("InvalidParameterException", "Unsupported challenge: " + challengeName, 400);
     }
 
-    private void changePassword(UserPool pool, Map<String, String> responses) {
+    private void changePassword(UserPool pool, UserPoolClient client, Map<String, String> responses) {
         String username = responses.get("USERNAME");
         String newPassword = responses.get("NEW_PASSWORD");
         if (username == null || newPassword == null) {
             throw new AwsException("InvalidParameterException", "USERNAME and NEW_PASSWORD are required", 400);
         }
         Map<String, String> attributes = newPasswordAttributes(responses);
-        CognitoService.validateCustomAttributes(pool, attributes);
+        CognitoService.validateSchemaAttributes(pool, attributes);
         CognitoService.requireMutableAttributes(attributes.keySet());
+        CognitoService.requireWritableByClient(pool, client, attributes);
         service.adminSetUserPassword(pool.getId(), username, newPassword, true);
     }
 

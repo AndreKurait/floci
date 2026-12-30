@@ -2,6 +2,7 @@ package io.floci.aws.services.cognito;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -27,9 +28,9 @@ import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.confiden
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.createPool;
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.customDomain;
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.expect;
+import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.openIdTokenOfNewUser;
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.requestCertificate;
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.requestCertificateAs;
-import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.signInNewUser;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -49,6 +50,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class CognitoCustomDomainRoutingIntegrationTest {
+
+    @Inject
+    CognitoService cognitoService;
 
     private static final String DOMAIN = "auth-" + System.nanoTime() + ".teos.localhost.floci.io";
     private static final String DOMAIN_B = "auth-b-" + System.nanoTime() + ".teos.localhost.floci.io";
@@ -81,8 +85,8 @@ class CognitoCustomDomainRoutingIntegrationTest {
         clientB = b.path("ClientId").asString();
         secretB = b.path("ClientSecret").asString();
 
-        userTokenA = signInNewUser(poolA);
-        userTokenB = signInNewUser(poolB);
+        userTokenA = openIdTokenOfNewUser(cognitoService, poolA);
+        userTokenB = openIdTokenOfNewUser(cognitoService, poolB);
 
         cognitoJson("CreateUserPoolDomain", customDomain(DOMAIN, poolA, requestCertificate(DOMAIN)));
     }
