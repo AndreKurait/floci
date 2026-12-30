@@ -1,11 +1,15 @@
 package io.floci.aws.core.common;
 
 import io.floci.core.json.CoreJackson;
+import io.quarkus.jackson.JsonFactoryBuilderCustomizer;
 import io.quarkus.jackson.JsonMapperBuilderCustomizer;
+import io.quarkus.runtime.ImageMode;
 import jakarta.inject.Singleton;
+import org.eclipse.microprofile.config.ConfigProvider;
 import tools.jackson.core.StreamReadConstraints;
 import tools.jackson.core.StreamWriteConstraints;
 import tools.jackson.core.json.JsonFactory;
+import tools.jackson.core.json.JsonFactoryBuilder;
 import tools.jackson.databind.AnnotationIntrospector;
 import tools.jackson.databind.BeanDescription;
 import tools.jackson.databind.MapperFeature;
@@ -28,6 +32,9 @@ import tools.jackson.dataformat.cbor.CBORWriteFeature;
 import tools.jackson.dataformat.yaml.YAMLFactory;
 import tools.jackson.dataformat.yaml.YAMLMapper;
 
+import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
+
 /**
  * Every Jackson mapper Floci uses, and the customizers for the one Quarkus manages.
  *
@@ -41,6 +48,17 @@ public final class JacksonConfig {
 
     // Jackson 2's longest string; Jackson 3 raised the default to 100 MB.
     private static final int JACKSON2_MAX_STRING_LENGTH = 20_000_000;
+
+    /**
+     * Jackson 2 defaults without a string limit, for a check that reads a request's body before its operation does:
+     * it reads every body the operation can, whatever {@code floci.jackson.max-string-length} is. The size of a
+     * request bounds it. The setting is not read here, since a static mapper is built while the native image is.
+     */
+    public static final JsonMapper LARGE_PAYLOAD_MAPPER = jackson2(JsonMapper.builder(
+            JsonFactory.builderWithJackson2Defaults()
+                    .streamReadConstraints(jackson2ReadConstraints().maxStringLength(Integer.MAX_VALUE).build())
+                    .streamWriteConstraints(jackson2WriteConstraints())
+                    .build())).build();
 
     private JacksonConfig() {
     }
@@ -70,19 +88,6 @@ public final class JacksonConfig {
     /** See {@link #isoDateMapperBuilder()}. */
     public static JsonMapper isoDateMapper() {
         return isoDateMapperBuilder().build();
-    }
-
-    /**
-     * Jackson 2 defaults without a string limit, for a check that reads a request's body before its operation does:
-     * it reads every body the operation can, whatever {@code floci.jackson.max-string-length} is. The size of a
-     * request bounds it. The setting is not read here, since a static mapper is built while the native image is.
-     */
-    public static JsonMapper.Builder largePayloadMapperBuilder() {
-        JsonFactory factory = JsonFactory.builderWithJackson2Defaults()
-                .streamReadConstraints(largePayloadConstraints())
-                .streamWriteConstraints(jackson2WriteConstraints())
-                .build();
-        return jackson2(JsonMapper.builder(factory));
     }
 
     /** A CBOR mapper builder with Jackson 2 defaults, the format's own included. */
@@ -122,7 +127,7 @@ public final class JacksonConfig {
 
     /**
      * The Quarkus-managed mapper: the Jackson 2 defaults Quarkus has no {@code quarkus.jackson.*} setting for, beyond
-     * floci-core's customizers (which run first, and set the stream limits). The ones Quarkus does have are set in
+     * floci-core's customizers (which run first, and set the nesting limits). The ones Quarkus does have are set in
      * {@code application.yml}, because Quarkus applies its own configuration to them.
      */
     @Singleton
@@ -144,6 +149,81 @@ public final class JacksonConfig {
                     .disable(DateTimeFeature.ONE_BASED_MONTHS)
                     .enable(DateTimeFeature.WRITE_UTC_AS_OFFSET)
                     .enable(DateTimeFeature.WRITE_DURATIONS_AS_TIMESTAMPS);
+        }
+    }
+
+    /**
+     * The Quarkus-managed mapper's string limit. floci-core's customizer, which runs first, reads it while the mapper
+     * is made, and for a native image that is while the image is built.
+     *
+     * <p>Shared code: the image of every emulator needs this. Remove it when floci-core's customizer does it, see
+     * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
+     */
+    @Singleton
+    public static class FactoryCustomizer implements JsonFactoryBuilderCustomizer {
+
+        @Override
+        public void customize(JsonFactoryBuilder builder) {
+            builder.streamReadConstraints(new RunningReadConstraints(FactoryCustomizer::maxStringLength,
+                    () -> ImageMode.current() != ImageMode.NATIVE_BUILD));
+        }
+
+        // Looked up for Floci's class loader: any thread may be the first to check a string.
+        private static int maxStringLength() {
+            return ConfigProvider.getConfig(JacksonConfig.class.getClassLoader())
+                    .getOptionalValue("floci.jackson.max-string-length", Integer.class)
+                    .orElse(CoreJackson.DEFAULT_MAX_STRING_LENGTH);
+        }
+    }
+
+    /**
+     * Jackson 2's limits, with the string limit the running program is configured with: read when a string is first
+     * checked against it, and kept from then on, unless the native image is still being built.
+     */
+    static final class RunningReadConstraints extends StreamReadConstraints {
+
+        private static final long serialVersionUID = 1L;
+
+        private final transient IntSupplier maxStringLength;
+        private final transient BooleanSupplier running;
+        private transient volatile StreamReadConstraints configured;
+
+        RunningReadConstraints(IntSupplier maxStringLength, BooleanSupplier running) {
+            super(CoreJackson.JACKSON2_MAX_NESTING_DEPTH, DEFAULT_MAX_DOC_LEN, DEFAULT_MAX_TOKEN_COUNT,
+                    DEFAULT_MAX_NUM_LEN, JACKSON2_MAX_STRING_LENGTH, DEFAULT_MAX_NAME_LEN);
+            this.maxStringLength = maxStringLength;
+            this.running = running;
+        }
+
+        private StreamReadConstraints configured() {
+            StreamReadConstraints limits = configured;
+            if (limits == null) {
+                limits = super.rebuild().maxStringLength(maxStringLength.getAsInt()).build();
+                if (running.getAsBoolean()) {
+                    configured = limits;
+                }
+            }
+            return limits;
+        }
+
+        @Override
+        public Builder rebuild() {
+            return configured().rebuild();
+        }
+
+        @Override
+        public int getMaxStringLength() {
+            return configured().getMaxStringLength();
+        }
+
+        @Override
+        public void validateStringLength(int length) {
+            configured().validateStringLength(length);
+        }
+
+        @Override
+        public void validateStringLengthLong(long length) {
+            configured().validateStringLengthLong(length);
         }
     }
 
@@ -252,9 +332,5 @@ public final class JacksonConfig {
 
     private static StreamWriteConstraints jackson2WriteConstraints() {
         return StreamWriteConstraints.builder().maxNestingDepth(CoreJackson.JACKSON2_MAX_NESTING_DEPTH).build();
-    }
-
-    private static StreamReadConstraints largePayloadConstraints() {
-        return jackson2ReadConstraints().maxStringLength(Integer.MAX_VALUE).build();
     }
 }

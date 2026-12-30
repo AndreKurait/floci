@@ -119,7 +119,7 @@ class ResourceArnBuilderTest {
 
     @BeforeEach
     void setUp() {
-        builder = new ResourceArnBuilder(JacksonConfig.jsonMapper());
+        builder = new ResourceArnBuilder();
         ctx = mock(ContainerRequestContext.class);
         uriInfo = mock(UriInfo.class);
         queryParams = new MultivaluedHashMap<>();
@@ -1575,7 +1575,7 @@ class ResourceArnBuilderTest {
         @SuppressWarnings("unchecked")
         Instance<StoredResourceArns> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(invocation -> List.of(first, later).iterator());
-        ResourceArnBuilder backed = new ResourceArnBuilder(JacksonConfig.jsonMapper(), providers);
+        ResourceArnBuilder backed = new ResourceArnBuilder(providers);
         verify(providers, never()).iterator();
 
         String arn = "arn:aws:secretsmanager:us-east-1:" + ACCOUNT + ":secret:orders-";
@@ -1596,7 +1596,7 @@ class ResourceArnBuilderTest {
         @SuppressWarnings("unchecked")
         Instance<StoredResourceArns> instance = mock(Instance.class);
         when(instance.iterator()).thenAnswer(invocation -> List.of(stored).iterator());
-        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), instance);
+        return new ResourceArnBuilder(instance);
     }
 
     /** The finder of the stored ARNs of a namespace, answering one name of one type with one ARN. */
@@ -2383,7 +2383,7 @@ class ResourceArnBuilderTest {
         Instance<RequestPathLabels> labels = mock(Instance.class);
         when(labels.isUnsatisfied()).thenReturn(false);
         when(labels.iterator()).thenAnswer(invocation -> List.of(s3Keys).iterator());
-        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, labels);
+        return new ResourceArnBuilder(null, labels);
     }
 
     /** A current request whose path is {@code sentPath}, the path the server received. */
@@ -3083,6 +3083,16 @@ class ResourceArnBuilderTest {
         assertNull(builder.taggedArn(ctx));
         when(uriInfo.getPath()).thenReturn("/v1/pipes/orders");
         assertNull(builder.taggedArn(ctx));
+    }
+
+    @Test
+    void theTaggedArnIsReadBesideAStringOfAnyLength() {
+        String arn = "arn:aws:pipes:us-east-1:" + ACCOUNT + ":pipe/orders";
+        setJsonBody("{\"tags\":{\"note\":\"" + "x".repeat(20_000_001) + "\"},\"resourceArn\":\"" + arn + "\"}");
+        when(uriInfo.getPath()).thenReturn("/tags");
+        when(ctx.getMethod()).thenReturn("POST");
+
+        assertEquals(arn, builder.taggedArn(ctx));
     }
 
     @Test
