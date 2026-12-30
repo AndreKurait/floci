@@ -1005,84 +1005,95 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         attributes = compactRedrivePolicies(attributes);
 
         try (Lease lease = queueLifecycle.enter(storageKey)) {
-            // If queue already exists with same name, check for attribute conflicts
-            Queue existing = queueStore.get(storageKey).orElse(null);
-            if (existing != null) {
-                if (attributes != null && !attributes.isEmpty()) {
-                    Set<String> readOnlyAttrs = Set.of("QueueArn", "CreatedTimestamp", "LastModifiedTimestamp",
-                            "ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible",
-                            "ApproximateNumberOfMessagesDelayed");
-                    // A queue saved by an earlier build can hold a non-compact policy; compare compact forms.
-                    Map<String, String> effective = new LinkedHashMap<>(compactRedrivePolicies(existing.getAttributes()));
-                    applyDerivedAttributes(effective);
-                    for (Map.Entry<String, String> entry : attributes.entrySet()) {
-                        if (readOnlyAttrs.contains(entry.getKey())) {
-                            continue;
-                        }
-                        String storedValue = effective.get(entry.getKey());
-                        String requested = entry.getValue();
-                        if (existing.isFifo()) {
-                            storedValue = effectiveFifoSetting(entry.getKey(), storedValue);
-                            requested = effectiveFifoSetting(entry.getKey(), requested);
-                        }
-                        // The effective MaximumMessageSize is canonical ("1024"); canonicalise the
-                        // already-validated request too so "01024" is not a conflict with itself,
-                        // and an empty value maps to the same default the effective map reports.
-                        if ("MaximumMessageSize".equals(entry.getKey())) {
-                            requested = String.valueOf(parseMaxMessageSize(requested));
-                        }
-                        if (storedValue != null && !storedValue.equals(requested)
-                                && !("Policy".equals(entry.getKey())
-                                        && SqsQueueAttributes.samePolicy(storedValue, requested))) {
-                            throw queueExistsWithOther("attribute " + entry.getKey());
-                        }
+            return createQueueLeased(queueName, fifoRequested, attributes, tags, values, redrivePolicy, region);
+        }
+    }
+
+    /** With the queue's lease held, and the request's own values checked. */
+    private Queue createQueueLeased(String queueName, boolean fifoRequested, Map<String, String> attributes,
+                                    Map<String, String> tags, AttributeValues values, String redrivePolicy,
+                                    String region) {
+        String accountId = regionResolver.getAccountId();
+        String queueUrl = buildQueueUrl(region, accountId, queueName);
+        String storageKey = regionKey(region, queueUrl);
+
+        // If queue already exists with same name, check for attribute conflicts
+        Queue existing = queueStore.get(storageKey).orElse(null);
+        if (existing != null) {
+            if (attributes != null && !attributes.isEmpty()) {
+                Set<String> readOnlyAttrs = Set.of("QueueArn", "CreatedTimestamp", "LastModifiedTimestamp",
+                        "ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible",
+                        "ApproximateNumberOfMessagesDelayed");
+                // A queue saved by an earlier build can hold a non-compact policy; compare compact forms.
+                Map<String, String> effective = new LinkedHashMap<>(compactRedrivePolicies(existing.getAttributes()));
+                applyDerivedAttributes(effective);
+                for (Map.Entry<String, String> entry : attributes.entrySet()) {
+                    if (readOnlyAttrs.contains(entry.getKey())) {
+                        continue;
+                    }
+                    String storedValue = effective.get(entry.getKey());
+                    String requested = entry.getValue();
+                    if (existing.isFifo()) {
+                        storedValue = effectiveFifoSetting(entry.getKey(), storedValue);
+                        requested = effectiveFifoSetting(entry.getKey(), requested);
+                    }
+                    // The effective MaximumMessageSize is canonical ("1024"); canonicalise the
+                    // already-validated request too so "01024" is not a conflict with itself,
+                    // and an empty value maps to the same default the effective map reports.
+                    if ("MaximumMessageSize".equals(entry.getKey())) {
+                        requested = String.valueOf(parseMaxMessageSize(requested));
+                    }
+                    if (storedValue != null && !storedValue.equals(requested)
+                            && !("Policy".equals(entry.getKey())
+                                    && SqsQueueAttributes.samePolicy(storedValue, requested))) {
+                        throw queueExistsWithOther("attribute " + entry.getKey());
                     }
                 }
-                if (tags != null && !tags.isEmpty() && !tags.equals(existing.getTags())) {
-                    // AWS ends this message with a space.
-                    throw queueExistsWithOther("tags ");
-                }
-                getOrCreateQueue(storageKey).activity().accessed();
-                return withCurrentQueueUrl(existing, region);
             }
-
-            requireDeadLetterTarget(redrivePolicy, fifoRequested, region);
-            requireRedrivePermission(redrivePolicy,
-                    regionResolver.buildArn("sqs", region, accountId, queueName), region);
-            if (values == AttributeValues.REQUESTED) {
-                SqsQueueAttributes.checkValues(attributes, Map.of());
+            if (tags != null && !tags.isEmpty() && !tags.equals(existing.getTags())) {
+                // AWS ends this message with a space.
+                throw queueExistsWithOther("tags ");
             }
-            Queue queue = new Queue(queueName, queueUrl);
-            Instant createdAt = timing.clock().instant();
-            queue.setCreatedTimestamp(createdAt);
-            queue.setLastModifiedTimestamp(createdAt);
-            queue.setAccountId(regionResolver.getAccountId());
-            if (attributes != null) {
-                queue.getAttributes().putAll(attributes);
-                queue.setPolicyPrincipalIds(PolicyPrincipalIds.keptBy(iamService, attributes.get("Policy")));
-            }
-            if (tags != null) {
-                queue.getTags().putAll(tags);
-            }
-            // Set default attributes
-            queue.getAttributes().putIfAbsent("VisibilityTimeout", String.valueOf(defaultVisibilityTimeout));
-            queue.getAttributes().putIfAbsent("MaximumMessageSize", String.valueOf(maxMessageSize));
-            queue.getAttributes().putIfAbsent("DelaySeconds", "0");
-            queue.getAttributes().putIfAbsent("ReceiveMessageWaitTimeSeconds", "0");
-            queue.getAttributes().putIfAbsent("MessageRetentionPeriod", "345600");
-            if (queue.isFifo()) {
-                if (attributes != null && attributes.containsKey("ContentBasedDeduplication") && "true".equals(attributes.get("ContentBasedDeduplication"))) {
-                    queue.getAttributes().putIfAbsent("ContentBasedDeduplication", "true");
-                } else {
-                    queue.getAttributes().putIfAbsent("ContentBasedDeduplication", "false");
-                }
-            }
-
-            queueStore.put(storageKey, queue);
             getOrCreateQueue(storageKey).activity().accessed();
-            LOG.infov("Created {0} queue: {1} in region {2}", queue.isFifo() ? "FIFO" : "standard", queueName, region);
-            return queue;
+            return withCurrentQueueUrl(existing, region);
         }
+
+        requireDeadLetterTarget(redrivePolicy, fifoRequested, region);
+        requireRedrivePermission(redrivePolicy,
+                regionResolver.buildArn("sqs", region, accountId, queueName), region);
+        if (values == AttributeValues.REQUESTED) {
+            SqsQueueAttributes.checkValues(attributes, Map.of());
+        }
+        Queue queue = new Queue(queueName, queueUrl);
+        Instant createdAt = timing.clock().instant();
+        queue.setCreatedTimestamp(createdAt);
+        queue.setLastModifiedTimestamp(createdAt);
+        queue.setAccountId(regionResolver.getAccountId());
+        if (attributes != null) {
+            queue.getAttributes().putAll(attributes);
+            queue.setPolicyPrincipalIds(PolicyPrincipalIds.keptBy(iamService, attributes.get("Policy")));
+        }
+        if (tags != null) {
+            queue.getTags().putAll(tags);
+        }
+        // Set default attributes
+        queue.getAttributes().putIfAbsent("VisibilityTimeout", String.valueOf(defaultVisibilityTimeout));
+        queue.getAttributes().putIfAbsent("MaximumMessageSize", String.valueOf(maxMessageSize));
+        queue.getAttributes().putIfAbsent("DelaySeconds", "0");
+        queue.getAttributes().putIfAbsent("ReceiveMessageWaitTimeSeconds", "0");
+        queue.getAttributes().putIfAbsent("MessageRetentionPeriod", "345600");
+        if (queue.isFifo()) {
+            if (attributes != null && attributes.containsKey("ContentBasedDeduplication") && "true".equals(attributes.get("ContentBasedDeduplication"))) {
+                queue.getAttributes().putIfAbsent("ContentBasedDeduplication", "true");
+            } else {
+                queue.getAttributes().putIfAbsent("ContentBasedDeduplication", "false");
+            }
+        }
+
+        queueStore.put(storageKey, queue);
+        getOrCreateQueue(storageKey).activity().accessed();
+        LOG.infov("Created {0} queue: {1} in region {2}", queue.isFifo() ? "FIFO" : "standard", queueName, region);
+        return queue;
     }
 
     private static AwsException queueExistsWithOther(String what) {
@@ -1165,34 +1176,38 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             if (created != null && hasGone(created, region)) {
                 return;
             }
-            if (queueStore.get(storageKey).isEmpty()) {
-                throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
-                        "The specified queue does not exist.", 400);
-            }
-            queueStore.delete(storageKey);
-            redrivePolicyCache.remove(storageKey);
-            GuardedMessageQueue removed;
-            synchronized (messagesByQueue) {
-                pendingQueueLookups.remove(storageKey);
-                removed = messagesByQueue.remove(storageKey);
-            }
-            if (removed != null) {
-                removed.close();
-            }
-            deduplicationCache.remove(storageKey);
-            deduplicationIdentityCache.remove(storageKey);
-            deduplicationLocks.remove(storageKey);
-            if (messageStore != null) {
-                messageStore.delete(storageKey);
-            }
-            if (dedupStore != null) {
-                dedupStore.delete(storageKey);
-            }
-            if (dedupIdentityStore != null) {
-                dedupIdentityStore.delete(storageKey);
-            }
-            LOG.infov("Deleted queue: {0}", queueUrl);
+            deleteQueueLeased(queueUrl, storageKey);
         }
+    }
+
+    private void deleteQueueLeased(String queueUrl, String storageKey) {
+        if (queueStore.get(storageKey).isEmpty()) {
+            throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                    "The specified queue does not exist.", 400);
+        }
+        queueStore.delete(storageKey);
+        redrivePolicyCache.remove(storageKey);
+        GuardedMessageQueue removed;
+        synchronized (messagesByQueue) {
+            pendingQueueLookups.remove(storageKey);
+            removed = messagesByQueue.remove(storageKey);
+        }
+        if (removed != null) {
+            removed.close();
+        }
+        deduplicationCache.remove(storageKey);
+        deduplicationIdentityCache.remove(storageKey);
+        deduplicationLocks.remove(storageKey);
+        if (messageStore != null) {
+            messageStore.delete(storageKey);
+        }
+        if (dedupStore != null) {
+            dedupStore.delete(storageKey);
+        }
+        if (dedupIdentityStore != null) {
+            dedupIdentityStore.delete(storageKey);
+        }
+        LOG.infov("Deleted queue: {0}", queueUrl);
     }
 
     public List<Queue> listQueues(String namePrefix, String region) {
@@ -3909,31 +3924,32 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
      */
     List<QueueMetrics> collectQueueMetrics(Instant now) {
         try (Operation operation = resetAdmission.tryEnter()) {
-            if (operation == null) {
-                return List.of();
-            }
-            Instant activeSince = now.minus(METRICS_ACTIVE_WINDOW);
-            List<QueueMetrics> metrics = new ArrayList<>();
-            messagesByQueue.forEach((storageKey, messages) -> {
-                int separator = storageKey.indexOf("::");
-                String queueUrl = baseUrl + storageKey.substring(separator + 2);
-                Queue queue = getQueueByUrl(storageKey, queueUrl).orElse(null);
-                // A queue deleted and created again meanwhile has a new message queue; this one is gone.
-                if (queue == null || messagesByQueue.get(storageKey) != messages) {
-                    return;
-                }
-                messages.removeExpired(retentionCutoff(queue));
-                GuardedMessageQueue.Gauges gauges = messages.gauges(now);
-                SqsQueueActivity.Snapshot activity = messages.activity().drain();
-                Instant lastActivity = activity.lastActivity();
-                if (gauges.isEmpty() && (lastActivity == null || lastActivity.isBefore(activeSince))) {
-                    return;
-                }
-                metrics.add(new QueueMetrics(accountFromQueueUrl(queueUrl), storageKey.substring(0, separator),
-                        queue.getQueueName(), queue.isFifo(), gauges, activity, queue.getTags()));
-            });
-            return metrics;
+            return operation == null ? List.of() : queueMetrics(now);
         }
+    }
+
+    private List<QueueMetrics> queueMetrics(Instant now) {
+        Instant activeSince = now.minus(METRICS_ACTIVE_WINDOW);
+        List<QueueMetrics> metrics = new ArrayList<>();
+        messagesByQueue.forEach((storageKey, messages) -> {
+            int separator = storageKey.indexOf("::");
+            String queueUrl = baseUrl + storageKey.substring(separator + 2);
+            Queue queue = getQueueByUrl(storageKey, queueUrl).orElse(null);
+            // A queue deleted and created again meanwhile has a new message queue; this one is gone.
+            if (queue == null || messagesByQueue.get(storageKey) != messages) {
+                return;
+            }
+            messages.removeExpired(retentionCutoff(queue));
+            GuardedMessageQueue.Gauges gauges = messages.gauges(now);
+            SqsQueueActivity.Snapshot activity = messages.activity().drain();
+            Instant lastActivity = activity.lastActivity();
+            if (gauges.isEmpty() && (lastActivity == null || lastActivity.isBefore(activeSince))) {
+                return;
+            }
+            metrics.add(new QueueMetrics(accountFromQueueUrl(queueUrl), storageKey.substring(0, separator),
+                    queue.getQueueName(), queue.isFifo(), gauges, activity, queue.getTags()));
+        });
+        return metrics;
     }
 
     private void removeExpiredMessages(String storageKey) {
