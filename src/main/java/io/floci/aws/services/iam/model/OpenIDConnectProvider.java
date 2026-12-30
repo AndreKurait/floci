@@ -25,7 +25,7 @@ public class OpenIDConnectProvider {
     private String url;
     private List<String> clientIdList = new ArrayList<>();
     private List<String> thumbprintList = new ArrayList<>();
-    private Instant createDate = Instant.now();
+    private Instant createDate;
     private Map<String, String> tags = new ConcurrentHashMap<>();
     private ContextProvider contextProvider;
     private String identityCenterInstanceArn;

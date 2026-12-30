@@ -184,7 +184,7 @@ class IamManagedPolicyCatalogTest {
 
         fetched.getTags().put("tampered", "true");
         fetched.getVersions().get("v3").setDocument("{}");
-        fetched.getVersions().put("v99", new PolicyVersion("v99", "{}", false));
+        fetched.getVersions().put("v99", new PolicyVersion("v99", "{}", false, Instant.EPOCH));
 
         IamPolicy listed = iamService.listPolicies("AWS", null).stream()
                 .filter(policy -> arn.equals(policy.getArn()))

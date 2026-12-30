@@ -16,10 +16,6 @@ public class PolicyVersion {
 
     public PolicyVersion() {}
 
-    public PolicyVersion(String versionId, String document, boolean defaultVersion) {
-        this(versionId, document, defaultVersion, Instant.now());
-    }
-
     public PolicyVersion(String versionId, String document, boolean defaultVersion, Instant createDate) {
         this.versionId = versionId;
         this.document = document;
