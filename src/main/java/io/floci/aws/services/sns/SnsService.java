@@ -196,6 +196,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     /**
      * Operator names that may not appear as a field name inside a {@code $or} array; their
      * presence is one of the conditions AWS uses to decide whether {@code $or} is an operator.
+     * A {@code $or} that is an operator itself may stand there.
      */
     private static final Set<String> RESERVED_POLICY_KEYWORDS = Set.of(
             "$or", "anything-but", "exists", "prefix", "suffix", "numeric", "cidr",
@@ -3390,8 +3391,9 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     /**
      * AWS reads {@code $or} as an operator only when its value is an array holding at least two
-     * objects, none of which use a reserved operator name as a field name. Anything else is an
-     * ordinary key named {@code $or} and is matched as one.
+     * objects, none of which use a reserved operator name as a field name. A clause may hold a
+     * {@code $or} of its own. Anything else is an ordinary key named {@code $or} and is matched as
+     * one.
      */
     private static boolean isOrOperator(String key, JsonNode value) {
         return holdsOrClauses(key, value) && value.size() > 1;
@@ -3408,7 +3410,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             }
             Iterator<String> names = clause.propertyNames().iterator();
             while (names.hasNext()) {
-                if (RESERVED_POLICY_KEYWORDS.contains(names.next())) {
+                String name = names.next();
+                if (RESERVED_POLICY_KEYWORDS.contains(name) && !holdsOrClauses(name, clause.get(name))) {
                     return false;
                 }
             }

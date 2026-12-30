@@ -12,11 +12,18 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sns.SnsClient;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.Message;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
+import static io.floci.aws.services.sns.SnsFilterPolicyFixtures.NESTED_OR;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -61,6 +68,8 @@ class SnsFilterPolicyValidationIntegrationTest {
             {"event":"must-be-a-list"} | 11 | "event" must be an object or an array
             # or-with-a-single-branch-is-refused-and-two-branches-deliver-either
             {"$or":[{"tier":["gold"]}]} | 27 | There must have at least 2 Objects in $or relationship.
+            # The reason of event-ruler, no check of the suite
+            [] | 2 | Filter is not an object
             """)
     void anOperatorSnsDoesNotHaveIsRefusedWithItsPlace(String policy, int column, String reason) {
         assertRefused(policy.replace("\":", "\": "),
@@ -99,6 +108,7 @@ class SnsFilterPolicyValidationIntegrationTest {
             "{\"host\":[{\"prefix\":{\"equals-ignore-case\":\"ABC\"}}],\"zone\":[{\"exactly\":\"north\"}]}",
             "{\"$or\":[{\"tier\":[\"gold\"]},{\"zone\":[\"north\"]}]}",
             "{\"$or\":[{\"prefix\":\"a\"}]}",
+            "{\"$or\":[{\"a\":[1]},{\"b\":[2],\"$or\":[{\"c\":[3]},{\"d\":[4]}]}]}",
             "{}"})
     void aPolicyOfKnownOperatorsIsStored(String policy) {
         sns.setSubscriptionAttributes(request -> request.subscriptionArn(subscription)
@@ -106,6 +116,31 @@ class SnsFilterPolicyValidationIntegrationTest {
 
         assertEquals(policy, storedPolicy());
         subscribe("second", Map.of("FilterPolicy", policy));
+    }
+
+    /** The policy with an {@code $or} inside another one in the SNS guide. */
+    @Test
+    void anOrInsideAClauseDeliversItsAlternatives() {
+        try (SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
+            String queue = sqs.createQueue(request -> request.queueName("filter-policy-" + UUID.randomUUID()))
+                    .queueUrl();
+            String queueArn = sqs.getQueueAttributes(request -> request.queueUrl(queue)
+                    .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
+            sns.subscribe(request -> request.topicArn(topic).protocol("sqs").endpoint(queueArn).attributes(Map.of(
+                    "FilterPolicyScope", "MessageBody", "FilterPolicy", NESTED_OR, "RawMessageDelivery", "true")));
+            String direct = "{\"source\":\"cloud\",\"metric\":\"cpu\"}";
+            String nested = "{\"source\":\"cloud\",\"kind\":\"metric\",\"space\":\"two\"}";
+
+            for (String body : List.of(direct, nested, "{\"source\":\"cloud\",\"space\":\"two\"}",
+                    "{\"source\":\"other\",\"metric\":\"cpu\"}")) {
+                sns.publish(request -> request.topicArn(topic).message(body));
+            }
+
+            assertEquals(Set.of(direct, nested), sqs.receiveMessage(request -> request.queueUrl(queue)
+                    .maxNumberOfMessages(10).waitTimeSeconds(2)).messages().stream().map(Message::body)
+                    .collect(Collectors.toSet()));
+            sqs.deleteQueue(request -> request.queueUrl(queue));
+        }
     }
 
     @Test
