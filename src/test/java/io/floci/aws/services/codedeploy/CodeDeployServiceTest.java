@@ -20,6 +20,8 @@ import io.floci.aws.services.ssm.SsmCommandService;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -37,6 +39,7 @@ import java.util.stream.IntStream;
 
 import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -350,7 +353,7 @@ class CodeDeployServiceTest {
                 Map.of("appSpecContent", Map.of("content", "os: linux")), null);
 
         assertEquals(Set.of("matching-onprem", "untagged-onprem"),
-                Set.copyOf(service.listDeploymentTargets(REGION, deploymentId)));
+                Set.copyOf(service.listDeploymentTargets(REGION, deploymentId, Map.of())));
     }
 
     @Test
@@ -375,7 +378,56 @@ class CodeDeployServiceTest {
                 Map.of("appSpecContent", Map.of("content", "os: linux")), null);
 
         assertEquals(Set.of("team-only", "role-only", "both"),
-                Set.copyOf(service.listDeploymentTargets(REGION, deploymentId)));
+                Set.copyOf(service.listDeploymentTargets(REGION, deploymentId, Map.of())));
+    }
+
+    @Test
+    void aTargetStatusFilterKeepsTheTargetsWithThatStatus() {
+        createLambdaAppAndGroup("status-filter-app", "group");
+        String deploymentId = createLambdaDeployment("status-filter-app", "group", null, null);
+        assertEquals("Succeeded", awaitTerminal(deploymentId, Duration.ofSeconds(5)).getStatus());
+
+        assertAll(
+                () -> assertEquals(List.of("myFunc:live"), listTargets(deploymentId, Map.of())),
+                () -> assertEquals(List.of("myFunc:live"),
+                        listTargets(deploymentId, Map.of("TargetStatus", List.of("Succeeded")))),
+                () -> assertEquals(List.of("myFunc:live"),
+                        listTargets(deploymentId, Map.of("TargetStatus", List.of("Failed", "Succeeded")))),
+                () -> assertEquals(List.of(), listTargets(deploymentId, Map.of("TargetStatus", List.of("Failed")))));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "TargetStatus,Paused,InvalidInstanceStatusException,Invalid instance status: Paused",
+        "InstanceColor,Blue,InvalidTargetFilterNameException,InstanceColor is not a valid target filter name.",
+        "targetStatus,Succeeded,InvalidTargetFilterNameException,targetStatus is not a valid target filter name.",
+        "ServerInstanceLabel,Blue,InvalidDeploymentInstanceTypeException,"
+                + "Instance type filter is not supported for LAMBDA deployment."})
+    void aTargetFilterAwsRefusesIsRefused(String key, String value, String code, String message) {
+        createLambdaAppAndGroup("filter-refusal-app", "group");
+        String deploymentId = createLambdaDeployment("filter-refusal-app", "group", null, null);
+
+        assertRefused(code, message, () -> listTargets(deploymentId, Map.of(key, List.of(value))));
+    }
+
+    @Test
+    void aServerInstanceLabelFilterKeepsNoInPlaceTarget() {
+        service.registerOnPremisesInstance(REGION, "in-place-onprem", null, null);
+        service.addTagsToOnPremisesInstances(REGION, List.of("in-place-onprem"),
+                List.of(Map.of("Key", "team", "Value", "red")));
+        service.createApplication(REGION, "in-place-app", "Server", null);
+        service.createDeploymentGroup(REGION, "in-place-app", "group", null, ROLE_ARN,
+                Map.of("onPremisesInstanceTagFilters", List.of(Map.of("Key", "team", "Value", "red"))), null);
+        String deploymentId = service.createDeployment(REGION, "in-place-app", "group", null, SERVER_REVISION, null);
+
+        assertAll(
+                () -> assertEquals(List.of("in-place-onprem"), listTargets(deploymentId, Map.of())),
+                () -> assertEquals(List.of(),
+                        listTargets(deploymentId, Map.of("ServerInstanceLabel", List.of("Blue", "Green")))));
+    }
+
+    private List<String> listTargets(String deploymentId, Map<String, List<String>> targetFilters) {
+        return service.listDeploymentTargets(REGION, deploymentId, targetFilters);
     }
 
     @Test
@@ -415,7 +467,7 @@ class CodeDeployServiceTest {
                 Map.of("ec2TagFilters", filters), null);
         String deploymentId = service.createDeployment(REGION, appName, "group", null,
                 Map.of("appSpecContent", Map.of("content", "os: linux")), null);
-        return Set.copyOf(service.listDeploymentTargets(REGION, deploymentId));
+        return Set.copyOf(service.listDeploymentTargets(REGION, deploymentId, Map.of()));
     }
 
     private void stubEc2Instances() {

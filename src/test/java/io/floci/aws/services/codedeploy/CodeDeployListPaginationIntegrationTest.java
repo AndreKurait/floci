@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -27,6 +28,7 @@ class CodeDeployListPaginationIntegrationTest {
     private static final String APP = "paging-app-" + SUFFIX;
     private final List<String> configs = new ArrayList<>();
     private final List<String> groups = new ArrayList<>();
+    private final List<String> instances = new ArrayList<>();
     private boolean appCreated;
 
     @BeforeAll
@@ -43,8 +45,10 @@ class CodeDeployListPaginationIntegrationTest {
             call("DeleteApplication", "{\"applicationName\":\"" + APP + "\"}", 200);
             appCreated = false;
         }
+        instances.forEach(name -> call("DeregisterOnPremisesInstance", "{\"instanceName\":\"" + name + "\"}", 200));
         configs.clear();
         groups.clear();
+        instances.clear();
     }
 
     @ParameterizedTest
@@ -91,6 +95,53 @@ class CodeDeployListPaginationIntegrationTest {
         } finally {
             call("DeleteApplication", "{\"applicationName\":\"" + otherApp + "\"}", 200);
         }
+    }
+
+    @Test
+    void listDeploymentTargetsWalksEveryPage() {
+        String deploymentId = deployToHundredAndOneInstances();
+
+        List<String> seen = walk("ListDeploymentTargets", "{\"deploymentId\":\"" + deploymentId + "\"", "targetIds");
+
+        assertEquals(instances, seen);
+    }
+
+    @Test
+    void listDeploymentTargetsRefusesATokenThatIsBogusOrBelongsToAnotherFilter() {
+        String deploymentId = deployToHundredAndOneInstances();
+        String token = (String) call("ListDeploymentTargets", "{\"deploymentId\":\"" + deploymentId + "\"}", 200)
+                .get("nextToken");
+
+        Map<String, Object> bogus = call("ListDeploymentTargets",
+                "{\"deploymentId\":\"" + deploymentId + "\",\"nextToken\":\"bogus\"}", 400);
+        Map<String, Object> filtered = call("ListDeploymentTargets", "{\"deploymentId\":\"" + deploymentId
+                + "\",\"targetFilters\":{\"TargetStatus\":[\"Succeeded\"]},\"nextToken\":\"" + token + "\"}", 400);
+
+        assertEquals("InvalidNextTokenException", bogus.get("__type"));
+        assertEquals("Invalid nextToken.", bogus.get("message"));
+        assertEquals("InvalidNextTokenException", filtered.get("__type"));
+    }
+
+    private String deployToHundredAndOneInstances() {
+        createApp();
+        for (int i = 0; i < 101; i++) {
+            String name = "paging-target-" + SUFFIX + "-" + String.format("%03d", i);
+            call("RegisterOnPremisesInstance", "{\"instanceName\":\"" + name + "\",\"iamUserArn\":\"arn:aws:iam::"
+                    + ACCOUNT + ":user/agent\"}", 200);
+            instances.add(name);
+        }
+        call("AddTagsToOnPremisesInstances", "{\"instanceNames\":" + instances.stream()
+                .map(name -> "\"" + name + "\"").collect(Collectors.joining(",", "[", "]"))
+                + ",\"tags\":[{\"Key\":\"Fleet\",\"Value\":\"" + SUFFIX + "\"}]}", 200);
+        String group = "paging-target-group-" + SUFFIX;
+        call("CreateDeploymentGroup", "{\"applicationName\":\"" + APP + "\",\"deploymentGroupName\":\"" + group
+                + "\",\"serviceRoleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/codedeploy\","
+                + "\"onPremisesInstanceTagFilters\":[{\"Key\":\"Fleet\",\"Value\":\"" + SUFFIX
+                + "\",\"Type\":\"KEY_AND_VALUE\"}]}", 200);
+        groups.add(group);
+        return (String) call("CreateDeployment", "{\"applicationName\":\"" + APP + "\",\"deploymentGroupName\":\""
+                + group + "\",\"revision\":{\"revisionType\":\"AppSpecContent\","
+                + "\"appSpecContent\":{\"content\":\"os: linux\"}}}", 200).get("deploymentId");
     }
 
     private void createApp() {
