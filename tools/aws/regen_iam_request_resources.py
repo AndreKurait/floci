@@ -97,7 +97,9 @@ acts on its connection type and the catalog, and its tags go on `connection/<Con
 service mints, which no request names, stays open there as in every resource a create makes: EFS's
 `CreateAccessPoint` acts on its file system, and its tags go on `access-point/*`. One whose name or request gives no
 type makes the one its response answers the ARN of: DataSync's `CreateLocationS3` acts on its agents, and its tags go
-on `location/*` (`made_and_answered_alone`).
+on `location/*` (`made_and_answered_alone`). So do the tags of what an operation makes of a type that a vendored
+guide's policy for it leaves out: Batch's `SubmitJob` acts on a job queue and a job definition, and its tags go on
+`job/*` (`with_made_unasked`).
 
 A type whose format names its last variable by its own label, after an id its service mints, is named by the request
 member of that label alone, its id left for its service to find: Auto Scaling's
@@ -578,6 +580,7 @@ import fetch_apigateway_arn_formats
 import fetch_apigateway_tag_inheritance
 import fetch_athena_glue_ddl_permissions
 import fetch_backup_arn_formats
+import fetch_batch_submission_policy
 import fetch_bedrock_runtime_required_actions
 import fetch_cloudwatch_dataset_events
 import fetch_codeartifact_permissions
@@ -1048,6 +1051,17 @@ NEW_NAME_SOURCES: dict[str, Path] = {
 }
 NEW_NAME_FETCHERS = {
     "codedeploy": fetch_codedeploy_deployment_permissions,
+}
+# SUBMISSION_SOURCES: the namespaces whose vendored guide shows a policy that is enough for an operation, with the types
+# of the resources it is allowed on ("you must provide both job queue and job definition resource types"). A resource
+# the operation makes of a type the policy leaves out is one the operation is not checked on (`with_made_unasked`).
+# Granted for AWS Batch (tools/aws/fetch_batch_submission_policy.py), whose SubmitJob the Service Reference lists on
+# the job it makes too.
+SUBMISSION_SOURCES: dict[str, Path] = {
+    "batch": fetch_batch_submission_policy.OUTPUT,
+}
+SUBMISSION_FETCHERS = {
+    "batch": fetch_batch_submission_policy,
 }
 # botocore's words on the member giving a resource another name ("The new name to give the application"; "The new name
 # of the deployment group, if you want to change it"), in `_lead_text`'s small letters.
@@ -6823,6 +6837,25 @@ def minted_subject(name: str, formats: dict[str, str], models: dict[str, dict]) 
     return None
 
 
+def with_made_unasked(resources: list[dict], operation: str, types: list[str]) -> tuple[list[dict], list[dict]]:
+    """The resources the operation is checked on, and those it makes that it is not: of a type the vendored guide's
+    policy for it leaves out (`SUBMISSION_SOURCES`). The actions tagging such a one are still checked on it, as for any
+    resource a create makes that its own action isn't checked on. So Batch's SubmitJob is checked on the job queue and
+    the job definition the guide's policy allows it on, and `batch:TagResource` on the `job/*` it makes. A resource the
+    request names stays checked, whether the policy shows its type (a consumable resource) or not."""
+    source = SUBMISSION_SOURCES.get(namespace_of(operation))
+    shown = json.loads(source.read_text(encoding="utf-8"))["policy"] if source is not None else {}
+    if shown.get("action") != operation:
+        return resources, []
+    if not set(shown["types"]) <= set(types):
+        raise ValueError(f"{operation}: the guide's policy allows it on {shown['types']}, not all of them types the "
+                         f"Service Reference lists for it: {types}")
+    unasked = [resource for resource in resources
+               if resource.get("made") and not set(_kinds(resource)) & set(shown["types"])]
+    return ([resource for resource in resources if resource not in unasked],
+            [{"type": resource["type"], "fill": resource["fill"]} for resource in unasked])
+
+
 def created_kind(subject: str, formats: dict[str, str]) -> Callable[[str], bool]:
     """Whether a create whose name gives `subject` past its verb makes a type of `formats`, as `with_made` says."""
     created = stem(subject)
@@ -8159,6 +8192,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     # instance's volumes whatever snapshot a mapping names.
     resources = with_map_fields(resources, types, formats, held_fields(models, operation.split(":", 1)[1]))
     resources = with_new_names(resources, operation, models)
+    resources, unasked = with_made_unasked(resources, operation, types)
     entry = {"action": upstream["action"], "types": types, **({"actions": actions} if actions else {}),
              "resources": resources, **({"recorded": True} if recorded else {})}
     unread = body_only_identifiers(types, formats, resources, models, operation.split(":", 1)[1])
@@ -8173,6 +8207,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         operation, types, routed, formats, models, upstream["action"]) if routed is not None else makes_for(
         operation, types, formats, members, arn_members, path_labels(models, operation.split(":", 1)[1]),
         alias_members(models, operation.split(":", 1)[1]), models, upstream["action"]), operation), operation)
+    makes = makes or unasked
     makes = makes or made_for_companions(operation, types, formats, models, companions_of(operation))
     makes = makes or (made_and_answered_alone(operation, types, formats, models) if not creates else [])
     makes = makes or (made_and_named(operation, types, formats, models) if not creates else [])
@@ -16719,6 +16754,7 @@ def main(argv: list[str] | None = None) -> int:
             # A call of its own: Secrets Manager has a permission source too.
             untrue += verify_sources(STEP_SOURCES, STEP_FETCHERS)
             untrue += verify_sources(NEW_NAME_SOURCES, NEW_NAME_FETCHERS)
+            untrue += verify_sources(SUBMISSION_SOURCES, SUBMISSION_FETCHERS)
             # Keyed by namespace like the sources above, and EC2 has both, so verified apart.
             untrue += verify_sources(SAMPLE_SOURCES, SAMPLE_FETCHERS)
             # A call of its own: DMS has an ARN format source too, which one dict of both would lose.
