@@ -37,10 +37,18 @@ public final class PostgresSuperuserSession {
     private PostgresSuperuserSession() {
     }
 
-    /** {@code opened}, looking into {@code pg_catalog} alone, or closed where it cannot be told to. */
-    public static Connection catalogOnly(Connection opened) throws SQLException {
+    /**
+     * {@code opened}, looking into {@code pg_catalog} alone and with the further {@code settings}, or closed where
+     * it cannot be told to.
+     */
+    public static Connection catalogOnly(Connection opened, String... settings) throws SQLException {
         try {
             useCatalogOnly(opened);
+            for (String setting : settings) {
+                try (Statement statement = opened.createStatement()) {
+                    statement.execute(setting);
+                }
+            }
             return opened;
         } catch (SQLException e) {
             try {
