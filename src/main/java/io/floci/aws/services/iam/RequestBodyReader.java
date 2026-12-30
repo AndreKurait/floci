@@ -23,6 +23,7 @@ import java.util.function.Supplier;
 public final class RequestBodyReader {
 
     private static final Logger LOG = Logger.getLogger(RequestBodyReader.class);
+    private static final ObjectMapper JSON_MAPPER = JacksonConfig.LARGE_PAYLOAD_MAPPER;
     private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     /** The first bytes of a CBOR list, map or tagged item: major types 4 to 6 (RFC 8949, section 3.1). */
     private static final int CBOR_FIRST_LIST = 0x80;
@@ -76,7 +77,7 @@ public final class RequestBodyReader {
      * starts with. A body is decompressed when it is said to be compressed and is: the operations that take a
      * compressed one do the same, and the others read it as sent.
      */
-    public static JsonNode document(ContainerRequestContext ctx, byte[] body, ObjectMapper json) {
+    public static JsonNode document(ContainerRequestContext ctx, byte[] body) {
         if (body == null || body.length == 0) {
             return null;
         }
@@ -89,7 +90,7 @@ public final class RequestBodyReader {
         }
         int first = content.length == 0 ? 0 : content[0] & 0xFF;
         return first >= CBOR_FIRST_LIST && first <= CBOR_LAST_TAG ? parsed(() -> CBOR_MAPPER.readTree(content))
-                : jsonDocument(content, json);
+                : jsonDocument(content);
     }
 
     private static boolean isGzip(ContainerRequestContext ctx, byte[] body) {
@@ -103,9 +104,10 @@ public final class RequestBodyReader {
      * refuses such bytes, but most operations read their body as text, in which a replacement character stands for it.
      * They read it as UTF-8 whatever charset its {@code Content-Type} names, so this does too.
      */
-    private static JsonNode jsonDocument(byte[] body, ObjectMapper json) {
-        JsonNode document = parsed(() -> json.readTree(body));
-        return document != null ? document : parsed(() -> json.readTree(new String(body, StandardCharsets.UTF_8)));
+    private static JsonNode jsonDocument(byte[] body) {
+        JsonNode document = parsed(() -> JSON_MAPPER.readTree(body));
+        return document != null ? document
+                : parsed(() -> JSON_MAPPER.readTree(new String(body, StandardCharsets.UTF_8)));
     }
 
     private static JsonNode parsed(Supplier<JsonNode> read) {

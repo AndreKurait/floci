@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamConditionContextResolver;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
@@ -17,7 +16,6 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -37,7 +35,7 @@ import java.util.Optional;
 @ApplicationScoped
 public class ResourceArnBuilder {
 
-    private final ObjectMapper objectMapper;
+
     /**
      * Looked up lazily through a provider, to read the ARN a resource the request-resources table names by a name its
      * service follows with a minted id, or by members its minted ARN does not hold, is stored under: this builder is
@@ -52,23 +50,18 @@ public class ResourceArnBuilder {
     private final Instance<RequestPathLabels> requestPathLabels;
 
     @Inject
-    public ResourceArnBuilder(ObjectMapper objectMapper, Instance<StoredResourceArns> storedResourceArns,
+    public ResourceArnBuilder(Instance<StoredResourceArns> storedResourceArns,
                               Instance<RequestPathLabels> requestPathLabels) {
-        this.objectMapper = objectMapper;
         this.storedResourceArns = storedResourceArns;
         this.requestPathLabels = requestPathLabels;
     }
 
-    public ResourceArnBuilder(ObjectMapper objectMapper, Instance<StoredResourceArns> storedResourceArns) {
-        this(objectMapper, storedResourceArns, null);
+    public ResourceArnBuilder(Instance<StoredResourceArns> storedResourceArns) {
+        this(storedResourceArns, null);
     }
 
     public ResourceArnBuilder() {
-        this(JacksonConfig.jsonMapper());
-    }
-
-    public ResourceArnBuilder(ObjectMapper objectMapper) {
-        this(objectMapper, null);
+        this(null);
     }
 
     public String build(String credentialScope, ContainerRequestContext ctx,
@@ -391,7 +384,7 @@ public class ResourceArnBuilder {
             return null;
         }
         ctx.setEntityStream(new ByteArrayInputStream(body));
-        JsonNode node = RequestBodyReader.document(ctx, body, objectMapper);
+        JsonNode node = RequestBodyReader.document(ctx, body);
         if (node != null) {
             ctx.setProperty("floci.bufferedJsonBody", node);
         }

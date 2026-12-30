@@ -2,10 +2,13 @@ package io.floci.aws.core.common;
 
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.StreamReadConstraints;
+import tools.jackson.core.exc.StreamConstraintsException;
+import tools.jackson.core.json.JsonFactory;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.dataformat.cbor.CBORWriteFeature;
@@ -13,6 +16,8 @@ import tools.jackson.dataformat.cbor.CBORWriteFeature;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,7 +33,7 @@ class JacksonConfigTest {
 
     private static List<ObjectMapper> mappers() {
         return List.of(JacksonConfig.jsonMapper(), JacksonConfig.isoDateMapper(),
-                JacksonConfig.largePayloadMapperBuilder().build(), JacksonConfig.cborMapper(),
+                JacksonConfig.LARGE_PAYLOAD_MAPPER, JacksonConfig.cborMapper(),
                 JacksonConfig.yamlMapper());
     }
 
@@ -47,13 +52,33 @@ class JacksonConfigTest {
         String large = "\"" + "a".repeat(StreamReadConstraints.DEFAULT_MAX_STRING_LEN / 5 + 1) + "\"";
         assertThrows(RuntimeException.class, () -> JacksonConfig.jsonMapper().readTree(large));
         assertEquals(large.length() - 2,
-                JacksonConfig.largePayloadMapperBuilder().build().readTree(large).asString().length());
+                JacksonConfig.LARGE_PAYLOAD_MAPPER.readTree(large).asString().length());
     }
 
     @Test
     void theLargePayloadMapperHasNoStringLimitOfItsOwn() {
-        assertEquals(Integer.MAX_VALUE, JacksonConfig.largePayloadMapperBuilder().build().tokenStreamFactory()
+        assertEquals(Integer.MAX_VALUE, JacksonConfig.LARGE_PAYLOAD_MAPPER.tokenStreamFactory()
                 .streamReadConstraints().getMaxStringLength());
+    }
+
+    /** Quarkus makes its mapper while a native image is built, where the running program's setting is not known. */
+    @Test
+    void theManagedMapperKeepsTheStringLimitOfTheRunningProgram() {
+        AtomicInteger limit = new AtomicInteger(3);
+        AtomicBoolean running = new AtomicBoolean();
+        ObjectMapper built = new JsonMapper(JsonFactory.builder()
+                .streamReadConstraints(new JacksonConfig.RunningReadConstraints(limit::get, running::get)).build());
+        assertThrows(StreamConstraintsException.class, () -> built.readTree("\"four\""));
+
+        running.set(true);
+        limit.set(4);
+        assertEquals("four", built.readTree("\"four\"").asString());
+
+        limit.set(5);
+        for (ObjectMapper mapper : List.of(built, built.rebuild().build())) {
+            assertEquals(4, mapper.tokenStreamFactory().streamReadConstraints().getMaxStringLength());
+            assertThrows(StreamConstraintsException.class, () -> mapper.readTree("\"fiver\""));
+        }
     }
 
     @Test

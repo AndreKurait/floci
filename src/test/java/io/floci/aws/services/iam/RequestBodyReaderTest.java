@@ -43,7 +43,7 @@ class RequestBodyReaderTest {
     @ParameterizedTest
     @MethodSource("documents")
     void aDocumentIsToldByItsBytes(byte[] body) {
-        assertEquals(DOCUMENT, RequestBodyReader.document(request, body, JSON));
+        assertEquals(DOCUMENT, RequestBodyReader.document(request, body));
     }
 
     /** No body is both: a JSON text starts with none of the bytes a CBOR map, list or tagged item starts with. */
@@ -58,13 +58,13 @@ class RequestBodyReaderTest {
     @Test
     void aBodyIsDecompressedWhereItSaysSoAndIsCompressed() throws IOException {
         byte[] json = utf8(DOCUMENT.toString());
-        assertNull(RequestBodyReader.document(request, gzip(json), JSON));
+        assertNull(RequestBodyReader.document(request, gzip(json)));
 
         when(request.getHeaderString(HttpHeaders.CONTENT_ENCODING)).thenReturn("GZIP");
-        assertEquals(DOCUMENT, RequestBodyReader.document(request, gzip(json), JSON));
-        assertEquals(DOCUMENT, RequestBodyReader.document(request, gzip(CBOR.writeValueAsBytes(DOCUMENT)), JSON));
-        assertEquals(DOCUMENT, RequestBodyReader.document(request, json, JSON));
-        assertNull(RequestBodyReader.document(request, new byte[] {0x1F, (byte) 0x8B, 0}, JSON));
+        assertEquals(DOCUMENT, RequestBodyReader.document(request, gzip(json)));
+        assertEquals(DOCUMENT, RequestBodyReader.document(request, gzip(CBOR.writeValueAsBytes(DOCUMENT))));
+        assertEquals(DOCUMENT, RequestBodyReader.document(request, json));
+        assertNull(RequestBodyReader.document(request, new byte[] {0x1F, (byte) 0x8B, 0}));
     }
 
     /**
@@ -80,16 +80,16 @@ class RequestBodyReaderTest {
             byte[] body = hex.parseHex(hex.formatHex(utf8(document.substring(0, at))) + sequence
                     + hex.formatHex(utf8(document.substring(at + 1))));
             assertEquals(JSON.readTree(new String(body, StandardCharsets.UTF_8)),
-                    RequestBodyReader.document(request, body, JSON));
+                    RequestBodyReader.document(request, body));
         }
     }
 
     @Test
     void aBodyThatIsNoDocumentHoldsNone() {
-        assertNull(RequestBodyReader.document(request, null, JSON));
-        assertNull(RequestBodyReader.document(request, new byte[0], JSON));
-        assertNull(RequestBodyReader.document(request, utf8("no document"), JSON));
-        assertNull(RequestBodyReader.document(request, new byte[] {(byte) 0xA1, 0x61}, JSON));
+        assertNull(RequestBodyReader.document(request, null));
+        assertNull(RequestBodyReader.document(request, new byte[0]));
+        assertNull(RequestBodyReader.document(request, utf8("no document")));
+        assertNull(RequestBodyReader.document(request, new byte[] {(byte) 0xA1, 0x61}));
     }
 
     private static byte[] utf8(String text) {
