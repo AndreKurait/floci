@@ -35,8 +35,9 @@ Cloud Control.
   still returns a `ProgressEvent` for API-shape consistency.
 - **Updating**: `UpdateResource` applies the RFC 6902 `PatchDocument` to the resource's
   desired state, one operation after the other, and answers with an `IN_PROGRESS` event
-  carrying the patched model; the update itself runs in the background. A patch that cannot
-  be carried out is refused at once, as AWS does: `NotUpdatableException` for a create-only
+  carrying the patched model; the update itself runs in the background. It needs the call of
+  the type's read handler too, as `GetResource` does. A patch that cannot be carried out is
+  refused at once, as AWS does: `NotUpdatableException` for a create-only
   property, `ValidationException` for a read-only one, for a write-only one with any
   operation but `add`, for a path or a `test` that does not hold, and for a result that lacks
   a required property or gives a top-level property the wrong JSON type. Other schema
