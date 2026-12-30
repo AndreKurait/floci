@@ -994,12 +994,12 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                 .header("x-amz-server-side-encryption", "aws:kms")
                 .multiPart("key", "invalid.txt")
                 .multiPart("x-amz-credential", presignedCredential(accessKeyId))
-                .multiPart("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", "approved-key")
-                .multiPart("file", "invalid.txt", "invalid".getBytes(StandardCharsets.UTF_8), "text/plain");
+                .multiPart("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", "approved-key");
         if (encryption != null) {
             upload.multiPart("X-Amz-Server-Side-Encryption", encryption);
         }
-        upload.when()
+        upload.multiPart("file", "invalid.txt", "invalid".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
                 .post("/" + bucket)
         .then()
                 .statusCode(400)
