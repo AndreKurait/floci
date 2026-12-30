@@ -10,6 +10,7 @@ core.common.docker.BackendNetworks	no account state: the networks of the backend
 core.common.docker.ContainerLifecycleManager	to do: which access point volumes are set up
 services.account.AccountRegionService	storage only
 services.account.AccountService	storage only
+services.account.MpaConfigurationService	storage only
 services.acmpca.AcmPcaService	storage only
 services.amazonmq.AmazonMqConfigurationService	storage only
 services.amplify.AmplifyDeploymentService	storage only

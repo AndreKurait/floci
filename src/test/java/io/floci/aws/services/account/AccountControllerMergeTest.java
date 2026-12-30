@@ -29,7 +29,8 @@ class AccountControllerMergeTest {
     private final AccountService accounts = mock(AccountService.class);
     private final AccountRegionService regions = mock(AccountRegionService.class);
     private final RequestContext context = mock(RequestContext.class);
-    private final AccountController controller = new AccountController(accounts, regions, mapper, context);
+    private final AccountController controller = new AccountController(accounts, regions,
+            mock(MpaConfigurationService.class), mapper, context);
 
     @Test
     void regionListingRetainsPaginationAndOmitsTheTokenOnTheLastPage() throws Exception {
