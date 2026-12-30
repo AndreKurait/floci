@@ -38,6 +38,7 @@ import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRestApiCfnPro
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayUsagePlanCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2DomainCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2ResponseCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppSyncCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApplicationAutoScalingCfnProvisioner;
@@ -86,6 +87,7 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2VpcCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcEndpointCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcGatewayAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcrCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.EcrPrefixCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcrRegistryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCapacityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCfnProvisioner;
@@ -478,6 +480,7 @@ final class CfnProvisionerFixture {
             }
             if (ecrService != null) {
                 discovered.add(new EcrCfnProvisioner(ecrService));
+                discovered.add(new EcrPrefixCfnProvisioner(Mockito.mock(EcrJsonHandler.class), ecrService));
                 discovered.add(new EcrRegistryCfnProvisioner(Mockito.mock(EcrJsonHandler.class), ecrService));
             }
             if (pipesService != null) {
@@ -556,6 +559,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new ApiGatewayUsagePlanCfnProvisioner(apiGatewayService));
                 discovered.add(new ApiGatewayDomainCfnProvisioner(apiGatewayService));
                 discovered.add(new ApiGatewayV2DomainCfnProvisioner(apiGatewayService));
+                discovered.add(new ApiGatewayV2ResponseCfnProvisioner(apiGatewayV2Service));
                 discovered.add(new ApiGatewayGatewayResponseCfnProvisioner(apiGatewayService));
                 discovered.add(new ApiGatewayRestApiCfnProvisioner(apiGatewayService, s3Service, objectMapper));
             }

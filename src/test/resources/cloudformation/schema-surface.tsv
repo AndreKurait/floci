@@ -35,7 +35,9 @@ AWS::ApiGatewayV2::Authorizer	AuthorizerId	ApiId,AuthorizerCredentialsArn,Author
 AWS::ApiGatewayV2::Deployment	DeploymentId	ApiId,Description,StageName
 AWS::ApiGatewayV2::DomainName	DomainNameArn,RegionalDomainName,RegionalHostedZoneId	DomainName,DomainNameConfigurations,MutualTlsAuthentication,RoutingMode,Tags
 AWS::ApiGatewayV2::Integration	IntegrationId	ApiId,ConnectionId,ConnectionType,ContentHandlingStrategy,CredentialsArn,Description,IntegrationMethod,IntegrationSubtype,IntegrationType,IntegrationUri,PassthroughBehavior,PayloadFormatVersion,RequestParameters,RequestTemplates,ResponseParameters,TemplateSelectionExpression,TimeoutInMillis,TlsConfig
+AWS::ApiGatewayV2::IntegrationResponse	IntegrationResponseId	ApiId,ContentHandlingStrategy,IntegrationId,IntegrationResponseKey,ResponseParameters,ResponseTemplates,TemplateSelectionExpression
 AWS::ApiGatewayV2::Route	RouteId	ApiId,ApiKeyRequired,AuthorizationScopes,AuthorizationType,AuthorizerId,ModelSelectionExpression,OperationName,RequestModels,RequestParameters,RouteKey,RouteResponseSelectionExpression,Target
+AWS::ApiGatewayV2::RouteResponse	RouteResponseId	ApiId,ModelSelectionExpression,ResponseModels,ResponseParameters,RouteId,RouteResponseKey
 AWS::ApiGatewayV2::Stage		AccessLogSettings,ApiId,AutoDeploy,ClientCertificateId,DefaultRouteSettings,DeploymentId,Description,RouteSettings,StageName,StageVariables,Tags
 AWS::ApiGatewayV2::VpcLink	VpcLinkId	Name,SecurityGroupIds,SubnetIds,Tags
 AWS::AppConfig::Application	ApplicationId	Description,Name,Tags
@@ -125,10 +127,12 @@ AWS::EC2::SubnetRouteTableAssociation	Id	RouteTableId,SubnetId
 AWS::EC2::VPC	CidrBlockAssociations,DefaultNetworkAcl,DefaultSecurityGroup,Ipv6CidrBlocks,VpcId	CidrBlock,EnableDnsHostnames,EnableDnsSupport,InstanceTenancy,Ipv4IpamPoolId,Ipv4NetmaskLength,Tags,VpcEncryptionControl
 AWS::EC2::VPCEndpoint	CreationTimestamp,DnsEntries,Id,NetworkInterfaceIds	DnsOptions,IpAddressType,PolicyDocument,PrivateDnsEnabled,ResourceConfigurationArn,RouteTableIds,SecurityGroupIds,ServiceName,ServiceNetworkArn,ServiceRegion,SubnetIds,Tags,VpcEndpointType,VpcId
 AWS::EC2::VPCGatewayAttachment	AttachmentType	InternetGatewayId,VpcId,VpnGatewayId
+AWS::ECR::PullThroughCacheRule		CredentialArn,CustomRoleArn,EcrRepositoryPrefix,UpstreamRegistry,UpstreamRegistryUrl,UpstreamRepositoryPrefix,UpstreamRoleArn
 AWS::ECR::PullTimeUpdateExclusion		PrincipalArn
 AWS::ECR::RegistryScanningConfiguration	RegistryId	Rules,ScanType
 AWS::ECR::ReplicationConfiguration	RegistryId	ReplicationConfiguration
 AWS::ECR::Repository	Arn,RepositoryUri	EmptyOnDelete,EncryptionConfiguration,ImageScanningConfiguration,ImageTagMutability,ImageTagMutabilityExclusionFilters,LifecyclePolicy,RepositoryName,RepositoryPolicyText,Tags
+AWS::ECR::RepositoryCreationTemplate	CreatedAt,UpdatedAt	AppliedFor,CustomRoleArn,Description,EncryptionConfiguration,ImageTagMutability,ImageTagMutabilityExclusionFilters,LifecyclePolicy,Prefix,RepositoryPolicy,ResourceTags
 AWS::ECS::CapacityProvider		AutoScalingGroupProvider,ClusterName,ManagedInstancesProvider,Name,Tags
 AWS::ECS::Cluster	Arn	CapacityProviders,ClusterName,ClusterSettings,Configuration,DefaultCapacityProviderStrategy,ServiceConnectDefaults,Tags
 AWS::ECS::ClusterCapacityProviderAssociations		CapacityProviders,Cluster,DefaultCapacityProviderStrategy

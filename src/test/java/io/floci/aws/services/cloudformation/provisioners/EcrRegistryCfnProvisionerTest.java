@@ -221,13 +221,10 @@ class EcrRegistryCfnProvisionerTest {
     }
 
     private StackResource provisioned(String type, String properties) {
-        StackResource r = ProvisionContexts.resource(type, null, Map.of());
-        provisioner.provision(r, ProvisionContexts.json(properties), ProvisionContexts.standalone(null, null));
-        return r;
+        return ProvisionContexts.provisionCreate(provisioner, type, properties);
     }
 
     private StackResource updated(StackResource current, String properties) {
-        return ProvisionContexts.provisionUpdate(provisioner, current, ProvisionContexts.json(properties),
-                ProvisionContexts.standalone(current.getPhysicalId(), ProvisionContexts.json("{}")));
+        return ProvisionContexts.provisionUpdate(provisioner, current, "{}", properties);
     }
 }
