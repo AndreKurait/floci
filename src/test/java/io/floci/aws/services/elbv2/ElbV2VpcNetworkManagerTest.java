@@ -56,6 +56,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -530,7 +531,7 @@ class ElbV2VpcNetworkManagerTest {
         eni.setGroups(List.of(new GroupIdentifier("sg-default", "default")));
         when(ec2.createNetworkInterface(anyString(), anyString(), anyString(), any(), anyList(), anyList(), anyList()))
                 .thenReturn(eni);
-        when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap()))
+        when(firewall.createIpv4Namespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap()))
                 .thenReturn(new SecurityGroupFirewallManager.Namespace("helper", "127.0.0.1"));
         when(networks.attach(anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(Optional.of("10.0.1.10"));
@@ -549,6 +550,8 @@ class ElbV2VpcNetworkManagerTest {
         when(ec2.createNetworkInterface(anyString(), anyString(), anyString(), any(), anyList(), anyList(), anyList()))
                 .thenReturn(nodeInterface("eni-node", "10.0.1.10"));
         when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap()))
+                .thenReturn(new SecurityGroupFirewallManager.Namespace("helper", "127.0.0.1"));
+        when(firewall.createIpv4Namespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap()))
                 .thenReturn(new SecurityGroupFirewallManager.Namespace("helper", "127.0.0.1"));
         when(networks.attach(anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(Optional.of("10.0.1.10"));
@@ -589,6 +592,8 @@ class ElbV2VpcNetworkManagerTest {
         SecurityGroupFirewallManager.Namespace plain = new SecurityGroupFirewallManager.Namespace("plain",
                 "127.0.0.1", "fd00::3");
         when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap()))
+                .thenReturn(plain);
+        when(firewall.createIpv4Namespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap()))
                 .thenReturn(plain);
         when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap(),
                 any(), any(), eq(true)))
@@ -738,7 +743,7 @@ class ElbV2VpcNetworkManagerTest {
         when(ec2.createNetworkInterface(eq("us-east-1"), eq("subnet-a"), anyString(), eq("10.0.1.11"), anyList(),
                 anyList(), anyList())).thenReturn(nodeInterface("eni-new", "10.0.1.11"));
         doThrow(new IllegalStateException("the test ends here")).when(firewall)
-                .createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap());
+                .createIpv4Namespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap());
         LoadBalancer balancer = networkLoadBalancer("static");
         balancer.setBackendNetworkInterfaceIds(new ArrayList<>(List.of("eni-old")));
 
@@ -771,7 +776,7 @@ class ElbV2VpcNetworkManagerTest {
                     return List.of("2001:db8::2");
                 });
         doThrow(new IllegalStateException("the test ends here")).when(firewall)
-                .createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap());
+                .createIpv4Namespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap());
         LoadBalancer balancer = networkLoadBalancer("static");
         balancer.setSecurityGroups(List.of());
         balancer.setBackendNetworkInterfaceIds(new ArrayList<>(List.of("eni-node")));
@@ -838,6 +843,76 @@ class ElbV2VpcNetworkManagerTest {
         verify(ec2, times(1)).serveIpv6Frontend(any(), any(), any(), any(), any(), any());
     }
 
+    /**
+     * Catches: an IPv4-only node had the IPv6 address of Docker's network and lost that of its subnet once it was
+     * protected, so each namespace that may reach all of IPv6 was written anew when it came and when it went.
+     */
+    @Test
+    void anIpv4OnlyNodeStartsWithoutIpv6AlsoAfterARestartAndAnotherTakesItsPlaceForDualstack() throws Exception {
+        DockerClient docker = nativeDocker();
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        NetworkInterface node = nodeInterface("eni-node", "10.0.1.10");
+        List<String> calls = new ArrayList<>();
+        when(ec2.createNetworkInterface(anyString(), anyString(), anyString(), any(), anyList(), anyList(), anyList()))
+                .thenAnswer(invocation -> {
+                    node.setIpv6Addresses(List.of("2001:db8::1"));
+                    return node;
+                });
+        when(ec2.describeNetworkInterfaces("us-east-1", List.of("eni-node"), Map.of()))
+                .thenAnswer(invocation -> new NetworkInterfaceListResult(List.of(node), null));
+        when(ec2.unassignIpv6Addresses("us-east-1", "eni-node", List.of("2001:db8::1"))).thenAnswer(invocation -> {
+            calls.add("address off");
+            node.setIpv6Addresses(List.of());
+            return List.of("2001:db8::1");
+        });
+        when(ec2.assignIpv6Addresses("us-east-1", "eni-node", List.of(), 1)).thenAnswer(invocation -> {
+            node.setIpv6Addresses(List.of("2001:db8::2"));
+            return List.of("2001:db8::2");
+        });
+        when(firewall.createIpv4Namespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap()))
+                .thenAnswer(invocation -> {
+                    calls.add("ipv4");
+                    return new SecurityGroupFirewallManager.Namespace("helper", "127.0.0.1", null);
+                });
+        when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap(),
+                any(), any(), eq(true))).thenAnswer(invocation -> {
+                    calls.add("dualstack");
+                    return new SecurityGroupFirewallManager.Namespace("both", "127.0.0.1", "fd00::2");
+                });
+        when(networks.attach(anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of("vpc-network"));
+        when(networks.attach(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), eq(true)))
+                .thenReturn(Optional.of("vpc-network"));
+        ArgumentCaptor<List<SecurityGroupFirewallManager.Protection>> batch = ArgumentCaptor.captor();
+        doThrow(new IllegalStateException("the test ends here")).when(firewall).registerAll(batch.capture());
+        when(config.tls().httpsPort()).thenReturn(4567);
+        when(config.services().ec2().guestIpv6()).thenReturn(true);
+        LoadBalancer balancer = networkLoadBalancer("ipv4");
+        balancer.setScheme("internet-facing");
+        balancer.setSecurityGroups(new ArrayList<>());
+        balancer.setAvailabilityZones(List.of(zone("subnet-a")));
+        balancer.setIpAddressType("ipv4");
+        ElbV2VpcNetworkManager owner = frontendsWith(ec2);
+
+        for (ElbV2VpcNetworkManager floci : List.of(owner, frontendsWith(ec2))) {
+            assertThrows(IllegalStateException.class, () -> floci.reconcile(balancer, () -> {}));
+            assertEquals(List.of(), batch.getValue().getFirst().endpoint().logicalIpv6Addresses());
+            assertNull(batch.getValue().getFirst().endpoint().transportIpv6Address());
+        }
+        assertEquals(List.of("address off", "ipv4", "ipv4"), calls, "the firewall never knows the address");
+
+        calls.clear();
+        runs(owner, balancer, new ElbV2VpcNetworkManager.Attachment("eni-node", "helper", "127.0.0.1", "127.0.0.1",
+                null, null, false, true));
+        owner.reconcile(balancer, () -> {});
+        assertEquals(List.of(), calls, "it goes on while the type stays");
+        balancer.setIpAddressType("dualstack");
+        assertThrows(IllegalStateException.class, () -> owner.reconcile(balancer, () -> {}));
+        assertEquals(List.of("dualstack"), calls);
+        assertEquals("fd00::2", batch.getValue().getFirst().endpoint().transportIpv6Address());
+        assertEquals(List.of("2001:db8::2"), batch.getValue().getFirst().endpoint().logicalIpv6Addresses());
+    }
+
     /** As after a start of the node's processes, which need Docker. */
     @SuppressWarnings("unchecked")
     private static void runs(ElbV2VpcNetworkManager owner, LoadBalancer balancer, ElbV2VpcNetworkManager.Attachment node)
@@ -901,7 +976,7 @@ class ElbV2VpcNetworkManagerTest {
                 });
         CountDownLatch connecting = new CountDownLatch(3);
         Set<String> ended = ConcurrentHashMap.newKeySet();
-        when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap()))
+        when(firewall.createIpv4Namespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap()))
                 .thenAnswer(invocation -> {
                     connecting.countDown();
                     assertTrue(connecting.await(10, TimeUnit.SECONDS), "every zone must connect at once");
@@ -934,7 +1009,7 @@ class ElbV2VpcNetworkManagerTest {
         CountDownLatch starting = new CountDownLatch(2);
         CountDownLatch finish = new CountDownLatch(1);
         AtomicInteger ended = new AtomicInteger();
-        when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap()))
+        when(firewall.createIpv4Namespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap()))
                 .thenAnswer(invocation -> {
                     starting.countDown();
                     assertTrue(finish.await(10, TimeUnit.SECONDS));

@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -24,6 +25,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -86,6 +88,41 @@ class RdsEventSubscriptionCfnProvisionerTest {
         verify(rds, never()).addSourceIdentifierToSubscription(REGION, NAME, "a");
         verify(rds, never()).removeSourceIdentifierFromSubscription(REGION, NAME, "outside");
         verify(rds, never()).createEventSubscription(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    /** RDS checks the categories a request names. Those the stack had before it did stay as they are. */
+    @Test
+    void anUpdateHasTheCategoriesItChangesCheckedAndKeepsTheOthers() {
+        provision(properties("\"EventCategories\":[\"odd\"],\"Enabled\":true"),
+                properties("\"EventCategories\":[\"odd\"],\"Enabled\":false"));
+
+        verify(rds).modifyEventSubscription(REGION, NAME, TOPIC, null, List.of(), true);
+        verify(rds).replaceEventSubscriptionSettings(REGION, NAME, "db-instance", List.of("a", "outside"),
+                List.of("odd"), false);
+
+        provision(properties("\"EventCategories\":[\"other\"],\"Enabled\":true"),
+                properties("\"EventCategories\":[\"odd\"],\"Enabled\":true"));
+
+        verify(rds).modifyEventSubscription(REGION, NAME, TOPIC, null, List.of("other"), true);
+        verify(rds, never()).replaceEventSubscriptionSettings(any(), any(), any(), any(), eq(List.of("other")),
+                anyBoolean());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aStackThatGoesBackTakesItsFormerCategories(boolean created) {
+        JsonNode before = ProvisionContexts.json(properties("\"EventCategories\":[\"failure\"]"));
+        JsonNode after = ProvisionContexts.json(properties("\"EventCategories\":[\"odd\"]"));
+        StackResource resource = ProvisionContexts.resource("AWS::RDS::EventSubscription", "Alerts");
+        resource.setPhysicalId(created ? null : NAME);
+
+        provisioner.provision(resource, after, ProvisionContexts.goingBack("AWS::RDS::EventSubscription",
+                resource.getPhysicalId(), created ? null : before, after));
+
+        verify(rds, created ? times(1) : never()).createEventSubscription(REGION, NAME, TOPIC, null, List.of(),
+                List.of(), true, Map.of());
+        verify(rds).replaceEventSubscriptionSettings(REGION, NAME, "db-instance", List.of("a", "outside"),
+                List.of("odd"), false);
     }
 
     @Test

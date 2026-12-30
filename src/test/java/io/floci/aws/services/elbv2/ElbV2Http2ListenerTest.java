@@ -52,7 +52,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -283,44 +282,26 @@ class ElbV2Http2ListenerTest {
         get(target.close());
     }
 
-    /** The clients in the VPC reach the listener on a server of its own, those of Floci's address on a shared one. */
+    /**
+     * The clients in the VPC reach the listener on a server of its own, those of Floci's address on a shared one. Neither
+     * server starts again for a change: each handshake reads the attribute.
+     */
     @Test
     void aChangedRoutingHttp2AttributeReachesBothServersOfTheListener() throws Exception {
         publishRuntime(plane, listener, REGION, null, List.of(rule(fixedResponse("served"))));
         plane.awaitPort(listener.getPort());
         await().atMost(Duration.ofSeconds(10)).until(() -> frontend.get() != null);
+        Backend before = frontend.get();
 
         for (String enabled : List.of("true", "false", "true")) {
-            Backend before = frontend.get();
             balancer.getAttributes().put("routing.http2.enabled", enabled);
-            plane.restartSecureListeners(BALANCER);
-            await().atMost(Duration.ofSeconds(10)).until(() -> frontend.get() != before);
 
-            String expected = "true".equals(enabled) ? "h2" : "";
+            String expected = "true".equals(enabled) ? "h2" : "http/1.1";
             assertEquals(expected, negotiated(listener.getPort(), ""));
             assertEquals(expected, negotiated(frontend.get().port(),
                     "PROXY TCP4 172.16.0.14 172.16.0.10 40000 443\r\n"));
         }
-    }
-
-    /**
-     * Whoever publishes or removes a listener holds its port meanwhile. A server that closes beside a listener that
-     * starts one would leave the port with neither.
-     */
-    @Test
-    void aRestartWaitsForWhoHoldsThePort() throws Exception {
-        publishRuntime(plane, listener, REGION, null, List.of(rule(fixedResponse("served"))));
-        plane.awaitPort(listener.getPort());
-        Thread restarting = Thread.ofPlatform().unstarted(() -> plane.restartSecureListeners(BALANCER));
-
-        assertTrue(plane.updateListener(listener.getPort(), () -> {
-            restarting.start();
-            return Thread.State.BLOCKED == await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO)
-                    .pollInterval(Duration.ofMillis(10)).until(restarting::getState,
-                            Set.of(Thread.State.BLOCKED, Thread.State.TERMINATED)::contains);
-        }));
-        assertTrue(restarting.join(Duration.ofSeconds(10)));
-        assertEquals(HttpVersion.HTTP_2, get(request("/").send()).version());
+        assertSame(before, frontend.get());
     }
 
     /** A gRPC call, which the load balancer passes on as the HTTP/2 request it is: "te: trailers" and a POST. */
@@ -401,7 +382,7 @@ class ElbV2Http2ListenerTest {
                 .setServer(SocketAddress.inetSocketAddress(listener.getPort(), "127.0.0.1"))));
     }
 
-    /** What the server on {@code port} picks of a client's offer of HTTP/2 and HTTP/1.1; empty where it picks none. */
+    /** What the server on {@code port} picks of a client's offer of HTTP/2 and HTTP/1.1. */
     private String negotiated(int port, String preface) throws Exception {
         Socket tcp = new Socket("127.0.0.1", port);
         tcp.setSoTimeout(5000);

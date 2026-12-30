@@ -67,7 +67,8 @@ class RedshiftDataConnectionFactory {
         // "integer = character varying"; unspecified sends the value untyped and lets the
         // server infer the column's type from context, matching how AWS binds parameters.
         String applicationName = RedshiftInternalAuth.issueDataApiToken();
-        String url = JdbcConnections.postgresUrl(target.host(), target.port(), target.database(),
+        String database = JdbcConnections.encodeDatabasePath(target.database());
+        String url = JdbcConnections.postgresUrl(target.host(), target.port(), database,
                 "sslmode=disable&stringtype=unspecified&ApplicationName=" + applicationName);
         Properties props = new Properties();
         props.setProperty("user", user);

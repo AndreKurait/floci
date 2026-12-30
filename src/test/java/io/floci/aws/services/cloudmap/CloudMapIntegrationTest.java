@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
@@ -375,14 +376,23 @@ class CloudMapIntegrationTest {
         callIn("us-east-1", "DeleteNamespace", "{\"Id\":\"" + nsId + "\"}").then().statusCode(200);
     }
 
-    /** As aws-emulator-evaluation-suite discover-instances-reserved-aws-query-parameter-rejected records it. */
+    /** As aws-emulator-evaluation-suite discover-instances-max-results-out-of-range-rejected records it. */
     @ParameterizedTest
-    @ValueSource(strings = {"QueryParameters", "OptionalParameters"})
-    void discoverInstancesRefusesAReservedAttributeFilter(String member) {
-        discover(member, "{\"tier\":\"web\",\"AWS_INSTANCE_PORT\":\"80\"}").then().statusCode(400)
-                .body("__type", equalTo("InvalidInput"))
-                .body("Message", equalTo("Request " + member + " contains invalid attribute: [AWS_INSTANCE_PORT]. "
-                        + "[aws_] prefix is reserved for AWS attributes."));
+    @CsvSource({"0, greater than or equal to 1", "1001, less than or equal to 1000"})
+    void discoverInstancesRefusesMaxResultsOutOfItsRange(int maxResults, String range) {
+        discover("MaxResults", String.valueOf(maxResults)).then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("1 validation error detected: Value '" + maxResults
+                        + "' at 'maxResults' failed to satisfy constraint: Member must have value " + range));
+    }
+
+    /** As aws-emulator-evaluation-suite discover-instances-invalid-health-status-rejected records it. */
+    @Test
+    void discoverInstancesRefusesAnUnknownHealthStatus() {
+        discover("HealthStatus", "\"BOGUS\"").then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", startsWith("1 validation error detected: Value 'BOGUS' at 'healthStatus' failed to "
+                        + "satisfy constraint: Member must satisfy enum value set: ["));
     }
 
     @ParameterizedTest

@@ -35,12 +35,13 @@ class CloudFormationElbV2CreateOnlyIntegrationTest {
     void aTargetGroupIsReplacedUnderTheListenerThatForwardsToIt(String property, String before, String after,
                                                                boolean fails) {
         String port = "Port".equals(property) ? "" : "\"Port\": 80, ";
+        boolean https = "ProtocolVersion".equals(property);
         Stack created = stack.create(template("\"Scheme\": \"internal\"",
-                port + "\"" + property + "\": \"" + before + "\"", false));
+                port + "\"" + property + "\": \"" + before + "\"", https, false));
         String group = output(created, "Group");
 
         Stack updated = stack.update(template("\"Scheme\": \"internal\"",
-                port + "\"" + property + "\": \"" + after + "\"", fails), ends(fails));
+                port + "\"" + property + "\": \"" + after + "\"", https, fails), ends(fails));
 
         assertEquals(fails, group.equals(output(updated, "Group")));
         assertEquals(output(created, "Listener"), output(updated, "Listener"), "the listener changes in place");
@@ -133,13 +134,26 @@ class CloudFormationElbV2CreateOnlyIntegrationTest {
     }
 
     private static String template(String balancer, String group, boolean fails) {
-        return stackOf(balancer, """
+        return template(balancer, group, false, fails);
+    }
+
+    /** With {@code https}, the listener is an HTTPS one: only it may forward to a group of another protocol version. */
+    private static String template(String balancer, String group, boolean https, boolean fails) {
+        String certificate = https ? """
+                "Certificate": {"Type": "AWS::CertificateManager::Certificate", "Properties": {
+                  "DomainName": "elb-create-only.example.com", "ValidationMethod": "DNS"}},
+                """ : "";
+        String listener = https
+                ? "\"Protocol\": \"HTTPS\", \"Port\": 443, \"Certificates\": "
+                        + "[{\"CertificateArn\": {\"Ref\": \"Certificate\"}}]"
+                : "\"Protocol\": \"HTTP\", \"Port\": 80";
+        return stackOf(balancer, certificate + """
                 "Group": {"Type": "AWS::ElasticLoadBalancingV2::TargetGroup", "Properties": {
                   "Protocol": "HTTP", "TargetType": "ip", "VpcId": {"Ref": "Vpc"}, %s}},
                 "Listener": {"Type": "AWS::ElasticLoadBalancingV2::Listener", "Properties": {
-                  "LoadBalancerArn": {"Ref": "Balancer"}, "Protocol": "HTTP", "Port": 80,
+                  "LoadBalancerArn": {"Ref": "Balancer"}, %s,
                   "DefaultActions": [{"Type": "forward", "TargetGroupArn": {"Ref": "Group"}}]}},
-                """.formatted(group), """
+                """.formatted(group, listener), """
                 , "Group": {"Value": {"Ref": "Group"}}, "Listener": {"Value": {"Ref": "Listener"}}""",
                 fails ? "Listener" : null);
     }
