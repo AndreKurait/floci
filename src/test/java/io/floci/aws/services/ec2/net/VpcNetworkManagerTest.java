@@ -517,6 +517,33 @@ class VpcNetworkManagerTest {
         assertEquals(Optional.empty(), DockerNetworkSubnets.PROCESS.ownerOf(address));
     }
 
+    // Catches: a run in memory that takes the network of an instance that seed files name with its VPC or its account, so
+    // Docker never starts the instance again.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theNetworkOfAnInstanceThatSeedFilesNameOutlivesItsVpcAndItsAccount(boolean closedAccount) {
+        String seeded = manager.networkName(ACCOUNT, REGION, "vpc-seeded");
+        String own = manager.networkName(ACCOUNT, REGION, "vpc-own");
+        existingNetwork(seeded, "10.218.0.0/16", bothLabels("vpc-seeded", "4650"));
+        existingNetwork(own, "10.219.0.0/16", bothLabels("vpc-own", "4650"));
+        containersOn(Map.of(seeded, Map.of(ContainerStorageHelper.RESOURCE_ID_LABEL, "i-seeded"),
+                own, Map.of(ContainerStorageHelper.RESOURCE_ID_LABEL, "i-own")));
+        manager.seeded(Set.of("i-seeded"));
+        manager.reconcileOrphans((region, vpcId) -> Set.of(ACCOUNT));
+        manager.declareVpc(ACCOUNT, REGION, "vpc-seeded", "10.218.0.0/16");
+        manager.declareVpc(ACCOUNT, REGION, "vpc-own", "10.219.0.0/16");
+
+        if (closedAccount) {
+            manager.purgeAccount(ACCOUNT);
+        } else {
+            manager.deleteVpcNetwork(ACCOUNT, REGION, "vpc-seeded");
+            manager.deleteVpcNetwork(ACCOUNT, REGION, "vpc-own");
+        }
+
+        assertEquals(List.of(own), removedNetworks);
+        assertEquals(Optional.empty(), manager.effectiveVpcCidr(ACCOUNT, REGION, "vpc-seeded"));
+    }
+
     /** Docker lists a container with these labels on each of the networks, and none on the others. */
     private void containersOn(Map<String, Map<String, String>> labelsByNetwork) {
         when(docker.listContainersCmd()).thenAnswer(listing -> {
