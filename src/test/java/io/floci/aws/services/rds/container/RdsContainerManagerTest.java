@@ -2725,6 +2725,36 @@ class RdsContainerManagerTest {
                 "Script must not drop system roles");
     }
 
+    /** PostgreSQL 11 and 12 have no {@code FORCE}, so there the database is closed and its sessions end first. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            120022 | ALTER DATABASE "app" ALLOW_CONNECTIONS false,SELECT pg_terminate_backend(,DROP DATABASE IF EXISTS "app"
+            130000 | DROP DATABASE IF EXISTS "app" WITH (FORCE)
+            """)
+    void restoreScriptDropsADatabaseInUse(String version, String statements) throws Exception {
+        Files.writeString(tempDir.resolve("dump.sql"), "SELECT 1;\n");
+        writeStubPsql("""
+                case "$*" in
+                  *"SHOW server_version_num"*) echo %s ;;
+                  *"SELECT datname FROM pg_database"*) echo app ;;
+                esac
+                while [ $# -gt 0 ]; do
+                  [ "$1" = -o ] && : > "$2"
+                  [ "$1" = -c ] && printf '%%s\\0' "$2" >> "$CAPTURE/statements"
+                  shift
+                done
+                """.formatted(version));
+
+        runStubbedScript(RdsContainerManager.postgresRestoreScript());
+
+        List<String> run = List.of(Files.readString(tempDir.resolve("statements")).split("\0"));
+        int first = run.indexOf("ALTER DATABASE \"app\" IS_TEMPLATE false") + 1;
+        String[] expected = statements.split(",");
+        for (int i = 0; i < expected.length; i++) {
+            assertTrue(run.get(first + i).startsWith(expected[i]), run.get(first + i));
+        }
+    }
+
     @Test
     void restoreScriptCreatesThePredefinedRolesAfterReplayingTheDump() {
         String script = RdsContainerManager.postgresRestoreScript();

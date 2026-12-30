@@ -2658,7 +2658,14 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                   | while read -r db; do
                       [ -z "$db" ] && continue
                       psql -v ON_ERROR_STOP=1 -U "$USER" -d postgres -c "ALTER DATABASE \\"$db\\" IS_TEMPLATE false"
-                      psql -v ON_ERROR_STOP=1 -U "$USER" -d postgres -c "DROP DATABASE IF EXISTS \\"$db\\" WITH (FORCE)"
+                      if [ "$VERSION" -ge 130000 ]; then
+                        psql -v ON_ERROR_STOP=1 -U "$USER" -d postgres -c "DROP DATABASE IF EXISTS \\"$db\\" WITH (FORCE)"
+                      else
+                        psql -v ON_ERROR_STOP=1 -U "$USER" -d postgres -c "ALTER DATABASE \\"$db\\" ALLOW_CONNECTIONS false" \\
+                          -c "SELECT pg_terminate_backend(s.pid) FROM pg_stat_activity s
+                              JOIN pg_database d ON d.oid = s.datid WHERE NOT d.datallowconn" \\
+                          -c "DROP DATABASE IF EXISTS \\"$db\\""
+                      fi
                     done
 
                 cat > /tmp/database-functions.sql <<'SQL'

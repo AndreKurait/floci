@@ -125,10 +125,12 @@ class RdsContainerManagerPostgresTest {
         }
     }
 
-    @Test
-    void snapshotRoundTripPreservesDataWithNonDefaultUser() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"postgres:12-alpine", IMAGE})
+    void snapshotRoundTripPreservesDataWithNonDefaultUser(String image) throws Exception {
+        dockerClient.pullImageCmd(image).start().awaitCompletion(120, TimeUnit.SECONDS);
         // 1. Start source container with non-default master user
-        sourceContainerId = startPostgresContainer("floci-test-pg-source");
+        sourceContainerId = startPostgresContainer("floci-test-pg-source", image);
         waitForPostgresReady(sourceContainerId, MASTER_USER, DB_NAME, 60);
 
         // 2. Create a probe table with data in the application database
@@ -151,7 +153,7 @@ class RdsContainerManagerPostgresTest {
                 "Dump should reference the application database");
 
         // 4. Start a fresh target container with the same master user
-        targetContainerId = startPostgresContainer("floci-test-pg-target");
+        targetContainerId = startPostgresContainer("floci-test-pg-target", image);
         waitForPostgresReady(targetContainerId, MASTER_USER, DB_NAME, 60);
 
         // 5. Restore using the production code path

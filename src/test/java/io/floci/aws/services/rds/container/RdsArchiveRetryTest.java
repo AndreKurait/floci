@@ -36,6 +36,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -65,15 +66,35 @@ import static org.mockito.Mockito.when;
 class RdsArchiveRetryTest {
     private static final String CONTAINER = "rds-retry-id";
 
-    /** A client by {@code MODE}: down, no server answers; fail, one answers but the replay fails; up, all well. */
+    /** The rights a dump is uploaded with. */
+    private static final Set<PosixFilePermission> PRIVATE =
+            Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
+
+    /** A MySQL client by {@code MODE}: down, no server answers; fail, one answers but the replay fails; up, all well. */
     private static final String SERVER_STATE_CLIENT = """
             #!/bin/sh
             case "$*" in
-              *-f*) [ "$MODE" = down ] && exit 2; [ "$MODE" = fail ] && exit 1; exit 0 ;;
               *-e*) [ "$MODE" = down ] && exit 1; exit 0 ;;
             esac
-            [ "$MODE" = down ] && exit 2
             [ "$MODE" = fail ] && exit 1
+            exit 0
+            """;
+
+    /**
+     * {@code psql} by {@code MODE}, as {@link #SERVER_STATE_CLIENT}, and gone, where the server answers until the
+     * replay and not from then on. It exits 2 when it has no connection.
+     */
+    private static final String SERVER_STATE_PSQL = """
+            #!/bin/sh
+            [ "$MODE" = down ] && exit 2
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                -f) [ "$MODE" = gone ] && exit 2; [ "$MODE" = fail ] && exit 1 ;;
+                -o) printf 'postgres\\0t\\0' > "$2" ;;
+                -tAc) [ "$2" = "SHOW server_version_num" ] && echo 160000 ;;
+              esac
+              shift
+            done
             exit 0
             """;
 
@@ -357,15 +378,15 @@ class RdsArchiveRetryTest {
 
     /**
      * Runs {@code script} on the dump {@code sql} with {@code stub} as its client: the script's first argument when it
-     * takes one, else the {@code psql} on its path.
+     * takes one, else the {@code psql} on its path. What it has in {@code /tmp} is in {@code dir}.
      */
     private static Restore runRestoreScript(Path dir, String script, boolean takesClient, String stub,
             Map<String, String> environment, String sql) throws Exception {
-        Path dump = dir.resolve("dump.sql");
+        Path dump = Files.createFile(dir.resolve("dump.sql"), PosixFilePermissions.asFileAttribute(PRIVATE));
         Files.writeString(dump, sql);
         Path client = writeStub(dir, takesClient ? "client" : "psql", stub);
         Path file = dir.resolve("restore.sh");
-        Files.writeString(file, script.replace("/tmp/dump", dir + "/dump"));
+        Files.writeString(file, script.replace("/tmp/", dir + "/"));
         List<String> command = new ArrayList<>(List.of("sh", file.toString()));
         if (takesClient) {
             command.add(client.toString());
@@ -462,17 +483,16 @@ class RdsArchiveRetryTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"up,0,false", "fail,1,false", "down,2,true"})
+    @CsvSource({"up,0,false", "fail,1,false", "down,2,true", "gone,2,true"})
     void postgresRestoreScriptRemovesTheDumpUnlessTheServerIsStillDownAndKeepsItPrivate(String mode, int exit,
             boolean left, @TempDir Path dir) throws Exception {
-        Restore result = runRestoreScript(dir, RdsContainerManager.postgresRestoreScript(), false, SERVER_STATE_CLIENT,
+        Restore result = runRestoreScript(dir, RdsContainerManager.postgresRestoreScript(), false, SERVER_STATE_PSQL,
                 Map.of("MODE", mode), "SELECT 1;");
 
         assertEquals(exit, result.exit());
         assertEquals(left, result.dumpLeft());
         if (left) {
-            assertEquals(Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
-                    Files.getPosixFilePermissions(dir.resolve("dump.sql")));
+            assertEquals(PRIVATE, Files.getPosixFilePermissions(dir.resolve("dump.sql")));
         }
     }
 
