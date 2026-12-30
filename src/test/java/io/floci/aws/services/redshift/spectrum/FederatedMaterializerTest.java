@@ -105,7 +105,7 @@ class FederatedMaterializerTest {
     void setUp() throws Exception {
         targetResolver = mock(FederatedTargetResolver.class);
         backend = new RecordingBackend();
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)),
                 JacksonConfig.jsonMapper());
         materializer = new FederatedMaterializer(targetResolver, metadata);
 
@@ -260,7 +260,7 @@ class FederatedMaterializerTest {
 
     @Test
     void enforcesRowLimitAndCleansUpTempStagingTableOnFailure() throws Exception {
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)),
                 JacksonConfig.jsonMapper());
         FederatedMaterializer limited = new FederatedMaterializer(targetResolver, metadata, 1L);
         stubSingleTableCatalog("items", "int4", "integer");
@@ -597,7 +597,7 @@ class FederatedMaterializerTest {
 
     @Test
     void abortsTheMysqlConnectionWhenTheRowLimitIsExceededSoTheStreamIsNotDrained() throws Exception {
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)),
                 JacksonConfig.jsonMapper());
         FederatedMaterializer limited = new FederatedMaterializer(targetResolver, metadata, 1L);
         stubMysqlCatalog("big", "id");
@@ -612,7 +612,7 @@ class FederatedMaterializerTest {
 
     @Test
     void stopsALoadThatOutlastsTheLoadTimeout() throws Exception {
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)),
                 JacksonConfig.jsonMapper());
         FederatedMaterializer hurried = new FederatedMaterializer(targetResolver, metadata, 10L, Duration.ZERO);
         stubMysqlCatalog("slow", "id");
@@ -629,7 +629,7 @@ class FederatedMaterializerTest {
 
     @Test
     void doesNotAbortAPostgresConnectionOnFailure() throws Exception {
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)),
                 JacksonConfig.jsonMapper());
         FederatedMaterializer limited = new FederatedMaterializer(targetResolver, metadata, 1L);
         stubSingleTableCatalog("items", "int4", "integer");

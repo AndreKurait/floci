@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.glue.GlueService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -49,7 +50,7 @@ class RedshiftMlDdlPreparationTest {
         executeHook = sql -> { };
         defaultRole = DEFAULT_ROLE;
         ExternalStatementParser parser = new ExternalStatementParser();
-        metadata = new ExternalMetadataWriter(null, new ObjectMapper());
+        metadata = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)), new ObjectMapper());
         LambdaUdfEvaluator evaluator = LambdaUdfEvaluatorFixtures.evaluator(functions, models);
         preparation = new SpectrumQueryPreparation(
                 new ExternalCatalogRegistry(AccountAwareStorageBackend.inMemory("000000000000")),
@@ -57,7 +58,7 @@ class RedshiftMlDdlPreparationTest {
                 new MskSchemaRegistry(AccountAwareStorageBackend.inMemory("000000000000")),
                 new FederatedSchemaRegistry(AccountAwareStorageBackend.inMemory("000000000000")),
                 functions, models, evaluator, mock(ExternalTableMaterializer.class),
-                FederatedMaterializer.unconfigured(), parser, null, null, metadata,
+                FederatedMaterializer.unconfigured(), parser, null, metadata,
                 new ExternalCatalogLocks(), KinesisStreamingViews.inMemory(), MskStreamingViews.inMemory(),
                 (acc, id) -> "us-east-1",
                 (acc, id) -> defaultRole,
