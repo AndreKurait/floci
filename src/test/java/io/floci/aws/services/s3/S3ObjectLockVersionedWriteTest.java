@@ -126,6 +126,24 @@ class S3ObjectLockVersionedWriteTest {
         assertAccessDenied(() -> s3Service.deleteObject(BUCKET, "compliance.txt", compliance.getVersionId(), true));
     }
 
+    /**
+     * An earlier Floci stored any legal hold it was sent. One that is not {@code ON} never held the object, and it is
+     * read and shown as before; a hold sent again holds it.
+     */
+    @Test
+    void aLegalHoldStoredInAnotherFormReadsAsBeforeAndIsSetAnew() {
+        PutObjectOptions stored = new PutObjectOptions().withLegalHoldStatus("on");
+        S3Object first = s3Service.putObject(BUCKET, "old-hold.txt", BODY, "text/plain", null, stored);
+        S3Object second = s3Service.putObject(BUCKET, "old-hold.txt", BODY, "text/plain", null, stored);
+        assertEquals("on", s3Service.getObjectLegalHold(BUCKET, "old-hold.txt", first.getVersionId())
+                .getLegalHoldStatus());
+
+        s3Service.putObjectLegalHold(BUCKET, "old-hold.txt", second.getVersionId(), "ON");
+
+        s3Service.deleteObject(BUCKET, "old-hold.txt", first.getVersionId(), false);
+        assertAccessDenied(() -> s3Service.deleteObject(BUCKET, "old-hold.txt", second.getVersionId(), true));
+    }
+
     @Test
     void writesOverLockedPreVersioningObjectsPreserveTheNullVersion() {
         String bucket = "pre-versioning-bucket";

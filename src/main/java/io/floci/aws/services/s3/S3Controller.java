@@ -3532,20 +3532,12 @@ public class S3Controller {
     // --- Object Lock Configuration ---
 
     private Response handlePutObjectLockConfiguration(String bucket, byte[] body) {
-        String xml = xmlBody(body);
-        String mode = XmlParser.extractFirst(xml, "Mode", null);
-        String daysStr = XmlParser.extractFirst(xml, "Days", null);
-        String yearsStr = XmlParser.extractFirst(xml, "Years", null);
-        String unit = null;
-        int value = 0;
-        if (daysStr != null) {
-            unit = "Days";
-            value = Integer.parseInt(daysStr);
-        } else if (yearsStr != null) {
-            unit = "Years";
-            value = Integer.parseInt(yearsStr);
+        ObjectLockRetention retention = S3ObjectLockSettings.defaultRetention(xmlBody(body));
+        if (retention == null) {
+            s3Service.putObjectLockConfiguration(bucket, null, null, 0);
+        } else {
+            s3Service.putObjectLockConfiguration(bucket, retention.mode(), retention.unit(), retention.value());
         }
-        s3Service.putObjectLockConfiguration(bucket, mode, unit, value);
         return Response.ok().build();
     }
 
@@ -3607,13 +3599,7 @@ public class S3Controller {
     // --- Legal Hold ---
 
     private Response handlePutObjectLegalHold(String bucket, String key, String versionId, byte[] body) {
-        String xml = xmlBody(body);
-        String status = XmlParser.extractFirst(xml, "Status", null);
-        if (status == null) {
-            return xmlErrorResponse(new AwsException("MalformedXML",
-                    "The XML you provided was not well-formed.", 400));
-        }
-        s3Service.putObjectLegalHold(bucket, key, versionId, status);
+        s3Service.putObjectLegalHold(bucket, key, versionId, S3ObjectLockSettings.legalHold(xmlBody(body)));
         return Response.ok().build();
     }
 
@@ -5323,9 +5309,11 @@ public class S3Controller {
                     "x-amz-object-lock-retain-until-date and x-amz-object-lock-mode must both be supplied",
                     mode == null ? "x-amz-object-lock-mode" : "x-amz-object-lock-retain-until-date", null);
         }
-        if (mode != null && !"GOVERNANCE".equals(mode) && !"COMPLIANCE".equals(mode)) {
+        if (mode != null && !S3ObjectLockSettings.isRetentionMode(mode)) {
             throw S3ArgumentRefusals.invalidArgument("Unknown wormMode directive.", "x-amz-object-lock-mode", mode);
         }
+        String legalHold = httpHeaders.getHeaderString("x-amz-object-lock-legal-hold");
+        S3ObjectLockSettings.requireLegalHoldHeader(legalHold);
         Instant retainUntilDate = null;
         if (retainUntil != null) {
             try {
@@ -5336,8 +5324,7 @@ public class S3Controller {
                         "x-amz-object-lock-retain-until-date", retainUntil);
             }
         }
-        return new ObjectLockHeaders(mode, retainUntilDate,
-                httpHeaders.getHeaderString("x-amz-object-lock-legal-hold"));
+        return new ObjectLockHeaders(mode, retainUntilDate, legalHold);
     }
 
     /**

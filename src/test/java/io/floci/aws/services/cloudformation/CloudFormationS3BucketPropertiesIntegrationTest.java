@@ -3,6 +3,8 @@ package io.floci.aws.services.cloudformation;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -379,6 +381,28 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
             .body(containsString("<Mode>GOVERNANCE</Mode>"))
             .body(containsString("<Days>1</Days>"))
             .body(not(containsString("<Days>7</Days>")));
+    }
+
+    /** S3 refuses a period of 0 and a mode it does not know, so the update fails and the retention in place stays. */
+    @ParameterizedTest
+    @CsvSource({"GOVERNANCE, 0, Default retention period must be a positive integer value.",
+            "governance, 7, did not validate against our published schema"})
+    void anUpdateToARetentionS3RefusesKeepsTheOneInPlace(String mode, int days, String reason) {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cfn-object-lock-values-" + suffix;
+        String stackName = "cfn-object-lock-values-stack-" + suffix;
+        String stackId = stack("CreateStack", stackName,
+                objectLockTemplate(bucket, retention("GOVERNANCE", "Days", 2)));
+        awaitStatus(stackId, "CREATE_COMPLETE");
+
+        stack("UpdateStack", stackName, objectLockTemplate(bucket, retention(mode, "Days", days)));
+        awaitStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
+
+        String events = stackEvents(stackId);
+        assertTrue(events.contains(reason), "the update failed on the retention: " + events);
+        bucketGet(bucket, "object-lock")
+            .body(containsString("<Mode>GOVERNANCE</Mode>"))
+            .body(containsString("<Days>2</Days>"));
     }
 
     private static String objectLockTemplate(String bucket, String objectLock) {
