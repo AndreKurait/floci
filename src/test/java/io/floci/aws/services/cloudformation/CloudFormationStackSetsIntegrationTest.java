@@ -280,7 +280,8 @@ class CloudFormationStackSetsIntegrationTest {
             .formParam("StackSetName", setName)
             .header("Authorization", auth(ADMIN, "cloudformation"))
         .when().post("/")
-        .then().statusCode(200);
+        .then().statusCode(200)
+            .body(containsString("<DeleteStackSetResult></DeleteStackSetResult>"));
     }
 
     /**
