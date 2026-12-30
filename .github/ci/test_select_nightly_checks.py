@@ -488,7 +488,12 @@ class SelectNightlyChecksTest(unittest.TestCase):
         workflow = (PATH.parent.parent / 'workflows' / 'nightly-checks.yml').read_text()
         self.assertIn("matrix.group == 'docker-e2e' && contains(matrix.classes, 'DynamoDbLocal", workflow)
         packaged = checks_steps()['Package Floci']
-        self.assertIn("contains(matrix.classes, 'Ec2ControlNetworkRestartDockerNightlyIntegrationTest')", packaged)
+        java = PATH.parent.parent.parent / 'src' / 'test' / 'java'
+        runs = [path.stem for path in java.rglob('*NightlyIntegrationTest.java')
+                if 'new PackagedFloci(' in path.read_text()]
+        self.assertTrue(runs)
+        named = re.findall(r"contains\(matrix\.classes, '([^']+)'\)", packaged)
+        self.assertEqual([], [name for name in runs if not any(part in name for part in named)])
         self.assertIn('maven_compile.py package', packaged)
         # One artifact per job: the group's name would collide across the docker-e2e jobs.
         self.assertIn('name: nightly-checks-${{ matrix.name }}', workflow)
