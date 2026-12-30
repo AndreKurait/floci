@@ -25,7 +25,7 @@ public final class PostgresDumpReader {
     /** A statement without its comments, with its semicolon, and the rows a {@code COPY} takes from the text. */
     public record Statement(String sql, int rowsFrom, int rowsTo) {
 
-        boolean hasRows() {
+        public boolean hasRows() {
             return rowsFrom >= 0;
         }
     }

@@ -1007,7 +1007,8 @@ had, `redshift/` and the cluster identifier or `redshift-serverless/` and the na
 
 - The restore runs inside the request. The response shows `PENDING`, and `DescribeTableRestoreStatus` already reports `SUCCEEDED` or `FAILED`, with the reason in `Message`. `InProgressTableRestoreQuotaExceededFault` is never returned.
 - A snapshot covers one database, `dev`. A `SourceDatabaseName` or table the snapshot does not hold is refused with `InvalidTableRestoreArgument`. A target table that already exists, or a target schema or database that does not, ends the request in `FAILED` and leaves nothing behind.
-- Only the definition and the rows are restored. Constraints, defaults that read a sequence and ownership are not. A partitioned table is refused with `InvalidTableRestoreArgument`, because its rows live in its partitions.
+- The definition, the rows and row-level security are restored, without its policies. Constraints that are not part of the column definitions, such as keys, and defaults that read a sequence are not. A partitioned table is refused with `InvalidTableRestoreArgument`, because its rows live in its partitions, and so is one that inherits from another table or has a computed column (`GENERATED ALWAYS AS (...)`), which Redshift does not have.
+- [As on AWS](https://docs.aws.amazon.com/redshift/latest/mgmt/working-with-snapshot-restore-table-from-snapshot.html), the owner of the source table owns the restored one if that user exists and may create tables in the target schema. Otherwise the master user owns it. The rows go in without running the table's `CHECK` constraints again.
 - Names are matched ignoring case unless `EnableCaseSensitiveIdentifier` is `true`, and folded to lower case in the target otherwise.
 - The status of a deleted cluster's requests is dropped when they are next listed, so a cluster recreated under its name can inherit a request made against its predecessor if nothing listed them in between.
 

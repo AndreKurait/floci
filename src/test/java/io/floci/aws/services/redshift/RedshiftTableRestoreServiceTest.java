@@ -92,8 +92,9 @@ class RedshiftTableRestoreServiceTest {
         assertEquals("Orders_Copy", accepted.getNewTableName());
         verify(containerManager).runTableRestoreScript(eq(ACCOUNT_ID), eq("analytics"), eq("admin"), eq("dev"),
                 any(Path.class));
-        assertEquals(List.of("BEGIN;\nCREATE TABLE \"public\".\"orders_copy\" (\n    id integer\n);\nCOMMIT;\n"),
-                scripts);
+        assertEquals(1, scripts.size());
+        assertTrue(scripts.getFirst().contains("\nCREATE TABLE \"public\".\"orders_copy\" (\n    id integer\n);\n"),
+                scripts.getFirst());
 
         TableRestoreStatus described = service.describeTableRestoreStatus(
                 "analytics", accepted.getTableRestoreRequestId(), null, null).items().getFirst();

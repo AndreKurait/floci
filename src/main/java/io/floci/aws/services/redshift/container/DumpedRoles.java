@@ -14,12 +14,12 @@ import java.util.stream.Collectors;
  * first line, so what does not know them passes over it. A user writes no part of that line: {@code pg_dump} begins
  * with a comment of its own, and one of this kind further down is a text like any other.
  *
- * @param superuser the superuser of the backend
+ * @param superuser the superuser of the backend, null where nobody knows him
  * @param roles     what {@code pg_dumpall --roles-only} wrote, one character for each byte, empty for the dump of an
  *                  earlier version
  * @param dump      what {@code pg_dump} wrote, in the same way
  */
-record DumpedRoles(String superuser, String roles, String dump) {
+public record DumpedRoles(String superuser, String roles, String dump) {
 
     private static final String BEGIN = "-- Floci: superuser and roles: ";
     private static final Pattern MEMBERSHIP = Pattern.compile("GRANT (" + PostgresDumpReader.IDENTIFIER + ") TO ("
@@ -63,7 +63,7 @@ record DumpedRoles(String superuser, String roles, String dump) {
     }
 
     /** {@code dump} with its users, or with {@code superuser} alone where an earlier version took it. */
-    static DumpedRoles of(String dump, String superuser) {
+    public static DumpedRoles of(String dump, String superuser) {
         if (!dump.startsWith(BEGIN)) {
             return new DumpedRoles(superuser, "", dump);
         }

@@ -759,7 +759,8 @@ public class RedshiftContainerManager {
             RetryingTarCopier.copyHostResource(lifecycleManager.getDockerClient(), handle.getContainerId(),
                     "/tmp", script.toString(), RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, retryBackoffMillis);
             ContainerExec.Result result = runScript(handle.getContainerId(), userOrDefault(username),
-                    databaseOrDefault(dbname), "/tmp/" + fileName, PostgresSuperuserSession.ENVIRONMENT);
+                    databaseOrDefault(dbname), "/tmp/" + fileName,
+                    PostgresSuperuserSession.ENVIRONMENT_WITHOUT_TRIGGERS);
             if (result.timedOut() || result.exitCode() == 137) {
                 throw new AwsException("InternalFailure", "ERROR:  the restore ran longer than "
                         + SCRIPT_PSQL_SECONDS + " seconds and was stopped", 500);

@@ -254,6 +254,17 @@ class RedshiftArchiveRetryTest {
     }
 
     @Test
+    void aTableRestoreRunsNoTrigger() throws Exception {
+        Path script = Files.writeString(temporary.resolve("table.sql"), "SELECT 42;");
+        List<List<String>> environments = new ArrayList<>();
+        ContainerExecStubs.completeEveryExec(docker, CONTAINER, List.of(0L), "", "", environments);
+
+        manager.runTableRestoreScript(ACCOUNT, "cluster", "admin", "dev", script);
+
+        assertEquals(List.of(List.of(PostgresSuperuserSession.ENVIRONMENT_WITHOUT_TRIGGERS)), environments);
+    }
+
+    @Test
     void failedSnapshotSqlIsNotRetried() throws Exception {
         Path dump = Files.writeString(temporary.resolve("snapshot.sql"), "invalid SQL;");
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, CONTAINER, 1, "", "invalid SQL");
