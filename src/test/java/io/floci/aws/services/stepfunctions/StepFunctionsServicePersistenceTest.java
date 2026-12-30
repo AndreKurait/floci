@@ -9,6 +9,7 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.ActivityTask;
 import io.floci.aws.services.stepfunctions.model.Execution;
+import io.floci.aws.services.stepfunctions.model.ExecutionConfiguration;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.MapRun;
 import io.floci.aws.services.stepfunctions.model.MockedTestCase;
@@ -19,8 +20,11 @@ import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
@@ -40,7 +44,6 @@ import java.util.logging.LogRecord;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -152,16 +155,16 @@ class StepFunctionsServicePersistenceTest {
         machines.putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, updated);
         storage.flushAll();
 
-        StateMachine described = serviceWithStorage(new PersistentTestStorageFactory(tempDir))
+        ExecutionConfiguration described = serviceWithStorage(new PersistentTestStorageFactory(tempDir))
                 .describeStateMachineForExecution(EXECUTION_ARN);
 
-        assertEquals(STATE_MACHINE_ARN, described.getStateMachineArn());
-        assertEquals(stateMachine.getDefinition(), described.getDefinition());
-        assertEquals(stateMachine.getRoleArn(), described.getRoleArn());
+        assertEquals(STATE_MACHINE_ARN, described.stateMachineArn());
+        assertEquals(stateMachine.getDefinition(), described.definition());
+        assertEquals(stateMachine.getRoleArn(), described.roleArn());
     }
 
     @Test
-    void anExecutionRecordedWithoutItsConfigurationFallsBackToTheStateMachine() {
+    void anExecutionWithoutCapturedConfigurationNeverReadsTheCurrentDefinition() {
         SharedStorageFactory storage = new SharedStorageFactory();
         executionStore(storage).putForAccount(DEFAULT_ACCOUNT, EXECUTION_ARN, running(EXECUTION_ARN));
         StepFunctionsService service = serviceWithStorage(storage);
@@ -173,8 +176,9 @@ class StepFunctionsServicePersistenceTest {
         storage.create("stepfunctions", "sfn-state-machines.json",
                 new TypeReference<Map<String, StateMachine>>() {})
                 .putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, stateMachine());
-        assertEquals(stateMachine().getDefinition(),
-                service.describeStateMachineForExecution(EXECUTION_ARN).getDefinition());
+        AwsException unavailable = assertThrows(AwsException.class,
+                () -> service.describeStateMachineForExecution(EXECUTION_ARN));
+        assertEquals("UnsupportedOperation", unavailable.getErrorCode());
     }
 
     @Test
@@ -361,6 +365,27 @@ class StepFunctionsServicePersistenceTest {
         assertEquals("SUCCEEDED", service.describeMapRun("map-run").getStatus());
     }
 
+    // Catches: a stored count beyond an int, on which an earlier Floci, whose record has an int there, does not start.
+    @ParameterizedTest
+    @CsvSource({"3000000000, 2147483647", "2147483647, 2147483647", "5, 5"})
+    void aToleratedFailureCountIsStoredAsAnIntAndToldWhole(long count, int stored) {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        StepFunctionsService service = serviceRunningTheExecution(storage);
+        ActiveMapRun run = mapRunOfThree(ToleratedFailures.UNDECLARED);
+        service.openMapRun(run);
+        run.progress().update(null, count, null);
+        assertEquals(count, service.describeMapRun("map-run").toleratedFailures());
+
+        assertNull(service.completeMapRun("map-run"));
+
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        String record = mapper.writeValueAsString(
+                mapRunStore(storage).getForAccount(DEFAULT_ACCOUNT, "map-run").orElseThrow());
+        assertEquals(stored, mapper.readTree(record).path("toleratedFailureCount").intValue());
+        assertEquals(count > stored, mapper.readTree(record).has("largeToleratedFailureCount"));
+        assertEquals(count, mapper.readValue(record, MapRun.class).toleratedFailures());
+    }
+
     private static ActiveMapRun mapRunOfThree(ToleratedFailures tolerated) {
         return new ActiveMapRun("map-run", EXECUTION_ARN, EPOCH_SECONDS_2023_11_14,
                 new MapProgress(3, 3, 1, tolerated));
@@ -388,7 +413,7 @@ class StepFunctionsServicePersistenceTest {
         executions.putForAccount(OTHER_ACCOUNT, OTHER_ACCOUNT_EXECUTION_ARN,
                 running(OTHER_ACCOUNT_EXECUTION_ARN));
 
-        List<LogRecord> logRecords = LogCapture.capture(StepFunctionsService.class,
+        List<LogRecord> logRecords = LogCapture.captureFromThisThread(StepFunctionsService.class,
                 () -> serviceWithStorage(storage).abortAbandonedExecutions());
 
         List<LogRecord> warnings = warningsIn(logRecords);
@@ -430,7 +455,7 @@ class StepFunctionsServicePersistenceTest {
 
         // Nothing is RUNNING any more, so the second sweep retires nothing and says nothing: a WARN
         // on every clean boot is the noise the repo's logging rule forbids.
-        List<LogRecord> logRecords = LogCapture.capture(StepFunctionsService.class,
+        List<LogRecord> logRecords = LogCapture.captureFromThisThread(StepFunctionsService.class,
                 afterRestart::abortAbandonedExecutions);
         assertEquals(List.of(), warningsIn(logRecords),
                 "expected no WARN record from a sweep that found nothing RUNNING, got: "
@@ -558,6 +583,10 @@ class StepFunctionsServicePersistenceTest {
     }
 
     private StepFunctionsService serviceWithStorage(StorageFactory storage, AslExecutor executor) {
+        Mockito.when(regionResolver.getAccountId()).thenReturn(DEFAULT_ACCOUNT);
+        Mockito.when(regionResolver.getRegion()).thenReturn("us-east-1");
+        Mockito.when(regionResolver.getPartition()).thenReturn("aws");
+        Mockito.when(regionResolver.partitionForRegion("us-east-1")).thenReturn("aws");
         return new StepFunctionsService(storage, regionResolver, executor,
                 JacksonConfig.jsonMapper(), mockLoader, Mockito.mock(StepFunctionsEventPublisher.class),
                 Mockito.mock(KmsService.class),

@@ -47,6 +47,22 @@ reference cannot:
   names as checking it (`checks`: "When a user calls the CreateAutoScalingGroup , UpdateAutoScalingGroup , or
   StartInstanceRefresh APIs"). A refresh's desired template takes what it leaves out from its group's (`appliedTo`:
   "a new version of the current launch template").
+- A request that passes the role a member names, by its own page's sentence saying the caller must have iam:PassRole
+  for it, where the Service Reference lists the operation with no iam:PassRole (`checks`): S3's pages for a bucket's
+  metadata annotation table ("If you are specifying or changing the IAM role, you must also have iam:PassRole
+  permission for the role", "iam:PassRole - required if you include an AnnotationTableConfiguration with an IAM role"),
+  whose `Role` members are described as the role "used to manage the annotation table", for the service the trust
+  policy on the page names ("metadata.s3.amazonaws.com").
+- Requests that pass the role a member names, by the member's page naming the calls that take it and the IAM user
+  guide's sentence saying such a call is checked, where the Service Reference lists none of them with iam:PassRole
+  (`checks`): the role "AWS Elastic Beanstalk assumes in order to apply lifecycle settings", given "in one of the
+  supporting calls ( CreateApplication or UpdateApplicationResourceLifecycle )", beside "A user can pass a role ARN as
+  a parameter in any API operation that uses the role to assign permissions to the service. The service then checks
+  whether that user has the iam:PassRole permission.", for the service the trust policy on the guide's page of the
+  role names. The operation's own page may name it and say so ("To specify an operations role, you must have the
+  iam:PassRole permission for the role", of CreateEnvironment). An operations role, whose trust policy no page shows,
+  goes to the service its sentence says uses it ("Elastic Beanstalk uses the operations role"), under the principal the
+  page of that service's own roles gives.
 - A member naming an instance, whose instance profile's roles are the ones passed (`namesInstance`), naming nothing
   while the request names a member a page says overrides what it takes (`unless`: "you can override the following
   attributes by specifying them as part of the same request: ... instance profile").
@@ -131,9 +147,9 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
+import http_fetch
 from fetch_aps_kms_permissions import section
 from fetch_batch_roles import SERVICE_RE, body, code, statements, text, trusted_by
-import vendored_sources
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SOURCES = REPO_ROOT / "tools/aws/sources"
@@ -160,6 +176,8 @@ DMS = "https://docs.aws.amazon.com/dms/latest/APIReference/"
 EC2 = "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/"
 ECS = "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/"
 ECS_GUIDE = "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/"
+ELASTIC_BEANSTALK = "https://docs.aws.amazon.com/elasticbeanstalk/latest/api/"
+ELASTIC_BEANSTALK_GUIDE = "https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/"
 FIREHOSE = "https://docs.aws.amazon.com/firehose/latest/APIReference/"
 LOGS = "https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/"
 MARKETPLACE = "https://docs.aws.amazon.com/marketplace-catalog/latest/api-reference/"
@@ -179,6 +197,7 @@ REDSHIFT = "https://docs.aws.amazon.com/redshift/latest/APIReference/"
 REDSHIFT_DATABASE_GUIDE = "https://docs.aws.amazon.com/redshift/latest/dg/"
 REDSHIFT_GUIDE = "https://docs.aws.amazon.com/redshift/latest/mgmt/"
 REDSHIFT_SERVERLESS = "https://docs.aws.amazon.com/redshift-serverless/latest/APIReference/"
+S3 = "https://docs.aws.amazon.com/AmazonS3/latest/API/"
 SAGEMAKER = "https://docs.aws.amazon.com/sagemaker/latest/APIReference/"
 SAGEMAKER_GUIDE = "https://docs.aws.amazon.com/sagemaker/latest/dg/"
 SERVICE_CATALOG = "https://docs.aws.amazon.com/servicecatalog/latest/APIReference/"
@@ -550,6 +569,44 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
                                r"daemon\."),
               ("UpdateDaemon", r"The Amazon Resource Name \(ARN\) of the daemon task definition to use for the "
                                r"updated daemon\."))),
+        # The instance profile of an ECS Managed Instances capacity provider, whose role the user guide has the caller
+        # allowed to pass: "you must grant your user permission to pass the role to Amazon ECS".
+        *({"type": shape, "member": "ec2InstanceProfileArn", "reads": "namesInstanceProfile",
+           "page": ECS + f"API_{shape}.html", "entry": f"ECS-Type-{shape}-ec2InstanceProfileArn", "says": says,
+           "guide": {"page": ECS_GUIDE + "managed-instances-instance-profile.html",
+                     "says": r"you must grant your user permission to pass the role to Amazon ECS\."}}
+          for shape, says in (
+              ("InstanceLaunchTemplate", r"The Amazon Resource Name \(ARN\) of the instance profile that Amazon ECS "
+                                         r"applies to Amazon ECS Managed Instances\."),
+              ("InstanceLaunchTemplateUpdate", r"The updated Amazon Resource Name \(ARN\) of the instance profile\."))),
+    ),
+    "elasticbeanstalk": (
+        {"type": "ApplicationResourceLifecycleConfig", "member": "ServiceRole", "reads": "trustedBy",
+         "page": ELASTIC_BEANSTALK + "API_ApplicationResourceLifecycleConfig.html", "term": "ServiceRole",
+         "says": r"The ARN of an IAM service role that Elastic Beanstalk has permission to assume\.",
+         "guide": {"page": ELASTIC_BEANSTALK_GUIDE + "applications-lifecycle.html",
+                   "says": r"To include all permissions required for version deletion, choose the default Elastic "
+                           r"Beanstalk service role, named aws-elasticbeanstalk-service-role"},
+         "rolePage": ELASTIC_BEANSTALK_GUIDE + "iam-servicerole.html",
+         "roleSays": r"To allow Elastic Beanstalk to assume the aws-elasticbeanstalk-service-role role, the service "
+                     r"role specifies Elastic Beanstalk as a trusted entity in the trust relationship policy\."},
+        # No page shows an operations role's trust policy. The API reference says who uses the role, Elastic Beanstalk,
+        # and the guide's page of the service roles gives the principal it is trusted under.
+        *({"operation": operation, "member": "OperationsRole", "reads": "trustedBy",
+           "page": ELASTIC_BEANSTALK + f"API_{operation}.html", "term": "OperationsRole",
+           "says": r"The Amazon Resource Name \(ARN\) of an existing IAM role to be used as the environment's "
+                   r"operations role\.",
+           "guide": {"page": ELASTIC_BEANSTALK + f"API_{operation}.html", "says": uses},
+           "rolePage": ELASTIC_BEANSTALK_GUIDE + "iam-servicerole.html",
+           "roleSays": r"the service role specifies Elastic Beanstalk as a trusted entity in the trust relationship "
+                       r"policy\."}
+          for operation, uses in (
+              ("CreateEnvironment", r"Elastic Beanstalk uses the operations role for permissions to downstream "
+                                    r"services during this call and during subsequent calls acting on this "
+                                    r"environment\."),
+              ("AssociateEnvironmentOperationsRole",
+               r"After this call is made, Elastic Beanstalk uses the associated operations role for permissions to "
+               r"downstream services during subsequent calls acting on this environment\."))),
     ),
     "es": (
         {"type": "SAMLOptionsInput", "member": "MasterBackendRole", "reads": "passesNone",
@@ -573,6 +630,12 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
          "page": FIREHOSE + "API_SnowflakeRoleConfiguration.html",
          "entry": "Firehose-Type-SnowflakeRoleConfiguration-SnowflakeRole",
          "says": r"The Snowflake role you wish to configure"},
+        # A Lambda processor's parameter named RoleArn holds the role Firehose invokes the transform function as.
+        {"type": "ProcessorParameter", "member": "ParameterValue", "reads": "namesRole",
+         "page": FIREHOSE + "API_ProcessorParameter.html",
+         "entry": "Firehose-Type-ProcessorParameter-ParameterValue", "says": r"The parameter value\.",
+         "when": {"member": "ParameterName", "value": "RoleArn",
+                  "entry": "Firehose-Type-ProcessorParameter-ParameterName"}},
     ),
     "glue": (
         {"type": "KinesisStreamingSourceOptions", "member": "RoleArn", "reads": "passesNone",
@@ -703,6 +766,25 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
                  r"user with groups\.",
          "guide": {"page": REDSHIFT_DATABASE_GUIDE + "r_roles-default.html",
                    "says": r"System-specific roles start with a sys: prefix\."}},
+    ),
+    "s3": (
+        {"operation": "UpdateBucketMetadataAnnotationTableConfiguration", "member": "Role", "reads": "trustedBy",
+         "page": S3 + "API_AnnotationTableConfigurationUpdates.html",
+         "entry": "AmazonS3-Type-AnnotationTableConfigurationUpdates-Role", "says": r"The new IAM role ARN to apply\.",
+         "guide": {"page": S3 + "API_UpdateBucketMetadataAnnotationTableConfiguration.html",
+                   "says": r"If you are specifying or changing the IAM role, you must also have iam:PassRole permission "
+                           r"for the role\."},
+         "rolePage": S3 + "API_UpdateBucketMetadataAnnotationTableConfiguration.html",
+         "roleSays": r"The IAM role must have a trust policy that allows the Amazon S3 metadata service to assume it"},
+        {"type": "AnnotationTableConfiguration", "member": "Role", "reads": "trustedBy",
+         "page": S3 + "API_AnnotationTableConfiguration.html",
+         "entry": "AmazonS3-Type-AnnotationTableConfiguration-Role",
+         "says": r"The ARN of the IAM role used to manage the annotation table\.",
+         "guide": {"page": S3 + "API_CreateBucketMetadataConfiguration.html",
+                   "says": r"iam:PassRole - required if you include an AnnotationTableConfiguration with an IAM role\."},
+         "rolePage": S3 + "API_CreateBucketMetadataConfiguration.html",
+         "roleSays": r"If you include an AnnotationTableConfiguration with an IAM role, the role must have a trust "
+                     r"policy that allows the Amazon S3 metadata service to assume it"},
     ),
     "sagemaker": (
         {"type": "RedshiftDatasetDefinition", "member": "ClusterRoleArn", "reads": "passesNone",
@@ -1223,10 +1305,19 @@ LAUNCH_TEMPLATES: dict[str, dict] = {
         "version": ("Version", r"The version number, \$Latest\s*, or \$Default\s*\."),
     }},
 }
+# The IAM user guide's sentence saying a call that gives a service a role is checked.
+PASSED_AS_PARAMETER = (r"A user can pass a role ARN as a parameter in any API operation that uses the role to assign "
+                       r"permissions to the service\. The service then checks whether that user has the iam:PassRole "
+                       r"permission\.")
 # A namespace whose guide names operations that check iam:PassRole for what a kind of member names (`reads`), which the
 # Service Reference does not list with it, or not for that service: the sentence names them in its `operations` group,
-# and a second sentence of the page says the check is iam:PassRole's.
-CHECKS: dict[str, dict] = {
+# and a second sentence of the page says the check is iam:PassRole's. An operation's own API page may say so for itself
+# (`operation`), in a sentence saying the caller must pass the role: the services the role goes to are then those the
+# trust policies on that page name (`trustedBy`), as S3's pages for a bucket's annotation table say "you must also have
+# iam:PassRole permission for the role" beside a trust policy for "metadata.s3.amazonaws.com". The page naming the
+# operations may be the one of the member's own type, and the sentence saying they are checked the IAM user guide's
+# (`alsoPage`), as Elastic Beanstalk's page of an application's lifecycle settings names the calls giving their role.
+CHECKS: dict[str, dict | tuple[dict, ...]] = {
     "autoscaling": {"page": AUTOSCALING_GUIDE + "ec2-auto-scaling-launch-template-permissions.html",
                     "says": r"When a user calls the (?P<operations>[A-Z][A-Za-z]+(?:\s*,\s*(?:or\s+)?[A-Z][A-Za-z]+)+) "
                             r"APIs, Amazon EC2 Auto Scaling checks their permissions against the version of the launch "
@@ -1235,6 +1326,33 @@ CHECKS: dict[str, dict] = {
                     "also": r"This validates permissions for actions to be completed when launching instances, such as "
                             r"the ec2:RunInstances and iam:PassRole actions\.",
                     "reads": "namesLaunchTemplate"},
+    "elasticbeanstalk": (
+        {"page": ELASTIC_BEANSTALK + "API_ApplicationResourceLifecycleConfig.html",
+         "says": r"The ServiceRole property is required the first time that you provide a VersionLifecycleConfig for "
+                 r"the application in one of the supporting calls "
+                 r"\(\s*(?P<operations>[A-Z][A-Za-z]+ or [A-Z][A-Za-z]+)\s*\)",
+         "alsoPage": IAM_GUIDE + "id_roles_use_passrole.html", "also": PASSED_AS_PARAMETER, "reads": "trustedBy"},
+        {"page": ELASTIC_BEANSTALK + "API_CreateEnvironment.html",
+         "says": r"(?P<operations>CreateEnvironment) Launches an AWS Elastic Beanstalk environment for the specified "
+                 r"application using the specified configuration\.",
+         "also": r"To specify an operations role, you must have the iam:PassRole permission for the role\.",
+         "reads": "trustedBy"},
+        {"page": ELASTIC_BEANSTALK + "API_AssociateEnvironmentOperationsRole.html",
+         "says": r"(?P<operations>AssociateEnvironmentOperationsRole) Important The operations role feature of AWS "
+                 r"Elastic Beanstalk is in beta release and is subject to change\. Add or change the operations role "
+                 r"used by an environment\.",
+         "alsoPage": IAM_GUIDE + "id_roles_use_passrole.html", "also": PASSED_AS_PARAMETER, "reads": "trustedBy"},
+    ),
+    "s3": (
+        {"operation": "UpdateBucketMetadataAnnotationTableConfiguration",
+         "page": S3 + "API_UpdateBucketMetadataAnnotationTableConfiguration.html",
+         "says": r"If you are specifying or changing the IAM role, you must also have iam:PassRole permission for the "
+                 r"role\.",
+         "reads": "trustedBy"},
+        {"operation": "CreateBucketMetadataConfiguration", "page": S3 + "API_CreateBucketMetadataConfiguration.html",
+         "says": r"iam:PassRole - required if you include an AnnotationTableConfiguration with an IAM role\.",
+         "reads": "trustedBy"},
+    ),
 }
 # A namespace whose role source gives the Automation runbooks AWS owns, by the runbook reference describing each
 # (`page`, `says`), one page to a runbook its table of contents (`contents`) lists: the parameter a runbook's page
@@ -1360,12 +1478,29 @@ def read_launch_template(declared: dict, fetch) -> dict:
 
 
 def read_checks(declared: dict, fetch) -> dict:
-    """The operations the guide's sentence names as checking iam:PassRole for what a kind of member names."""
-    shown = text(body(fetch(declared["page"])))
+    """The operations the guide's sentence names as checking iam:PassRole for what a kind of member names, with the
+    sentence of that page, or of another (`alsoPage`), saying the check is iam:PassRole's, or the one operation whose
+    own page says its caller must pass the role, with the services the trust policies on that page name."""
+    page = fetch(declared["page"])
+    shown = text(body(page))
     said = sentence(declared["says"], shown, declared["page"])
-    return {"page": declared["page"], "sentence": said.group(0),
-            "also": sentence(declared["also"], shown, declared["page"]).group(0),
+    if "operation" in declared:
+        services = trusted_by(page)
+        if not services:
+            raise ValueError(f"{declared['page']} gives no trust policy naming a service: its layout changed")
+        return {"page": declared["page"], "sentence": said.group(0), "operations": [declared["operation"]],
+                "reads": declared["reads"], "trustedBy": sorted(services)}
+    other = declared.get("alsoPage")
+    also = sentence(declared["also"], shown if other is None else text(body(fetch(other))), other or declared["page"])
+    return {"page": declared["page"], "sentence": said.group(0), "also": also.group(0),
+            **({} if other is None else {"alsoPage": other}),
             "operations": re.findall(r"[A-Z][A-Za-z]+", said.group("operations")), "reads": declared["reads"]}
+
+
+def declared_checks(namespace: str) -> tuple[dict, ...]:
+    """The namespace's declarations of operations checking iam:PassRole (`CHECKS`), one or several."""
+    declared = CHECKS.get(namespace, ())
+    return (declared,) if isinstance(declared, dict) else tuple(declared)
 
 
 class _Headed(HTMLParser):
@@ -1543,7 +1678,7 @@ def build(namespace: str, fetch) -> dict:
     members = [read_member(declared, fetch) for declared in DECLARATIONS[namespace]]
     previews = [read_preview(PREVIEWS[namespace], fetch)] if namespace in PREVIEWS else []
     template = read_launch_template(LAUNCH_TEMPLATES[namespace], fetch) if namespace in LAUNCH_TEMPLATES else None
-    checks = [read_checks(CHECKS[namespace], fetch)] if namespace in CHECKS else []
+    checks = [read_checks(declared, fetch) for declared in declared_checks(namespace)]
     owned = (read_owned_runbooks(OWNED_RUNBOOKS[namespace], fetch,
                                  _vendored(namespace).get("ownedRunbooks", {}).get("runbooks", ()))
              if namespace in OWNED_RUNBOOKS else None)
@@ -1574,7 +1709,7 @@ def build(namespace: str, fetch) -> dict:
                   if key in member.get("runbook", {})]
     pages += [preview["page"] for preview in previews]
     pages += [template["page"]] if template is not None else []
-    pages += [check["page"] for check in checks]
+    pages += [check[key] for check in checks for key in ("page", "alsoPage") if key in check]
     pages += [owned[key] for key in ("contents", "page", "rolePage")] if owned is not None else []
     built = {
         "_source": {
@@ -1659,7 +1794,8 @@ def build(namespace: str, fetch) -> dict:
         built["launchTemplate"] = template
     if checks:
         built["_source"]["note"] += (" The operations a guide's sentence names as checking iam:PassRole for what a kind "
-                                     "of member names (checks).")
+                                     "of member names, or an operation's own page says its caller must pass the role "
+                                     "of, with the services the trust policies on that page name (checks, trustedBy).")
         built["checks"] = checks
     if owned is not None:
         built["_source"]["note"] += (" The Automation runbooks AWS owns, each by the page of the runbook reference "
@@ -1711,14 +1847,11 @@ def _shown(path: Path) -> Path:
         return path
 
 
-def fetch_url(url: str, attempts: int = 3) -> str:
-    """The page, asked for again after a failure, as the documentation site now and then fails one request of the
-    several hundred the runbook reference takes."""
-    return vendored_sources.fetch_bytes(url, attempts=attempts, retry=_any_failure, opener=_OPENER.open).decode("utf-8")
-
-
-def _any_failure(error: OSError) -> bool:
-    return True
+def fetch_url(url: str) -> str:
+    """The page, asked for again when the documentation site is busy or drops a connection: the runbook reference
+    takes several hundred requests, and one of them now and then fails."""
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60,
+                          open_url=_OPENER.open).decode("utf-8")
 
 
 class _SameSiteRedirects(urllib.request.HTTPRedirectHandler):
@@ -1785,4 +1918,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

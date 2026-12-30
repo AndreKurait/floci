@@ -27,8 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * Creating an association is checked against the document it runs and the node its {@code InstanceId} names, an EC2
- * instance or a managed node by the id's prefix.
+ * Creating an association is checked against the document it runs and the nodes its {@code InstanceId} and its
+ * {@code InstanceIds} target name, each an EC2 instance or a managed node by the id's prefix.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -37,6 +37,9 @@ class SsmCreateAssociationIamEnforcementIntegrationTest {
     private static final String ACCOUNT = "000000000000";
     private static final String CONTENT = "{\"schemaVersion\":\"2.2\",\"description\":\"d\",\"mainSteps\":[{"
             + "\"action\":\"aws:runShellScript\",\"name\":\"s\",\"inputs\":{\"runCommand\":[\"echo hi\"]}}]}";
+    private static final String INSTANCE = "i-0123456789abcdef0";
+    /** The nodes an association's InstanceIds target may name, which CreateAssociation is also checked on. */
+    private static final String NODES = "\"arn:aws:ec2:*:*:instance/*\",\"arn:aws:ssm:*:*:managed-instance/*\"";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -55,8 +58,9 @@ class SsmCreateAssociationIamEnforcementIntegrationTest {
                         cleanup, RestAssured.port, auth(ACCOUNT, "iam"), userName);
                 EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), userName, "p", """
                         {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ssm:CreateAssociation",
-                          "Resource":["arn:aws:ssm:*:*:association/*","arn:aws:ssm:*:*:document/%s"]}]}"""
-                        .formatted(allowedDocument));
+                          "Resource":["arn:aws:ssm:*:*:association/*","arn:aws:ssm:*:*:document/%s",
+                            %s]}]}"""
+                        .formatted(allowedDocument, NODES));
                 try (SsmClient user = AwsTestClients.create(SsmClient.builder(), credentials.accessKeyId(),
                         Region.US_EAST_1)) {
                     assertDoesNotThrow(() -> associate(user, allowedDocument));
@@ -96,13 +100,11 @@ class SsmCreateAssociationIamEnforcementIntegrationTest {
                 assertDoesNotThrow(() -> user.describeInstanceAssociationsStatus(r -> r.instanceId(node)));
                 for (Executable refused : List.<Executable>of(
                         () -> user.createAssociation(r -> r.name(document).instanceId(other)),
+                        () -> user.createAssociation(r -> r.name(document)
+                                .targets(t -> t.key("InstanceIds").values(other))),
                         () -> user.describeInstanceAssociationsStatus(r -> r.instanceId(other)))) {
                     assertAwsError("AccessDeniedException", 400, refused);
                 }
-                // AWS checks the node of the InstanceId parameter, not the ones Targets names.
-                String targeted = assertDoesNotThrow(() -> user.createAssociation(r -> r.name(document)
-                        .targets(t -> t.key("InstanceIds").values(other)))).associationDescription().associationId();
-                cleanup.register(() -> deleteAssociation(targeted));
             }
         }
     }
@@ -124,6 +126,6 @@ class SsmCreateAssociationIamEnforcementIntegrationTest {
     }
 
     private static void associate(SsmClient ssm, String document) {
-        ssm.createAssociation(r -> r.name(document).targets(t -> t.key("InstanceIds").values("i-0123456789abcdef0")));
+        ssm.createAssociation(r -> r.name(document).targets(t -> t.key("InstanceIds").values(INSTANCE)));
     }
 }
