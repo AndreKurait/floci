@@ -10507,8 +10507,11 @@ class EksClusterManagerTest {
         void aDriverImageThatFailsStillHandsTheOldVolumesToTheirProvisioner() {
             Mockito.doThrow(new IllegalStateException("build failed")).when(manager).blockStorageDriverDockerImage();
 
-            assertFalse(manager.reconcileBlockStorageDriverOnce(cluster, "cid", null));
+            List<String> messages = LogCapture.formattedFromThisThread(EksClusterManager.class,
+                    () -> assertFalse(manager.reconcileBlockStorageDriverOnce(cluster, "cid", null)));
 
+            assertTrue(messages.stream().anyMatch(message -> message.contains("cluster ebs: build failed")),
+                    messages::toString);
             Mockito.verify(manager).execInContainerForResult(eq("cid"),
                     eq(EksAutoModeBlockStorageDriver.relabelCommand()), anyInt());
         }

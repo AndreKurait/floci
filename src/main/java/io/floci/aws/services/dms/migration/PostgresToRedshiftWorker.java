@@ -2,6 +2,7 @@ package io.floci.aws.services.dms.migration;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceDatabase;
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
@@ -103,6 +104,7 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
             @Override
             public List<SourceTable> readTables(Connection connection, DmsMigrationRun migrationRun)
                     throws SQLException {
+                PostgresSuperuserSession.useCatalogOnly(connection);
                 return catalogReader.read(connection, migrationRun.tableMappings(), options);
             }
 
@@ -138,6 +140,7 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
         Map<TableName, ChangeTable> tables = new LinkedHashMap<>();
         try (BackendConnection source = endpointResolver.openSource(database)) {
             Connection connection = source.connection();
+            PostgresSuperuserSession.useCatalogOnly(connection);
             PostgresChangeSource.requireLogicalReplication(connection);
             List<SourceTable> selected = catalogReader.read(connection, run.tableMappings(),
                     PostgresSourceTypes.Options.from(run.sourceEndpoint().path("PostgreSQLSettings")));
@@ -166,6 +169,7 @@ public class PostgresToRedshiftWorker implements DmsMigrationWorker {
     public void releaseChanges(DmsMigrationRun run) throws Exception {
         SourceDatabase database = endpointResolver.resolvePostgresSource(run);
         try (BackendConnection source = endpointResolver.openSource(database)) {
+            PostgresSuperuserSession.useCatalogOnly(source.connection());
             PostgresChangeSource.dropPublication(source.connection(), publicationName(run));
             if (customSlot(run) == null) {
                 PostgresChangeSource.dropSlot(source.connection(), slotName(run));

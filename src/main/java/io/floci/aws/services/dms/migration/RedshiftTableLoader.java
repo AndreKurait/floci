@@ -1,5 +1,6 @@
 package io.floci.aws.services.dms.migration;
 
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
@@ -66,7 +67,7 @@ public class RedshiftTableLoader {
         properties.setProperty("password", target.password());
         properties.setProperty("connectTimeout", String.valueOf(CONNECT_TIMEOUT_SECONDS));
         properties.setProperty("socketTimeout", String.valueOf(SOCKET_TIMEOUT_SECONDS));
-        return opener.open(jdbcUrl, properties);
+        return PostgresSuperuserSession.catalogOnly(opener.open(jdbcUrl, properties));
     }
 
     public void prepareTable(Connection conn, TargetTable table, TaskSettings settings,
