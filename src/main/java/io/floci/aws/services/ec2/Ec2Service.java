@@ -8266,7 +8266,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             eni.setSubnetId(finalSubnetId);
                             eni.setVpcId(vpcId);
                             eni.setOwnerId(callerAccountId());
-                            eni.setDescription(suppliedEni != null ? suppliedEni.getDescription() : null);
+                            eni.setDescription(suppliedEni != null ? suppliedEni.getDescription()
+                                    : launchAddresses.description());
                             eni.setMacAddress(suppliedEni != null ? suppliedEni.getMacAddress() : randomMac());
                             eni.setPrivateIpAddress(privateIp);
                             eni.setPrivateDnsName(AwsRegions.ec2PrivateIpDnsName(privateIp, region));
@@ -32122,6 +32123,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(ip -> ip.getAssociation() != null && (ip.isPrimary() || !primaryOnly))
                 .map(ip -> property.apply(ip.getAssociation()))
                 .anyMatch(value -> value != null && matchesValue(values, value));
+    }
+
+    /** Reads the named interface without seeding defaults or persisting a stale attachment's release. */
+    NetworkInterface networkInterfaceForAttribute(String region, String id) {
+        return describeNetworkInterfaces(callerAccountId(), region, List.of(id), List.of(), 0, null, true, false)
+                .networkInterfaces().getFirst();
     }
 
     public NetworkInterfaceListResult describeNetworkInterfaces(String region, List<String> networkInterfaceIds,

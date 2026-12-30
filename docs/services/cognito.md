@@ -72,7 +72,8 @@ one of them is refused the same way, before the password is changed or the chall
 records that answer for `DeleteUserAttributes` and `sub`; Floci gives the same answer to the other operations and
 for `identities`, which AWS documents as not directly changeable without naming an error. `AdminLinkProviderForUser`
 and a federated sign-in add to `identities`. `AdminCreateUser` and a migration trigger may give a new user a `sub`
-that no user of the pool has, but not one that a user of the pool already has.
+that no user of the pool has, but not one that a user of the pool already has. They may not give a new user
+`identities`, which a pool's schema does not declare.
 
 `CreateUserPool` supports overriding several values using user-pool tags **only** at creation time:
 * `floci:override-id`, to pin the resulting `UserPool.Id`. It must not contain `::` or end with `:`, since Floci stores a pool's users under its id and `::`. Because a pinned id is caller-chosen it can be reused, which AWS never does. `DeleteUserPool` therefore deletes everything the pool owns (users, groups, app clients, resource servers, revoked token records and outstanding verification codes) so a pool recreated on the same id starts empty rather than inheriting the deleted pool's password hashes and client secrets.
@@ -604,7 +605,8 @@ For an app client with a secret, `SignUp`, `ConfirmSignUp`, `ResendConfirmationC
 ([Computing secret hash values](https://docs.aws.amazon.com/cognito/latest/developerguide/signing-up-users-in-your-app.html#cognito-user-pools-computing-secret-hash)).
 Without it, or with one that no secret of the client makes, they fail with `NotAuthorizedException`
 before the user or a code is looked at. For a client without a secret, a request with a
-`SecretHash` fails with `InvalidParameterException`. The managed login pages need none.
+`SecretHash` fails with `InvalidParameterException`, and so does a malformed `SecretHash` for any
+client. The managed login pages need none.
 
 When `VerificationMessageTemplate.DefaultEmailOption` is `CONFIRM_WITH_LINK`, `SignUp` and
 `ResendConfirmationCode` email `EmailSubjectByLink` and `EmailMessageByLink` (or Cognito's default
@@ -798,9 +800,11 @@ check is `NotAuthorizedException`.
 `ADMIN_NO_SRP_AUTH`, `USER_SRP_AUTH`, `USER_PASSWORD_AUTH`, `CUSTOM_AUTH`, `USER_AUTH`,
 `REFRESH_TOKEN_AUTH` and `REFRESH_TOKEN`.
 
-For an app client with a secret, `AuthParameters` needs a `SECRET_HASH` over the `USERNAME` it
-names. A token refresh names no user, so its hash is over the username in the user's tokens. Where
-users sign in with an email address or phone number instead of a username, that is their `sub`, as
+For an app client with a secret, `AuthParameters` and `ChallengeResponses` need a `SECRET_HASH` over
+the `USERNAME` they name. A challenge answer refused for its hash leaves the session for another
+answer. A token refresh names no user, so its hash is over the username in the user's tokens. In a
+pool whose users sign in with an email address or phone number instead of a username, it is over the
+user's `sub`, also for a user of an identity provider, whose username differs from it, as
 [AWS documents](https://docs.aws.amazon.com/cognito/latest/developerguide/signing-up-users-in-your-app.html#cognito-user-pools-computing-secret-hash).
 For a client without a secret, a sign-in, a token refresh or a challenge answer with a `SECRET_HASH`
 fails with `InvalidParameterException`.

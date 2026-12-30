@@ -7450,8 +7450,7 @@ public class Ec2QueryHandler {
             throw new AwsException("MissingParameter", "The request must contain the parameter Attribute", 400);
         }
         checkDryRun(p);
-        NetworkInterface ni = service.describeNetworkInterfaces(region, List.of(networkInterfaceId), Map.of())
-                .networkInterfaces().getFirst();
+        NetworkInterface ni = service.networkInterfaceForAttribute(region, networkInterfaceId);
         XmlBuilder xml = startResponse("DescribeNetworkInterfaceAttribute")
                 .elem("networkInterfaceId", ni.getNetworkInterfaceId());
         switch (attribute) {

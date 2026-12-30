@@ -1650,8 +1650,8 @@ class ElastiCacheServiceTest {
 
         restarted.restorePersistedRuntime().join();
 
-        verify(restartedContainers).tryStart(eq("grp"), anyString(), any());
-        verify(restartedContainers).tryStart(eq("cc"), anyString(), any());
+        verify(restartedContainers).tryStart(eq("111111111111_grp"), anyString(), any());
+        verify(restartedContainers).tryStart(eq("111111111111_cc"), anyString(), any());
         assertEquals(ReplicationGroupStatus.AVAILABLE,
                 groups.getForAccount(other, "grp").orElseThrow().getStatus());
         assertEquals(CacheClusterStatus.AVAILABLE,
@@ -1739,7 +1739,7 @@ class ElastiCacheServiceTest {
 
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("grp"), eq(AuthMode.PASSWORD), eq(16379), anyString(), anyInt(),
+        verify(proxyManager).startProxy(eq("111111111111_grp"), eq(AuthMode.PASSWORD), eq(16379), anyString(), anyInt(),
                 validator.capture());
         assertTrue(validator.getValue().validatePassword(null, "secret-token"));
         assertEquals("111111111111", validator.getValue().ownerAccountId(),
@@ -1782,7 +1782,7 @@ class ElastiCacheServiceTest {
 
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("cc"), eq(AuthMode.PASSWORD), eq(16379), anyString(), anyInt(),
+        verify(proxyManager).startProxy(eq("111111111111_cc"), eq(AuthMode.PASSWORD), eq(16379), anyString(), anyInt(),
                 validator.capture());
         assertTrue(validator.getValue().validatePassword(null, "secret-token"));
     }
@@ -1795,7 +1795,7 @@ class ElastiCacheServiceTest {
         svc.createReplicationGroup("grp", "test", AuthMode.PASSWORD, "secret-token", "us-east-1");
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("grp"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
+        verify(proxyManager).startProxy(eq("111111111111_grp"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
                 validator.capture());
 
         // The proxy authenticates on its own thread, where the store falls back to the default account.
@@ -1824,7 +1824,8 @@ class ElastiCacheServiceTest {
         svc.modifyReplicationGroup("grp", List.of("app-group"), null);
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("grp"), any(), anyInt(), anyString(), anyInt(), validator.capture());
+        verify(proxyManager).startProxy(eq("111111111111_grp"), any(), anyInt(), anyString(), anyInt(),
+                validator.capture());
 
         account.set("000000000000");
         assertEquals(List.of(group.getArn(), member.getArn()), validator.getValue().connectResources("iam-app"));
@@ -1847,7 +1848,8 @@ class ElastiCacheServiceTest {
         svc.modifyReplicationGroup("grp", List.of("app-group"), null);
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("grp"), any(), anyInt(), anyString(), anyInt(), validator.capture());
+        verify(proxyManager).startProxy(eq("111111111111_grp"), any(), anyInt(), anyString(), anyInt(),
+                validator.capture());
 
         // The proxy authenticates on its own thread, where the store falls back to the default account.
         account.set("000000000000");
@@ -1992,7 +1994,7 @@ class ElastiCacheServiceTest {
         svc.modifyReplicationGroup("grp", null, List.of("redis-users"));
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("grp"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
+        verify(proxyManager).startProxy(eq("111111111111_grp"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
                 validator.capture());
 
         // ModifyReplicationGroup does not restart the proxy, which reads the mode on its own
@@ -2009,7 +2011,7 @@ class ElastiCacheServiceTest {
         svc.createCacheCluster(cacheClusterRequest("cc", "redis", null, AuthMode.PASSWORD, "secret-token", null));
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("cc"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
+        verify(proxyManager).startProxy(eq("111111111111_cc"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
                 validator.capture());
 
         // The proxy authenticates on its own thread, where the store falls back to the default account.

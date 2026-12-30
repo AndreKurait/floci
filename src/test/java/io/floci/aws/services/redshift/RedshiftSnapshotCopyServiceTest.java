@@ -10,9 +10,13 @@ import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
@@ -104,6 +108,48 @@ class RedshiftSnapshotCopyServiceTest {
         assertTrue(fixture.copies().scanForAccount(ACCOUNT, key -> true).isEmpty());
         assertFalse(Files.exists(copiedDump));
         assertTrue(fixture.snapshots().getForAccount(ACCOUNT, "nightly").isPresent());
+    }
+
+    /** The source without an ARN was stored before snapshots recorded one, so the Regions it was copied to tell. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aCopysRegionNeitherDeletesNorChangesTheSourceOnceTheCopyIsGone(boolean sourceHasAnArn) throws IOException {
+        Fixture fixture = fixture();
+        seedCluster(fixture, "warehouse", Instant.now().minusSeconds(60));
+        fixture.service(SOURCE).createSnapshot("nightly", "warehouse");
+        fixture.service(SOURCE).runSnapshotCopies(Instant.now());
+        Snapshot stored = fixture.snapshots().getForAccount(ACCOUNT, "nightly").orElseThrow();
+        stored.setSnapshotCreateTime(Instant.now().minus(Duration.ofDays(30)));
+        if (!sourceHasAnArn) {
+            stored.setSnapshotArn(null);
+        }
+        fixture.snapshots().putForAccount(ACCOUNT, "nightly", stored);
+        RedshiftService destination = fixture.service(DESTINATION);
+        destination.deleteSnapshot("nightly", "warehouse");
+
+        List<Executable> calls = List.of(() -> destination.deleteSnapshot("nightly", "warehouse"),
+                () -> destination.modifyClusterSnapshot("nightly", 90),
+                () -> destination.modifyClusterSnapshot("nightly", 1, true));
+        for (Executable call : calls) {
+            AwsRefusals.assertRefused("ClusterSnapshotNotFound", 404, "Snapshot nightly not found", call);
+        }
+
+        Snapshot source = fixture.snapshots().getForAccount(ACCOUNT, "nightly").orElseThrow();
+        assertEquals("backup contents", Files.readString(Path.of(source.getSqlDump())));
+        assertEquals(-1, source.getManualSnapshotRetentionPeriod());
+        assertEquals("deleted", fixture.service(SOURCE).deleteSnapshot("nightly").getStatus());
+    }
+
+    @Test
+    void aSnapshotThatWasNeverCopiedIsDeletedInItsOwnRegionAlone() {
+        Fixture fixture = fixture();
+        seedCluster(fixture, "warehouse", SOURCE, null, null);
+        fixture.service(SOURCE).createSnapshot("nightly", "warehouse");
+
+        AwsRefusals.assertRefused("ClusterSnapshotNotFound", 404, "Snapshot nightly not found",
+                () -> fixture.service(DESTINATION).deleteSnapshot("nightly"));
+
+        assertEquals("deleted", fixture.service(SOURCE).deleteSnapshot("nightly").getStatus());
     }
 
     @Test
