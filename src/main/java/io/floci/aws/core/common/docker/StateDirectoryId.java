@@ -5,6 +5,7 @@ import com.github.dockerjava.api.command.InspectVolumeResponse;
 import com.github.dockerjava.api.command.ListVolumesResponse;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.core.docker.FlociLabels;
 import io.floci.core.storage.StorageFactory;
 import io.floci.core.storage.StorageSettings;
 import io.quarkus.runtime.StartupEvent;
@@ -34,7 +35,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The ID of this Floci's state directory, which {@link FlociOwnership} puts on what Floci creates in Docker, so that a
@@ -51,6 +54,8 @@ import java.util.regex.Pattern;
  * alone. A Floci that cannot make these volumes does without its ID.
  *
  * <p>The file also keeps what stands for the port in the names of Docker networks ({@link FlociOwnership#namePort}).
+ *
+ * <p>A Floci in memory that reads seed files has no ID, and remembers which volumes stood before it made one.
  */
 @ApplicationScoped
 public class StateDirectoryId {
@@ -83,7 +88,7 @@ public class StateDirectoryId {
     }
 
     void load() {
-        RUNS.put(config.storage().persistentPath(), new Run(null, null, dockerClient));
+        RUNS.put(config.storage().persistentPath(), new Run(null, null, dockerClient, standing()));
         if (!PERSISTENT_MODES.contains(config.storage().mode())) {
             return;
         }
@@ -109,6 +114,30 @@ public class StateDirectoryId {
             return;
         }
         RUNS.put(config.storage().persistentPath(), new Run(kept.id(), kept.namePort(), dockerClient));
+    }
+
+    /**
+     * Takes the name of a volume that a record from a seed file can be on: one of Floci's that stands now, before any
+     * bean makes one, or any where Docker does not answer. None without {@code storage.memory.load-on-start}.
+     */
+    private Predicate<String> standing() {
+        if (!StorageSettings.MEMORY.equals(config.storage().mode()) || !config.storage().memory().loadOnStart()) {
+            return name -> false;
+        }
+        try {
+            return volumes(dockerClient, FlociLabels.MANAGED).stream().map(InspectVolumeResponse::getName)
+                    .collect(Collectors.toUnmodifiableSet())::contains;
+        } catch (RuntimeException e) {
+            // A Docker that is not there comes as one of no more specific type.
+            LOG.debugv("Could not ask Docker which volumes are there, so this run removes none: {0}", e.getMessage());
+            return name -> true;
+        }
+    }
+
+    /** Whether a record that this run read from a seed file can be on the volume {@code name} ({@link #standing}). */
+    static boolean stoodAtStart(EmulatorConfig config, String name) {
+        Run run = run(config);
+        return run != null && run.stood().test(name);
     }
 
     /** Leaves a volume for each port the directory was used on before, and none for the port it is used on now. */
@@ -252,12 +281,19 @@ public class StateDirectoryId {
 
     /**
      * What this process found at its start: ID and port are null without a file, the ID alone when Docker failed.
-     * {@code leftAlone} are the other state directories whose containers and volumes it has left alone since.
+     * {@code stood} is what {@link #standing} answered; {@code leftAlone} are the other state directories whose
+     * containers and volumes it has left alone since.
      */
-    private record Run(String id, String namePort, DockerClient docker, Set<String> leftAlone) {
+    private record Run(String id, String namePort, DockerClient docker, Predicate<String> stood,
+                       Set<String> leftAlone) {
 
+        Run(String id, String namePort, DockerClient docker, Predicate<String> stood) {
+            this(id, namePort, docker, stood, ConcurrentHashMap.newKeySet());
+        }
+
+        /** Of a Floci with a state directory. */
         Run(String id, String namePort, DockerClient docker) {
-            this(id, namePort, docker, ConcurrentHashMap.newKeySet());
+            this(id, namePort, docker, name -> false);
         }
     }
 

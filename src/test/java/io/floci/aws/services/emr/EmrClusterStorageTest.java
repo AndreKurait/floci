@@ -6878,6 +6878,27 @@ class EmrClusterStorageTest {
         verify(lifecycle).removeOwnedVolumeOutcome(storage.volumes("j-2").home());
     }
 
+    // Catches: a reset removes the data of a cluster from seed files where an earlier version of Floci made its
+    // volumes, whose labels name no state directory.
+    @Test
+    void aResetLeavesTheVolumesThatStoodBeforeARunOnSeedFiles(@TempDir Path directory) {
+        Map<String, String> unnamed = new HashMap<>(ContainerStorageHelper.defaultLabels(config));
+        unnamed.putAll(ownedLabels("j-1", "123456789012", "emr-storage"));
+        StateDirectories.startOnSeedFiles(directory, config, StateDirectories.docker(Map.of("before", unnamed)));
+        InspectVolumeResponse before = nodeVolume("before", HOST, true);
+        when(before.getLabels()).thenReturn(unnamed);
+        InspectVolumeResponse made = nodeVolume("made", HOST, true);
+        when(made.getLabels()).thenReturn(unnamed);
+        dockerHas(List.of(), List.of());
+        nodeVolumes(before, made);
+
+        storage.removeAllBut(Set.of());
+        storage.removeHistoriesBut(Set.of());
+
+        verify(lifecycle, times(2)).removeOwnedVolumeOutcome("made");
+        verify(lifecycle, never()).removeOwnedVolumeOutcome("before");
+    }
+
     // Catches: a volume that may be a state directory's is removed because Docker did not say.
     @Test
     void aRunInMemoryTriesAVolumeAgainWhoseLabelsDockerDoesNotSay() {

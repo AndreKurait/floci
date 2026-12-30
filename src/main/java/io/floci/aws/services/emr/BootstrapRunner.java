@@ -37,6 +37,13 @@ public interface BootstrapRunner {
     void removeImages(Set<String> kept);
 
     /**
+     * Tells which {@code images}, by id, the clusters on record name as Floci starts. One that keeps its state in
+     * memory read these records from seed files, and leaves the images to the next run that reads them.
+     */
+    default void namedAtStart(Set<String> images) {
+    }
+
+    /**
      * A cluster's bootstrap on one of its nodes: its cluster's id, which with the node names its container and its
      * image; its account and Region; its release, and the image template and Docker network to run it in (a null
      * template is the release's public EMR Serverless image, a null network the global default); the role of its EC2

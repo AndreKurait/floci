@@ -6,6 +6,7 @@ import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.core.docker.FlociLabels;
 import io.floci.core.storage.StorageFactory;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.BeforeEach;
@@ -136,6 +137,50 @@ class FlociOwnershipTest {
         assertFalse(FlociOwnership.seededByState(StateDirectories.start(second, null, 4566, docker), created));
     }
 
+    /** An earlier version of Floci wrote no state directory on its volumes. */
+    @Test
+    void aRunOnSeedFilesKeepsTheVolumesThatStoodBeforeIt() {
+        Map<String, String> unnamed = unnamed(4566);
+        Map<String, String> others = unnamed(4577);
+        volumes.put("standing", unnamed);
+        volumes.put("floci-rds-0a1b2c", Map.of(FlociLabels.MANAGED, "true"));
+        volumes.put("another-flocis", others);
+        EmulatorConfig seeded = StateDirectories.startOnSeedFiles(first, 4566, docker);
+        volumes.put("made", unnamed);
+
+        assertTrue(FlociOwnership.seededVolume(seeded, "standing", unnamed));
+        assertTrue(FlociOwnership.seededVolume(seeded, "floci-rds-0a1b2c", volumes.get("floci-rds-0a1b2c")));
+        assertFalse(FlociOwnership.seededVolume(seeded, "made", unnamed));
+        assertFalse(FlociOwnership.seededVolume(seeded, "another-flocis", others));
+        assertFalse(FlociOwnership.seededVolume(seeded, "standing", Map.of()), "it is gone by now");
+        assertFalse(FlociOwnership.seededVolume(StateDirectories.startInMemory(first, 4566, docker), "standing",
+                unnamed));
+        assertFalse(FlociOwnership.seededVolume(StateDirectories.start(first, null, 4566, docker), "standing",
+                unnamed));
+    }
+
+    /** Without Docker's answer at the start, what stood then and what the run made can't be told apart. */
+    @Test
+    void aRunOnSeedFilesKeepsEveryVolumeWhereDockerDidNotAnswerAtItsStart() {
+        Map<String, String> unnamed = unnamed(4566);
+        DockerClient away = mock(DockerClient.class);
+        when(away.listVolumesCmd()).thenThrow(new IllegalStateException("no Docker"));
+
+        assertTrue(FlociOwnership.seededVolume(StateDirectories.startOnSeedFiles(first, 4566, away), "any", unnamed));
+        assertFalse(FlociOwnership.seededVolume(StateDirectories.startInMemory(first, 4566, away), "any", unnamed));
+    }
+
+    @Test
+    void aNameAStateDirectoryKeepsIsRefusedWithWhatFreesIt() {
+        String rest = " it again, so remove it (docker rm x) only if that directory is gone. Set"
+                + " floci.docker.resource-namespace so this Floci uses its own names";
+
+        assertEquals(". A Floci started on the state directory with the ID 0a1b uses" + rest,
+                FlociOwnership.usedAgain(Map.of(ContainerStorageHelper.STATE_LABEL, "team/0a1b"), "docker rm x"));
+        assertEquals(". A Floci started on the state directory this one read its records from can use" + rest,
+                FlociOwnership.usedAgain(Map.of(), "docker rm x"));
+    }
+
     @Test
     void aLeftoverThatNamesNoStateDirectoryIsLeftToNoOther() {
         Map<String, String> inMemory = FlociOwnership.labels(inMemory(4566));
@@ -252,6 +297,12 @@ class FlociOwnershipTest {
         Map<String, String> labels = new HashMap<>(ContainerStorageHelper.defaultLabels(config));
         labels.putAll(with(owner));
         return labels;
+    }
+
+    /** The labels of a volume that a Floci on {@code port} created without a state directory. */
+    private Map<String, String> unnamed(int port) {
+        EmulatorConfig config = StateDirectories.startInMemory(directory, port, docker);
+        return stored(config, FlociOwnership.labels(config));
     }
 
     private static Map<String, String> with(Map<String, String> owner) {

@@ -9,13 +9,18 @@ import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.FlociLabels;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Answers.RETURNS_DEEP_STUBS;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -116,11 +121,32 @@ class ContainerStorageHelperOwnedRemovalTest {
     }
 
     private void remove(boolean strict) {
+        remove(strict, config, manager, NAME);
+    }
+
+    private static void remove(boolean strict, EmulatorConfig config, ContainerLifecycleManager manager, String name) {
         if (strict) {
-            ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, manager, NAME);
+            ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, manager, name);
         } else {
-            ContainerStorageHelper.removeOwnedNamedVolume(config, manager, NAME);
+            ContainerStorageHelper.removeOwnedNamedVolume(config, manager, name);
         }
+    }
+
+    /** A volume that an earlier version of Floci created names no state directory, and a seed file can name it. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRunOnSeedFilesRemovesWhatItMadeAndKeepsWhatStoodBefore(boolean strict, @TempDir Path directory) {
+        Map<String, Map<String, String>> volumes = new HashMap<>(Map.of("before", labels(OWNER)));
+        DockerClient daemon = StateDirectories.docker(volumes);
+        EmulatorConfig seeded = StateDirectories.startOnSeedFiles(directory, Integer.parseInt(OWNER), daemon);
+        ContainerLifecycleManager lifecycle = new ContainerLifecycleManager(daemon, daemon,
+                mock(ImageCacheService.class), mock(ContainerDetector.class), seeded);
+        volumes.put("made", labels(OWNER));
+
+        remove(strict, seeded, lifecycle, "before");
+        remove(strict, seeded, lifecycle, "made");
+
+        assertEquals(Set.of("before"), volumes.keySet());
     }
 
     @Test

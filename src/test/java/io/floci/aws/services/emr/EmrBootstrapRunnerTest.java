@@ -31,6 +31,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -508,6 +510,22 @@ class EmrBootstrapRunnerTest {
         verify(lifecycle).removeImage(madeId);
         verify(lifecycle, never()).removeImage(IMAGE_ID);
         verify(lifecycle, never()).removeImage(unknownId);
+    }
+
+    // Catches: as above, but where an earlier version of Floci made the image, whose labels name no state directory.
+    @ParameterizedTest
+    @CsvSource({"memory, false", "persistent, true"})
+    void onlyARunInMemoryKeepsTheImagesItsRecordsNamedAsItStarted(String mode, boolean goes) {
+        when(config.storage().mode()).thenReturn(mode);
+        Image named = mock(Image.class);
+        when(named.getId()).thenReturn(IMAGE_ID);
+        when(docker.listImagesCmd().withLabelFilter(anyMap()).exec()).thenReturn(List.of(named));
+        when(docker.inspectImageCmd(IMAGE_ID).exec().getConfig().getLabels()).thenReturn(Map.of());
+        runner.namedAtStart(Set.of(IMAGE_ID));
+
+        runner.removeImages(Set.of());
+
+        verify(lifecycle, times(goes ? 1 : 0)).removeImage(IMAGE_ID);
     }
 
     // Catches: a closed account's bootstrap runs on, or is taken for over while it may still leave its image.

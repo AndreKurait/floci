@@ -18,6 +18,7 @@ import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
+import io.floci.core.docker.FlociLabels;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -60,12 +61,16 @@ class EksStandingClusterTest {
 
     @BeforeEach
     void setUp() {
-        config = StateDirectories.start(directory, null, 4566, StateDirectories.docker(new HashMap<>()));
+        configure(StateDirectories.start(directory, null, 4566, StateDirectories.docker(new HashMap<>())));
+        when(containerBuilder.newContainer(anyString())).thenThrow(new IllegalStateException("the name is free"));
+        cluster.setName("demo");
+    }
+
+    private void configure(EmulatorConfig started) {
+        config = started;
         when(config.defaultAccountId()).thenReturn("000000000000");
         when(config.services().eks().defaultImage()).thenReturn("rancher/k3s:v1.36.0-k3s1");
         when(config.services().eks().imageTemplate()).thenReturn(Optional.empty());
-        when(containerBuilder.newContainer(anyString())).thenThrow(new IllegalStateException("the name is free"));
-        cluster.setName("demo");
     }
 
     /** A cluster created while no Docker answered is on record without a node, and gets its first one at a restore. */
@@ -134,6 +139,39 @@ class EksStandingClusterTest {
 
         assertEquals("the name is free", refusal(docker));
         verify(docker).removeContainerCmd(SharedDaemon.HELD_ID);
+    }
+
+    /** The volume of a cluster that a seed file named, created by an earlier version of Floci, stays at its delete. */
+    @Test
+    void aRunOnSeedFilesStartsNoNewClusterOnAVolumeThatStoodBefore() {
+        Map<String, String> before = labels(null);
+        before.remove(ContainerStorageHelper.STATE_LABEL);
+        before.putAll(FlociLabels.defaultLabels("aws", ""));
+        configure(StateDirectories.startOnSeedFiles(directory, 4566, StateDirectories.docker(Map.of(NAME, before))));
+        DockerClient docker = SharedDaemon.holding("another-container", Map.of());
+        addVolume(docker, before);
+
+        assertEquals("The volume " + NAME + " has the data of another cluster. A Floci started on the state directory"
+                + " this one read its records from can use it again, so remove it (docker rm -f -v " + NAME
+                + "; docker volume rm " + NAME + ") only if that directory is gone. Set floci.docker.resource-namespace"
+                + " so this Floci uses its own names", refusal(docker));
+        assertNothingRemoved(docker);
+    }
+
+    /** As for the label: a cluster on record that was never ready, whose node a run on seed files makes again. */
+    @Test
+    void freshDataForANodeDeletesNoVolumeThatStoodBeforeARunOnSeedFiles() {
+        DockerClient docker = SharedDaemon.holding("another-container", Map.of());
+        cluster.setDockerName(NAME);
+        Map<String, String> before = new HashMap<>(manager(docker).dataVolumeIdentity(cluster));
+        before.putAll(FlociLabels.defaultLabels("aws", ""));
+        before.remove(ContainerStorageHelper.STATE_LABEL);
+        configure(StateDirectories.startOnSeedFiles(directory, 4566, StateDirectories.docker(Map.of(NAME, before))));
+        addVolume(docker, before);
+
+        assertEquals("Volume " + NAME + " belongs to another state directory; it is kept", assertThrows(
+                IllegalStateException.class, () -> manager(docker).removeClusterDataVolume(cluster)).getMessage());
+        assertNothingRemoved(docker);
     }
 
     private EksClusterManager manager(DockerClient docker) {

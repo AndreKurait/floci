@@ -884,7 +884,7 @@ public final class ContainerStorageHelper {
     }
 
     /**
-     * Whether a data volume that would go with its resource stays, as {@link FlociOwnership#seededByState} says. Throws
+     * Whether a data volume that would go with its resource stays, as {@link FlociOwnership#seededVolume} says. Throws
      * when Docker does not say what labels it has.
      */
     public static boolean seededByState(
@@ -892,11 +892,11 @@ public final class ContainerStorageHelper {
             ContainerLifecycleManager lifecycleManager,
             String volumeName) {
         if (!"memory".equals(config.storage().mode())
-                || !FlociOwnership.seededByState(config, lifecycleManager.volumeLabelsStrict(volumeName))) {
+                || !FlociOwnership.seededVolume(config, volumeName, lifecycleManager.volumeLabelsStrict(volumeName))) {
             return false;
         }
-        LOG.infov("Kept Docker volume {0}: it has the data of the state directory Floci loaded its record from."
-                + " Remove it yourself if that directory is gone: docker volume rm {0}", volumeName);
+        LOG.infov("Kept Docker volume {0}: a Floci started on the state directory that this one read its records from"
+                + " can use it again. Remove it yourself if that directory is gone: docker volume rm {0}", volumeName);
         return true;
     }
 

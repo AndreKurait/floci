@@ -1247,14 +1247,16 @@ public class EksClusterManager
 
     /**
      * Fails where another state directory keeps the data volume or the node under {@code name}, for a cluster that has
-     * neither yet. Docker says whose they are, or it fails too.
+     * neither yet, as where a run in memory has kept the volume of a cluster that a seed file named. Docker says whose
+     * they are, or it fails too.
      */
     private void requireNotKeptByAnotherState(String name) {
         Optional<Map<String, String>> volume = lifecycleManager.tryVolumeLabels(name);
         if (volume.isEmpty() && !Optional.of(false).equals(lifecycleManager.tryVolumePresent(name))) {
             throw new IllegalStateException("Could not read the labels of volume " + name + "; it is kept");
         }
-        if (volume.isPresent() && FlociOwnership.keptByAnotherState(config, volume.get())) {
+        if (volume.isPresent() && (FlociOwnership.keptByAnotherState(config, volume.get())
+                || FlociOwnership.seededVolume(config, name, volume.get()))) {
             throw new IllegalStateException("The volume " + name + " has the data of another cluster"
                     + FlociOwnership.usedAgain(volume.get(), "docker rm -f -v " + name + "; docker volume rm " + name));
         }
@@ -5426,7 +5428,8 @@ public class EksClusterManager
             }
             throw new IllegalStateException("Could not read the labels of volume " + volumeName + "; it is kept");
         }
-        if (FlociOwnership.keptByAnotherState(config, labels.get())) {
+        if (FlociOwnership.keptByAnotherState(config, labels.get())
+                || FlociOwnership.seededVolume(config, volumeName, labels.get())) {
             throw new IllegalStateException("Volume " + volumeName + " belongs to another state directory; it is kept");
         }
         if (FlociOwnership.owns(config, labels.get())) {

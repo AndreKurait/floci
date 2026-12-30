@@ -654,8 +654,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
         }
         Set<String> histories = historiesKept();
-        if (bootstrapRunner != null && config.services().emr().reconcileContainersOnStartup()) {
-            bootstrapRunner.removeImages(imagesInUse);
+        if (bootstrapRunner != null) {
+            bootstrapRunner.namedAtStart(imagesInUse);
+            if (config.services().emr().reconcileContainersOnStartup()) {
+                bootstrapRunner.removeImages(imagesInUse);
+            }
         }
         if (clusterStorage != null && config.services().emr().reconcileContainersOnStartup()) {
             clusterStorage.removeAllBut(clustersUp);

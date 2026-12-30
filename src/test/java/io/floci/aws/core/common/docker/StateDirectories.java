@@ -2,10 +2,12 @@ package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CreateVolumeCmd;
+import com.github.dockerjava.api.command.InspectVolumeCmd;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
 import com.github.dockerjava.api.command.ListVolumesCmd;
 import com.github.dockerjava.api.command.ListVolumesResponse;
 import com.github.dockerjava.api.command.RemoveVolumeCmd;
+import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.core.storage.StorageFactory;
 
@@ -63,6 +65,21 @@ public final class StateDirectories {
         return start(directory, config, docker);
     }
 
+    /** {@link #startInMemory} for a Floci that reads the files of {@code directory} first. */
+    public static EmulatorConfig startOnSeedFiles(Path directory, int port, DockerClient docker) {
+        EmulatorConfig config = config(directory, null, port);
+        startOnSeedFiles(directory, config, docker);
+        return config;
+    }
+
+    /** {@link #startOnSeedFiles(Path, int, DockerClient)} with a configuration of the test's own. */
+    public static void startOnSeedFiles(Path directory, EmulatorConfig config, DockerClient docker) {
+        when(config.storage().mode()).thenReturn("memory");
+        when(config.storage().persistentPath()).thenReturn(directory.toString());
+        when(config.storage().memory().loadOnStart()).thenReturn(true);
+        start(directory, config, docker);
+    }
+
     private static EmulatorConfig start(Path directory, EmulatorConfig config, DockerClient docker) {
         StorageFactory storage = mock(StorageFactory.class);
         when(storage.file(anyString())).thenAnswer(call -> directory.resolve(call.<String>getArgument(0)));
@@ -84,10 +101,7 @@ public final class StateDirectories {
                 List<InspectVolumeResponse> found = new ArrayList<>();
                 volumes.forEach((name, labels) -> {
                     if (filters.stream().allMatch(filter -> carries(labels, filter))) {
-                        InspectVolumeResponse volume = mock(InspectVolumeResponse.class);
-                        when(volume.getName()).thenReturn(name);
-                        when(volume.getLabels()).thenReturn(labels);
-                        found.add(volume);
+                        found.add(volume(name, labels));
                     }
                 });
                 ListVolumesResponse response = mock(ListVolumesResponse.class);
@@ -95,6 +109,17 @@ public final class StateDirectories {
                 return response;
             });
             return list;
+        });
+        when(docker.inspectVolumeCmd(anyString())).thenAnswer(call -> {
+            String name = call.getArgument(0);
+            InspectVolumeCmd inspect = mock(InspectVolumeCmd.class);
+            when(inspect.exec()).thenAnswer(ignored -> {
+                if (!volumes.containsKey(name)) {
+                    throw new NotFoundException("no such volume");
+                }
+                return volume(name, volumes.get(name));
+            });
+            return inspect;
         });
         when(docker.createVolumeCmd()).thenAnswer(ignored -> {
             Map<String, Object> asked = new TreeMap<>();
@@ -125,6 +150,13 @@ public final class StateDirectories {
             return remove;
         });
         return docker;
+    }
+
+    private static InspectVolumeResponse volume(String name, Map<String, String> labels) {
+        InspectVolumeResponse volume = mock(InspectVolumeResponse.class);
+        when(volume.getName()).thenReturn(name);
+        when(volume.getLabels()).thenReturn(labels);
+        return volume;
     }
 
     private static boolean carries(Map<String, String> labels, String filter) {

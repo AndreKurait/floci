@@ -3891,8 +3891,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         try {
             for (InspectVolumeResponse volume : FlociOwnership.listVolumes(config, lifecycleManager.getDockerClient(),
                     Map.of(ContainerStorageHelper.COMPONENT_LABEL, HISTORY_COMPONENT))) {
-                Map<String, String> labels = volume.getLabels() != null ? volume.getLabels() : Map.of();
-                if (goes(labels, kept)) {
+                if (goes(volume, kept)) {
                     removeOwnedVolume(volume.getName());
                     // Its network, named as it is, with Floci's container off it first.
                     detachFloci(volume.getName());
@@ -4272,8 +4271,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         try {
             for (InspectVolumeResponse volume : FlociOwnership.listVolumes(config, lifecycleManager.getDockerClient(),
                     Map.of(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT))) {
-                Map<String, String> labels = volume.getLabels() != null ? volume.getLabels() : Map.of();
-                if (goes(labels, kept)) {
+                if (goes(volume, kept)) {
                     removeOwnedVolume(volume.getName());
                 }
             }
@@ -4285,6 +4283,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     // Whether what carries labels goes in a sweep that leaves the clusters in kept.
     private boolean goes(Map<String, String> labels, Set<String> kept) {
         return !isIn(kept, labels) && !FlociOwnership.keptByAnotherState(config, labels);
+    }
+
+    // As above, but for a volume that stood before a run in memory that reads seed files.
+    private boolean goes(InspectVolumeResponse volume, Set<String> kept) {
+        Map<String, String> labels = volume.getLabels() != null ? volume.getLabels() : Map.of();
+        return goes(labels, kept) && !FlociOwnership.seededVolume(config, volume.getName(), labels);
     }
 
     // An immutable set refuses a null lookup, which would end the sweep at an object without the label.

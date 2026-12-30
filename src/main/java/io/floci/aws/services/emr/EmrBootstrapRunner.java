@@ -109,6 +109,7 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown, A
     private final EmrRoleTrust roleTrust;
     private final ServiceRoleS3Access s3Access;
     private final EmulatorConfig config;
+    private volatile Set<String> namedAtStart = Set.of();
 
     public EmrBootstrapRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                               LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
@@ -410,11 +411,20 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown, A
         }
     }
 
+    @Override
+    public void namedAtStart(Set<String> images) {
+        namedAtStart = Set.copyOf(images);
+    }
+
     // Whether a Floci in memory leaves the image: it is of a cluster whose record it loaded at its start, whose nodes a
-    // Floci started on that state directory again runs from it.
+    // Floci started on that state directory again runs from it. Its labels name no directory where an earlier version
+    // of Floci made it.
     private boolean seededByState(String image) {
         if (!"memory".equals(config.storage().mode())) {
             return false;
+        }
+        if (namedAtStart.contains(image)) {
+            return true;
         }
         try {
             ContainerConfig made = lifecycleManager.getDockerClient().inspectImageCmd(image).exec().getConfig();
