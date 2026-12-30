@@ -34,6 +34,7 @@ import java.util.function.Supplier;
 public final class RequestBodyReader {
 
     private static final Logger LOG = Logger.getLogger(RequestBodyReader.class);
+    private static final ObjectMapper JSON_MAPPER = JacksonConfig.LARGE_PAYLOAD_MAPPER;
     private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     /** The first bytes of a CBOR list, map or tagged item: major types 4 to 6 (RFC 8949, section 3.1). */
     private static final int CBOR_FIRST_LIST = 0x80;
@@ -86,10 +87,10 @@ public final class RequestBodyReader {
     }
 
     /** The buffered JSON or CBOR input object, refusing unreadable input instead of choosing a default owner. */
-    public static JsonNode objectDocument(ContainerRequestContext ctx, ObjectMapper objectMapper) {
-        JsonNode document = parsed(ctx, buffer(ctx), objectMapper);
+    public static JsonNode objectDocument(ContainerRequestContext ctx) {
+        JsonNode document = parsed(ctx, buffer(ctx));
         if (document == null || document.isMissingNode()) {
-            return objectMapper.createObjectNode();
+            return JSON_MAPPER.createObjectNode();
         }
         if (!document.isObject()) {
             throw new AwsException("SerializationException", "Request body must be an object", 400);
@@ -104,11 +105,11 @@ public final class RequestBodyReader {
      * where the operation reads its members from one, or may on a route no model describes, since a request is never
      * decided on fewer members than it may be served with; in {@link #decide}, once the request is decided.
      */
-    public static JsonNode document(ContainerRequestContext ctx, byte[] body, ObjectMapper json) {
+    public static JsonNode document(ContainerRequestContext ctx, byte[] body) {
         try {
-            return parsed(ctx, body, json);
+            return parsed(ctx, body);
         } catch (AwsException e) {
-            if (takesDocument(ctx, body, json)) {
+            if (takesDocument(ctx, body)) {
                 return refused(ctx, e);
             }
             LOG.debugv(e, "Request body is no document, and its operation reads none");
@@ -117,9 +118,9 @@ public final class RequestBodyReader {
     }
 
     /** As {@link #document}, refusing any body that is no document. */
-    public static JsonNode requiredDocument(ContainerRequestContext ctx, byte[] body, ObjectMapper json) {
+    public static JsonNode requiredDocument(ContainerRequestContext ctx, byte[] body) {
         try {
-            return parsed(ctx, body, json);
+            return parsed(ctx, body);
         } catch (AwsException e) {
             return refused(ctx, e);
         }
@@ -153,12 +154,12 @@ public final class RequestBodyReader {
         return null;
     }
 
-    private static JsonNode parsed(ContainerRequestContext ctx, byte[] body, ObjectMapper json) {
+    private static JsonNode parsed(ContainerRequestContext ctx, byte[] body) {
         if (body == null || body.length == 0) {
             return null;
         }
         try {
-            return readTree(decompressed(ctx, body), json);
+            return readTree(decompressed(ctx, body));
         } catch (IOException | JacksonException e) {
             LOG.debugv(e, "Request body is no JSON or CBOR document");
             throw new AwsException("SerializationException", "Unable to parse request body", 400);
@@ -172,7 +173,7 @@ public final class RequestBodyReader {
      * {@code body}, which is no document, is refused there when a handler may still read one from it
      * ({@link #holdsAnObject}).
      */
-    private static boolean takesDocument(ContainerRequestContext ctx, byte[] body, ObjectMapper json) {
+    private static boolean takesDocument(ContainerRequestContext ctx, byte[] body) {
         WireProtocol protocol = ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
                 ? claim.protocol() : null;
         if (protocol != null && protocol != WireProtocol.REST) {
@@ -183,7 +184,7 @@ public final class RequestBodyReader {
             return false;
         }
         IamActionRegistry.RouteMembers route = IamActionRegistry.routeMembers(operation, ctx);
-        return route.model() == null ? holdsAnObject(ctx, body, json) : !route.documented() && !route.rawBody();
+        return route.model() == null ? holdsAnObject(ctx, body) : !route.documented() && !route.rawBody();
     }
 
     /**
@@ -191,11 +192,11 @@ public final class RequestBodyReader {
      * bytes, and one holding invalid UTF-8 from its text, where that is replaced. So may a handler from a body past the
      * limits it is read in here. A form or a Protobuf message is no JSON either way.
      */
-    private static boolean holdsAnObject(ContainerRequestContext ctx, byte[] body, ObjectMapper json) {
+    private static boolean holdsAnObject(ContainerRequestContext ctx, byte[] body) {
         try {
             byte[] sent = decompressed(ctx, body);
-            return isObject(() -> json.readTree(sent))
-                    || isObject(() -> json.readTree(new String(sent, StandardCharsets.UTF_8)));
+            return isObject(() -> JSON_MAPPER.readTree(sent))
+                    || isObject(() -> JSON_MAPPER.readTree(new String(sent, StandardCharsets.UTF_8)));
         } catch (AwsException e) {
             LOG.debugv(e, "Request body does not decompress, or to more than is read of one");
             return true;
@@ -229,13 +230,13 @@ public final class RequestBodyReader {
      * its type gives, and its invalid bytes are replaced by some operations and refused by others, so a body with any
      * holds no document.
      */
-    static JsonNode readTree(byte[] body, ObjectMapper json) throws IOException {
+    static JsonNode readTree(byte[] body) throws IOException {
         int first = body.length == 0 ? 0 : body[0] & 0xFF;
         if (first >= CBOR_FIRST_LIST && first <= CBOR_LAST_TAG) {
             return CBOR_MAPPER.readTree(body);
         }
         requireUtf8(body);
-        return json.readTree(body);
+        return JSON_MAPPER.readTree(body);
     }
 
     private static void requireUtf8(byte[] body) throws CharacterCodingException {
