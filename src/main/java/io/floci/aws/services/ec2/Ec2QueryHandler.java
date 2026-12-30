@@ -4045,12 +4045,18 @@ public class Ec2QueryHandler {
                 .elem("requestId", UUID.randomUUID().toString())
                 .elem("vpcId", vpcId)
                 .start("cidrBlockAssociation")
-                .elem("associationId", assoc.getAssociationId())
-                .elem("cidrBlock", assoc.getCidrBlock())
-                .start("cidrBlockState").elem("state", assoc.getCidrBlockState()).end("cidrBlockState")
+                .raw(vpcAssociationXml(assoc))
                 .end("cidrBlockAssociation")
                 .end("AssociateVpcCidrBlockResponse");
         return xmlResponse(xml.build());
+    }
+
+    private String vpcAssociationXml(VpcCidrBlockAssociation assoc) {
+        return new XmlBuilder()
+                .elem("associationId", assoc.getAssociationId())
+                .elem("cidrBlock", assoc.getCidrBlock())
+                .start("cidrBlockState").elem("state", assoc.getCidrBlockState()).end("cidrBlockState")
+                .build();
     }
 
     private String vpcIpv6AssociationXml(VpcIpv6CidrBlockAssociation assoc) {
@@ -4064,9 +4070,18 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDisassociateVpcCidrBlock(MultivaluedMap<String, String> p, String region) {
-        String associationId = p.getFirst("AssociationId");
-        service.disassociateVpcCidrBlock(region, associationId);
-        return booleanResponse("DisassociateVpcCidrBlock");
+        Ec2Service.DisassociatedVpcBlock lost = service.disassociateVpcCidrBlock(region, p.getFirst("AssociationId"));
+        XmlBuilder xml = new XmlBuilder()
+                .start("DisassociateVpcCidrBlockResponse", AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString());
+        if (lost != null && lost.ipv4() != null) {
+            xml.start("cidrBlockAssociation").raw(vpcAssociationXml(lost.ipv4())).end("cidrBlockAssociation");
+        } else if (lost != null) {
+            xml.start("ipv6CidrBlockAssociation").raw(vpcIpv6AssociationXml(lost.ipv6()))
+                    .end("ipv6CidrBlockAssociation");
+        }
+        return xmlResponse(xml.elem("vpcId", lost == null ? null : lost.vpcId())
+                .end("DisassociateVpcCidrBlockResponse").build());
     }
 
     // ─── Subnet handlers ──────────────────────────────────────────────────────
@@ -6600,11 +6615,7 @@ public class Ec2QueryHandler {
                 .elem("ownerId", vpc.getOwnerId())
                 .start("cidrBlockAssociationSet");
         for (VpcCidrBlockAssociation assoc : vpc.getCidrBlockAssociationSet()) {
-            xml.start("item")
-                    .elem("associationId", assoc.getAssociationId())
-                    .elem("cidrBlock", assoc.getCidrBlock())
-                    .start("cidrBlockState").elem("state", assoc.getCidrBlockState()).end("cidrBlockState")
-                    .end("item");
+            xml.start("item").raw(vpcAssociationXml(assoc)).end("item");
         }
         xml.end("cidrBlockAssociationSet");
         xml.start("ipv6CidrBlockAssociationSet");

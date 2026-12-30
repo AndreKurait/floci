@@ -10114,21 +10114,57 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .anyMatch(assoc -> "associated".equalsIgnoreCase(assoc.getIpv6CidrBlockState()));
     }
 
-    public void disassociateVpcCidrBlock(String region, String associationId) {
+    /** The block that a VPC lost, {@code ipv4} or {@code ipv6}: the other is null. */
+    public record DisassociatedVpcBlock(String vpcId, VpcCidrBlockAssociation ipv4, VpcIpv6CidrBlockAssociation ipv6) {
+    }
+
+    /**
+     * Takes the block of {@code associationId} away from its VPC. The same operation disassociates either family; AWS
+     * takes one association id and does not ask which set it belongs to. Null when no VPC of the Region has it.
+     */
+    public DisassociatedVpcBlock disassociateVpcCidrBlock(String region, String associationId) {
         ensureDefaultResources(region);
         synchronized (attachmentTopologyLock(region)) {
-            for (Vpc vpc : vpcs.scan(k -> true)) {
-                if (vpc.getRegion().equals(region)) {
-                    synchronized (lockFor(key(region, vpc.getVpcId()))) {
-                        vpc.getCidrBlockAssociationSet().removeIf(a -> a.getAssociationId().equals(associationId));
-                        // The same operation disassociates either family; AWS takes one association id and
-                        // does not ask which set it belongs to.
-                        synchronized (amazonProvidedIpv6AllocationLock) {
-                            vpc.getIpv6CidrBlockAssociationSet().removeIf(a -> a.getAssociationId().equals(associationId));
-                            vpcs.put(key(region, vpc.getVpcId()), vpc);
-                        }
+            for (Vpc vpc : vpcs.scan(k -> k.startsWith(region + "::"))) {
+                synchronized (lockFor(key(region, vpc.getVpcId()))) {
+                    VpcCidrBlockAssociation ipv4 = vpc.getCidrBlockAssociationSet().stream()
+                            .filter(held -> held.getAssociationId().equals(associationId)).findFirst().orElse(null);
+                    VpcIpv6CidrBlockAssociation ipv6 = vpc.getIpv6CidrBlockAssociationSet().stream()
+                            .filter(held -> held.getAssociationId().equals(associationId)).findFirst().orElse(null);
+                    if (ipv4 == null && ipv6 == null) {
+                        continue;
                     }
+                    rejectNeededVpcBlock(vpc, associationId, ipv4 == null ? ipv6.getIpv6CidrBlock() : ipv4.getCidrBlock());
+                    synchronized (amazonProvidedIpv6AllocationLock) {
+                        if (ipv4 == null) {
+                            vpc.getIpv6CidrBlockAssociationSet().remove(ipv6);
+                            ipv6.setIpv6CidrBlockState("disassociating");
+                        } else {
+                            vpc.getCidrBlockAssociationSet().remove(ipv4);
+                            ipv4.setCidrBlockState("disassociating");
+                        }
+                        vpcs.put(key(region, vpc.getVpcId()), vpc);
+                    }
+                    return new DisassociatedVpcBlock(vpc.getVpcId(), ipv4, ipv6);
                 }
+            }
+        }
+        return null;
+    }
+
+    /** A VPC keeps the block it was created with, and any other one for as long as a subnet lies in it. */
+    private void rejectNeededVpcBlock(Vpc vpc, String associationId, String block) {
+        if (CidrCanonicalizer.sameBlock(block, vpc.getCidrBlock())) {
+            throw new AwsException("OperationNotPermitted", "The vpc CIDR block with association ID " + associationId
+                    + " may not be disassociated. It is the primary IPv4 CIDR block of the VPC", 400);
+        }
+        for (Subnet subnet : subnets.scan(k -> k.startsWith(vpc.getRegion() + "::"))) {
+            Stream<String> held = Stream.concat(Stream.ofNullable(subnet.getCidrBlock()), subnet
+                    .getIpv6CidrBlockAssociationSet().stream().map(VpcIpv6CidrBlockAssociation::getIpv6CidrBlock));
+            if (vpc.getVpcId().equals(subnet.getVpcId())
+                    && held.anyMatch(cidr -> CidrCanonicalizer.contains(block, cidr.split("/")[0]))) {
+                throw new AwsException("InvalidCidrBlock.InUse", "The vpc " + vpc.getVpcId()
+                        + " currently has a subnet within CIDR block " + block, 400);
             }
         }
     }
