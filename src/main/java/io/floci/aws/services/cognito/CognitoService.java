@@ -129,6 +129,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.core.common.ReservedTags.rejectUnknownReservedTags;
 
@@ -1649,6 +1650,17 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
+    /**
+     * The name the secret hash of a token refresh is made of: the username in the user's tokens, or the {@code sub} in
+     * a pool whose users sign in with an email address or phone number. A user of an identity provider has both, and
+     * they differ.
+     */
+    String refreshHashName(UserPool pool, String username) {
+        return usesAliasUsernames(pool)
+                ? findUser(pool, username).map(CognitoService::subjectOf).orElse(username)
+                : username;
+    }
+
     public List<UserPoolClient> listUserPoolClients(String userPoolId) {
         describeUserPool(userPoolId);
         return clientStore.scan(k -> clientStore.get(k).map(c -> c.getUserPoolId().equals(userPoolId)).orElse(false));
@@ -2915,6 +2927,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             return withUnusedSub(pool, sub, () -> {
                 String password = initialPassword(pool, temporaryPassword);
                 CognitoUser user = newAdminCreatedUser(pool, username, attributes, password);
+                requireUnusedIdentities(pool, user.getUsername(), user.getAttributes());
 
                 // Before anything is stored, so a trigger that refuses the user leaves the pool unchanged.
                 authFlowHandler.firePreSignUpForAdminCreateUser(pool, user, validationData, clientMetadata);
@@ -3194,11 +3207,24 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         // pool may have been deleted or another request may have taken the username.
         UserPool pool = describeUserPool(userPoolId);
         requireUsernameAvailable(pool, username);
-        // Sent once nothing else can refuse the request and before anything is stored, so a failed
-        // delivery leaves no user behind.
+        if (!user.getAttributes().containsKey(IDENTITIES_ATTRIBUTE)) {
+            deliverAndStore(pool, user, invitation);
+            return;
+        }
+        synchronized (identityLinkLock) {
+            requireUnusedIdentities(pool, user.getUsername(), user.getAttributes());
+            deliverAndStore(pool, user, invitation);
+        }
+    }
+
+    /**
+     * The invitation is sent once nothing else can refuse the request and before anything is stored, so a failed
+     * delivery leaves no user behind.
+     */
+    private void deliverAndStore(UserPool pool, CognitoUser user, Invitation invitation) {
         deliverInvitation(pool, user, invitation);
-        userStore.put(userKey(userPoolId, user.getUsername()), user);
-        LOG.infov("Created user {0} in pool {1}", user.getUsername(), userPoolId);
+        userStore.put(userKey(pool.getId(), user.getUsername()), user);
+        LOG.infov("Created user {0} in pool {1}", user.getUsername(), pool.getId());
     }
 
     /**
@@ -3216,8 +3242,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             }
             CognitoUser user;
             synchronized (userLock(userPoolId, username)) {
-                user = adminCreateMigratedUserUnderUserLock(userPoolId, username, password, attributes,
-                        finalUserStatus);
+                synchronized (identityLinkLock) {
+                    user = adminCreateMigratedUserUnderUserLock(userPoolId, username, password, attributes,
+                            finalUserStatus);
+                }
             }
             takeVerifiedAliases(pool, user);
         }
@@ -3253,6 +3281,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 resolvedAttributes.put("sub", subjectOf(existing));
             }
         }
+        requireUnusedIdentities(pool, canonicalUsername, resolvedAttributes);
         String key = userKey(userPoolId, canonicalUsername);
 
         CognitoUser user = existing != null ? existing : new CognitoUser();
@@ -3596,16 +3625,41 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw nonMutableAttribute("sub");
         }
         try {
-            String prefix = pool.getId() + "::";
-            // A pool's ID may hold "::" too, so the prefix alone can match a user of another pool.
-            if (userStore.scan(key -> key.startsWith(prefix)).stream()
-                    .anyMatch(user -> pool.getId().equals(user.getUserPoolId()) && sub.equals(subjectOf(user)))) {
+            if (usersOf(pool).anyMatch(user -> sub.equals(subjectOf(user)))) {
                 throw nonMutableAttribute("sub");
             }
             return creation.get();
         } finally {
             subClaims.remove(claim);
         }
+    }
+
+    /**
+     * Refuses {@code attributes} for {@code username} that name an identity another user of the pool has: an identity
+     * is that of one user, as for AdminLinkProviderForUser. Asked under {@link #identityLinkLock} when the user is
+     * stored.
+     */
+    private void requireUnusedIdentities(UserPool pool, String username, Map<String, String> attributes) {
+        ArrayNode identities = readIdentities(username, attributes.get(IDENTITIES_ATTRIBUTE));
+        if (identities.isEmpty()) {
+            return;
+        }
+        List<CognitoUser> others = usersOf(pool).filter(user -> !username.equals(user.getUsername())).toList();
+        for (JsonNode identity : identities) {
+            String providerName = JsonNodes.asText(identity.path("providerName"), "");
+            String userId = JsonNodes.asText(identity.path("userId"), "");
+            if (!providerName.isEmpty() && !userId.isEmpty()
+                    && others.stream().anyMatch(user -> hasIdentity(user, providerName, userId))) {
+                throw nonMutableAttribute(IDENTITIES_ATTRIBUTE);
+            }
+        }
+    }
+
+    private Stream<CognitoUser> usersOf(UserPool pool) {
+        String prefix = pool.getId() + "::";
+        // A pool's ID may hold "::" too, so the prefix alone can match a user of another pool.
+        return userStore.scan(key -> key.startsWith(prefix)).stream()
+                .filter(user -> pool.getId().equals(user.getUserPoolId()));
     }
 
     /** A federated user's sub and identities are Cognito's: a mapping that names one of them is not written. */
@@ -3981,7 +4035,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                         VerificationCodeService.IssuedCode issued) {
     }
 
-    // Serializes adminLinkProviderForUser's check-then-write.
+    // Serializes the check-then-write of every request that gives a user an identity.
     private final Object identityLinkLock = new Object();
 
     // Identity provider mutations are read-modify-write (update) and check-then-act
@@ -4060,16 +4114,19 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     private static ArrayNode readIdentities(CognitoUser user) {
-        String raw = user.getAttributes().get(IDENTITIES_ATTRIBUTE);
+        return readIdentities(user.getUsername(), user.getAttributes().get(IDENTITIES_ATTRIBUTE));
+    }
+
+    private static ArrayNode readIdentities(String username, String raw) {
         if (raw != null && !raw.isBlank()) {
             try {
                 if (MAPPER.readTree(raw) instanceof ArrayNode stored) {
                     stringifyIdentityFields(stored);
                     return stored;
                 }
-                LOG.warnv("Discarding non-array identities attribute for user {0}", user.getUsername());
+                LOG.warnv("Discarding non-array identities attribute for user {0}", username);
             } catch (JacksonException e) {
-                LOG.warnv(e, "Discarding malformed identities attribute for user {0}", user.getUsername());
+                LOG.warnv(e, "Discarding malformed identities attribute for user {0}", username);
             }
         }
         return MAPPER.createArrayNode();
@@ -4106,10 +4163,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         describeUserPool(userPoolId);
         String prefix = userPoolId + "::";
         return userStore.scan(key -> key.startsWith(prefix)).stream()
-                .filter(user -> (providerName.equals(user.getFederatedProviderName())
-                                && subject.equals(user.getFederatedSubject()))
-                        || hasLinkedIdentity(user, providerName, subject))
+                .filter(user -> hasIdentity(user, providerName, subject))
                 .findFirst();
+    }
+
+    /** Whether {@code user} signs in with the identity: created from it, or linked to it. */
+    private boolean hasIdentity(CognitoUser user, String providerName, String subject) {
+        return (providerName.equals(user.getFederatedProviderName()) && subject.equals(user.getFederatedSubject()))
+                || hasLinkedIdentity(user, providerName, subject);
     }
 
     /**

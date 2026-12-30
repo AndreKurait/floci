@@ -48,6 +48,28 @@ public final class VpcRouteSelection {
                 .allMatch(entry -> sameTarget(entry.route(), selected.route()))).map(Entry::route);
     }
 
+    /**
+     * The route to 0.0.0.0/0 when it is the subnet's only one for IPv4 beside those that stay in the VPC, and these
+     * leave {@code range} alone. Any other route counts, whatever its target and state.
+     */
+    static Optional<Route> onlyWayOut(Cidr4 range, String vpc, String subnet, List<RouteTable> tables) {
+        Route out = null;
+        for (Route route : subnetRoutes(vpc, subnet, tables)) {
+            String destination = route.getDestinationCidrBlock();
+            if (destination == null && route.getDestinationPrefixListId() == null) {
+                continue;
+            }
+            if (destination != null && local(route) && !cidr(destination).overlaps(range)) {
+                continue;
+            }
+            if (out != null || !"0.0.0.0/0".equals(destination)) {
+                return Optional.empty();
+            }
+            out = route;
+        }
+        return Optional.ofNullable(out);
+    }
+
     private static List<Entry> entries(List<Route> routes, Function<String, List<String>> prefixLists) {
         List<Entry> result = new ArrayList<>();
         for (Route route : routes) {

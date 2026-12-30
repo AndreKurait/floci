@@ -100,6 +100,14 @@ public class RedshiftServerlessRuntime {
     public Backend start(String accountId, String region, String workgroupName, String masterUsername,
                          String masterPassword, String dbName, Endpoint endpoint, boolean adopt,
                          Supplier<Optional<AdminCredentials>> admin, String workgroupArn) {
+        return start(accountId, region, workgroupName, masterUsername, masterPassword, dbName, endpoint, adopt, admin,
+                workgroupArn, null);
+    }
+
+    /** As above; a new container gets the database that is saved in {@code data} before anybody can connect. */
+    public Backend start(String accountId, String region, String workgroupName, String masterUsername,
+                         String masterPassword, String dbName, Endpoint endpoint, boolean adopt,
+                         Supplier<Optional<AdminCredentials>> admin, String workgroupArn, Path data) {
         String backendId = backendId(region, workgroupName);
         try {
             RedshiftContainerHandle handle = adopt
@@ -107,6 +115,8 @@ public class RedshiftServerlessRuntime {
                     : containerManager.start(accountId, backendId, masterUsername, masterPassword, dbName, "serverless");
             if (adopt) {
                 undoInterruptedRestore(accountId, region, workgroupName, backendId, masterUsername, dbName);
+            } else if (data != null) {
+                restoreDatabase(accountId, backendId, masterUsername, dbName, data);
             }
             proxyManager.startProxy(relayKey(accountId, backendId), endpoint.getPort(),
                     handle.getHost(), handle.getPort(), endpoint.getAddress(),
@@ -120,11 +130,59 @@ public class RedshiftServerlessRuntime {
         }
     }
 
+    private void restoreDatabase(String accountId, String backendId, String masterUsername, String dbName,
+                                 Path data) {
+        try {
+            containerManager.restoreSnapshot(accountId, backendId, masterUsername, dbName, data);
+        } catch (AwsException e) {
+            LOG.warnv(e, "Failed to put back the database in {0}, which stays there", data);
+            throw new AwsException("InternalServerException", "Failed to put back the data of the namespace: "
+                    + e.getMessage(), 500);
+        }
+    }
+
     /** Dumps the workgroup's database to {@code outputFile} with pg_dump. */
     public void takeSnapshot(String accountId, String region, String workgroupName, String masterUsername,
                              String dbName, Path outputFile) {
         containerManager.takeSnapshot(accountId, backendId(region, workgroupName), masterUsername, dbName, outputFile,
                 true);
+    }
+
+    /** Whether the workgroup's container is there, running or not. Fails while Docker does not say. */
+    public boolean hasContainer(String accountId, String region, String workgroupName) {
+        return containerManager.hasContainer(accountId, backendId(region, workgroupName));
+    }
+
+    /**
+     * Saves the database of a workgroup that is about to be deleted in {@code data}, with its users and with Floci's
+     * own tables, which hold the COPY jobs. Where the container is gone, {@code data} stays as an interrupted delete
+     * has left it, unless an interrupted restore has the last contents.
+     */
+    public void saveDatabase(String accountId, String region, String workgroupName, String masterUsername,
+                             String dbName, Path data) {
+        String backendId = backendId(region, workgroupName);
+        boolean there = containerManager.hasContainer(accountId, backendId);
+        if (there && containerManager.getContainer(accountId, backendId).isEmpty()) {
+            throw new IllegalStateException("its container is not running. Restart Floci to start it, or remove the"
+                    + " container to give up its data.");
+        }
+        Path whole = data.resolveSibling(data.getFileName() + ".saving");
+        try {
+            Files.createDirectories(data.getParent());
+            if (there) {
+                containerManager.takeSnapshot(accountId, backendId, masterUsername, dbName, whole);
+                Files.move(whole, data, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                return;
+            }
+            Path note = restoreNotes.of(accountId, region, workgroupName);
+            if (note != null && Files.exists(note) && Files.exists(noted(note))) {
+                Files.move(noted(note), data, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } finally {
+            deleteQuietly(whole);
+        }
     }
 
     /**

@@ -1171,14 +1171,12 @@ class Ec2VolumeBlockDeviceManagerTest {
         listedVolumes(List.of(retained, wrongName, wrongService, unlabelled));
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
 
+        manager.stored(List.of("vol-abc", "vol-def"), List.of());
         manager.stopManagedContainers();
 
         assertEquals(1, commands.size());
-        assertEquals(5, commands.getFirst().size());
-        assertEquals("release", commands.getFirst().get(3));
-        assertEquals(" vol-abc.raw ", commands.getFirst().get(4));
-        assertTrue(commands.getFirst().get(2).contains("case \"$retained\" in"));
-        assertTrue(commands.getFirst().get(2).contains("continue;; esac"));
+        assertEquals(List.of("release", "/volumes/vol-def.raw"),
+                commands.getFirst().subList(3, commands.getFirst().size()));
         verify(lifecycleManager).stopAndRemove(HELPER_ID, null, 0);
     }
 
@@ -1202,6 +1200,7 @@ class Ec2VolumeBlockDeviceManagerTest {
         when(config.docker().resourceNamespace()).thenReturn(Optional.of("team-a"));
         ListVolumesCmd list = listedVolumes(List.of());
         ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        manager.stored(List.of("vol-1"), List.of());
 
         if (shutdown) {
             manager.stopManagedContainers();
@@ -1345,6 +1344,7 @@ class Ec2VolumeBlockDeviceManagerTest {
     void stopManagedContainersReleasesLoopDevicesAndRemovesTheHelper() {
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
 
+        manager.stored(List.of("vol-1"), List.of());
         manager.stopManagedContainers();
 
         assertEquals(1, commands.size());
@@ -1386,6 +1386,7 @@ class Ec2VolumeBlockDeviceManagerTest {
     void stopManagedContainersFailsTheReleaseScriptWhenALoopDeviceWillNotDetach() {
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 1,
                 "could not detach /dev/loop3 from /volumes/vol-1.raw", "");
+        manager.stored(List.of("vol-1"), List.of());
 
         assertDoesNotThrow(() -> manager.stopManagedContainers());
 
@@ -1398,7 +1399,7 @@ class Ec2VolumeBlockDeviceManagerTest {
     /**
      * On the process shutdown, a volume whose instance still runs (an EKS node kept running with its cluster) keeps its
      * loop device: detaching it while mounted would only mark it to be released on the instance's next unmount, after
-     * which the device node a restarted Floci points at it reaches nothing. The others are released as before.
+     * which the device node a restarted Floci points at it reaches nothing. The others with a record are released.
      */
     @Test
     void shutdownKeepsTheLoopDevicesOfVolumesWhoseInstanceStillRuns(@TempDir Path directory) throws Exception {
@@ -1408,10 +1409,11 @@ class Ec2VolumeBlockDeviceManagerTest {
 
         manager.beginShutdown();
         manager.attachedAtShutdown(Map.of("vol-kept", "node", "vol-released", "stopped"));
+        manager.stored(List.of("vol-kept", "vol-released"), List.of());
         manager.stopManagedContainers();
 
         List<String> command = commands.getFirst();
-        assertEquals(List.of("release", " ", "/volumes/vol-kept.raw"), command.subList(3, command.size()));
+        assertEquals(List.of("release", "/volumes/vol-released.raw"), command.subList(3, command.size()));
         assertEquals(List.of("detached /dev/loop-released"), runReleaseScript(command, directory));
         verify(lifecycleManager).stopAndRemove(HELPER_ID, null, 0);
     }
@@ -1442,8 +1444,9 @@ class Ec2VolumeBlockDeviceManagerTest {
 
         manager.beginShutdown();
         manager.attachedAtShutdown(Map.of("vol-used", "node"));
-        manager.forgottenAtShutdown(List.of("vol-used", "vol-released", "vol-refused", "vol-plain", "vol-stuck"),
-                List.of("snap-1"));
+        List<String> volumeIds = List.of("vol-used", "vol-released", "vol-refused", "vol-plain", "vol-stuck");
+        manager.stored(volumeIds, List.of("snap-1"));
+        manager.forgottenAtShutdown(volumeIds, List.of("snap-1"));
         manager.stopManagedContainers();
 
         assertEquals(List.of(released.getName()), removed);
@@ -1475,7 +1478,7 @@ class Ec2VolumeBlockDeviceManagerTest {
             List<String> left = files.filter(Files::isRegularFile).map(file -> volumes.relativize(file).toString())
                     .sorted().toList();
             assertEquals(kept, left.stream().filter(file -> !file.endsWith(".detached")).toList());
-            assertEquals(List.of("vol-2.raw.detached", "vol-plain.raw.detached", "vol-released.raw.detached"),
+            assertEquals(List.of("vol-plain.raw.detached", "vol-released.raw.detached"),
                     left.stream().filter(file -> file.endsWith(".detached") && !file.startsWith("snapshots")).toList());
         }
     }
@@ -1498,10 +1501,12 @@ class Ec2VolumeBlockDeviceManagerTest {
         when(lifecycleManager.probeContainer("node")).thenReturn(ContainerLiveness.RUNNING);
 
         manager.attachedAtShutdown(Map.of("vol-kept", "node"));
+        manager.stored(List.of("vol-kept", "vol-released"), List.of("snap-1"));
         manager.stopManagedContainers();
 
         List<String> command = commands.getFirst();
-        assertEquals(List.of("release", " "), command.subList(3, command.size()));
+        assertEquals(List.of("release", "/volumes/vol-kept.raw", "/volumes/vol-released.raw"),
+                command.subList(3, command.size()));
         assertEquals(List.of("detached /dev/loop-kept", "detached /dev/loop-released"),
                 runReleaseScript(command, directory));
     }
@@ -1518,10 +1523,26 @@ class Ec2VolumeBlockDeviceManagerTest {
 
         manager.beginShutdown();
         manager.attachedAtShutdown(Map.of("vol-kept", "unknown", "vol-released", "stopped"));
+        manager.stored(List.of("vol-kept", "vol-released"), List.of());
         manager.stopManagedContainers();
 
         List<String> command = commands.getFirst();
-        assertEquals(List.of("release", " ", "/volumes/vol-kept.raw"), command.subList(3, command.size()));
+        assertEquals(List.of("release", "/volumes/vol-released.raw"), command.subList(3, command.size()));
+    }
+
+    /** Every file in the storage but for those of the records can be another Floci's, which may have it attached. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aTeardownReleasesNoLoopDeviceWithoutARecordOfItsVolume(boolean shutdown) {
+        if (shutdown) {
+            manager.beginShutdown();
+            manager.attachedAtShutdown(Map.of());
+        }
+        manager.stored(List.of(), List.of("snap-1"));
+        manager.stopManagedContainers();
+
+        verify(dockerClient, never()).execCreateCmd(anyString());
+        verify(lifecycleManager).stopAndRemove(HELPER_ID, null, 0);
     }
 
     /** Docker is asked once per container, however many of the volumes its instance holds. */
@@ -1532,11 +1553,12 @@ class Ec2VolumeBlockDeviceManagerTest {
 
         manager.beginShutdown();
         manager.attachedAtShutdown(Map.of("vol-a", "node", "vol-b", "node"));
+        manager.stored(List.of("vol-a", "vol-b", "vol-c"), List.of());
         manager.stopManagedContainers();
 
         verify(lifecycleManager, times(1)).probeContainer("node");
         List<String> command = commands.getFirst();
-        assertEquals(List.of("release", " ", "/volumes/vol-a.raw", "/volumes/vol-b.raw"), command.subList(3, command.size()));
+        assertEquals(List.of("release", "/volumes/vol-c.raw"), command.subList(3, command.size()));
     }
 
     /**
@@ -1583,6 +1605,7 @@ class Ec2VolumeBlockDeviceManagerTest {
     void coldResetDoesNotCreateStorageOrAHelperWhenNoBackingVolumeExists() {
         when(dockerClient.inspectContainerCmd(anyString()).exec()).thenThrow(new NotFoundException("absent"));
         when(dockerClient.inspectVolumeCmd(anyString()).exec()).thenThrow(new NotFoundException("absent"));
+        manager.stored(List.of("vol-1"), List.of());
 
         manager.clear();
 
@@ -1599,6 +1622,9 @@ class Ec2VolumeBlockDeviceManagerTest {
         when(foreign.getLabels()).thenReturn(Map.of());
         when(dockerClient.inspectVolumeCmd(anyString()).exec()).thenReturn(foreign);
 
+        // Without a record there is nothing of this Floci's in it.
+        assertDoesNotThrow(manager::clear);
+        manager.stored(List.of("vol-1"), List.of());
         assertThrows(IllegalStateException.class, manager::clear);
 
         verifyNoInteractions(lifecycleManager);
@@ -1614,13 +1640,13 @@ class Ec2VolumeBlockDeviceManagerTest {
         when(retained.getName()).thenReturn(retainedName);
         listedVolumes(List.of(retained));
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        manager.stored(List.of("vol-abc"), List.of());
 
         manager.clear();
 
         assertEquals(1, commands.size());
-        assertEquals(5, commands.getFirst().size());
-        assertEquals("clear", commands.getFirst().get(3));
-        assertEquals(" vol-abc.raw ", commands.getFirst().get(4));
+        assertEquals(List.of("clear", " vol-abc.raw ", "/volumes/vol-abc.raw"),
+                commands.getFirst().subList(3, commands.getFirst().size()));
         String script = commands.getFirst().get(2);
         assertTrue(script.contains("case \"$retained\" in"));
         assertTrue(script.contains("[ ! -L \"$f\" ] || continue"));
@@ -1631,6 +1657,7 @@ class Ec2VolumeBlockDeviceManagerTest {
     @Test
     void clearPreservesHelperWhenBackingCleanupFails() {
         ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 1, "loop still attached", "");
+        manager.stored(List.of("vol-1"), List.of());
 
         IllegalStateException failure = assertThrows(IllegalStateException.class, manager::clear);
 
@@ -1642,6 +1669,7 @@ class Ec2VolumeBlockDeviceManagerTest {
     void clearRefusesUnavailableManagedInventoryBeforeExec() {
         volumeList(null);
         ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        manager.stored(List.of("vol-1"), List.of());
 
         assertThrows(IllegalStateException.class, manager::clear);
 
@@ -1653,6 +1681,7 @@ class Ec2VolumeBlockDeviceManagerTest {
     void coldResetDoesNotCreateAbsentHostStorage(@TempDir Path root) {
         when(config.storage().hostPersistentPath()).thenReturn(root.toString());
         when(dockerClient.inspectContainerCmd(anyString()).exec()).thenThrow(new NotFoundException("absent"));
+        manager.stored(List.of("vol-1"), List.of());
 
         manager.clear();
 
@@ -1670,6 +1699,7 @@ class Ec2VolumeBlockDeviceManagerTest {
         Path target = Files.createDirectory(root.resolve("foreign"));
         Files.createSymbolicLink(storage, target);
         when(dockerClient.inspectContainerCmd(anyString()).exec()).thenThrow(new NotFoundException("absent"));
+        manager.stored(List.of("vol-1"), List.of());
 
         assertThrows(IllegalStateException.class, manager::clear);
 
@@ -1679,18 +1709,89 @@ class Ec2VolumeBlockDeviceManagerTest {
         verify(dockerClient, never()).execCreateCmd(anyString());
     }
 
+    /**
+     * Another Floci keeps its volumes and snapshots in the same storage: a reset leaves them, their copies under way
+     * and a loop device it cannot detach, which an instance of that Floci has open, and still ends.
+     */
     @Test
-    void clearDeletesTheBackingFilesAndRemovesTheHelper() {
+    void aResetDeletesTheFilesOfItsOwnRecordsAlone(@TempDir Path directory) throws Exception {
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        manager.stored(List.of("vol-own", "vol-nofile"), List.of("snap-own"));
 
         manager.clear();
 
+        List<String> foreign = List.of("snapshots/snap-other.raw.zst", "snapshots/snap-other.raw.zst.part",
+                "vol-attached.raw", "vol-other.raw", "vol-other.raw.part", "vol-other.raw.src");
+        List<String> own = List.of("snapshots/snap-own.raw.zst", "snapshots/snap-own.raw.zst.part",
+                "snapshots/snap-own.raw.zst.src.zst", "vol-nofile.raw.src", "vol-own.raw", "vol-own.raw.part",
+                "vol-own.raw.src");
+        Path volumes = Files.createDirectories(directory.resolve("volumes"));
+        Files.createDirectory(volumes.resolve("snapshots"));
+        for (String file : Stream.concat(foreign.stream(), own.stream()).toList()) {
+            Files.createFile(volumes.resolve(file));
+        }
+        Path detached = directory.resolve("detached");
+        String fakeCommands = """
+                losetup() {
+                  case "$1 $2" in
+                    *vol-attached*) [ "$1" = -j ] && echo "$2: 0 $2" ;;
+                    -j*vol-own.raw) [ -e "%1$s" ] || echo "/dev/loop1: 0 $2" ;;
+                    "-d /dev/loop1") : > "%1$s" ;;
+                  esac
+                }
+                """.formatted(detached);
         assertEquals(1, commands.size());
-        assertTrue(commands.getFirst().get(2).contains("rm -f \"$f\""));
+        assertEquals(0, helperScriptExitCode(commands.getFirst(), fakeCommands, directory));
+        assertTrue(Files.exists(detached));
+        try (Stream<Path> files = Files.walk(volumes)) {
+            assertEquals(foreign, files.filter(Files::isRegularFile)
+                    .map(file -> volumes.relativize(file).toString()).sorted().toList());
+        }
         verify(lifecycleManager).stopAndRemove(HELPER_ID, null, 0);
     }
 
+    @Test
+    void aResetWithoutRecordsRunsNothingInTheHelper() {
+        manager.clear();
 
+        verify(dockerClient, never()).execCreateCmd(anyString());
+        verify(lifecycleManager).stopAndRemove(HELPER_ID, null, 0);
+    }
+
+    /** The record of a deleted snapshot is gone though its file could not be deleted, so the next reset tries again. */
+    @Test
+    void aResetDeletesAFileThatADeleteLeft() {
+        ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 1, "read-only file system", "");
+        assertFalse(manager.deleteSnapshotData("snap-1"));
+        assertFalse(manager.deleteVolume("vol-1"));
+        assertFalse(manager.deleteVolume("vol-2"));
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        assertTrue(manager.deleteVolume("vol-2"));
+
+        manager.clear();
+        manager.clear();
+
+        assertEquals(2, commands.size());
+        assertEquals(List.of("/volumes/snapshots/snap-1.raw.zst", "/volumes/vol-1.raw"),
+                commands.getLast().subList(5, commands.getLast().size()));
+    }
+
+    /** The records are wiped before the files are deleted, so the next reset is not told of them. */
+    @Test
+    void aResetDeletesTheFilesOfTheResetThatFailed() {
+        ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 1, "read-only file system", "");
+        manager.stored(List.of("vol-1"), List.of("snap-1"));
+        assertThrows(IllegalStateException.class, manager::clear);
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        manager.stored(List.of("vol-2"), List.of());
+
+        manager.clear();
+        manager.clear();
+
+        assertEquals(1, commands.size());
+        assertEquals(List.of("/volumes/snapshots/snap-1.raw.zst", "/volumes/vol-1.raw", "/volumes/vol-2.raw"),
+                commands.getFirst().subList(5, commands.getFirst().size()));
+    }
 
     @Test
     void stopManagedContainersDoesNothingWhenBlockDevicesAreDisabled() {
@@ -1873,15 +1974,12 @@ class Ec2VolumeBlockDeviceManagerTest {
     }
 
     @Test
-    void deleteVolumeAndClearAlsoDeleteCopiesCutShortOrPinnedAndEverySnapshotsData() {
+    void deleteVolumeAlsoDeletesACopyCutShortOrPinned() {
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
 
         manager.deleteVolume("vol-1");
-        manager.clear();
 
-        assertTrue(commands.get(0).get(2).endsWith("rm -f \"$raw\" \"$raw.part\" \"$raw.src\""));
-        assertTrue(commands.get(1).get(2).endsWith(
-                "rm -f /volumes/*.raw.part /volumes/*.raw.src\nrm -rf /volumes/snapshots"));
+        assertTrue(commands.getFirst().get(2).endsWith("rm -f \"$raw\" \"$raw.part\" \"$raw.src\""));
     }
 
     @Test

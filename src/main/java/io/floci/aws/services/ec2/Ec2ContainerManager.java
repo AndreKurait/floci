@@ -1179,6 +1179,9 @@ public class Ec2ContainerManager {
         try {
             executor.execute(new WorkerTask(() -> RequestScopes.runAs(accountId, region, () -> {
                 try {
+                    if (isLaunchCancelled(instance)) {
+                        return;
+                    }
                     String instanceId = instance.getInstanceId();
                 // IMDS endpoint that this container should use
                 String flociHost = dockerHostResolver.resolve();
@@ -4305,6 +4308,9 @@ public class Ec2ContainerManager {
                 String nbdInstance = labels.get(Ec2GuestVmVolumes.NBD_INSTANCE_LABEL);
                 if (nbdInstance != null && !nbdInstance.isBlank() && region != null && !region.isBlank()
                         && stillDeclared.test(region, nbdInstance)) {
+                    continue;
+                }
+                if (FlociOwnership.keptByAnotherState(config, labels)) {
                     continue;
                 }
                 try {

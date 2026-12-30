@@ -207,8 +207,8 @@ class S3CfnProvisionerTest {
         ArgumentCaptor<WebsiteConfiguration> website = ArgumentCaptor.forClass(WebsiteConfiguration.class);
         verify(s3).putBucketWebsite(eq("site"), website.capture());
         assertEquals(List.of(
-                new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("docs/", 404),
-                        new WebsiteRoutingRule.Redirect("https", "example.com", "", null, 302)),
+                new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("docs/", "404"),
+                        new WebsiteRoutingRule.Redirect("https", "example.com", "", null, "302")),
                 new WebsiteRoutingRule(null,
                         new WebsiteRoutingRule.Redirect(null, null, null, "moved.html", null))),
                 website.getValue().getRoutingRules());
@@ -234,8 +234,6 @@ class S3CfnProvisionerTest {
     /** An earlier version took them for a stack and redirected nothing by them, so the website is as it was served. */
     @Test
     void aStackThatGoesBackToRoutingRulesS3DoesNotTakeGetsItsWebsiteWithoutThem() {
-        doThrow(new AwsException("InvalidRequest", "The rules are refused.", 400))
-                .when(s3).putBucketWebsite(eq("b"), argThat(website -> website.getRoutingRules() != null));
         for (String rule : List.of("{\"Condition\":{},\"RedirectRule\":{\"HostName\":\"b\"}}",
                 "{\"RedirectRule\":{\"HttpRedirectCode\":\"200\"}}")) {
             JsonNode former = props("""
