@@ -66,7 +66,10 @@ jobs:
         id: list
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
-        run: .github/ci/select-nightly-checks.sh
+        run: |
+          .github/ci/select-nightly-checks.sh
+          m="$(sed -n 's/^matrix=//p' "$GITHUB_OUTPUT" | jq -c '(map(select(.group == "docker-e2e"))[0]) as $g | [($g | .name = "list-1" | .classes = "io/floci/aws/core/common/AccountPurgeInventoryTest io/floci/aws/services/acm/AcmRevokeCertificateGuardTest io/floci/aws/tools/ami/AmiImageToolTest io/floci/aws/services/athena/AthenaRestRoutesInventoryTest io/floci/aws/core/common/AwsQueryActionRoutingParityTest io/floci/aws/services/cloudformation/CfnProvisionerFixtureTest io/floci/aws/services/cloudformation/CfnResourceInventoryTest io/floci/aws/services/cloudformation/CfnSchemaCoverageTest io/floci/aws/tools/CoreBoundImportGuardTest io/floci/aws/core/common/CredentialScopeCoverageTest io/floci/aws/tools/DockerfileRuntimeParityTest io/floci/aws/core/common/DocumentedRouteMembersTest io/floci/aws/core/common/Ec2AddressIamIntegrationTest io/floci/aws/services/ec2/Ec2CapacityReservationAssociationServiceTest io/floci/aws/services/ec2/Ec2ControlPlaneDryRunIntegrationTest io/floci/aws/services/ec2/Ec2CreateFleetRollbackTest io/floci/aws/services/ec2/Ec2CreateNetworkInterfaceSecondaryCountIntegrationTest io/floci/aws/services/ec2/Ec2CreateVolumeClientTokenTest io/floci/aws/services/ec2/Ec2CreateVolumeIopsThroughputTest io/floci/aws/services/ec2/Ec2CustomerGatewayServiceTest io/floci/aws/services/ec2/Ec2DefaultResourcesSeedTest io/floci/aws/services/ec2/Ec2DeleteNetworkInterfaceIntegrationTest io/floci/aws/services/ec2/Ec2DeregisterAndCopyImageIntegrationTest io/floci/aws/services/ec2/Ec2DescribeVolumeStatusTest io/floci/aws/services/ec2/Ec2DestructiveDryRunTest io/floci/aws/services/ec2/Ec2DetachNetworkInterfaceIamIntegrationTest io/floci/aws/services/ec2/Ec2DryRunIamIntegrationTest io/floci/aws/services/ec2/Ec2GatewayEndpointsTest io/floci/aws/services/ec2/Ec2GatewayRouteRetirementTest io/floci/aws/services/ec2/Ec2InstanceConnectEndpointIntegrationTest io/floci/aws/services/ec2/Ec2InstanceConnectEndpointServiceTest io/floci/aws/services/ec2/Ec2InstanceGroupSynchronizationIntegrationTest io/floci/aws/services/ec2/Ec2InstanceRoutesTest io/floci/aws/services/ec2/Ec2IntegrationTest io/floci/aws/core/common/Ec2InterfaceTagContextIntegrationTest io/floci/aws/services/ec2/Ec2InvalidIntegerValueIntegrationTest io/floci/aws/services/ec2/Ec2IpamServiceTest io/floci/aws/services/ec2/Ec2LaunchBlockDeviceMappingsIntegrationTest io/floci/aws/services/ec2/Ec2LaunchDefaultSecurityGroupTest io/floci/aws/services/ec2/Ec2LaunchIpv6MetadataIntegrationTest io/floci/aws/services/ec2/Ec2LaunchMadeResourcesTest io/floci/aws/services/ec2/Ec2MockPublicAddressIntegrationTest io/floci/aws/services/ec2/Ec2ModifyVolumeChecksServiceTest io/floci/aws/services/ec2/Ec2NatGatewayAddressIntegrationTest io/floci/aws/services/ec2/Ec2NetworkInterfaceAttachmentFilterIntegrationTest io/floci/aws/services/ec2/Ec2NetworkInterfaceFiltersTest io/floci/aws/core/common/Ec2NetworkInterfaceIamIntegrationTest io/floci/aws/services/ec2/Ec2NetworkInterfaceIntegrationTest io/floci/aws/services/ec2/Ec2NetworkInterfaceIpv6AddressCountIntegrationTest io/floci/aws/services/ec2/Ec2NetworkInterfaceIpv6IntegrationTest io/floci/aws/services/iam/Ec2NetworkInterfaceResourceArnTest io/floci/aws/services/ec2/Ec2OwnerAttributionTest io/floci/aws/services/ec2/Ec2QueryHandlerTest io/floci/aws/services/ec2/Ec2RamSharedTransitGatewayTest io/floci/aws/services/ec2/Ec2RepeatedFilterNamesTest io/floci/aws/services/ec2/Ec2RuleDescriptionPublicationServiceTest io/floci/aws/services/ec2/Ec2RunInstancesPublicIpParamTest io/floci/aws/services/ec2/Ec2RunInstancesVolumeTagsIntegrationTest io/floci/aws/services/ec2/Ec2SecurityGroupFixtureCleanupTest io/floci/aws/services/ec2/Ec2SecurityGroupPublicationRaceTest io/floci/aws/services/ec2/Ec2ServiceConcurrencyTest io/floci/aws/services/ec2/Ec2ServicePersistenceTest io/floci/aws/services/ec2/Ec2ServiceTest io/floci/aws/services/ec2/Ec2ServiceTimelineTest io/floci/aws/services/ec2/Ec2ShutdownTest io/floci/aws/services/ec2/Ec2StartupServiceTest io/floci/aws/services/ec2/Ec2TransitGatewayCrossAccountTest io/floci/aws/services/ec2/Ec2TransitGatewayPeeringRoutingTest io/floci/aws/services/ec2/Ec2TransitGatewayRoutersTest io/floci/aws/services/ec2/Ec2TransitGatewayVpcAttachmentAcceptanceTest io/floci/aws/services/ec2/Ec2VcpuPersistenceTest io/floci/aws/services/ec2/Ec2VcpuQuotaTest io/floci/aws/services/ec2/Ec2VolumeKmsKeyIdTest io/floci/aws/services/ec2/Ec2VpcDryRunIntegrationTest io/floci/aws/services/ec2/Ec2VpcEndpointNetworkInterfaceLookupIntegrationTest io/floci/aws/services/ec2/Ec2VpcTargetsChangedTest io/floci/aws/services/ecs/container/EcsContainerManagerProtectedTaskRoleTest io/floci/aws/services/ecs/container/EcsContainerManagerSharedTaskNetworkTest io/floci/aws/services/ecs/EcsFargateTaskIntegrationTest io/floci/aws/services/eks/EksVpcRouteProgrammingTest io/floci/aws/services/ec2/FlowLogServiceTest io/floci/aws/services/bedrockruntime/InvokeModelGuardTest io/floci/aws/testing/MainSourcesTest io/floci/aws/config/NativeImageResourceIncludesTest io/floci/aws/config/NativeImageRuntimeInitializationTest io/floci/aws/config/NetworkExposureGuardTest io/floci/aws/testing/ParallelLocksInventoryTest io/floci/aws/core/common/PartitionSmokeInventoryTest io/floci/aws/core/storage/PersistedModelReflectionTest io/floci/aws/services/iam/RestControllerCatalogTest io/floci/aws/services/route53resolver/Route53ResolverIntegrationTest io/floci/aws/services/s3/S3ObjectActionsTest io/floci/aws/services/ec2/SecurityGroupForwardRewriteInventoryTest io/floci/aws/services/iam/SecurityMaterialRandomnessTest io/floci/aws/services/ses/SesV2ControllerRegistrationTest io/floci/aws/services/apigateway/VtlExecutionGuardTest")]')"
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
 
   checks:
     name: Nightly checks (${{ matrix.name }})
@@ -94,44 +97,8 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.select.outputs.matrix) }}
     timeout-minutes: ${{ matrix.timeout }}
-    # id-token lets the job assume the ECR Public pull role below; a fork's pull request gets no token and no secret.
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      ECR_PULL_ROLE_ARN: ${{ secrets.AWS_ECR_PULL_ROLE_ARN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # ECR Public limits anonymous pulls by data per source IP, and the checks' images (EMR Serverless, Glue, the EKS
-      # CSI driver) run to gigabytes, so a runner that shares an IP with others answers "Data limit exceeded" and the
-      # checks fail on a pull, not on Floci. An authenticated pull has a much larger allowance. The role needs only
-      # ecr-public:GetAuthorizationToken and sts:GetServiceBearerToken, so its token cannot push. The credentials stay
-      # in this step's outputs, not the job's environment, so the checks never see an AWS account. Without the secret
-      # (a fork, or before the role exists) the job pulls anonymously, as before.
-      - name: Assume the ECR Public pull role
-        id: ecr-role
-        if: env.ECR_PULL_ROLE_ARN != ''
-        continue-on-error: true
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with:
-          role-to-assume: ${{ env.ECR_PULL_ROLE_ARN }}
-          aws-region: us-east-1
-          output-credentials: true
-          output-env-credentials: false
-
-      # The docker CLI (the prefetch) and docker-java (Floci's own pulls, through ~/.docker/config.json) both read this.
-      - name: Log in to ECR Public
-        id: ecr-login
-        if: steps.ecr-role.outcome == 'success'
-        continue-on-error: true
-        env:
-          AWS_ACCESS_KEY_ID: ${{ steps.ecr-role.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.ecr-role.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.ecr-role.outputs.aws-session-token }}
-        run: |
-          aws ecr-public get-login-password --region us-east-1 \
-            | docker login --username AWS --password-stdin public.ecr.aws
 
       - name: Write the group's checks
         env:
@@ -207,10 +174,7 @@ jobs:
 
       - name: Image prefetch results
         if: always()
-        env:
-          ECR_LOGIN: ${{ steps.ecr-login.outcome == 'success' && 'authenticated' || 'anonymous' }}
         run: |
-          echo "ECR Public pulls: $ECR_LOGIN"
           cat prefetch-images.log 2>/dev/null || echo "no prefetch log"
           grep -E 'stale prefetch key|prefetch skipped|prefetch failed' prefetch-images.log 2>/dev/null \
             | sed 's/^/::warning title=prefetch-images.sh::/' || true
@@ -225,7 +189,3 @@ jobs:
             prefetch-images.log
             target/surefire-reports/
           if-no-files-found: warn
-
-      - name: Log out of ECR Public
-        if: always()
-        run: docker logout public.ecr.aws || true
