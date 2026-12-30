@@ -2,6 +2,8 @@ package io.floci.aws.services.athena;
 
 import io.floci.aws.core.common.AwsException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Locale;
@@ -1304,6 +1306,35 @@ class TrinoSqlCompatibilityTest {
         assertTrue(TrinoSqlCompatibility.holdsSeveralStatements(
                 "INSERT INTO t VALUES (1) /* outer /* inner */ ' */; INSERT INTO t VALUES (2) -- '"));
         assertFalse(TrinoSqlCompatibility.holdsSeveralStatements("SELECT /* a /* b */ 1 AS a"));
+    }
+
+    /** Read as Trino, each second INSERT is inside a literal, as DuckDB's own are not known to it. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "INSERT INTO t VALUES ($$'$$); INSERT INTO t VALUES ($$'$$)",
+            "INSERT INTO t VALUES (1$q$'$q$); INSERT INTO t VALUES ($q$'$q$)",
+            "INSERT INTO t VALUES (E'\\''); INSERT INTO t VALUES (e'')",
+            "INSERT INTO a$$ VALUES ($$'$$); INSERT INTO t VALUES ($$'$$)",
+            "INSERT INTO t VALUES (1_0$$'$$); INSERT INTO t VALUES ($$'$$)",
+            "INSERT INTO t VALUES (1.5e3$$'$$); INSERT INTO t VALUES ($$'$$)",
+            "INSERT INTO t VALUES (E'a' -- b\n -- c\n '\\''); INSERT INTO t VALUES (e'')",
+            "INSERT INTO t VALUES (E'a'\u00A0\r'\\''); INSERT INTO t VALUES (e'')",
+            "INSERT INTO t VALUES ($\u2460$'$\u2460$); INSERT INTO t VALUES ($$'$$)",
+            "INSERT INTO \u2460$$ VALUES ($$'$$); INSERT INTO t VALUES ($$'$$)",
+            "INSERT INTO t SELECT a\u00A0$$'$$; INSERT INTO t VALUES ($$'$$)"})
+    void aSecondStatementAfterADuckDbLiteralCounts(String sql) {
+        assertTrue(TrinoSqlCompatibility.holdsSeveralStatements(sql));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "SELECT $$it$$ AS a, $q$ $$ $q$ AS b;",
+            "SELECT E'it\\\\' AS a, e'' AS b, type'c' AS c",
+            "SELECT 'a;b' LIKE 'a;%' ESCAPE'\\'",
+            "SELECT E'a' '\\', 1_0 AS \u2460, E'a'\n';' AS b",
+            "SELECT * FROM \"t$files\" WHERE a = '$$;' AND b$$ = $1"})
+    void oneStatementWithDuckDbLiteralsIsOne(String sql) {
+        assertFalse(TrinoSqlCompatibility.holdsSeveralStatements(sql));
     }
 
     /** Athena (engine v3) splits Hive DDL by the same rules, so it rejects this as two statements too. */

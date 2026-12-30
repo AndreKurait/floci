@@ -46,7 +46,7 @@ class CloudMapDiscoverInputIntegrationTest {
     void discoverInstancesRejectsReservedQueryParameterKey() {
         call("DiscoverInstances", requestPrefix() + "\"QueryParameters\":{\"AWS_INSTANCE_IPV4\":\"192.0.2.1\"}}")
                 .then().statusCode(400).body("__type", equalTo("InvalidInput"))
-                .body("message", equalTo("Request QueryParameters contains invalid attribute: [AWS_INSTANCE_IPV4]. "
+                .body("Message", equalTo("Request QueryParameters contains invalid attribute: [AWS_INSTANCE_IPV4]. "
                         + "[aws_] prefix is reserved for AWS attributes."));
     }
 
@@ -54,7 +54,7 @@ class CloudMapDiscoverInputIntegrationTest {
     void discoverInstancesRejectsReservedOptionalParameterKey() {
         call("DiscoverInstances", requestPrefix() + "\"OptionalParameters\":{\"AWS_CUSTOM\":\"x\"}}")
                 .then().statusCode(400).body("__type", equalTo("InvalidInput"))
-                .body("message", equalTo("Request OptionalParameters contains invalid attribute: [AWS_CUSTOM]. "
+                .body("Message", equalTo("Request OptionalParameters contains invalid attribute: [AWS_CUSTOM]. "
                         + "[aws_] prefix is reserved for AWS attributes."));
     }
 
@@ -62,7 +62,7 @@ class CloudMapDiscoverInputIntegrationTest {
     void discoverInstancesRejectsLowercaseReservedKey() {
         call("DiscoverInstances", requestPrefix() + "\"QueryParameters\":{\"aws_foo\":\"x\"}}")
                 .then().statusCode(400).body("__type", equalTo("InvalidInput"))
-                .body("message", equalTo("Request QueryParameters contains invalid attribute: [aws_foo]. "
+                .body("Message", equalTo("Request QueryParameters contains invalid attribute: [aws_foo]. "
                         + "[aws_] prefix is reserved for AWS attributes."));
     }
 

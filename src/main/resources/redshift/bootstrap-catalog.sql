@@ -632,7 +632,17 @@ GRANT USAGE ON SCHEMA floci_internal TO PUBLIC;
 -- Schema access for COPY JOB must not expose the unrelated privileged catalog writers.
 REVOKE EXECUTE ON FUNCTION floci_internal.refresh_external_catalog(text, jsonb) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION floci_internal.purge_external_schema(text) FROM PUBLIC;
-GRANT SELECT ON ALL TABLES IN SCHEMA pg_catalog TO PUBLIC;
+-- The views above alone: PostgreSQL's own tables there keep what initdb granted, and some hold password hashes.
+DO $floci$
+DECLARE
+    own regclass;
+BEGIN
+    FOR own IN SELECT oid FROM pg_catalog.pg_class
+            WHERE relnamespace = 'pg_catalog'::regnamespace AND relkind = 'v' AND oid >= 16384 LOOP
+        EXECUTE format('GRANT SELECT ON %s TO PUBLIC', own);
+    END LOOP;
+END
+$floci$;
 
 -- 18. VARBYTE and SUPER: Redshift's binary and semi-structured types, as domains over bytea and jsonb,
 -- with the functions that read and write them. A SUPER value keeps the jsonb order of an object's keys,

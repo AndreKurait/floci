@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.redshift.RedshiftAuditSql.UserChange;
 import io.floci.aws.services.redshift.RedshiftAuditSql.UserChanges;
+import io.floci.aws.services.redshift.RedshiftResourceType;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -90,7 +91,7 @@ class RedshiftDataSessions implements AutoCloseable {
 
     private Optional<Session> open(Scope owner, String id) {
         Session session = sessions.get(id);
-        if (session == null || !session.owner.equals(owner)) {
+        if (session == null || !session.owner.sharedWith(owner)) {
             return Optional.empty();
         }
         synchronized (session) {
@@ -104,7 +105,7 @@ class RedshiftDataSessions implements AutoCloseable {
 
     Reservation reserve(Scope owner, JsonNode request, RedshiftDataResourceResolver.DatabaseTarget target) {
         Integer seconds = keepAlive(request);
-        String id = request.has("SessionId") ? JsonNodes.asText(request.get("SessionId")) : null;
+        String id = request.hasNonNull("SessionId") ? JsonNodes.asText(request.get("SessionId")) : null;
         if (id == null && (seconds == null || seconds == 0)) {
             return null;
         }
@@ -271,6 +272,28 @@ class RedshiftDataSessions implements AutoCloseable {
         }
     }
 
+    /**
+     * Closes {@code accountId}'s sessions and forgets the ones that closed earlier. Every session is tried; one whose
+     * connection cannot be closed is thrown at the end so the purge is tried again.
+     */
+    synchronized void purgeAccount(String accountId) {
+        RuntimeException failure = null;
+        for (Session session : sessions.values()) {
+            if (!session.owner.accountId().equals(accountId)) {
+                continue;
+            }
+            try {
+                retire(session);
+            } catch (RuntimeException cleanupFailure) {
+                failure = accumulate(failure, cleanupFailure);
+            }
+        }
+        history.values().removeIf(info -> info.owner().accountId().equals(accountId));
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
     private static RuntimeException accumulate(RuntimeException first, RuntimeException next) {
         if (first == null) {
             return next;
@@ -305,9 +328,34 @@ class RedshiftDataSessions implements AutoCloseable {
         return new ArrayList<>(result.values());
     }
 
-    record Scope(String accountId, String region, String caller, String principal) {
+    /** Whose the session {@code id} of {@code accountId} and {@code region} is, open or closed; empty for none. */
+    Optional<RedshiftDataOwner> owner(String accountId, String region, String id) {
+        return snapshots().stream().filter(info -> info.id().equals(id))
+                .map(SessionInfo::owner)
+                .filter(owner -> owner.accountId().equals(accountId) && owner.region().equals(region))
+                .map(Scope::owner).findFirst();
+    }
+
+    record Scope(String accountId, String region, RedshiftDataOwner owner) {
         Scope(String accountId, String region, String caller) {
-            this(accountId, region, caller, caller);
+            this(accountId, region, new RedshiftDataOwner(caller, caller, null));
+        }
+
+        String caller() {
+            return owner.caller();
+        }
+
+        String principal() {
+            return owner.principal();
+        }
+
+        /**
+         * Whether {@code user} may use a session of this scope: "Anyone who is allowed to assume the role is able to
+         * submit queries to the database session."
+         */
+        boolean sharedWith(Scope user) {
+            return accountId.equals(user.accountId) && region.equals(user.region)
+                    && principal().equals(user.principal());
         }
     }
 
@@ -357,7 +405,7 @@ class RedshiftDataSessions implements AutoCloseable {
             boolean busy = !closed && active != null;
             AwsArnUtils.Arn arn = AwsArnUtils.parse(target.arn());
             boolean serverless = "redshift-serverless".equals(arn.service());
-            String cluster = serverless ? null : arn.resource().substring("cluster:".length());
+            String cluster = serverless ? null : arn.resource().substring(RedshiftResourceType.CLUSTER.prefix().length());
             String workgroup = serverless ? target.workgroupName() != null ? target.workgroupName()
                     : JsonNodes.asText(parameters.path("WorkgroupName"), target.arn()) : null;
             String user = JsonNodes.asText(parameters.path("DbUser"), target.auditUser());

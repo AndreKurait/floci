@@ -35,7 +35,7 @@ public final class SdkModels {
     }
 
     /** The model's name of the operation {@code action} names, which starts with a capital. */
-    public static String operationName(String action) {
+    static String operationName(String action) {
         return Character.toUpperCase(action.charAt(0)) + action.substring(1);
     }
 

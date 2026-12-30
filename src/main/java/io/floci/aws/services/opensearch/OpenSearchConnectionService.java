@@ -229,7 +229,8 @@ public class OpenSearchConnectionService {
 
     private Optional<Domain> domain(Peer peer) {
         return domains.findDomainForAccount(peer.ownerId(), regionResolver.buildArn("es", peer.region(),
-                peer.ownerId(), "domain/" + peer.domainName())).filter(domain -> !domain.isDeleted());
+                peer.ownerId(), OpenSearchResourceType.DOMAIN.prefix() + peer.domainName()))
+                .filter(domain -> !domain.isDeleted());
     }
 
     private Predicate<CrossClusterConnection> outbound(String region) {

@@ -2,6 +2,7 @@ package io.floci.aws.services.elbv2;
 
 import io.floci.aws.core.common.HttpMessageSize;
 import io.floci.aws.core.common.RequestHost;
+import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.core.common.tls.SniHostNames;
 import io.floci.aws.core.common.tls.TlsCipherSuiteNames;
 import io.vertx.core.http.HttpServerRequest;
@@ -51,6 +52,7 @@ final class ElbV2AccessLogEntry {
     private long responseStartedNanos = NOT_YET;
     private Integer targetStatus;
     private String errorReason;
+    private ElbV2RuleTransforms.Outcome transformed;
     private long tunnelReceivedBytes;
     private long tunnelSentBytes;
     private boolean finished;
@@ -98,6 +100,11 @@ final class ElbV2AccessLogEntry {
     void targetGroup(String arn, boolean grpcTargets) {
         targetGroupArn = arn;
         grpc = grpcTargets;
+    }
+
+    /** What the rule's transforms made of the request. */
+    void transformed(ElbV2RuleTransforms.Outcome outcome) {
+        transformed = outcome;
     }
 
     /** The instance or IP target picked for the request. */
@@ -180,7 +187,7 @@ final class ElbV2AccessLogEntry {
     /** The entry, made as the response to the client has been sent or, for a WebSocket, the connection closed. */
     ElbV2AccessLogRecord record() {
         HttpServerResponse response = request.response();
-        boolean secure = request.isSSL();
+        boolean secure = RequestTransport.isSecure(request);
         SSLSession session = secure ? request.sslSession() : null;
         String location = "redirect".equals(action) ? response.headers().get("Location") : null;
         boolean unanswered = cancelled && !response.headWritten();
@@ -195,7 +202,9 @@ final class ElbV2AccessLogEntry {
                 session == null ? null : session.getProtocol(), targetGroupArn,
                 request.getHeader(ElbV2TraceHeader.NAME), SniHostNames.requested(session),
                 session == null ? null : chosenCertificateArn(session), matchedRulePriority, requestCreationTime,
-                action, location, errorReason, connTraceId, nodeAddress);
+                action, location, errorReason, connTraceId,
+                transformed == null ? null : transformed.host(), transformed == null ? null : transformed.uri(),
+                transformed == null ? null : transformed.status(), nodeAddress);
     }
 
     private String type(boolean secure) {

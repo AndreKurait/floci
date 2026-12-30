@@ -157,7 +157,8 @@ class CloudFormationAccountOwnershipIntegrationTest {
     }
 
     private static String createStack(String account, String region, String name) {
-        return createStack(account, region, name, "{\"Resources\":{}}");
+        return createStack(account, region, name,
+                "{\"Resources\":{\"Handle\":{\"Type\":\"AWS::CloudFormation::WaitConditionHandle\"}}}");
     }
 
     private static String createStack(String account, String region, String name, String template) {

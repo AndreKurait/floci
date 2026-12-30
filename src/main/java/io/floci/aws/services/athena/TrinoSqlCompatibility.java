@@ -623,9 +623,9 @@ final class TrinoSqlCompatibility {
      * semicolon after a Hive {@code \'} escape in a literal separates statements on Athena too.
      *
      * <p>Trino ends a block comment at its first {@code *}{@code /}, but DuckDB, which runs the statement,
-     * nests them. A query is taken for several statements when either reading finds a second one, so text
-     * DuckDB would run as a second statement cannot pass for a comment or a literal here. Athena rejects such a
-     * query too, as a syntax error.
+     * nests them, and it has literals Trino lacks: {@code $$it's$$} and {@code E'it\'s'}. A query is taken for
+     * several statements when either reading finds a second one, so text DuckDB would run as a second statement
+     * cannot pass for a comment or a literal here. Athena rejects such a query of engine v3 too, as a syntax error.
      */
     static boolean holdsSeveralStatements(String sql) {
         return sql != null && (bounds(sql, false).several() || bounds(sql, true).several());
@@ -813,13 +813,13 @@ final class TrinoSqlCompatibility {
      * whitespace nor a semicolon, -1 when there is none, and {@code end} is just past its last such token: a
      * trailing comment included, the line break that ends a line comment not. {@code codeStart} is its first
      * token that is not a comment either, -1 when it is all comments. {@code several} is whether such a token
-     * follows a semicolon that follows one. With {@code nestedComments}, block comments are read as DuckDB
+     * follows a semicolon that follows one. With {@code asDuckDb}, comments and literals are read as DuckDB
      * reads them (see {@link #skipLiteralOrComment(String, int, boolean)}).
      */
     private record StatementBounds(int start, int end, int codeStart, boolean several) {
     }
 
-    private static StatementBounds bounds(String sql, boolean nestedComments) {
+    private static StatementBounds bounds(String sql, boolean asDuckDb) {
         int start = -1;
         int end = 0;
         int codeStart = -1;
@@ -839,7 +839,7 @@ final class TrinoSqlCompatibility {
             }
             several |= semicolonAfterStatement;
             start = start < 0 ? i : start;
-            int next = skipLiteralOrComment(sql, i, nestedComments);
+            int next = skipLiteralOrComment(sql, i, asDuckDb);
             boolean comment = sql.startsWith("--", i) || sql.startsWith("/*", i);
             if (next == i) {
                 next = i + 1;
@@ -3189,11 +3189,17 @@ final class TrinoSqlCompatibility {
      * Index just past the literal, quoted identifier or comment starting at {@code i}, or {@code i} when none
      * starts there. A backtick-quoted identifier is skipped like a double-quoted one: Trino's lexer reads it as
      * one token (and rejects it in a query), and Hive DDL names columns with it. A block comment ends at its
-     * first {@code *}{@code /}, as in Trino, or, with {@code nestedComments}, at the one matching its opening,
-     * as in DuckDB.
+     * first {@code *}{@code /}, as in Trino, or, with {@code asDuckDb}, at the one matching its opening. The
+     * tokens {@link DuckDbTokens} knows are then skipped too.
      */
-    private static int skipLiteralOrComment(String sql, int i, boolean nestedComments) {
+    private static int skipLiteralOrComment(String sql, int i, boolean asDuckDb) {
         char c = sql.charAt(i);
+        if (asDuckDb) {
+            int end = DuckDbTokens.skip(sql, i);
+            if (end > i) {
+                return end;
+            }
+        }
         if (c == '\'' || c == '"' || c == '`') {
             return skipQuoted(sql, i);
         }
@@ -3205,7 +3211,7 @@ final class TrinoSqlCompatibility {
             }
             return end < sql.length() ? end + 1 : sql.length();
         }
-        if (sql.startsWith("/*", i) && !nestedComments) {
+        if (sql.startsWith("/*", i) && !asDuckDb) {
             int end = sql.indexOf("*/", i + 2);
             return end < 0 ? sql.length() : end + 2;
         }

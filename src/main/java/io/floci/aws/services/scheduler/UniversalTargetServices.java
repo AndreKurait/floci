@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AccessDeniedForms;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsSdkActions;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.SdkModels;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
 
@@ -40,7 +39,7 @@ final class UniversalTargetServices {
         if (namespace == null) {
             throw new IllegalArgumentException("No IAM namespace for the universal target service " + service);
         }
-        return namespace + ":" + SdkModels.operationName(action);
+        return namespace + ":" + Character.toUpperCase(action.charAt(0)) + action.substring(1);
     }
 
     /** Whether Scheduler has a templated target for the ARNs of {@code targetService}, such as {@code states}. */

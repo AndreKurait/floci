@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 /**
  * Finds the ARN a service stores a resource under, for a type of the request-resources table whose ARN only that
@@ -27,7 +28,8 @@ import java.util.Optional;
  * <p>Implemented by the service that owns such resources or whose requests name them (EventBridge, for its
  * connections and API destinations; Application Auto Scaling, for its scalable targets and their tags; Redshift
  * Data, for the Redshift Serverless workgroups it runs statements on and the targets of its sessions; Payment
- * Cryptography, for the key an alias names and the tags of a key; KMS, for the key an id, an alias or an
+ * Cryptography, for the key an alias names, the tags of a key and the approval team associated with a protected
+ * operation; KMS, for the key an id, an alias or an
  * ARN names, the key an alias points at, a grant is on or a ciphertext was encrypted under, and the tags of a key;
  * EMR, for the clusters of its instance groups and a
  * tag call's resource and the tags of a cluster or a session; IAM, for the user, group, role, instance profile or
@@ -44,8 +46,9 @@ import java.util.Optional;
  * or a change set; S3 Tables, for the table a request names by its table bucket, namespace and name, and the tags of a
  * table bucket or a table; Lambda, for the layer version a layer version ARN selects, the image of a MicroVM and the
  * execution of a callback, and the tags of a function, an event source mapping, a web function, a MicroVM image or a
- * network connector; Glue, for the tags of a resource it tags; Step Functions, for the tags of a state machine, its
- * versions and executions, and an activity; CodeBuild, for the project a build belongs to and the tags of a project or
+ * network connector; Glue, for the lower case a database, a table or a function is stored in, the tables and functions
+ * in a database and the tags of a resource it tags; Step Functions, for the tags of a state machine, its
+ * versions and executions, and an activity; Simple Workflow, for the domain a task's token is in; CodeBuild, for the project a build belongs to and the tags of a project or
  * a report group; Athena, for the workgroup and the data catalog a request naming none uses, the workgroup a query
  * execution or a named query runs in, and the tags of a workgroup or a data catalog; Redshift Serverless, for the
  * tags of a namespace, a workgroup or a snapshot; DynamoDB, for the tags of a table and its indexes; ECR, for the
@@ -53,23 +56,27 @@ import java.util.Optional;
  * and the tags of a cluster, a snapshot, a parameter group, a subnet group, a snapshot copy grant, a snapshot
  * schedule, an event subscription or an integration; SSM, for the parameter a legacy ARN names, the document of
  * another account an association runs and the tags of a parameter, a document or an association; CloudFront, for the
- * key value store a name names and the tags of any resource it tags; Batch, for the job definition revision a reference
+ * key value store, distribution tenant or connection group a name names, the tenant a domain and the group a routing
+ * endpoint is of, and the tags of any resource it tags; Batch, for the job definition revision a reference
  * resolves to and the tags of a compute environment, a job queue, a job definition or a job; AppSync, for the tags of a
- * GraphQL API or a custom domain name; Backup, for the tags of a backup vault or a backup plan; ECS, for the revision a
+ * GraphQL API or a custom domain name; Backup, for the tags of a backup vault, a backup plan or a recovery point; ECS,
+ * for the revision a
  * task definition reference resolves to, its default cluster and the tags of a cluster, a task definition, a service, a capacity
- * provider, a task or a container instance; ACM, for the tags of a certificate; Firehose, for the tags of a delivery
- * stream; Cognito, for the tags of a user pool or an identity pool; OpenSearch, for the tags of a domain; Signer, for
- * the tags of a signing profile; Access Analyzer, for the tags of an analyzer; Managed Service for Apache Flink, for
- * the tags of an application; S3 Vectors, for the tags of a vector bucket or an index; Timestream for InfluxDB, for the
+ * provider, a task or a container instance; ACM, for the tags and the key pair origin of a certificate; Firehose, for
+ * the tags of a delivery stream; Cognito, for the tags of a user pool or an identity pool; OpenSearch, for the tags of
+ * a domain; Signer, for the tags of a signing profile; Access Analyzer, for the tags of an analyzer; Managed Service
+ * for Apache Flink, for the tags of an application; S3 Vectors, for the tags of a vector bucket or an index;
+ * Timestream for InfluxDB, for the
  * tags of a DB instance, a DB cluster, a parameter group or a backup; CloudTrail, for the tags of a trail; Budgets, for
  * the tags of a budget or a budget action; AWS FIS, for the tags of an experiment template, an experiment or an action;
  * CodePipeline, for the tags of a pipeline, a webhook or a custom action type; DataSync, for the tags of an agent, a
  * location or a task; Global Accelerator, for the tags of an accelerator, a listener or an endpoint group; EMR
  * Serverless, for the tags of an application, a job run or a session; EMR on EKS, for the tags of a virtual cluster, a
  * job run, a managed endpoint, a job template or a security configuration; Cost Explorer, for the tags of an anomaly
- * monitor or subscription; Security Hub, for the tags of a hub or a configuration policy; Control Tower, for the tags
- * of a landing zone or an enabled control; GuardDuty, for the tags of a detector or a Malware Protection plan; Cloud
- * Map, for the namespace another service's request names by its name and the tags of a namespace or a service;
+ * monitor or subscription or a cost category; Security Hub, for the tags of a hub or a configuration policy; Control
+ * Tower, for the tags of a landing zone or an enabled control; GuardDuty, for the tags of a detector or a Malware
+ * Protection plan; Cloud Map, for the namespace another service's request names by its name and the tags of a
+ * namespace or a service;
  * Elastic Load Balancing, for the tags of a load balancer, a target group, a listener, a rule or a Classic Load
  * Balancer; SQS, for the tags of a queue; SNS, for the tags of a topic;
  * Kinesis Data Streams, for the tags of a stream or a consumer; Kinesis Video Streams, for the stream a name names,
@@ -85,8 +92,10 @@ import java.util.Optional;
  * name names, whose id it minted, and the tags of an event integration or a data integration; AWS IoT, for the tags
  * of a policy, a topic rule, an authorizer, a domain configuration, a package or a package version, and the domain
  * configuration a name names, whose id it minted; AWS Marketplace, for the tags of a catalog entity, a change set or
- * a deployment parameter; AWS Amplify, for the tags of an app, a branch or a webhook; Amplify Gen 3, for the tags of an
- * app, an environment, a deployment, a domain, a network connector or an integration); looked up lazily
+ * a deployment parameter; Service Catalog, for the product a name or a provisioning artifact's id names, the portfolio
+ * or product a tag option is associated with, and the tags of either; AWS Amplify, for the tags of an app, a branch or a
+ * webhook; Amplify Gen 3, for the tags of an app, an environment, a deployment, a domain, a network connector or an
+ * integration); looked up lazily
  * by {@code ResourceArnBuilder} and {@code IamConditionContextResolver} through {@code Instance<StoredResourceArns>}
  * for the namespace a request or an ARN is of, so IAM never depends on that service directly.</p>
  *
@@ -109,6 +118,29 @@ public interface StoredResourceArns {
     Optional<String> find(String type, List<String> names, String region);
 
     /**
+     * The resource a request names by {@code id} alone where it may be of any of several types, as the service that
+     * mints the ids tells them apart (the {@code subnet-} or {@code vpc-} an EC2 {@code CreateTags} names). Empty for
+     * an id of no type the service knows, or one whose ARN ends in something else that the caller holds nothing under
+     * (a key pair's name).
+     */
+    default Optional<Identified> identified(String id, String region) {
+        return Optional.empty();
+    }
+
+    /** A resource named by its id alone: its {@code type}, as the Service Reference names it, and its ARN's end. */
+    record Identified(String type, String name) {
+    }
+
+    /**
+     * A named resource whose owner depends on the operation's own resolution rules, such as a built-in
+     * command document. Empty when ordinary name lookup applies. This does not select the resource types
+     * an operation authorizes, which remain the generated table's responsibility.
+     */
+    default Optional<String> resolveNamedForOperation(String operation, String type, String name, String region) {
+        return Optional.empty();
+    }
+
+    /**
      * Whether the service holds the resource of the type whose ARN gives its format's variables {@code values}, in the
      * account and Region they name: of the ways an ARN of a type with two variables that may each hold a {@code /}
      * splits (an Elastic Beanstalk application version's {@code applicationversion/a/b/c}), the one naming what the
@@ -127,6 +159,66 @@ public interface StoredResourceArns {
      */
     default Optional<String> resolveStoredArn(String arn) {
         return Optional.empty();
+    }
+
+    /**
+     * The ARN of the resource of another account that a request naming {@code arn} acts on, {@code arn} being the one
+     * its name has in the caller's account: one its owner shares with that account through AWS RAM, where the account
+     * holds none of that name itself. Empty when the request acts on none but the caller's.
+     */
+    default Optional<String> shared(String arn) {
+        return Optional.empty();
+    }
+
+    /**
+     * A resource whose data is an object of another service: its ARN, the values of the condition keys its own service
+     * gives a request on that data, by key, since a request naming the object names none of them, and the ARN of the
+     * KMS key its data is encrypted with, null for one without.
+     */
+    record DataHolder(String arn, Map<String, String> keys, String kmsKey) {
+    }
+
+    /**
+     * The resource whose data the object {@code arn} of another service is, whichever account asks: the S3 Tables
+     * table of an object in a table's warehouse. Empty when the service keeps none there.
+     */
+    default Optional<DataHolder> dataHolder(String arn) {
+        return Optional.empty();
+    }
+
+    /**
+     * The canned ACL the object {@code arn} has whatever a request names, so that a request naming it sets no ACL: that
+     * of a file of an S3 Tables table. Empty for an object whose ACL a request sets.
+     */
+    default Optional<String> fixedAcl(String arn) {
+        return Optional.empty();
+    }
+
+    /**
+     * The ARN with the name in it spelled as the service stores it, for a service that finds a resource by any
+     * spelling of its name (Glue's databases, tables and functions, in lower case); empty when the ARN is as given.
+     * Unlike {@link #resolveStoredArn}, it says nothing about whose resource the ARN names, so one of another account
+     * is still checked as the caller's of that name too.
+     */
+    default Optional<String> spelled(String arn) {
+        return Optional.empty();
+    }
+
+    /**
+     * The names of every resource of the type the service lists in the Region, for an operation whose answer is those
+     * of them the caller's policies allow ({@code oneOf} in the table: Elastic Beanstalk's solution stacks).
+     */
+    default List<String> listed(String type, String region) {
+        return List.of();
+    }
+
+    /**
+     * Resolves names filling an ARN's variables, including compound identities such as an AppConfig profile
+     * under its application. Single-variable resources retain the existing name lookup.
+     */
+    default Optional<String> findByVariables(String type, Map<String, String> variables, String region) {
+        return variables.size() == 1
+                ? find(type, List.of(variables.values().iterator().next()), region) : Optional.empty();
     }
 
     /**
@@ -170,6 +262,24 @@ public interface StoredResourceArns {
     }
 
     /**
+     * What the caller's resource a request names as {@code value} in {@code source} gives the one the request makes
+     * from it, for {@code member}, a member the request leaves out (the {@code Engine} of the DB instance restored from
+     * the snapshot a {@code DBSnapshotIdentifier} names, a snapshot's own). Empty when there is no such resource, it
+     * records nothing for the member, or the members are not ones it reads.
+     */
+    default Optional<String> ofSource(String source, String value, String member, String region) {
+        return Optional.empty();
+    }
+
+    /**
+     * Whether what the request makes takes {@code member} from its source ({@link #ofSource}) whatever the request gives
+     * for it, as a DB instance has the {@code Engine} of the snapshot it is restored from.
+     */
+    default boolean sourceDecides(String member) {
+        return false;
+    }
+
+    /**
      * What the resource stored under {@code arn}, in the account and Region the ARN names, records in {@code member},
      * as botocore names that member of the type's record (a Redshift Serverless snapshot's {@code kmsKeyId}, the key
      * it is encrypted with); empty when the service holds no such resource, it records nothing there, or the member
@@ -178,6 +288,19 @@ public interface StoredResourceArns {
      */
     default Optional<String> recorded(String arn, String member) {
         return Optional.empty();
+    }
+
+    /**
+     * What the resource of {@code type} that {@code request} names by {@code name} records in {@code member}, for a
+     * condition key of a request the service refuses where there is no such resource: each value of a member that
+     * holds a list, and none for no such resource, or one that records nothing there. Empty where the key's value is
+     * not known, as the request changes what the member holds and no page says which of the two the key has. By
+     * default what {@link #recorded} gives of the one {@link #find} finds.
+     */
+    default Optional<List<String>> recordedOf(String type, String name, String member, JsonNode request,
+                                              String region) {
+        return Optional.of(find(type, List.of(name), region).flatMap(found -> recorded(found, member)).stream()
+                .toList());
     }
 
     /**
@@ -191,33 +314,9 @@ public interface StoredResourceArns {
     }
 
     /**
-     * The account holding the service's resource of {@code type} under {@code id} in the Region, which a request naming
-     * that resource by its id acts on whatever account the request claims (the accepter VPC of a peering connection,
-     * whatever {@code PeerOwnerId} says): the caller's where it holds one. Empty when no account holds it, or the
-     * service does not say.
-     */
-    default Optional<String> heldAccount(String type, String id, String region) {
-        return Optional.empty();
-    }
-
-    /**
-     * As {@link #recordedValues}, for the resource at {@code arn} this service found of {@code type} by the values
-     * {@code names} a request gives in {@code members} ({@link #findByMembers}): what the one it found records, where
-     * the ARN it answered with may name another as well (a DB instance found by its resource ID and kept only by the
-     * automated backup retained after its deletion, whose ARN a live instance of the same name may hold now). By
-     * default the record of {@code arn}.
-     */
-    default Map<String, List<String>> foundRecordedValues(String arn, String type, List<String> members,
-                                                          List<String> names, String region,
-                                                          Collection<String> recorded) {
-        return recordedValues(arn, recorded);
-    }
-
-    /**
      * As {@link #recorded}, for several members of one resource, each of which may hold a list of values (an EKS
      * access entry's {@code kubernetesGroups}): each value the resource records in each member, in its order, by
-     * member, a member it records nothing in left out, and one it records without knowing its value (a record kept
-     * before its service kept that member) holding none. A service reads the resource once for all of them, so the
+     * member, a member it records nothing in left out. A service reads the resource once for all of them, so the
      * values are of one version of it; by default each value {@link #heldRecord} holds in each member, as botocore
      * names it ({@link RecordMembers#values}), else what {@link #recorded} gives each member.
      */
@@ -231,6 +330,15 @@ public interface StoredResourceArns {
             recorded(arn, member).ifPresent(value -> found.put(member, List.of(value)));
         }
         return found;
+    }
+
+    /**
+     * Whether the resource stored under {@code arn} records anything in {@code member}: a value, or a structure that
+     * holds one (a domain name's {@code mutualTlsAuthentication}), which {@link #recordedValues} gives no text of.
+     */
+    default boolean holds(String arn, String member) {
+        return !recordedValues(arn, List.of(member)).isEmpty()
+                || heldRecord(arn).filter(record -> RecordMembers.holds(record, member)).isPresent();
     }
 
     /**
@@ -249,14 +357,66 @@ public interface StoredResourceArns {
     }
 
     /**
-     * What a request of the operation whose own parameters are {@code request} (its Query parameters, by name) makes
-     * and uses in the Region, as the service's handler says while serving it as a dry run ({@link PlannedResources}):
-     * each record it would store, as it would store it, each it holds that it would use, and each launch it makes
-     * from a thing it names. Read without storing what the request makes. {@link PlannedResources.Plan#NONE} where the
-     * service does not say.
+     * The launches a request of the operation makes from things of the type it names, where the table checks what
+     * they take from them as another action ({@code inheritedAs}: a fleet's, one for each override of each of its
+     * configs, or for the config where it has none), each with the values the request gives the members naming its
+     * thing, by each one's own name, as {@link #parameters} takes them, and what it takes from the caller's thing of
+     * that name in the Region beside the parameters the request gives it, as the service's handler applies both, as
+     * {@link #parameters} gives them; and the resources it uses and makes beside them, as {@link #used} and
+     * {@link #made} give a request's, as a request of the action it is checked as would. Read without changing what the
+     * service holds. A launch from a thing there is no such resource of is left out; none for another operation or
+     * type, or where the service does not say.
      */
-    default PlannedResources.Plan planned(String operation, Map<String, String> request, String region) {
-        return PlannedResources.Plan.NONE;
+    default List<Launch> launches(String operation, String type, Map<String, String> request, String region) {
+        return List.of();
+    }
+
+    /**
+     * A launch {@link #launches} gives: the values the request names its thing by, what it takes from that thing, and
+     * by type, the resources it uses beside those ({@code used}, as {@link #used} gives them: a fleet's launch's
+     * network interface, the {@code default} security group it takes, the volumes its image and its template give it)
+     * and those of them it makes, as the service will hold them ({@code made}, as {@link #made} gives them).
+     */
+    record Launch(Map<String, String> names, JsonNode parameters, Map<String, List<Used>> used,
+                  Map<String, List<Object>> made) {
+
+        /** A launch using nothing beside what it takes. */
+        public Launch(Map<String, String> names, JsonNode parameters) {
+            this(names, parameters, Map.of(), Map.of());
+        }
+    }
+
+    /**
+     * The caller's resources of the type in the Region that the operation uses for a request whose own parameters are
+     * {@code request} (its Query parameters, by name), as the service's handler applies it, where the table reads the
+     * type so ({@code used}): a type the Service Authorization Reference requires in one of the action's scenarios,
+     * which the request's shape decides. Each is given by its id, which the reader puts in the type's ARN format from
+     * the table, as {@link Used#made} for one the operation makes, whose id is open. Read without changing what the
+     * service holds. Empty where the operation uses none beyond those the request names, or the service does not say.
+     */
+    default List<Used> used(String operation, String type, Map<String, String> request, String region) {
+        return List.of();
+    }
+
+    /**
+     * A resource {@link #used} gives: the id its type's ARN format names it by, null for one the operation makes.
+     */
+    record Used(String id) {
+
+        /** A resource the operation makes, which has no id until it is made. */
+        public static Used made() {
+            return new Used(null);
+        }
+    }
+
+    /**
+     * The resources of the type the operation makes for a request whose own parameters are {@code request}, each as the
+     * service will hold it once made, so that a check on the type's ARN with its id open ({@code volume/*}) reads the
+     * resource keys each will hold, as it reads a held resource's. Read without changing what the service holds. Empty
+     * where the operation makes none of the type, or the service does not say.
+     */
+    default List<Object> made(String operation, String type, Map<String, String> request, String region) {
+        return List.of();
     }
 
     /**
@@ -264,15 +424,34 @@ public interface StoredResourceArns {
      * resource-tag keys the table gives the ARN's type take as their values ({@code aws:ResourceTag/<key>}); empty
      * when the service holds no such resource or keeps no tags on it. Read on every request checked on such an ARN,
      * so it reads the one resource the ARN names and leaves the resource as it is (a secret's last-accessed date).
+     * {@link IamConditionContextResolver} calls it as the account and in the Region the ARN names, so a reader that
+     * follows the request's scope (account-aware storage, {@link RegionResolver#getAccountId()}) answers for the
+     * resource's own account when the request is another's.
      */
     default Map<String, String> storedTags(String arn) {
         return Map.of();
     }
 
     /**
-     * {@code tags} as {@link #storedTags} answers them: in their order, a copy the caller may keep, and a tag without
-     * a value as an empty one, as a resource-tag condition key reads it.
+     * The members of the service's requests that name a resource without the authorization table saying so, each with a
+     * member of the table naming the same kind: a name either gives is read in the letter case it is stored in.
      */
+    default Map<String, String> namedAlike() {
+        return Map.of();
+    }
+
+    /**
+     * Whether the service holds the resource stored under {@code arn}, in the account and Region the ARN names, tagged
+     * or not; empty when it cannot tell. Only an exact "no" lets the tags the Resource Groups Tagging API's store keeps
+     * ({@link TaggingStoreTags}) stand for the resource's own, so an ARN the service does not read, of a type it keeps
+     * no record of or in a form it does not know, is one it cannot tell of. By default it holds the resource where it
+     * keeps a record of it ({@link #heldRecord}) or tags on it, and cannot tell otherwise: a service that keeps neither
+     * for a resource it holds untagged looks the same as one without the resource.
+     */
+    default Optional<Boolean> holds(String arn) {
+        return heldRecord(arn).isPresent() || !storedTags(arn).isEmpty() ? Optional.of(true) : Optional.empty();
+    }
+
     /**
      * The value a request gives a variable the table names {@code Encoded} and a botocore shape's name, as the service
      * writes it into its ARNs: by default percent-encoded as RFC 3986 encodes a URI's path, every byte but its
@@ -301,6 +480,19 @@ public interface StoredResourceArns {
         return encoded.toString();
     }
 
+    /**
+     * What {@link #holds} answers of an ARN whose name the service keeps {@code kept} under: no where it keeps nothing
+     * under it, yes where that is what the ARN names, as {@code named} says, and unknown where the ARN gives the name
+     * another way than the service stores it (in another partition).
+     */
+    static <T> Optional<Boolean> held(Optional<T> kept, Predicate<T> named) {
+        return kept.isEmpty() ? Optional.of(false) : kept.filter(named).map(resource -> true);
+    }
+
+    /**
+     * {@code tags} as {@link #storedTags} answers them: in their order, a copy the caller may keep, and a tag without
+     * a value as an empty one, as a resource-tag condition key reads it.
+     */
     static Map<String, String> withEmptyValues(Map<String, String> tags) {
         Map<String, String> copy = new LinkedHashMap<>();
         tags.forEach((key, value) -> copy.put(key, value == null ? "" : value));
@@ -414,6 +606,17 @@ public interface StoredResourceArns {
     }
 
     /**
+     * Whether the caller's account, {@code accountId}, owns what a request for {@code action} acts on although its ARN,
+     * {@code arn}, names another account (its subscription to another account's topic, whose ARN is the topic's with an
+     * ID), so the caller's own policies decide the request, a policy of the resource, which the account the ARN names
+     * holds, being another account's: its Deny refuses and its Allow grants nothing; false when the account the ARN
+     * names owns it, or nothing is held under the ARN.
+     */
+    default boolean ownedByCaller(String action, String arn, String accountId) {
+        return false;
+    }
+
+    /**
      * Resolves an explicit {@code find} selector. An empty list indicates an incomplete selector, which a service
      * may reject before IAM evaluation. This is distinct from an ordinary name filling an ARN's variables:
      * callback tokens require validation, but state-machine names do not name callback tokens.
@@ -429,5 +632,16 @@ public interface StoredResourceArns {
      */
     default Optional<String> findByMembers(String type, List<String> members, List<String> names, String region) {
         return findByMembers(type, names, region);
+    }
+
+    /**
+     * As {@link #findByMembers(String, List, List, String)}, as the request-resources reader asks: in
+     * {@code accountId}, the caller's account the request is checked in, and told whether the resource is one the
+     * request makes ({@code made}, a create naming its new resource), which a service whose names are not unique
+     * where it finds them may then leave open.
+     */
+    default Optional<String> findByMembers(String type, List<String> members, List<String> names, String region,
+                                           String accountId, boolean made) {
+        return findByMembers(type, members, names, region);
     }
 }
