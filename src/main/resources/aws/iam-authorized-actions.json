@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-29",
+    "retrieved": "2026-12-30",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -4795,7 +4795,6 @@
         "GetVpcLinks": "apigateway:GET",
         "UpdateAuthorizer": "apigateway:PATCH",
         "UpdateDeployment": "apigateway:PATCH",
-        "UpdateIntegration": "apigateway:PATCH",
         "UpdateIntegrationResponse": "apigateway:PATCH",
         "UpdateModel": "apigateway:PATCH",
         "UpdateStage": "apigateway:PATCH",
@@ -20477,8 +20476,7 @@
       "whatIfForecastExport": "forecast:DeleteWhatIfForecastExport"
     },
     "frauddetector": {
-      "batch-import": "frauddetector:GetBatchImportJobValidationReport",
-      "model": "frauddetector:UpdateModelVersion"
+      "batch-import": "frauddetector:GetBatchImportJobValidationReport"
     },
     "fsx": {
       "backup": "fsx:ManageBackupPrincipalAssociations"
@@ -20593,8 +20591,6 @@
       "flow": "quicksight:UnpublishFlow"
     },
     "rds": {
-      "cluster-group": "rds:RestoreDBClusterGroupFromSnapshot",
-      "cluster-group-snapshot": "rds:RestoreDBClusterGroupFromSnapshot",
       "cluster-snapshot": "rds:CrossRegionCommunication",
       "snapshot": "rds:CrossRegionCommunication"
     },
