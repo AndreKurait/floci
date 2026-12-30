@@ -101,11 +101,31 @@ class AmplifyStartJobTest {
             workers.remove().run();
         }
 
-        HostedBranch hosted = amplify.hostedApp("main." + appId + ".amplifyapp.com").flatMap(amplify::hostedBranch)
-                .orElseThrow();
+        HostedBranch hosted = hosted();
         assertEquals(List.of(false, true), List.of(amplify.isDeployed(hosted, job("1")),
                 amplify.isDeployed(hosted, job("2"))));
         verify(compute).stopReplacedBy(argThat(job -> job.number() == 2));
+    }
+
+    @Test
+    void serverDoesNotStartWithAComputeRoleThatTheBranchNoLongerHas() {
+        deployments.startJob(appId, MAIN, json("{\"jobType\":\"RELEASE\"}"), REGION);
+        workers.remove().run();
+        String role = "{\"computeRoleArn\":\"arn:aws:iam::000000000000:role/";
+
+        for (Runnable change : List.<Runnable>of(
+                () -> amplify.updateApp(appId, json(role + "app\"}"), REGION),
+                () -> amplify.updateBranch(appId, MAIN, json(role + "branch\"}"), REGION))) {
+            HostedBranch before = hosted();
+            assertTrue(amplify.isDeployed(before, job("1")));
+            change.run();
+            assertFalse(amplify.isDeployed(before, job("1")));
+            assertTrue(amplify.isDeployed(hosted(), job("1")));
+        }
+    }
+
+    private HostedBranch hosted() {
+        return amplify.hostedApp("main." + appId + ".amplifyapp.com").flatMap(amplify::hostedBranch).orElseThrow();
     }
 
     @Test

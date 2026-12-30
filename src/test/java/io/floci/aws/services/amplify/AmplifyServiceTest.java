@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -120,6 +121,33 @@ class AmplifyServiceTest {
 
         service.updateBranch(appId, "main", json("{\"description\":\"same role\"}"), REGION);
         verify(compute).stopOf(any(), any(), any(), any());
+    }
+
+    @Test
+    void roleThatIsPutBackStopsTheServersThatHaveTheOther() {
+        String arn = "arn:aws:iam::000000000000:role/";
+        String appId = app("{\"name\":\"site\",\"computeRoleArn\":\"" + arn + "app\"}").getAppId();
+        service.createBranch(appId, json("{\"branchName\":\"main\"}"), REGION);
+        App app = service.getApp(appId, REGION);
+        Branch branch = service.getBranch(appId, "main", REGION);
+        service.updateApp(appId, json("{\"name\":\"shop\"}"), REGION);
+        service.updateBranch(appId, "main", json("{\"description\":\"live\"}"), REGION);
+        service.restore(app, REGION);
+        service.restore(appId, branch, REGION);
+        verify(compute, never()).stopOf(any(), any(), any(), any());
+
+        service.updateApp(appId, json("{\"computeRoleArn\":\"" + arn + "other\"}"), REGION);
+        service.updateBranch(appId, "main", json("{\"computeRoleArn\":\"" + arn + "branch\"}"), REGION);
+        clearInvocations(compute);
+        service.restore(app, REGION);
+        verify(compute).stopOf(eq(ACCOUNT), eq(REGION), eq(appId), argThat(wanted -> wanted.test("main")
+                && wanted.test("dev")));
+
+        clearInvocations(compute);
+        service.restore(appId, branch, REGION);
+        verify(compute).stopOf(eq(ACCOUNT), eq(REGION), eq(appId), argThat(wanted -> wanted.test("main")
+                && !wanted.test("dev")));
+        assertEquals(arn + "app", computeRole(appId).arn());
     }
 
     private Role computeRole(String appId) {

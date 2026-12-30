@@ -127,7 +127,8 @@ public class SiteServers implements ContainerTeardown, AccountPurgeable {
      * The running server of {@code program}, or of a version of a higher order that took its place. Called as its
      * account, and blocks while the server starts.
      *
-     * @param deployed whether the version is still there, asked once a delete of it would stop the server
+     * @param deployed whether the version is still there and has the program's role, asked once a delete of it or a
+     *                 change of the role would stop the server
      * @throws IOException when the server does not start, with the reason
      */
     public Server serverOf(Program program, BooleanSupplier deployed) throws IOException {
