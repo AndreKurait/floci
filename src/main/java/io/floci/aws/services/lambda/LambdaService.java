@@ -1133,6 +1133,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // Read before the lookup: AWS refuses a DryRun that isn't a boolean ahead of an unknown function.
         booleanMember(request, "DryRun");
         LambdaFunction fn = getFunction(region, functionName);
+        requireUnpublished(functionName);
         // publishVersion copies roughly thirty fields off this same live object. Without the
         // updaters holding the lock it copies under, an update landing mid-copy yields a snapshot
         // that is part old code and part new configuration, carrying a sourceRevisionId that
@@ -1264,6 +1265,18 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
+     * Refuses an update that names a version or an alias. "You can't modify the code of a published version, only the
+     * unpublished version", so it would have to change {@code $LATEST}, which the caller did not name.
+     */
+    private static void requireUnpublished(String functionName) {
+        String qualifier = LambdaArnUtils.resolve(functionName).qualifier();
+        if (qualifier != null && !"$LATEST".equals(qualifier)) {
+            throw new AwsException("InvalidParameterValueException",
+                    "This API only supports unqualified ARN or $LATEST.", 400);
+        }
+    }
+
+    /**
      * RevisionId optimistic locking: rejects the request with 412 when it carries a RevisionId that
      * is not the function's current one. Callers hold the per-function lock and call this before
      * mutating {@code fn}.
@@ -1290,6 +1303,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
 
         LambdaFunction fn = getFunction(region, functionName);
+        requireUnpublished(functionName);
         // Same reason as updateFunctionCode: publishVersion's snapshot copy must not observe a
         // half-applied configuration change (issue #3007).
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {

@@ -682,6 +682,9 @@ rejected with `InvalidParameterValueException`. A version referenced by an alias
 version or in `AdditionalVersionWeights`, returns `ResourceConflictException`. Deleting a version that
 does not exist succeeds silently.
 
+`UpdateFunctionCode` and `UpdateFunctionConfiguration` change `$LATEST` alone. A name with a version or an alias answers
+`InvalidParameterValueException`, "This API only supports unqualified ARN or $LATEST.", and changes nothing.
+
 Lambda [never reuses a version number](https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html),
 and neither does Floci. A function deleted and created again under the same name goes on with the
 number after the last one published, also after a restart with persistent storage. A stack that is
