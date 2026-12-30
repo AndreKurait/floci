@@ -54,7 +54,7 @@ final class UndoneTogether {
             Map.entry("AWS::DSQL::Cluster", List.of("policy policyVersion", "witnessRegion linkedClusterArns",
                     "recoveryPeriodInDays")),
             Map.entry("AWS::DynamoDB::GlobalTable", List.of("ttlEnabled ttlAttributeName", "capacityScaling",
-                    "replicaRegions multiRegionConsistency witnessRegion",
+                    "replicaRegions multiRegionConsistency witnessRegion", "DisassociationProtectionEnabled",
                     "pitrEnabled pitrRecoveryPeriodInDays", "kinesisDestinations", "insights",
                     "ResourcePolicy " + DynamoDbCfnProvisioner.APPLIED_POLICY_ATTR, "streamPolicy")),
             Map.entry("AWS::DynamoDB::Table", List.of("ttlEnabled ttlAttributeName",
