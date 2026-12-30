@@ -58,12 +58,10 @@ import io.floci.aws.services.s3.model.ObjectLockRetention;
 import io.floci.aws.services.s3.model.Part;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.QueueNotification;
-import io.floci.aws.services.s3.model.RedirectAllRequestsTo;
 import io.floci.aws.services.s3.model.S3AccessPoint;
 import io.floci.aws.services.s3.model.S3Checksum;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.TopicNotification;
-import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import io.floci.aws.services.s3.model.WebsiteRoutingRule;
 import io.floci.aws.services.sns.SnsQueryHandler;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
@@ -515,8 +513,8 @@ public class S3Controller {
         try {
             S3Service.RequestAuthorization authorization = requestAuthorization(httpHeaders, uriInfo);
             if (isWebsiteRequest(httpHeaders, uriInfo)) {
-                Response websiteResponse = serveWebsiteObject(bucket, "", authorization, false, httpHeaders,
-                        uriInfo);
+                Response websiteResponse = serveWebsiteObject(bucket, "", authorization, false,
+                        httpHeaders, uriInfo);
                 if (websiteResponse != null) {
                     return headOnlyResponse(websiteResponse);
                 }
@@ -877,7 +875,8 @@ public class S3Controller {
             validateRawUri();
             S3Service.RequestAuthorization authorization = requestAuthorization(httpHeaders, uriInfo);
             if (isWebsiteRequest(httpHeaders, uriInfo)) {
-                Response website = serveWebsiteObject(bucket, "", authorization, true, httpHeaders, uriInfo);
+                Response website = serveWebsiteObject(bucket, "", authorization, true,
+                        httpHeaders, uriInfo);
                 if (website != null) {
                     return website;
                 }
@@ -1379,7 +1378,8 @@ public class S3Controller {
             authorization = requestAuthorization(httpHeaders, uriInfo);
 
             if (isWebsiteRequest(httpHeaders, uriInfo)) {
-                Response website = serveWebsiteObject(bucket, key, authorization, true, httpHeaders, uriInfo);
+                Response website = serveWebsiteObject(bucket, key, authorization, true,
+                        httpHeaders, uriInfo);
                 if (website != null) {
                     return website;
                 }
@@ -1537,8 +1537,8 @@ public class S3Controller {
             AwsException e = deleteMarkerRefusal(caught, versionId, "GET");
             emitCloudTrailEvent("GetObject", bucket, key, 0L, 0L, e.getErrorCode(), e.getMessage());
             if (S3Service.isWebsiteErrorDocumentTrigger(e) && isWebsiteRequest(httpHeaders, uriInfo)) {
-                Response websiteError = serveWebsiteErrorResponse(bucket, key, authorization, e, httpHeaders,
-                        uriInfo);
+                Response websiteError = serveWebsiteErrorResponse(bucket, key, authorization, e,
+                        websiteRequest(bucket, httpHeaders, uriInfo));
                 if (websiteError != null) {
                     return websiteError;
                 }
@@ -1754,8 +1754,8 @@ public class S3Controller {
             key = extractObjectKey(uriInfo, bucket, key);
             authorization = requestAuthorization(httpHeaders, uriInfo);
             if (isWebsiteRequest(httpHeaders, uriInfo)) {
-                Response websiteResponse = serveWebsiteObject(bucket, key, authorization, false, httpHeaders,
-                        uriInfo);
+                Response websiteResponse = serveWebsiteObject(bucket, key, authorization, false,
+                        httpHeaders, uriInfo);
                 if (websiteResponse != null) {
                     return headOnlyResponse(websiteResponse);
                 }
@@ -1819,8 +1819,8 @@ public class S3Controller {
             AwsException e = deleteMarkerRefusal(caught, versionId, "HEAD");
             emitCloudTrailEvent("HeadObject", bucket, key, 0L, 0L, e.getErrorCode(), e.getMessage());
             if (S3Service.isWebsiteErrorDocumentTrigger(e) && isWebsiteRequest(httpHeaders, uriInfo)) {
-                Response websiteError = serveWebsiteErrorResponse(bucket, key, authorization, e, httpHeaders,
-                        uriInfo);
+                Response websiteError = serveWebsiteErrorResponse(bucket, key, authorization, e,
+                        websiteRequest(bucket, httpHeaders, uriInfo));
                 if (websiteError != null) {
                     return headOnlyResponse(websiteError);
                 }
@@ -4438,41 +4438,38 @@ public class S3Controller {
                                         boolean includeBody, HttpHeaders httpHeaders, UriInfo uriInfo) {
         // The routing layer strips a trailing slash from the object key, so the "directory" intent
         // has to be recovered from the raw request path before handing off to the service.
-        String rawPath = currentVertxRequest.getCurrent().request().path();
+        WebsiteRequest request = websiteRequest(bucket, httpHeaders, uriInfo);
         try {
             return renderWebsiteResolution(bucket,
-                    s3Service.resolveWebsiteRequest(bucket, key, rawPath.endsWith("/"), authorization),
-                    rawPath, includeBody, httpHeaders, uriInfo);
+                    s3Service.resolveWebsiteRequest(bucket, key, request.rawPath().endsWith("/"), authorization),
+                    request, includeBody);
         } catch (AwsException e) {
             if (!"InvalidObjectState".equals(e.getErrorCode())) {
                 throw e;
             }
-            return serveWebsiteErrorResponse(bucket, key, authorization, e, httpHeaders, uriInfo);
+            return serveWebsiteErrorResponse(bucket, key, authorization, e, request);
         }
     }
 
     private Response serveWebsiteErrorResponse(String bucket, String key,
                                                S3Service.RequestAuthorization authorization,
-                                               AwsException cause, HttpHeaders httpHeaders, UriInfo uriInfo) {
+                                               AwsException cause, WebsiteRequest request) {
         try {
             return renderWebsiteResolution(bucket,
-                    s3Service.resolveWebsiteError(bucket, key, authorization, cause.getHttpStatus()), null, true,
-                    httpHeaders, uriInfo);
+                    s3Service.resolveWebsiteError(bucket, key, authorization, cause.getHttpStatus()), request, true);
         } catch (AwsException websiteException) {
             return xmlErrorResponse(websiteException, bucket);
         }
     }
 
     /**
-     * Render a {@link S3Service.WebsiteResolution} as HTTP. {@code rawPath} is only needed for the
-     * directory redirect; pass {@code null} where that outcome cannot occur. Returns {@code null}
+     * Render a {@link S3Service.WebsiteResolution} as HTTP. Returns {@code null}
      * for {@code NotAWebsite}, meaning "fall through to the normal object path". With
      * {@code includeBody} false (HEAD requests) the served object's bytes are never loaded; the
      * headers come from the resolution's metadata snapshot.
      */
     private Response renderWebsiteResolution(String bucket, S3Service.WebsiteResolution resolution,
-                                             String rawPath, boolean includeBody, HttpHeaders httpHeaders,
-                                             UriInfo uriInfo) {
+                                             WebsiteRequest request, boolean includeBody) {
         var noOverrides = new ResponseHeaderOverrides(null, null, null, null, null, null);
         return switch (resolution) {
             // A website endpoint serves the index document with no response-header overrides and no
@@ -4488,7 +4485,7 @@ public class S3Controller {
             // live website endpoint in us-east-1, same for HEAD and for nested prefixes).
             case S3Service.WebsiteResolution.RedirectToDirectory() ->
                     Response.status(Response.Status.FOUND)
-                            .header("Location", rawPath + "/")
+                            .header("Location", request.rawPath() + "/")
                             .build();
             case S3Service.WebsiteResolution.RedirectToObjectLocation(String location) ->
                     Response.status(Response.Status.MOVED_PERMANENTLY)
@@ -4496,14 +4493,13 @@ public class S3Controller {
                             .build();
             case S3Service.WebsiteResolution.RedirectToHost(String hostName, String protocol) ->
                     Response.status(Response.Status.MOVED_PERMANENTLY)
-                            .header("Location", websiteHostRedirectLocation(hostName, protocol,
-                                    effectiveScheme(httpHeaders, uriInfo), rawPath))
+                            .header("Location", S3WebsiteRouting.absoluteUrl(protocol, request.scheme(),
+                                    hostName + request.rawPath()))
                             .build();
-            case S3Service.WebsiteResolution.RedirectByRule(String protocol, String hostName, String path,
-                                                            int status) ->
-                    Response.status(status)
-                            .header("Location", websiteBaseUrl(bucket, protocol, hostName, httpHeaders, uriInfo)
-                                    + "/" + path)
+            case S3Service.WebsiteResolution.RedirectByRule(WebsiteRoutingRule rule) ->
+                    Response.status(S3WebsiteRouting.redirectCode(rule))
+                            .header("Location", S3WebsiteRouting.location(rule, request.scheme(), request.siteRoot(),
+                                    request.rawKey()))
                             .build();
             case S3Service.WebsiteResolution.ErrorDocument(S3Object object, int status) ->
                     Response.status(status)
@@ -4518,21 +4514,23 @@ public class S3Controller {
         };
     }
 
-    private static String websiteHostRedirectLocation(String hostName, String protocol, String scheme, String rawPath) {
-        return (protocol != null ? protocol : scheme) + "://" + hostName + rawPath;
-    }
+    /**
+     * What a redirect takes from the website request it answers. {@code rawPath} is the path as sent, {@code rawKey}
+     * the key at the end of it, still percent-encoded, and {@code siteRoot} the host with the path before the key.
+     */
+    private record WebsiteRequest(String scheme, String siteRoot, String rawPath, String rawKey) {}
 
-    /** The URL a routing rule redirects to, without the key: the request's own where the rule names no other. */
-    private String websiteBaseUrl(String bucket, String protocol, String hostName, HttpHeaders httpHeaders,
-                                  UriInfo uriInfo) {
-        String scheme = protocol != null ? protocol : effectiveScheme(httpHeaders, uriInfo);
-        if (hostName != null) {
-            return scheme + "://" + hostName;
+    private WebsiteRequest websiteRequest(String bucket, HttpHeaders httpHeaders, UriInfo uriInfo) {
+        String rawPath = currentVertxRequest.getCurrent().request().path();
+        String rawKey = S3ObjectKeys.rawKey(rawPath, uriInfo.getRequestUri().getPath(), bucket);
+        if (rawKey == null) {
+            rawKey = "";
         }
         String host = S3VirtualHostFilter.resolveHost(httpHeaders.getHeaderString("Host"),
                 httpHeaders.getHeaderString("X-Forwarded-Host"), uriInfo.getRequestUri());
-        return postObjectBaseUrl(uriInfo, scheme, host, bucket,
-                bucket.equalsIgnoreCase(requestContext.getS3VirtualHostBucket()));
+        String root = host + rawPath.substring(0, rawPath.length() - rawKey.length());
+        return new WebsiteRequest(effectiveScheme(httpHeaders, uriInfo), root.endsWith("/") ? root : root + "/",
+                rawPath, rawKey);
     }
 
     private static Response defaultWebsiteErrorResponse(int status) {
@@ -5192,7 +5190,7 @@ public class S3Controller {
      * A browser escapes characters it cannot send literally in a URL before following it, and so
      * does S3 when interpreting a {@code success_action_redirect} form value.
      */
-    static String escapeIllegalUriCharacters(String value) {
+    private static String escapeIllegalUriCharacters(String value) {
         return SigV4Canonicalization.percentEncode(value,
                 b -> b > 0x20 && b < 0x7F && "\"<>\\^`{|}".indexOf(b) < 0);
     }
@@ -5681,28 +5679,7 @@ public class S3Controller {
     }
 
     private Response handleGetBucketWebsite(String bucket) {
-        WebsiteConfiguration config = s3Service.getBucketWebsite(bucket);
-        if (config.getRedirectAllRequestsTo() != null) {
-            return Response.ok(redirectAllWebsiteXml(config.getRedirectAllRequestsTo())).build();
-        }
-        XmlBuilder xml = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("WebsiteConfiguration", AwsNamespaces.S3)
-                .start("IndexDocument")
-                .elem("Suffix", config.getIndexDocument())
-                .end("IndexDocument");
-        if (config.getErrorDocument() != null) {
-            xml.start("ErrorDocument")
-               .elem("Key", config.getErrorDocument())
-               .end("ErrorDocument");
-        }
-        if (config.getRoutingRules() != null) {
-            S3WebsiteRoutingRules.append(xml, config.getRoutingRules());
-        } else if (config.getRoutingRulesXml() != null) {
-            xml.raw(config.getRoutingRulesXml());
-        }
-        xml.end("WebsiteConfiguration");
-        return Response.ok(xml.build()).build();
+        return Response.ok(S3WebsiteConfigurationXml.toXml(s3Service.getBucketWebsite(bucket))).build();
     }
 
     /**
@@ -5722,79 +5699,15 @@ public class S3Controller {
         if (value.matches("\\d{1,10}") && Long.parseLong(value) <= Integer.MAX_VALUE) {
             return Math.min(cap, Integer.parseInt(value));
         }
-        Map<String, Object> detail = new LinkedHashMap<>();
-        detail.put("ArgumentName", argumentName);
-        detail.put("ArgumentValue", value);
-        throw new AwsException("InvalidArgument", message, 400, detail);
+        throw S3ArgumentRefusals.invalidArgument(message, argumentName, value);
     }
 
     private Response handlePutBucketWebsite(String bucket, byte[] body) {
         // S3 answers a missing bucket before anything that is wrong with the configuration.
         s3Service.headBucket(bucket);
         String xml = requiredDocument(body, "WebsiteConfiguration");
-        List<String> children = XmlParser.childElementNames(xml, "WebsiteConfiguration");
-        List<WebsiteRoutingRule> routingRules = children.contains("RoutingRules")
-                ? S3WebsiteRoutingRules.read(xml) : null;
-        if (children.contains("RedirectAllRequestsTo")) {
-            s3Service.putBucketWebsite(bucket, redirectAllConfiguration(xml, children));
-            return Response.ok().build();
-        }
-        String indexDoc = XmlParser.extractFirst(xml, "Suffix", null);
-        String errorDoc = XmlParser.extractFirst(xml, "Key", null);
-        if (indexDoc == null) {
-            if (!children.contains("IndexDocument")) {
-                throw new AwsException("InvalidArgument", "A value for IndexDocument Suffix must be provided if "
-                        + "RedirectAllRequestsTo is empty", 400,
-                        Map.of("ArgumentName", "IndexDocument", "ArgumentValue", "null"));
-            }
-            throw malformedXml();
-        }
-        WebsiteConfiguration configuration = new WebsiteConfiguration(indexDoc, errorDoc);
-        configuration.setRoutingRules(routingRules);
-        s3Service.putBucketWebsite(bucket, configuration);
+        s3Service.putBucketWebsite(bucket, S3WebsiteConfigurationXml.parse(xml));
         return Response.ok().build();
-    }
-
-    private static WebsiteConfiguration redirectAllConfiguration(String xml, List<String> children) {
-        if (children.size() != 1) {
-            throw new AwsException("InvalidArgument",
-                    "RedirectAllRequestsTo cannot be provided in conjunction with other Routing Rules.", 400,
-                    Map.of("ArgumentName", "RedirectAllRequestsTo", "ArgumentValue", "not null"));
-        }
-        String hostName = trimmedOrEmpty(XmlParser.extractFirst(xml, "HostName", null));
-        if (!isRedirectHostName(hostName)) {
-            throw new AwsException("MalformedXML", "RedirectAllRequestsTo.HostName must be a host name.", 400);
-        }
-        String protocol = trimmedOrEmpty(XmlParser.extractFirst(xml, "Protocol", null));
-        if (protocol.isEmpty()) {
-            protocol = null;
-        } else if (!"http".equals(protocol) && !"https".equals(protocol)) {
-            throw new AwsException("MalformedXML", "RedirectAllRequestsTo.Protocol must be http or https.", 400);
-        }
-        return new WebsiteConfiguration(new RedirectAllRequestsTo(hostName, protocol));
-    }
-
-    private static String trimmedOrEmpty(String value) {
-        return value == null ? "" : value.trim();
-    }
-
-    private static boolean isRedirectHostName(String hostName) {
-        return !hostName.isEmpty() && hostName.chars().noneMatch(c ->
-                Character.isWhitespace(c) || c == '/' || c == '?' || c == '#' || c == '@');
-    }
-
-    private static String redirectAllWebsiteXml(RedirectAllRequestsTo redirect) {
-        XmlBuilder xml = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("WebsiteConfiguration", AwsNamespaces.S3)
-                .start("RedirectAllRequestsTo")
-                .elem("HostName", redirect.getHostName());
-        if (redirect.getProtocol() != null) {
-            xml.elem("Protocol", redirect.getProtocol());
-        }
-        return xml.end("RedirectAllRequestsTo")
-                .end("WebsiteConfiguration")
-                .build();
     }
 
     /**

@@ -251,7 +251,8 @@ public class EmrServerlessHistories {
             }
             for (InspectVolumeResponse volume : FlociOwnership.listVolumes(config, lifecycleManager.getDockerClient(),
                     Map.of(ContainerStorageHelper.COMPONENT_LABEL, VOLUME_COMPONENT))) {
-                if (!kept.test(runIdOf(volume.getLabels()))) {
+                if (!kept.test(runIdOf(volume.getLabels()))
+                        && !FlociOwnership.keptByAnotherState(config, volume.getLabels())) {
                     lifecycleManager.removeOwnedVolume(volume.getName());
                 }
             }

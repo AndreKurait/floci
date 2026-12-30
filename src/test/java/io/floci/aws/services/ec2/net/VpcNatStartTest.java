@@ -364,7 +364,8 @@ class VpcNatStartTest {
 
         assertEquals(Set.of("nat-1", "nat-12", "nat-13"), Set.copyOf(started));
         assertEquals(3, started.size());
-        assertTrue(routedThroughNat(1), latest(1));
+        // Its other gateways' routes leave the VPC, too, so each frontend has its own.
+        assertTrue(latest(1).contains("\n" + frontend + " via 10.1.1.5 "), latest(1));
     }
 
     /** A VPC of three zones has a gateway in each, and a workload in one zone uses one of them. */
@@ -406,7 +407,7 @@ class VpcNatStartTest {
         changed.get(15, TimeUnit.SECONDS);
 
         assertEquals(List.of("nat-1", "nat-12"), started);
-        assertTrue(latest(1).contains("\n" + frontend + " via 10.12.1.5 "), latest(1));
+        assertTrue(latest(1).contains("\n198.51.100.0/24 via 10.12.1.5 "), latest(1));
     }
 
     @Test
@@ -727,7 +728,8 @@ class VpcNatStartTest {
     }
 
     private boolean routedThroughNat(int vpc) {
-        return latest(vpc).contains("\n" + frontend + " via 10." + vpc + ".1.5 ");
+        assertFalse(latest(vpc).contains("\n" + frontend + " via "), "The range stands for each frontend");
+        return latest(vpc).contains("\n198.51.100.0/24 via 10." + vpc + ".1.5 ");
     }
 
     private List<String> natScripts(int gateway) {

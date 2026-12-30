@@ -7,9 +7,11 @@ import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
+import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.StopContainerCmd;
+import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
@@ -52,6 +54,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -402,6 +405,29 @@ class RedshiftContainerManagerTest {
         verify(lifecycleManager, never()).removeIfExistsStrict("floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster", true);
     }
 
+    /** One that Floci could not start again still has the data, and one of another Floci is not the cluster's. */
+    @Test
+    void aContainerIsThereWhetherOrNotItIsHeldHere() {
+        String name = "floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster";
+        assertFalse(manager.hasContainer(ACCOUNT_ID, "test-cluster"));
+        when(lifecycleManager.ownContainerId(eq(name), any())).thenReturn(Optional.of("left-id"));
+        assertTrue(manager.hasContainer(ACCOUNT_ID, "test-cluster"));
+
+        when(containerBuilder.newContainer(anyString()))
+                .thenReturn(mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF));
+        when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(
+                new ContainerInfo("cont-123", Map.of(5432, new EndpointInfo("localhost", 5432))));
+        manager.start(ACCOUNT_ID, "test-cluster", "admin", "pass");
+        assertFalse(manager.hasContainer(ACCOUNT_ID, "test-cluster"), "the one that is held has gone");
+        when(lifecycleManager.ownContainerId(eq("cont-123"), any())).thenReturn(Optional.of("cont-123"));
+        assertTrue(manager.hasContainer(ACCOUNT_ID, "test-cluster"));
+
+        RedshiftContainerManager onSharedDaemon = new RedshiftContainerManager(containerBuilder,
+                SharedDaemon.lifecycleOn(SharedDaemon.holdingAnotherFlocis(name, "redshift")), logStreamer,
+                containerDetector, NOBODY_SIGNED_IN, config);
+        assertFalse(onSharedDaemon.hasContainer(ACCOUNT_ID, "test-cluster"));
+    }
+
     /** With no registered or adopted container, stop removes only a container this Floci created under the name. */
     @Test
     void stopWithNothingRegisteredRemovesOnlyAContainerFlociCreated() {
@@ -414,8 +440,8 @@ class RedshiftContainerManagerTest {
         verify(lifecycleManager, times(1)).removeIfExistsStrict(anyString(), anyBoolean());
     }
 
-    // Catches: a delete, a reset or the rollback of a refused start that another Floci's container under the cluster's
-    // name fails for good, or anything that removes that container.
+    // Catches: a delete or a reset that another Floci's container under the cluster's name fails for good, or anything
+    // that removes that container, such as the rollback of the refused start.
     @Test
     void anotherFlocisContainerUnderTheClustersNameStaysAndFailsOnlyAStart() {
         String name = "floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster";
@@ -425,14 +451,59 @@ class RedshiftContainerManagerTest {
 
         SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.stop(ACCOUNT_ID, "test-cluster"));
         SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.stopForReset(ACCOUNT_ID, "test-cluster"));
-        SharedDaemon.assertLeavesAlone(docker, name, () -> {
-            IllegalStateException refused = assertThrows(IllegalStateException.class,
-                    () -> onSharedDaemon.start(ACCOUNT_ID, "test-cluster", "admin", "pass"));
-            assertTrue(refused.getMessage().contains(name + ": name held by a container Floci did not create"),
-                    refused.getMessage());
-        });
-        SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.rollbackStartup(ACCOUNT_ID, "test-cluster"));
-        verify(docker, never()).createContainerCmd(anyString());
+        SharedDaemon.assertRefusesToStart(docker, name,
+                () -> onSharedDaemon.start(ACCOUNT_ID, "test-cluster", "admin", "pass"));
+        onSharedDaemon.rollbackStartup(ACCOUNT_ID, "test-cluster");
+        verify(docker, never()).removeContainerCmd(anyString());
+    }
+
+    // Catches: a refused start, or its rollback, that takes the database another state directory keeps; and a delete
+    // that leaves the container of a cluster on record, whose directory may have been copied since.
+    @Test
+    void whatAnotherStateDirectoryKeepsStaysAtAStartAndGoesWithItsRecord() {
+        String name = "floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster";
+        Map<String, String> left = Map.of(ContainerStorageHelper.SERVICE_LABEL, "redshift",
+                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        Map<String, String> kept = new HashMap<>(left);
+        kept.put(ContainerStorageHelper.STATE_LABEL, "0".repeat(32));
+        DockerClient docker = SharedDaemon.holding(name, kept);
+        RedshiftContainerManager onSharedDaemon = new RedshiftContainerManager(containerBuilder,
+                SharedDaemon.lifecycleOn(docker), logStreamer, containerDetector, NOBODY_SIGNED_IN, config);
+
+        SharedDaemon.assertRefusesToStart(docker, name,
+                () -> onSharedDaemon.start(ACCOUNT_ID, "test-cluster", "admin", "pass"));
+        onSharedDaemon.rollbackStartup(ACCOUNT_ID, "test-cluster");
+        verify(docker, never()).removeContainerCmd(anyString());
+        onSharedDaemon.stop(ACCOUNT_ID, "test-cluster");
+        verify(docker).removeContainerCmd(SharedDaemon.HELD_ID);
+
+        DockerClient ownLeftover = SharedDaemon.holding(name, left);
+        when(containerBuilder.newContainer(anyString())).thenThrow(new IllegalStateException("the name is free"));
+        assertEquals("the name is free", assertThrows(IllegalStateException.class,
+                () -> new RedshiftContainerManager(containerBuilder, SharedDaemon.lifecycleOn(ownLeftover), logStreamer,
+                        containerDetector, NOBODY_SIGNED_IN, config)
+                        .start(ACCOUNT_ID, "test-cluster", "admin", "pass")).getMessage());
+        verify(ownLeftover).removeContainerCmd(SharedDaemon.HELD_ID);
+    }
+
+    // Catches: a recovery whose look at the cluster's container fails, as while Docker is busy, and whose rollback
+    // finds the container a moment later and removes it with the only copy of the data.
+    @Test
+    void aContainerThatTheRecoveryCouldNotLookAtStays() {
+        String name = "floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster";
+        DockerClient docker = SharedDaemon.holding(name, Map.of(ContainerStorageHelper.SERVICE_LABEL, "redshift",
+                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)));
+        InspectContainerCmd look = docker.inspectContainerCmd(name);
+        when(docker.inspectContainerCmd(name)).thenThrow(new InternalServerErrorException("busy")).thenReturn(look);
+        RedshiftContainerManager onSharedDaemon = new RedshiftContainerManager(containerBuilder,
+                SharedDaemon.lifecycleOn(docker), logStreamer, containerDetector, NOBODY_SIGNED_IN, config);
+
+        assertThrows(IllegalStateException.class,
+                () -> onSharedDaemon.adoptOrStart(ACCOUNT_ID, "test-cluster", "admin", "pass"));
+        onSharedDaemon.rollbackStartup(ACCOUNT_ID, "test-cluster");
+
+        verify(docker, never()).removeContainerCmd(anyString());
+        assertTrue(onSharedDaemon.hasContainer(ACCOUNT_ID, "test-cluster"));
     }
 
     @Test

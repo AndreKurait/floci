@@ -38,7 +38,8 @@ public final class PostgresDatabaseRestore extends PostgresRestorePlan {
      * @param superuser   its bootstrap superuser
      * @param others      its other roles, and whether each is a superuser
      * @param isNew       whether nobody has used it yet, so the superuser gets the settings he had in the source
-     * @param ownSchema   a schema of Floci's own that is there already, so the dump gives it rows alone
+     * @param ownSchema   a schema of Floci's own that is there already, so the dump gives it rows alone, and only
+     *                    where the backend is new
      * @param afterGrants what runs once the dump has made what holds rows, and its grants
      */
     public record Target(String database, String superuser, Map<String, Boolean> others, boolean isNew,
@@ -115,7 +116,12 @@ public final class PostgresDatabaseRestore extends PostgresRestorePlan {
         List<Planned> statements = new ArrayList<>();
         for (Planned planned : dump) {
             String sql = planned.statement().sql();
-            if (ownRows.matcher(sql).matches() || PG_CATALOG_GRANT.matcher(sql).matches()) {
+            if (ownRows.matcher(sql).matches()) {
+                // A backend in use has rows of its own there, and a sequence that is right for them.
+                if (target.isNew()) {
+                    catalog.add(named(planned));
+                }
+            } else if (PG_CATALOG_GRANT.matcher(sql).matches()) {
                 catalog.add(named(planned));
             } else if (!own.matcher(sql).matches()) {
                 statements.add(named(planned));
