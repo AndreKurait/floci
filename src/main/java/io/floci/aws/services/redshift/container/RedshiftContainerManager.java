@@ -12,6 +12,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ExecInput;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.services.rds.container.PostgresDatabaseRestore;
 import io.floci.aws.services.redshift.RedshiftDbIdentityProvisioner;
 import io.floci.aws.services.redshift.model.Cluster;
@@ -204,17 +205,21 @@ public class RedshiftContainerManager {
                     containerName(accountId, clusterIdentifier)).orElse(null);
         }
         if (id != null) {
-            try {
-                lifecycleManager.getDockerClient().stopContainerCmd(id).withTimeout(30).exec();
-            } catch (NotModifiedException alreadyStopped) {
-                LOG.debugv("Redshift container {0} was already stopped", id);
-            }
+            stopPostgres(id);
         }
         if (handle != null && handle.getLogStream() != null) {
             lifecycleManager.closeLogStreamAfterContainerStop(handle.getLogStream());
             handle.setLogStream(null);
         }
         containers.remove(key);
+    }
+
+    private void stopPostgres(String containerId) {
+        try {
+            lifecycleManager.getDockerClient().stopContainerCmd(containerId).withTimeout(30).exec();
+        } catch (NotModifiedException alreadyStopped) {
+            LOG.debugv("Redshift container {0} was already stopped", containerId);
+        }
     }
 
     /** Resumes only the existing data-bearing container; never creates an empty replacement. */
@@ -315,6 +320,7 @@ public class RedshiftContainerManager {
         return handle;
     }
 
+    /** Removes a cluster's container with its data, or only stops the one of a {@link #isSeeded seeded} cluster. */
     public void stop(String accountId, String clusterIdentifier) {
         String key = containerKey(accountId, clusterIdentifier);
         RedshiftContainerHandle handle = containers.get(key);
@@ -323,19 +329,38 @@ public class RedshiftContainerManager {
         if (handle != null) {
             lifecycleManager.readLogBeforeRemoval(handle.getLogStream());
         }
-        if (containerId != null) {
-            lifecycleManager.removeIfExistsStrict(containerId, true);
-        } else {
+        if (containerId == null) {
             // Nothing registered or adopted: only a container this Floci created under the name goes, by its ID, and
             // another's is left alone.
-            ContainerStorageHelper.ownExactNameContainerId(config, lifecycleManager,
-                            containerName(accountId, clusterIdentifier))
-                    .ifPresent(id -> lifecycleManager.removeIfExistsStrict(id, true));
+            containerId = ContainerStorageHelper.ownExactNameContainerId(config, lifecycleManager,
+                    containerName(accountId, clusterIdentifier)).orElse(null);
+        }
+        if (containerId != null && isSeeded(clusterIdentifier, containerId)) {
+            stopPostgres(containerId);
+            LOG.infov("Stopped Redshift container {0} and kept it: it has the data of the state directory Floci loaded"
+                    + " its record from. Remove it yourself if that directory is gone: docker rm -v {0}",
+                    containerName(accountId, clusterIdentifier));
+        } else if (containerId != null) {
+            lifecycleManager.removeIfExistsStrict(containerId, true);
         }
         releaseHandle(key, handle);
         if (containerId != null && containerId.equals(adoptedId)) {
             adoptedContainers.remove(key, adoptedId);
         }
+    }
+
+    /**
+     * Whether the record of a cluster or workgroup came from the files of a state directory at the start of a Floci in
+     * memory, as its container's labels tell ({@link FlociOwnership#seededByState}). Such a record ends for this run
+     * alone, and the container has the only copy of the data.
+     */
+    private boolean isSeeded(String clusterIdentifier, String containerId) {
+        String mode = config.storage().mode();
+        if (!clusterIdentifier.startsWith(SERVERLESS_PREFIX)) {
+            mode = config.storage().services().redshift().mode().orElse(mode);
+        }
+        return "memory".equals(mode)
+                && FlociOwnership.seededByState(config, lifecycleManager.containerLabelsStrict(containerId));
     }
 
     /**

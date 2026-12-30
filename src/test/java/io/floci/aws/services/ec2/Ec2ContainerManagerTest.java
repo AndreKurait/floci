@@ -991,6 +991,24 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void aContainerThatDoesNotStartRunsTheFailedStartHookOnceTheInstanceIsStopped() throws Exception {
+        DockerClient dockerClient = mock(DockerClient.class);
+        when(dockerClient.startContainerCmd(TEST_CONTAINER_ID)).thenThrow(new IllegalStateException("daemon refused"));
+        Ec2ContainerManager manager = managerWith(mock(ContainerLifecycleManager.class), dockerClient,
+                mock(Ec2MetadataServer.class));
+        Instance instance = new Instance();
+        instance.setInstanceId("i-start-refused");
+        instance.setDockerContainerId(TEST_CONTAINER_ID);
+        List<String> events = new CopyOnWriteArrayList<>();
+
+        manager.start(instance, null, () -> events.add("postStart"),
+                () -> events.add("failed while " + instance.getState().getName()));
+
+        awaitUntil(() -> !events.isEmpty(), Duration.ofSeconds(5));
+        assertEquals(List.of("failed while stopped"), events);
+    }
+
+    @Test
     void startRegistersTheNewBridgeAddressDockerHandsOutOnRestart() throws Exception {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.isContainerRunning(TEST_CONTAINER_ID)).thenReturn(true);
@@ -9775,7 +9793,7 @@ class Ec2ContainerManagerTest {
         manager.start(instance, () -> {
             verified.set(true);
             throw new IllegalStateException("retained mount missing");
-        }, completed);
+        }, completed, null);
         assertEquals(1, tasks.size());
         tasks.getFirst().run();
 
@@ -9795,7 +9813,7 @@ class Ec2ContainerManagerTest {
         List<String> events = new ArrayList<>();
 
         manager.start(instance, () -> events.add("verify " + instance.getState().getName()),
-                () -> events.add("complete " + instance.getState().getName()));
+                () -> events.add("complete " + instance.getState().getName()), null);
 
         assertEquals(List.of("verify stopped", "complete running"), events);
     }
@@ -9810,7 +9828,7 @@ class Ec2ContainerManagerTest {
         IllegalStateException failure = new IllegalStateException("mount missing");
 
         assertSame(failure, assertThrows(IllegalStateException.class, () -> manager.start(instance,
-                () -> { throw failure; }, completed)));
+                () -> { throw failure; }, completed, null)));
         assertEquals("stopped", instance.getState().getName());
         verify(completed, never()).run();
     }
@@ -9917,19 +9935,47 @@ class Ec2ContainerManagerTest {
         Instance instance = startProtectedInstance(metadataServer, metadataHelperLabels(), docker,
                 () -> asTheGuestStarts.addAll(List.of(metadataServer.registeredContainer("10.0.1.10"),
                         metadataServer.registeredContainer("172.18.0.2"))),
-                existing -> existing.setContainerBridgeIp("10.0.1.10"), (hostResolver, networks) -> {
-                    InspectContainerResponse helper = docker.inspectContainerCmd("helper-1").exec();
-                    NetworkSettings settings = helper.getNetworkSettings();
-                    when(settings.getNetworks()).thenReturn(Map.of(
-                            "vpc", new ContainerNetwork().withIpv4Address("10.0.1.10"),
-                            CONTROL_NETWORK, new ContainerNetwork().withIpv4Address("172.18.0.2")));
-                    HostConfig onControlNetwork = mock(HostConfig.class);
-                    when(onControlNetwork.getNetworkMode()).thenReturn(CONTROL_NETWORK);
-                    when(helper.getHostConfig()).thenReturn(onControlNetwork);
-                });
+                existing -> existing.setContainerBridgeIp("10.0.1.10"),
+                (hostResolver, networks) -> attachHelperToVpcAndControlNetwork(docker));
 
         awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(5));
         assertEquals(List.of(Optional.of(instance), Optional.of(instance)), asTheGuestStarts);
+    }
+
+    // Catches: a start that fails and leaves the helper's address on one of its networks registered for the instance.
+    @Test
+    void aFailedStartTakesBackTheMetadataAddressesOfEveryNetworkOfItsHelper() throws Exception {
+        Ec2MetadataServer metadataServer = new Ec2MetadataServer(null, null, null, (InstanceConnectKeys) null);
+        DockerClient docker = mock(DockerClient.class);
+        ContainerExecStubs.completeEveryExec(docker, "helper-1", 0, "", "");
+        List<Optional<Instance>> asTheGuestStarts = new CopyOnWriteArrayList<>();
+        Instance instance = startProtectedInstance(metadataServer, metadataHelperLabels(), docker,
+                () -> {
+                    asTheGuestStarts.addAll(List.of(metadataServer.registeredContainer("10.0.1.10"),
+                            metadataServer.registeredContainer("172.18.0.2")));
+                    throw new IllegalStateException("Docker start failed");
+                },
+                existing -> existing.setContainerBridgeIp("10.0.1.10"),
+                (hostResolver, networks) -> attachHelperToVpcAndControlNetwork(docker));
+
+        awaitUntil(() -> "stopped".equals(instance.getState().getName())
+                && metadataServer.registeredContainer("10.0.1.10").isEmpty()
+                && metadataServer.registeredContainer("172.18.0.2").isEmpty(), Duration.ofSeconds(5));
+        assertEquals(List.of(Optional.of(instance), Optional.of(instance)), asTheGuestStarts);
+        assertEquals("stopped", instance.getState().getName());
+        assertEquals(Optional.empty(), metadataServer.registeredContainer("10.0.1.10"));
+        assertEquals(Optional.empty(), metadataServer.registeredContainer("172.18.0.2"));
+    }
+
+    private static void attachHelperToVpcAndControlNetwork(DockerClient docker) {
+        InspectContainerResponse helper = docker.inspectContainerCmd("helper-1").exec();
+        NetworkSettings settings = helper.getNetworkSettings();
+        when(settings.getNetworks()).thenReturn(Map.of(
+                "vpc", new ContainerNetwork().withIpv4Address("10.0.1.10"),
+                CONTROL_NETWORK, new ContainerNetwork().withIpv4Address("172.18.0.2")));
+        HostConfig onControlNetwork = mock(HostConfig.class);
+        when(onControlNetwork.getNetworkMode()).thenReturn(CONTROL_NETWORK);
+        when(helper.getHostConfig()).thenReturn(onControlNetwork);
     }
 
     /**
@@ -11339,7 +11385,7 @@ class Ec2ContainerManagerTest {
             harness.manager.pauseAndDrainLaunches(Duration.ZERO);
             assertThrows(IllegalStateException.class, () -> {
                 switch (operation) {
-                    case "start" -> harness.manager.start(instance, callback, callback);
+                    case "start" -> harness.manager.start(instance, callback, callback, null);
                     case "stop" -> harness.manager.stop(instance);
                     case "reboot" -> harness.manager.reboot(instance);
                     default -> throw new AssertionError(operation);
@@ -11348,7 +11394,7 @@ class Ec2ContainerManagerTest {
             assertEquals("stopped", instance.getState().getName());
             verifyNoInteractions(callback);
             harness.manager.resumeLaunchesAfterReset();
-            harness.manager.start(instance, callback, callback);
+            harness.manager.start(instance, callback, callback, null);
             verify(callback, times(2)).run();
             harness.manager.pauseAndDrainLaunches(Duration.ZERO);
         } finally {
@@ -11406,7 +11452,7 @@ class Ec2ContainerManagerTest {
         StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
         when(harness.dockerClient.stopContainerCmd(TEST_CONTAINER_ID)).thenReturn(stop);
         harness.manager.stop(instance);
-        harness.manager.start(instance, () -> { throw new IllegalStateException("test refuses restart"); }, null);
+        harness.manager.start(instance, () -> { throw new IllegalStateException("test refuses restart"); }, null, null);
         assertEquals(1, tasks.size());
         assertThrows(IllegalStateException.class, () -> harness.manager.pauseAndDrainLaunches(Duration.ZERO));
         tasks.getFirst().run();
@@ -11461,7 +11507,7 @@ class Ec2ContainerManagerTest {
             if (reboot) {
                 harness.manager.reboot(instance);
             } else {
-                harness.manager.start(instance, callback, callback);
+                harness.manager.start(instance, callback, callback, null);
             }
             harness.manager.stop(Duration.ZERO);
             harness.manager.pauseAndDrainLaunches(Duration.ZERO);

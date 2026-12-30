@@ -5501,12 +5501,6 @@ public class DynamoDbService implements AccountPurgeable {
         DynamoDbTableNames.requireOneAccount(tableNames, region, regionResolver.getAccountId());
     }
 
-    /** The table call's ARN checks (account first, then the ARN's own Region and shape) against this Region. */
-    void requireTableCallArn(String tableName, String region) {
-        DynamoDbTableNames.requireTableCallArn(tableName, region, regionResolver.partitionForRegion(region),
-                regionResolver.getAccountId());
-    }
-
     void requireTableCallAccount(String tableName) {
         DynamoDbTableNames.requireTableCallAccount(tableName, regionResolver.getAccountId());
     }

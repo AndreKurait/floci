@@ -85,6 +85,46 @@ class CodeStoreTest {
         assertEquals("a", Files.readString(store.getCodePath(ACCOUNT_A, REGION, "shared-name").resolve("index.js")));
     }
 
+    // Catches: a run in memory that writes over or deletes the code of the functions another run kept.
+    @Test
+    void aRunInMemoryLeavesTheCodeAnotherRunKept(@TempDir Path baseDir) throws IOException {
+        CodeStore kept = new CodeStore(baseDir);
+        Path keptCode = kept.getCodePath(ACCOUNT_A, REGION, "shared-name");
+        kept.deploy(keptCode, directory -> writeHandler(directory, "kept"));
+        Path unfinished = Files.createDirectory(keptCode.resolveSibling("other" + ZipExtractor.STAGING + "1"));
+        CodeStore memory = new CodeStore(baseDir, null, null, true);
+
+        memory.deleteUnfinished(new StartupEvent());
+        assertFalse(Files.exists(baseDir.resolve("@memory")), "a start without functions leaves nothing behind");
+        Path code = memory.getCodePath(ACCOUNT_A, REGION, "shared-name");
+        memory.deploy(code, directory -> writeHandler(directory, "memory"));
+        assertEquals("memory", Files.readString(code.resolve("index.js")));
+        memory.delete(ACCOUNT_A, REGION, "shared-name");
+        memory.deleteLegacy(ACCOUNT_A);
+        memory.purgeAccount(ACCOUNT_A);
+
+        assertFalse(Files.exists(code));
+        assertTrue(Files.exists(unfinished));
+        assertEquals("kept", Files.readString(keptCode.resolve("index.js")));
+    }
+
+    // A run in memory can start from the kept records, whose functions have their code where it was.
+    @Test
+    void aRunInMemoryPublishesTheCodeAnotherRunKept(@TempDir Path baseDir) throws IOException {
+        CodeStore kept = new CodeStore(baseDir);
+        Path keptCode = kept.getCodePath(ACCOUNT_A, REGION, "seeded");
+        kept.deploy(keptCode, directory -> writeHandler(directory, "kept"));
+        CodeStore memory = new CodeStore(baseDir, null, null, true);
+
+        Path version = memory.copyForVersion(ACCOUNT_A, REGION, "seeded", "1", keptCode);
+
+        assertTrue(version.startsWith(baseDir.resolve("@memory")));
+        assertEquals("kept", Files.readString(version.resolve("index.js")));
+        try (CodeStore.Held held = memory.hold(keptCode)) {
+            assertEquals("kept", Files.readString(held.directory().resolve("index.js")));
+        }
+    }
+
     @Test
     void accountSegmentIsSanitizedLikeTheFunctionName(@TempDir Path baseDir) {
         CodeStore store = new CodeStore(baseDir);

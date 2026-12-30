@@ -2601,12 +2601,9 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                     + " whether this deployment created it. Remove it (docker rm " + name + ") if it is a leftover of"
                     + " this deployment, or set floci.docker.resource-namespace so this Floci uses its own names";
         }
-        String state = labels.get(ContainerStorageHelper.STATE_LABEL);
-        String usedAgain = state == null ? "" : ". A Floci started on the state directory with the ID "
-                + state.substring(state.lastIndexOf('/') + 1) + " uses it again, so remove it (docker rm -f -v " + name
-                + ") only if that directory is gone";
-        return message + "; it carries the owner label " + owner + usedAgain + ". Set floci.docker.resource-namespace"
-                + " so this Floci uses its own names";
+        return message + "; it carries the owner label " + owner + (labels.get(ContainerStorageHelper.STATE_LABEL) == null
+                ? ". Set floci.docker.resource-namespace so this Floci uses its own names"
+                : FlociOwnership.usedAgain(labels, "docker rm -f -v " + name));
     }
 
     /**
@@ -2874,6 +2871,38 @@ public class ContainerLifecycleManager implements ContainerTeardown {
             LOG.warnv("Failed to read labels of volume ''{0}'': {1}", name, e.getMessage());
             return Optional.empty();
         }
+    }
+
+    /**
+     * The labels on a named volume, none when it does not exist. Throws when the runtime does not say, so that a caller
+     * which would remove the volume keeps it.
+     */
+    public Map<String, String> volumeLabelsStrict(String name) {
+        try {
+            Map<String, String> labels = dockerClient.inspectVolumeCmd(name).exec().getLabels();
+            return labels == null ? Map.of() : labels;
+        } catch (NotFoundException missing) {
+            return Map.of();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("Failed to read the labels of volume " + name + "; it is kept", e);
+        }
+    }
+
+    /** As {@link #volumeLabelsStrict}, of a container by its name or ID. */
+    public Map<String, String> containerLabelsStrict(String nameOrId) {
+        InspectContainerResponse inspected;
+        try {
+            inspected = dockerClient.inspectContainerCmd(nameOrId).exec();
+        } catch (NotFoundException missing) {
+            return Map.of();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("Failed to read the labels of container " + nameOrId + "; it is kept", e);
+        }
+        if (inspected == null || inspected.getConfig() == null) {
+            throw new IllegalStateException("Docker does not say what the container " + nameOrId + " is");
+        }
+        Map<String, String> labels = inspected.getConfig().getLabels();
+        return labels == null ? Map.of() : labels;
     }
 
     /**

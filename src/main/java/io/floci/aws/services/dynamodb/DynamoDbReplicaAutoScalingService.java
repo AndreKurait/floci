@@ -245,12 +245,7 @@ public class DynamoDbReplicaAutoScalingService {
     }
 
     private TableDefinition table(JsonNode request, String region) {
-        JsonNode name = request.path("TableName");
-        if (name.isMissingNode() || name.isNull()) {
-            throw new AwsException("ValidationException",
-                    "The parameter 'TableName' is required but was not present in the request", 400);
-        }
-        String given = JsonNodes.asText(name);
+        String given = JsonNodes.asText(request.path("TableName"));
         // As given: findTable resolves an ARN itself and refuses one naming another account or Region.
         TableDefinition table = dynamoDbService.findTable(given, region).orElse(null);
         if (table == null || !isGlobal(table)) {

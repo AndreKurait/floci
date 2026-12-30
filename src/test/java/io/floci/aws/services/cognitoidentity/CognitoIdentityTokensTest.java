@@ -2,12 +2,12 @@ package io.floci.aws.services.cognitoidentity;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CompactJws;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.services.cognitoidentity.model.CognitoIdentity;
-import io.floci.aws.services.cognitoidentity.model.CognitoIdentityKey;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -25,7 +25,6 @@ import java.security.PrivateKey;
 import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.PKCS8EncodedKeySpec;
-import java.security.spec.X509EncodedKeySpec;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
@@ -38,58 +37,59 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CognitoIdentityTokensTest {
     private static final String ACCOUNT = "123456789012";
-    private static final String POOL = "us-east-1:12345678-1234-1234-1234-123456789012";
-    private static final String IDENTITY = "us-east-1:aaaaaaaa-1234-1234-1234-123456789012";
+    private static final String REGION = "us-east-1";
     private final ObjectMapper mapper = new ObjectMapper();
-    private final AccountAwareStorageBackend<CognitoIdentityKey> keys = AccountAwareStorageBackend.inMemory(ACCOUNT);
+    private final CognitoIdentityService identities = identities(AccountAwareStorageBackend.inMemory(ACCOUNT));
     private final WebIdentityTokenVerifier verifier = new WebIdentityTokenVerifier(mapper);
-    private final CognitoIdentityTokens tokens = new CognitoIdentityTokens(keys, mapper, verifier);
+    private final CognitoIdentityTokens tokens = new CognitoIdentityTokens(mapper, verifier, identities);
+    private final IdentityPool pool = guestPool(identities);
+    private final String guest = guest(identities, pool);
 
     @TempDir
     Path directory;
 
     @Test
     void issuedTokenHasIndependentlyVerifiedRs512SignatureAndBoundClaims() throws Exception {
-        String token = tokens.mint(pool(), identity(true), 900);
+        String token = identities.getOpenIdToken(guest, null, REGION).token();
         String[] parts = token.split("\\.");
         JsonNode header = decode(parts[0]);
         JsonNode claims = decode(parts[1]);
         assertEquals("RS512", header.path("alg").asString());
-        CognitoIdentityKey key = keys.get(header.path("kid").asString()).orElseThrow();
-        RSAPublicKey publicKey = publicKey(key);
+        assertEquals(pool.getSigningKeyId(), header.path("kid").asString());
+        RSAPublicKey publicKey = identities.parsePublicKey(pool.getSigningPublicKey());
         Signature signature = Signature.getInstance("SHA512withRSA");
         signature.initVerify(publicKey);
         signature.update((parts[0] + "." + parts[1]).getBytes(StandardCharsets.UTF_8));
         assertTrue(signature.verify(Base64.getUrlDecoder().decode(parts[2])));
-        assertEquals(POOL, claims.path("aud").asString());
-        assertEquals(IDENTITY, claims.path("sub").asString());
-        assertEquals(List.of("authenticated", "login.example.test"),
+        assertEquals(pool.getIdentityPoolId(), claims.path("aud").asString());
+        assertEquals(guest, claims.path("sub").asString());
+        assertEquals("https://cognito-identity.amazonaws.com", claims.path("iss").asString());
+        assertEquals(List.of("unauthenticated"),
                 mapper.convertValue(claims.path("amr"), new TypeReference<List<String>>() {}));
-        assertEquals(900, claims.path("exp").asLong() - claims.path("iat").asLong());
+        assertEquals(600, claims.path("exp").asLong() - claims.path("iat").asLong());
         assertEquals(ACCOUNT, tokens.verify(token).accountId());
         assertThrows(WebIdentityTokenVerifier.InvalidTokenException.class,
-                () -> verifier.verify(token, publicKey, CognitoIdentityTokens.issuer("us-east-1"), POOL),
+                () -> verifier.verify(token, publicKey, CognitoIdentityService.issuerForRegion(REGION),
+                        pool.getIdentityPoolId()),
                 "The original EKS verifier must remain RS256-only");
     }
 
     @Test
     void refusesUnsignedTamperedWrongAudienceExpiredAndUnknownKeyTokens() throws Exception {
-        String token = tokens.mint(pool(), identity(false), 600);
-        String[] parts = token.split("\\.");
-        CognitoIdentityKey key = keys.get(decode(parts[0]).path("kid").asString()).orElseThrow();
+        String[] parts = identities.getOpenIdToken(guest, null, REGION).token().split("\\.");
         assertThrows(AwsException.class, () -> tokens.verify(parts[0] + "." + parts[1] + "."));
         ObjectNode changed = (ObjectNode) decode(parts[1]);
         changed.put("sub", "us-east-1:bbbbbbbb-1234-1234-1234-123456789012");
         String tampered = parts[0] + "." + encode(changed) + "." + parts[2];
         assertThrows(AwsException.class, () -> tokens.verify(tampered));
         changed.put("aud", "us-east-1:cccccccc-1234-1234-1234-123456789012");
-        assertThrows(AwsException.class, () -> tokens.verify(sign(key, changed, "RS512", "SHA512withRSA")));
-        changed.put("aud", POOL).put("exp", Instant.now().minusSeconds(120).getEpochSecond());
+        assertThrows(AwsException.class, () -> tokens.verify(sign(changed, "RS512", "SHA512withRSA")));
+        changed.put("aud", pool.getIdentityPoolId()).put("exp", Instant.now().minusSeconds(120).getEpochSecond());
         AwsException expired = assertThrows(AwsException.class,
-                () -> tokens.verify(sign(key, changed, "RS512", "SHA512withRSA")));
+                () -> tokens.verify(sign(changed, "RS512", "SHA512withRSA")));
         assertEquals("ExpiredTokenException", expired.getErrorCode());
         changed.put("exp", Instant.now().plusSeconds(600).getEpochSecond());
-        assertThrows(AwsException.class, () -> tokens.verify(sign(key, changed, "RS256", "SHA256withRSA")));
+        assertThrows(AwsException.class, () -> tokens.verify(sign(changed, "RS256", "SHA256withRSA")));
         ObjectNode header = (ObjectNode) decode(parts[0]);
         header.put("alg", "none");
         assertThrows(AwsException.class, () -> tokens.verify(encode(header) + "." + parts[1] + "."));
@@ -123,31 +123,17 @@ class CognitoIdentityTokensTest {
     }
 
     @Test
-    void storageOwnerMustMatchSigningKeyOwnerAndCannotBeSuppliedByClaims() {
-        String token = tokens.mint(pool(), identity(false), 600);
-        CognitoIdentityKey key = keys.scan(value -> true).getFirst();
-        AccountAwareStorageBackend<CognitoIdentityKey> moved = AccountAwareStorageBackend.inMemory("999999999999");
-        moved.put(key.keyId(), key);
-        CognitoIdentityTokens other = new CognitoIdentityTokens(moved, mapper, verifier);
-        assertThrows(AwsException.class, () -> other.verify(token));
-    }
-
-    @Test
     void persistedKeyVerifiesExistingTokensAfterStorageReload() {
-        Path file = directory.resolve("keys.json");
-        TypeReference<Map<String, CognitoIdentityKey>> type = new TypeReference<>() {};
-        PersistentStorage<String, CognitoIdentityKey> first = new PersistentStorage<>(file, type);
-        first.load();
-        CognitoIdentityTokens original = new CognitoIdentityTokens(
-                new AccountAwareStorageBackend<>(first, null, ACCOUNT), mapper, verifier);
-        String token = original.mint(pool(), identity(false), 600);
-        PersistentStorage<String, CognitoIdentityKey> second = new PersistentStorage<>(file, type);
-        second.load();
-        CognitoIdentityTokens restarted = new CognitoIdentityTokens(
-                new AccountAwareStorageBackend<>(second, null, ACCOUNT), mapper, verifier);
-        assertEquals(IDENTITY, restarted.verify(token).identityId());
-        assertEquals(ACCOUNT, restarted.verify(token).accountId());
-        assertEquals(1, second.scan(value -> true).size());
+        Path file = directory.resolve("pools.json");
+        CognitoIdentityService original = identities(stored(file));
+        IdentityPool stored = guestPool(original);
+        String token = original.getOpenIdToken(guest(original, stored), null, REGION).token();
+
+        CognitoIdentityService restarted = identities(stored(file));
+        CognitoIdentityTokens.Verified verified = new CognitoIdentityTokens(mapper, verifier, restarted).verify(token);
+        assertEquals(stored.getIdentityPoolId(), verified.poolId());
+        assertEquals(ACCOUNT, verified.accountId());
+        assertEquals(1, restarted.listSigningKeys().size());
     }
 
     @ParameterizedTest
@@ -159,16 +145,11 @@ class CognitoIdentityTokensTest {
         assertEquals(expected, CognitoIdentityTokens.issuer(region));
     }
 
-    private String sign(CognitoIdentityKey key, JsonNode claims, String algorithm, String jca) throws Exception {
+    private String sign(JsonNode claims, String algorithm, String jca) throws Exception {
         PrivateKey privateKey = KeyFactory.getInstance("RSA").generatePrivate(
-                new PKCS8EncodedKeySpec(Base64.getDecoder().decode(key.privateKey())));
-        return CompactJws.sign(mapper.writeValueAsBytes(Map.of("alg", algorithm, "kid", key.keyId())),
+                new PKCS8EncodedKeySpec(Base64.getDecoder().decode(pool.getSigningPrivateKey())));
+        return CompactJws.sign(mapper.writeValueAsBytes(Map.of("alg", algorithm, "kid", pool.getSigningKeyId())),
                 mapper.writeValueAsBytes(claims), privateKey, jca);
-    }
-
-    private RSAPublicKey publicKey(CognitoIdentityKey key) throws Exception {
-        return (RSAPublicKey) KeyFactory.getInstance("RSA").generatePublic(
-                new X509EncodedKeySpec(Base64.getDecoder().decode(key.publicKey())));
     }
 
     private JsonNode decode(String part) throws Exception {
@@ -179,18 +160,25 @@ class CognitoIdentityTokensTest {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(mapper.writeValueAsBytes(value));
     }
 
-    private IdentityPool pool() {
-        IdentityPool pool = new IdentityPool();
-        pool.setIdentityPoolId(POOL);
-        pool.setAccountId(ACCOUNT);
-        pool.setDeveloperProviderName("login.example.test");
-        return pool;
+    private static CognitoIdentityService identities(AccountAwareStorageBackend<IdentityPool> pools) {
+        return new CognitoIdentityService(new InMemoryStorageFactory(ACCOUNT)
+                .withStore("cognitoidentity-pools.json", pools), new RegionResolver(REGION, ACCOUNT));
     }
 
-    private CognitoIdentity identity(boolean authenticated) {
-        Instant now = Instant.now();
-        return new CognitoIdentity(IDENTITY, POOL, ACCOUNT, "us-east-1", now, now, authenticated, true,
-                authenticated ? List.of("alice") : List.of(),
-                authenticated ? List.of("login.example.test") : List.of(), null);
+    private static AccountAwareStorageBackend<IdentityPool> stored(Path file) {
+        PersistentStorage<String, IdentityPool> storage = new PersistentStorage<>(file, new TypeReference<>() {});
+        storage.load();
+        return new AccountAwareStorageBackend<>(storage, null, ACCOUNT);
+    }
+
+    private static IdentityPool guestPool(CognitoIdentityService identities) {
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("tokens");
+        spec.setAllowUnauthenticatedIdentities(true);
+        return identities.createIdentityPool(spec, REGION);
+    }
+
+    private static String guest(CognitoIdentityService identities, IdentityPool pool) {
+        return identities.getId(pool.getIdentityPoolId(), ACCOUNT, Map.of(), REGION).identityId();
     }
 }

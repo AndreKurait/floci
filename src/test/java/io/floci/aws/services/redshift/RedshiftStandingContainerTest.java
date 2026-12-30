@@ -10,6 +10,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.redshift.RedshiftDbIdentityProvisioner;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
+import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import io.floci.aws.testing.AwsRefusals;
@@ -19,11 +20,15 @@ import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.Consumer;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -48,6 +53,7 @@ class RedshiftStandingContainerTest {
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final AccountAwareStorageBackend<Snapshot> snapshots = AccountAwareStorageBackend.inMemory(ACCOUNT);
+    private final AccountAwareStorageBackend<Cluster> clusters = AccountAwareStorageBackend.inMemory(ACCOUNT);
     private DockerClient docker;
     private RedshiftService service;
 
@@ -65,6 +71,8 @@ class RedshiftStandingContainerTest {
                 .thenAnswer(call -> AccountAwareStorageBackend.inMemory(ACCOUNT));
         when(storage.create(any(), eq("redshift-snapshots.json"), any(TypeReference.class)))
                 .thenReturn((AccountAwareStorageBackend) snapshots);
+        when(storage.create(any(), eq("redshift-clusters.json"), any(TypeReference.class)))
+                .thenReturn((AccountAwareStorageBackend) clusters);
         service = new RedshiftService(storage, new RedshiftContainerManager(mock(ContainerBuilder.class),
                 SharedDaemon.lifecycleOn(docker), mock(ContainerLogStreamer.class), mock(ContainerDetector.class),
                 mock(RedshiftDbIdentityProvisioner.class), config), config, new RegionResolver("us-east-1", ACCOUNT),
@@ -94,6 +102,59 @@ class RedshiftStandingContainerTest {
                 () -> service.restoreFromClusterSnapshot("warehouse", "nightly"));
 
         assertStandsWithoutACluster();
+    }
+
+    private enum End {
+        DELETE(service -> service.deleteCluster("warehouse")),
+        CLOSED_ACCOUNT(service -> service.purgeAccount(ACCOUNT)),
+        RESET(service -> {
+            service.checkReset();
+            service.beforeReset();
+            service.afterReset();
+        });
+
+        private final Consumer<RedshiftService> call;
+
+        End(Consumer<RedshiftService> call) {
+            this.call = call;
+        }
+    }
+
+    // Catches: a run in memory that ends a cluster it knows from a seed file and removes the only copy of its data,
+    // which a Floci started on the state directory again has on record.
+    @ParameterizedTest
+    @EnumSource(End.class)
+    void aRunInMemoryStopsAndKeepsTheDatabaseOfASeededCluster(End end) {
+        when(config.storage().mode()).thenReturn("memory");
+        when(config.storage().services().redshift().mode()).thenReturn(Optional.empty());
+        clusters.put("warehouse", cluster());
+
+        end.call.accept(service);
+
+        assertEquals(List.of(), service.describeClusters(null));
+        verify(docker).stopContainerCmd(SharedDaemon.HELD_ID);
+        verify(docker, never()).removeContainerCmd(anyString());
+    }
+
+    // Catches: a container kept for good although Redshift itself stores that its cluster is gone.
+    @ParameterizedTest
+    @EnumSource(End.class)
+    void aClusterThatRedshiftKeepsOnDiskTakesItsDatabaseWithIt(End end) {
+        when(config.storage().mode()).thenReturn("memory");
+        when(config.storage().services().redshift().mode()).thenReturn(Optional.of("persistent"));
+        clusters.put("warehouse", cluster());
+
+        end.call.accept(service);
+
+        assertEquals(List.of(), service.describeClusters(null));
+        verify(docker).removeContainerCmd(SharedDaemon.HELD_ID);
+    }
+
+    private static Cluster cluster() {
+        Cluster cluster = new Cluster();
+        cluster.setClusterIdentifier("warehouse");
+        cluster.setClusterStatus("available");
+        return cluster;
     }
 
     private static String reason() {

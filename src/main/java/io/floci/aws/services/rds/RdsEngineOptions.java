@@ -18,6 +18,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /** Checks the members of a DB instance that only some engines take, and works out what the instance has of them. */
 final class RdsEngineOptions {
 
@@ -294,10 +296,6 @@ final class RdsEngineOptions {
                     + " must not be less than its AllocatedStorage.");
         }
         return new AdditionalStorageVolume(name, type, size, iops, throughput, limit);
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private static AwsException invalidValue(String message) {

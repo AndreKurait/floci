@@ -486,6 +486,55 @@ class RedshiftContainerManagerTest {
         verify(ownLeftover).removeContainerCmd(SharedDaemon.HELD_ID);
     }
 
+    // Catches: a run in memory that removes the container it took over with a seed file's record, a cluster's or a
+    // workgroup's, and one that keeps what it made itself.
+    @ParameterizedTest
+    @ValueSource(strings = {"warehouse", "serverless_us-east-1_reports"})
+    void aRunInMemoryKeepsWhatItTookOverAndRemovesWhatItMade(String cluster) {
+        when(config.storage().mode()).thenReturn("memory");
+        when(config.storage().services().redshift().mode()).thenReturn(Optional.empty());
+        when(lifecycleManager.flociCreatedContainerId(anyString(), any())).thenReturn(Optional.of("seeded"));
+        when(lifecycleManager.adopt(eq("seeded"), any(), any())).thenReturn(
+                new ContainerInfo("seeded", Map.of(5432, new EndpointInfo("localhost", 6000))));
+        when(lifecycleManager.containerLabelsStrict("seeded"))
+                .thenReturn(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
+        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.stopContainerCmd("seeded")).thenReturn(stop);
+        manager.adoptOrStart(ACCOUNT_ID, cluster, "admin", "pass");
+
+        manager.stop(ACCOUNT_ID, cluster);
+
+        verify(stop).exec();
+        assertEquals(Set.of(), manager.clusterIdentifiers(ACCOUNT_ID));
+
+        ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
+        when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(
+                new ContainerInfo("made", Map.of(5432, new EndpointInfo("localhost", 5432))));
+        when(lifecycleManager.containerLabelsStrict("made")).thenReturn(Map.of());
+        manager.start(ACCOUNT_ID, cluster, "admin", "pass");
+        manager.stop(ACCOUNT_ID, cluster);
+
+        verify(lifecycleManager).removeIfExistsStrict("made", true);
+        verify(lifecycleManager, never()).removeIfExistsStrict("seeded", true);
+    }
+
+    @Test
+    void aContainerOfARunInMemoryStaysOnRecordWhileDockerDoesNotSayWhoseItIs() {
+        when(config.storage().mode()).thenReturn("memory");
+        when(config.storage().services().redshift().mode()).thenReturn(Optional.empty());
+        when(lifecycleManager.flociCreatedContainerId(anyString(), any())).thenReturn(Optional.of("seeded"));
+        when(lifecycleManager.adopt(eq("seeded"), any(), any())).thenReturn(
+                new ContainerInfo("seeded", Map.of(5432, new EndpointInfo("localhost", 6000))));
+        when(lifecycleManager.containerLabelsStrict("seeded")).thenThrow(new IllegalStateException("busy"));
+        manager.adoptOrStart(ACCOUNT_ID, "warehouse", "admin", "pass");
+
+        assertThrows(IllegalStateException.class, () -> manager.stop(ACCOUNT_ID, "warehouse"));
+
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString(), anyBoolean());
+        assertEquals(Set.of("warehouse"), manager.clusterIdentifiers(ACCOUNT_ID));
+    }
+
     // Catches: a recovery whose look at the cluster's container fails, as while Docker is busy, and whose rollback
     // finds the container a moment later and removes it with the only copy of the data.
     @Test

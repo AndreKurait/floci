@@ -146,7 +146,6 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
             }
             String image = SageMakerEndpointManager.string(job.algorithmSpecification.get("TrainingImage"));
             String name = containerName(config, job.accountId, job.region, job.trainingJobName);
-            lifecycleManager.removeIfExists(name);
             ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                     .withName(name)
                     .withEnv(environment(job))
@@ -163,6 +162,8 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
             // on CPU and producing an artifact that looks legitimate.
             gpuResolver.applyTo(builder, instanceType(job), instanceCount(job));
             ContainerSpec spec = builder.build();
+            // A leftover of this Floci goes. A name held by anything else fails the job, and the container is kept.
+            ContainerStorageHelper.removeStaleDatalessContainerStrict(config, lifecycleManager, name);
             containerId = createContainer(job, spec);
             containers.put(identity(job), containerId);
             requireNotPurged(job);

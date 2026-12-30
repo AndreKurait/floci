@@ -2964,6 +2964,23 @@ With [IAM enforcement](iam.md) on, an `AWS::S3::Bucket` with a `ReplicationConfi
 `AnnotationTableConfiguration` needs it on that table's `Role`, passed to `metadata.s3.amazonaws.com`. A bucket whose
 role is refused is not created, and an update leaves it as it was.
 
+## S3 website configuration
+
+`AWS::S3::Bucket.WebsiteConfiguration` makes the bucket a website, as `PutBucketWebsite` does:
+`IndexDocument`, `ErrorDocument`, `RedirectAllRequestsTo` and `RoutingRules`. See
+[Website Hosting](s3.md#website-hosting) for what the website endpoint serves.
+
+- Updates apply in place. Removing the property from a template that declared it deletes the
+  configuration. One set directly through S3 is left alone while the template never declared the
+  property. A failed stack update restores the previous configuration.
+- An invalid configuration fails the resource before the bucket is created or changed. What the
+  resource schema refuses, such as a `Protocol` other than `http` or `https`, a missing
+  `RedirectRule` or an unknown key, is reported as
+  `Model validation failed (#/WebsiteConfiguration...: <reason>)`, and what S3 refuses, such as a
+  configuration without an `IndexDocument`, with the message of `PutBucketWebsite`.
+- Floci's [pre-deployment validation](#pre-deployment-validation) compares names alone, so a template
+  AWS refuses before it provisions anything fails here at the bucket.
+
 ## S3 ownership controls
 
 `AWS::S3::Bucket` applies `OwnershipControls` through the same S3 call as

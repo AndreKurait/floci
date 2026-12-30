@@ -35,19 +35,17 @@ public class CognitoIdentityJsonHandler {
 
     private final CognitoIdentityService cognitoIdentityService;
     private final ObjectMapper objectMapper;
-    private final CognitoIdentityTokens tokens;
     private final CognitoIdentityCredentials credentials;
 
     public CognitoIdentityJsonHandler(CognitoIdentityService cognitoIdentityService, ObjectMapper objectMapper) {
-        this(cognitoIdentityService, objectMapper, null, null);
+        this(cognitoIdentityService, objectMapper, null);
     }
 
     @Inject
     public CognitoIdentityJsonHandler(CognitoIdentityService cognitoIdentityService, ObjectMapper objectMapper,
-                                     CognitoIdentityTokens tokens, CognitoIdentityCredentials credentials) {
+                                     CognitoIdentityCredentials credentials) {
         this.cognitoIdentityService = cognitoIdentityService;
         this.objectMapper = objectMapper;
-        this.tokens = tokens;
         this.credentials = credentials;
     }
 
@@ -184,19 +182,6 @@ public class CognitoIdentityJsonHandler {
                 yield Response.ok(response).build();
             }
 
-            case "GetOpenIdToken" -> {
-                CognitoIdentity identity = cognitoIdentityService.publicIdentity(text(request, "IdentityId"), region);
-                IdentityPool pool = cognitoIdentityService.publicPool(identity.identityPoolId(), region);
-                if (!pool.isAllowClassicFlow()) {
-                    throw new AwsException("InvalidParameterException", "Basic authentication is disabled.", 400);
-                }
-                CognitoIdentityService.requireSupportedRoleConfiguration(pool);
-                CognitoIdentityService.rejectLogins(checkedStringMap(request.get("Logins")));
-                CognitoIdentityService.requireGuest(pool, identity);
-                yield Response.ok(tokenNode(identity, tokens.mint(pool, identity,
-                        CognitoIdentityTokens.OPEN_ID_TOKEN_SECONDS))).build();
-            }
-
             case "LookupDeveloperIdentity" -> {
                 ObjectNode lookup = objectMapper.createObjectNode();
                 // AWS reads an absent MaxResults as 0 and refuses it, though the model leaves it optional.
@@ -236,15 +221,22 @@ public class CognitoIdentityJsonHandler {
             }
 
             case "UnlinkIdentity" -> {
-                CognitoIdentityRequestShapes.checkUnlinkIdentity(request);
+                CognitoIdentityRequestShapes.checkWithLogins(action, request, List.of("IdentityId"),
+                        List.of("LoginsToRemove"));
                 cognitoIdentityService.unlinkIdentity(text(request, "IdentityId"),
                         strictStringMap(request.get("Logins"), "Logins"), stringList(request.get("LoginsToRemove")),
                         region);
                 yield Response.ok().build();
             }
 
+            case "GetOpenIdToken" -> {
+                CognitoIdentityRequestShapes.checkWithLogins(action, request, List.of("IdentityId"), List.of());
+                yield Response.ok(openIdTokenNode(cognitoIdentityService.getOpenIdToken(text(request, "IdentityId"),
+                        strictStringMap(request.get("Logins"), "Logins"), region))).build();
+            }
+
             case "GetOpenIdTokenForDeveloperIdentity" -> {
-                CognitoIdentityService.DeveloperOpenIdToken result =
+                CognitoIdentityService.OpenIdToken result =
                         cognitoIdentityService.getOpenIdTokenForDeveloperIdentity(
                                 text(request, "IdentityPoolId"),
                                 text(request, "IdentityId"),
@@ -252,10 +244,7 @@ public class CognitoIdentityJsonHandler {
                                 strictStringMap(request.get("PrincipalTags"), "PrincipalTags"),
                                 longValue(request, "TokenDuration"),
                                 region);
-                ObjectNode response = objectMapper.createObjectNode();
-                response.put("IdentityId", result.identityId());
-                response.put("Token", result.token());
-                yield Response.ok(response).build();
+                yield Response.ok(openIdTokenNode(result)).build();
             }
             case "GetCredentialsForIdentity" -> {
                 CognitoIdentityCredentials.Credentials issued = credentials.enhanced(text(request, "IdentityId"),
@@ -272,8 +261,11 @@ public class CognitoIdentityJsonHandler {
         };
     }
 
-    private ObjectNode tokenNode(CognitoIdentity identity, String token) {
-        return objectMapper.createObjectNode().put("IdentityId", identity.identityId()).put("Token", token);
+    private ObjectNode openIdTokenNode(CognitoIdentityService.OpenIdToken result) {
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("IdentityId", result.identityId());
+        response.put("Token", result.token());
+        return response;
     }
 
     private static void putIdentity(ObjectNode node, PooledIdentity identity) {
@@ -320,7 +312,9 @@ public class CognitoIdentityJsonHandler {
         pool.setIdentityPoolId(text(request, "IdentityPoolId"));
         pool.setIdentityPoolName(text(request, "IdentityPoolName"));
         pool.setAllowUnauthenticatedIdentities(requiredBool(request, "AllowUnauthenticatedIdentities"));
-        pool.setAllowClassicFlow(JsonNodes.asBoolean(request.path("AllowClassicFlow"), false));
+        JsonNode allowClassicFlow = request.get("AllowClassicFlow");
+        pool.setAllowClassicFlow(allowClassicFlow == null || allowClassicFlow.isNull() ? null
+                : JsonNodes.asBoolean(allowClassicFlow, false));
         pool.setSupportedLoginProviders(stringMap(request.get("SupportedLoginProviders")));
         pool.setDeveloperProviderName(text(request, "DeveloperProviderName"));
         pool.setOpenIdConnectProviderArns(stringList(request.get("OpenIdConnectProviderARNs")));
@@ -348,7 +342,9 @@ public class CognitoIdentityJsonHandler {
         node.put("IdentityPoolId", pool.getIdentityPoolId());
         node.put("IdentityPoolName", pool.getIdentityPoolName());
         node.put("AllowUnauthenticatedIdentities", pool.isAllowUnauthenticatedIdentities());
-        node.put("AllowClassicFlow", pool.isAllowClassicFlow());
+        if (pool.getAllowClassicFlow() != null) {
+            node.put("AllowClassicFlow", pool.getAllowClassicFlow());
+        }
         node.set("SupportedLoginProviders", MAPPER.valueToTree(pool.getSupportedLoginProviders()));
         if (pool.getDeveloperProviderName() != null) {
             node.put("DeveloperProviderName", pool.getDeveloperProviderName());

@@ -7,6 +7,7 @@ import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Jackson2Values;
+import io.floci.aws.core.common.XmlBuilder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -51,12 +52,12 @@ final class SnsFilterPolicyCheck {
             throw refusal(parameter, "failed to parse JSON. " + e.getMessage());
         }
         JsonNode document = mapper.readTree(policy);
-        if (!document.isObject()) {
-            return;
-        }
         try (JsonParser parser = QUOTING_JSON.createParser(document.toString())) {
-            parser.nextToken();
-            new SnsFilterPolicyCheck(parser, parameter).checkFields(document);
+            SnsFilterPolicyCheck check = new SnsFilterPolicyCheck(parser, parameter);
+            if (parser.nextToken() != JsonToken.START_OBJECT) {
+                throw check.refusal("Filter is not an object");
+            }
+            check.checkFields(document);
         } catch (IOException e) {
             throw refusal(parameter, "failed to parse JSON. " + e.getMessage());
         }
@@ -146,7 +147,8 @@ final class SnsFilterPolicyCheck {
         return refusal(parameter, reason + "\n at " + parser.currentLocation());
     }
 
+    /** The reason names what the policy holds, which an XML answer may not be able to carry. */
     private static AwsException refusal(String parameter, String reason) {
-        return new AwsException("InvalidParameter", "Invalid parameter: " + parameter + ": " + reason, 400);
+        return new AwsException("InvalidParameter", "Invalid parameter: " + parameter + ": " + XmlBuilder.cleaned(reason), 400);
     }
 }

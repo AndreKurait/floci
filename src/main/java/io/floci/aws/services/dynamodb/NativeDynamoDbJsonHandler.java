@@ -212,14 +212,6 @@ public class NativeDynamoDbJsonHandler {
     public Response handle(String action, JsonNode body, String region, Caller caller) throws Exception {
         JsonNode request = DynamoDbRequestShapes.withoutNullMembers(action, body);
         return switch (action) {
-            case "DescribeTableReplicaAutoScaling" -> {
-                dynamoDbService.requireTableCallArn(textOrNull(request, "TableName"), region);
-                yield Response.ok(replicaAutoScaling.describe(request, region)).build();
-            }
-            case "UpdateTableReplicaAutoScaling" -> {
-                dynamoDbService.requireTableCallArn(textOrNull(request, "TableName"), region);
-                yield Response.ok(replicaAutoScaling.update(request, region, caller)).build();
-            }
             case "CreateTable" -> handleCreateTable(request, region);
             case "DeleteTable" -> handleDeleteTable(request, region);
             case "DescribeTable" -> handleDescribeTable(request, region);
@@ -268,6 +260,8 @@ public class NativeDynamoDbJsonHandler {
             case "ListGlobalTables" -> handleListGlobalTables(request, region);
             case "DescribeGlobalTableSettings" -> handleDescribeGlobalTableSettings(request, region);
             case "UpdateGlobalTableSettings" -> handleUpdateGlobalTableSettings(request, region, caller);
+            case "DescribeTableReplicaAutoScaling" -> handleDescribeTableReplicaAutoScaling(request, region);
+            case "UpdateTableReplicaAutoScaling" -> handleUpdateTableReplicaAutoScaling(request, region, caller);
             case "DescribeExport" -> handleDescribeExport(request, region);
             case "ListExports" -> handleListExports(request, region);
             case "ImportTable" -> handleImportTable(request, region, caller);
@@ -577,6 +571,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleDeleteTable(JsonNode request, String region) {
+        requireMember(request, "TableName", "tableName");
         String tableName = JsonNodes.asText(request.path("TableName"));
         TableDefinition table = dynamoDbService.describeTable(tableName, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -731,6 +726,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleDescribeTable(JsonNode request, String region) {
+        requireMember(request, "TableName", "tableName");
         String tableName = JsonNodes.asText(request.path("TableName"));
         ObjectNode response = objectMapper.createObjectNode();
         // The windows' timers change the table under this lock, so the answer never mixes both sides of one.
@@ -3394,6 +3390,16 @@ public class NativeDynamoDbJsonHandler {
         return overrides;
     }
 
+    private Response handleDescribeTableReplicaAutoScaling(JsonNode request, String region) {
+        requireTableNameParameter(request, "TableName");
+        return Response.ok(replicaAutoScaling.describe(request, region)).build();
+    }
+
+    private Response handleUpdateTableReplicaAutoScaling(JsonNode request, String region, Caller caller) {
+        requireTableNameParameter(request, "TableName");
+        return Response.ok(replicaAutoScaling.update(request, region, caller)).build();
+    }
+
     /** AWS names the member 'TableName' in this message even when the request calls it something else. */
     private static String requireTableNameParameter(JsonNode request, String member) {
         JsonNode node = request.path(member);
@@ -4244,33 +4250,25 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleEnableKinesisStreamingDestination(JsonNode request, String region) {
-        String tableName = JsonNodes.asText(request.path("TableName"));
-        String streamArn = JsonNodes.asText(request.path("StreamArn"));
-        JsonNode precisionNode = request.path("EnableKinesisStreamingConfiguration")
-                .path("ApproximateCreationDateTimePrecision");
-        String precision = precisionNode.isMissingNode() || precisionNode.isNull()
-                ? KinesisStreamingDestination.PRECISION_MILLISECOND : JsonNodes.asText(precisionNode);
-        validateKinesisPrecision(precision,
-                "enableKinesisStreamingConfiguration.approximateCreationDateTimePrecision");
+        KinesisDestinationInput input = kinesisDestinationInput(request, "EnableKinesisStreamingConfiguration");
+        String precision = input.precision() == null
+                ? KinesisStreamingDestination.PRECISION_MILLISECOND : input.precision();
 
-        return Response.ok(kinesisDestinationResponse(
-                tableService.enableKinesisStreamingDestination(tableName, streamArn, precision, region))).build();
+        return Response.ok(kinesisDestinationResponse(tableService.enableKinesisStreamingDestination(
+                input.tableName(), input.streamArn(), precision, region))).build();
     }
 
     private Response handleDisableKinesisStreamingDestination(JsonNode request, String region) {
-        String tableName = JsonNodes.asText(request.path("TableName"));
-        String streamArn = JsonNodes.asText(request.path("StreamArn"));
+        KinesisDestinationInput input = kinesisDestinationInput(request, "EnableKinesisStreamingConfiguration");
 
-        return Response.ok(kinesisDestinationResponse(
-                tableService.disableKinesisStreamingDestination(tableName, streamArn, region))).build();
+        return Response.ok(kinesisDestinationResponse(tableService.disableKinesisStreamingDestination(
+                input.tableName(), input.streamArn(), region))).build();
     }
 
     private Response handleUpdateKinesisStreamingDestination(JsonNode request, String region) {
-        String tableName = kinesisUpdateString(request, "TableName", "tableName", 1);
-        String streamArn = kinesisUpdateString(request, "StreamArn", "streamArn", 37);
-        String precision = kinesisUpdatePrecision(request);
+        KinesisDestinationInput input = kinesisDestinationInput(request, "UpdateKinesisStreamingConfiguration");
         KinesisDestination result = tableService.updateKinesisStreamingDestination(
-                tableName, streamArn, precision, region);
+                input.tableName(), input.streamArn(), input.precision(), region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("TableName", result.tableName());
         response.put("StreamArn", result.streamArn());
@@ -4280,34 +4278,22 @@ public class NativeDynamoDbJsonHandler {
         return Response.ok(response).build();
     }
 
-    private static String kinesisUpdatePrecision(JsonNode request) {
-        JsonNode precisionNode = request.path("UpdateKinesisStreamingConfiguration")
-                .path("ApproximateCreationDateTimePrecision");
-        String precision = precisionNode.isMissingNode() || precisionNode.isNull() ? null : JsonNodes.asText(precisionNode);
-        validateKinesisPrecision(precision,
-                "updateKinesisStreamingConfiguration.approximateCreationDateTimePrecision");
-        return precision;
-    }
+    private static final List<String> KINESIS_PRECISIONS = List.of(
+            KinesisStreamingDestination.PRECISION_MILLISECOND, KinesisStreamingDestination.PRECISION_MICROSECOND);
 
-    private static void validateKinesisPrecision(String precision, String member) {
-        if (precision != null && !KinesisStreamingDestination.PRECISION_MILLISECOND.equals(precision)
-                && !KinesisStreamingDestination.PRECISION_MICROSECOND.equals(precision)) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(precision, member,
-                    List.of(KinesisStreamingDestination.PRECISION_MILLISECOND,
-                            KinesisStreamingDestination.PRECISION_MICROSECOND)));
-        }
-    }
+    private record KinesisDestinationInput(String tableName, String streamArn, String precision) {}
 
-    private static String kinesisUpdateString(JsonNode request, String member, String path, int minimumLength) {
-        JsonNode value = request.path(member);
-        if (value.isMissingNode() || value.isNull()) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(path));
-        }
-        String violation = SmithyValidationErrors.lengthOutOfRange(path, JsonNodes.asText(value), minimumLength, 1024);
-        if (violation != null) {
-            throw SmithyValidationErrors.validationException(violation);
-        }
-        return JsonNodes.asText(value);
+    private static KinesisDestinationInput kinesisDestinationInput(JsonNode request, String configuration) {
+        String tableName = requireTableNameParameter(request, "TableName");
+        String streamArn = textOrNull(request, "StreamArn");
+        String precisionMember = "ApproximateCreationDateTimePrecision";
+        List<String> violations = new ArrayList<>();
+        addIfPresent(violations, streamArn == null ? SmithyValidationErrors.notNull("streamArn")
+                : SmithyValidationErrors.lengthOutOfRange("streamArn", streamArn, 37, 1024));
+        addIfPresent(violations, DynamoDbLegacyWriteEntries.enumError(request.path(configuration), precisionMember,
+                decapitalize(configuration) + "." + decapitalize(precisionMember), KINESIS_PRECISIONS));
+        throwValidationErrors(violations);
+        return new KinesisDestinationInput(tableName, streamArn, textOrNull(request.path(configuration), precisionMember));
     }
 
     /**
@@ -4326,7 +4312,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleDescribeKinesisStreamingDestination(JsonNode request, String region) {
-        String tableName = JsonNodes.asText(request.path("TableName"));
+        String tableName = requireTableNameParameter(request, "TableName");
         TableDefinition table = dynamoDbService.describeTable(tableName, region);
 
         ObjectNode response = objectMapper.createObjectNode();

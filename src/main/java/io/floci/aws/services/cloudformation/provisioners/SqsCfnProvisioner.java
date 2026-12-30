@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.sqs.SqsQueueTags;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Queue;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -398,6 +399,8 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             resetDroppedAttributes(attrs, fifo);
             // Each property is the attribute of its name. One the update does not change stays as the queue has it.
             attrs.keySet().removeIf(attribute -> ctx.leaves("AWS::SQS::Queue", props, attribute));
+            // First, since a shorter retention period can already have dropped messages when the tags are refused.
+            checkMovedTags(r, queueName, props, ctx);
             Map<String, String> before =
                     sqsService.attributesToRestore(ctx.priorPhysicalId(), attrs.keySet(), ctx.region());
             ObjectNode snapshot = MAPPER.createObjectNode();
@@ -444,6 +447,20 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("QueueName", queueName);
         r.getAttributes().put("QueueUrl", queueUrl);
         ReplacementCleanup.record(r, ctx, attributesBefore);
+    }
+
+    /** Refuses what {@link MovedTags#move} would be refused at the end of the update. */
+    private void checkMovedTags(StackResource r, String queueName, JsonNode props, ProvisionContext ctx) {
+        if (ctx.leavesTags(r)) {
+            return;
+        }
+        Map<String, String> wanted = ctx.resolveTags(props, "Tags");
+        Map<String, String> kept = new HashMap<>(sqsService.listQueueTags(ctx.priorPhysicalId(), ctx.region()));
+        kept.keySet().removeAll(MovedTags.dropped(MovedTags.owned(r, ctx), wanted));
+        Map<String, String> changed = new HashMap<>(ctx.givenTags(r, wanted));
+        // Not sent again, so one the queue got before tags had limits stays.
+        changed.entrySet().removeAll(kept.entrySet());
+        SqsQueueTags.checkAdded(queueName, kept, changed);
     }
 
     private void setAttributes(String queueUrl, Map<String, String> attributes, ProvisionContext ctx) {

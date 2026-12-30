@@ -1374,7 +1374,7 @@ class Ec2ServiceTest {
             callbacks.add(invocation.getArgument(1));
             callbacks.add(invocation.getArgument(2));
             return null;
-        }).when(containers).start(eq(instance), any(Runnable.class), any(Runnable.class));
+        }).when(containers).start(eq(instance), any(Runnable.class), any(Runnable.class), any());
         clearInvocations(devices);
         IllegalStateException failure = new IllegalStateException("retained mount missing");
         if (refuse) {
@@ -4618,6 +4618,27 @@ class Ec2ServiceTest {
 
         // The container manager then re-points what is left, which is only an Elastic IP's.
         assertEquals(kept, instance.getPublicIpAddress());
+    }
+
+    @Test
+    void containerModeStartThatFailsPutsTheEarlierLaunchTimeBack() {
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(containerManager);
+        String region = "us-east-1";
+        String subnetId = publicSubnet(service, region, "10.248.0.0/24");
+        Instance instance = runningContainerInstance(service, region, subnetId, null);
+        Instant firstLaunch = Instant.parse("2031-03-04T05:06:07Z");
+        instance.setLaunchTime(firstLaunch);
+        instance.setState(InstanceState.stopped());
+
+        service.startInstances(region, List.of(instance.getInstanceId()));
+
+        assertNotEquals(firstLaunch, instance.getLaunchTime(), "the start stamps its own launch time");
+        ArgumentCaptor<Runnable> onFailedStart = ArgumentCaptor.forClass(Runnable.class);
+        verify(containerManager).start(eq(instance), any(), any(), onFailedStart.capture());
+        // What the container manager runs when the container does not start and the instance is stopped again.
+        onFailedStart.getValue().run();
+        assertEquals(firstLaunch, instance.getLaunchTime());
     }
 
     @Test
@@ -12344,7 +12365,7 @@ class Ec2ServiceTest {
             doAnswer(invocation -> {
                 callbacks.add(invocation.getArgument(2));
                 return null;
-            }).when(containers).start(any(), any(Runnable.class), any(Runnable.class));
+            }).when(containers).start(any(), any(Runnable.class), any(Runnable.class), any());
         } else {
             doAnswer(invocation -> {
                 callbacks.add(invocation.getArgument(9));
@@ -17872,7 +17893,7 @@ class Ec2ServiceTest {
         when(config.services().ec2().mock()).thenReturn(false);
         service.startInstances(region, List.of(host.getInstanceId()));
         ArgumentCaptor<Runnable> callback = ArgumentCaptor.forClass(Runnable.class);
-        verify(manager).start(eq(host), any(), callback.capture());
+        verify(manager).start(eq(host), any(), callback.capture(), any());
         when(config.services().ec2().mock()).thenReturn(true);
         service.terminateInstances(region, List.of(host.getInstanceId()));
         Instance replacement = service.runInstances(region, "ami-test", "t3.micro", 1, 1, null, List.of(),

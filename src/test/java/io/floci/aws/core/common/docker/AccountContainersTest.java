@@ -100,6 +100,23 @@ class AccountContainersTest {
         verify(lifecycle, never()).removeVolume(anyString());
     }
 
+    // Catches: a run in memory removes the data of an account that it read from a state directory's files.
+    @Test
+    void aRunInMemoryKeepsTheVolumesOfAStateDirectory() {
+        when(config.storage().mode()).thenReturn("memory");
+        Map<String, String> ofDirectory = new HashMap<>(labels("emr", ACCOUNT, "emr-storage"));
+        ofDirectory.put(ContainerStorageHelper.STATE_LABEL, "0".repeat(32));
+        InspectVolumeResponse seeded = volume("seeded", ofDirectory);
+        InspectVolumeResponse mine = volume("own", labels("emr", ACCOUNT, "emr-storage"));
+        when(docker.listVolumesCmd().withFilter(eq("label"), anyList()).exec().getVolumes())
+                .thenReturn(List.of(seeded, mine));
+
+        own.removeVolumes("emr-storage"::equals);
+
+        verify(lifecycle).removeOwnedVolumeStrict("own");
+        verify(lifecycle, never()).removeOwnedVolumeStrict("seeded");
+    }
+
     // Catches: a resource left with a network alone is missed, or one of another account or component is found.
     @Test
     void aResourceIsFoundByAContainerAVolumeOrANetworkOfItsOwn() {

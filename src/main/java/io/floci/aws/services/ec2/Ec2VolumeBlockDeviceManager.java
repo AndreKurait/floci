@@ -50,6 +50,7 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Manages backing files and block device attachments for EC2 EBS volumes.
@@ -101,6 +102,8 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
     /** The volumes and the snapshots EC2 has records of, as it reported them for a teardown or a reset. */
     private volatile Set<String> storedVolumes = Set.of();
     private volatile Set<String> storedSnapshots = Set.of();
+    /** The volumes, local disks and snapshots that seed files name ({@link #seeded}). */
+    private volatile Set<String> seeded = Set.of();
     /** The files a delete or a reset left behind, which a record may no longer name. */
     private final Set<String> undeletedFiles = ConcurrentHashMap.newKeySet();
     /** The volumes and the snapshots whose records end with the process, as EC2 reported them for its shutdown. */
@@ -674,6 +677,10 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
     }
 
     private void releaseManagedVolume(Volume volume, String accountId, boolean deleteFile, boolean requireFilesystem) {
+        if (deleteFile && seeded.contains(volume.getVolumeId())) {
+            // As at a shutdown: the stopped guest has its Docker volume mounted, and that one keeps its loop device.
+            return;
+        }
         requireAvailable(volume.getVolumeId());
         withVolumeLock(volume.getVolumeId(), () -> {
             String name = managedVolumeName(volume.getVolumeId());
@@ -727,7 +734,7 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
 
 
     /**
-     * Deletes the volume's backing file and releases any associated loop device.
+     * Deletes the volume's backing file and releases any associated loop device. A {@link #seeded} volume keeps its file.
      */
     public boolean deleteVolume(String volumeId) {
         if (!isAvailable() || volumeId == null) {
@@ -750,13 +757,14 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                     + "  echo \"backing storage still in use: $raw\" >&2\n"
                     + "  exit 1\n"
                     + "fi\n"
-                    + "rm -f \"$raw\" \"$raw.part\" \"$raw.src\"";
+                    + (seeded.contains(volumeId) ? "" : "rm -f \"$raw\" \"$raw.part\" \"$raw.src\"");
             ContainerExec.Result result = execInContainer(helperId,
                     new String[]{"sh", "-c", script, "delete", rawFile}, DEFAULT_TIMEOUT_SECONDS);
             if (result.exitCode() != 0) {
                 LOG.warnv("Failed to delete backing storage for volume {0}: {1}", volumeId, result.summary());
             }
-            return deleted(rawFile, result.exitCode() == 0);
+            boolean released = result.exitCode() == 0;
+            return seeded.contains(volumeId) ? released : deleted(rawFile, released);
         });
     }
 
@@ -1165,10 +1173,16 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                 snapshotFile(snapshotId)}, DEFAULT_TIMEOUT_SECONDS).exitCode() == 0;
     }
 
-    /** Deletes snapshot {@code snapshotId}'s data, and any copy into it cut short, or pinned for it. */
+    /**
+     * Deletes snapshot {@code snapshotId}'s data, and any copy into it cut short, or pinned for it. A {@link #seeded}
+     * snapshot keeps them.
+     */
     public boolean deleteSnapshotData(String snapshotId) {
         if (!isAvailable() || snapshotId == null) {
             return false;
+        }
+        if (seeded.contains(snapshotId)) {
+            return true;
         }
         String helperId = ensureHelperContainer();
         if (helperId == null) {
@@ -1387,7 +1401,10 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                 String loop = verifyRetainedRawVolume(volume, instance, requestedDevice, true);
                 checkRetainedDevice(volume, instance, requestedDevice, loop, true);
             }
-            releaseManagedVolume(volume, instance.getOwnerId(), false, true);
+            boolean ended = instance.getState() != null && "terminated".equals(instance.getState().getName());
+            if (!ended || !seeded.contains(volume.getVolumeId())) {
+                releaseManagedVolume(volume, instance.getOwnerId(), false, true);
+            }
             return;
         }
         if (!isAvailable()) {
@@ -1633,6 +1650,17 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
     }
 
     /**
+     * Names the volumes, local disks and snapshots whose records EC2 keeps in memory but read from seed files
+     * ({@code floci.storage.memory.load-on-start}) at its start. The files still name them when the process ends, and the
+     * next one that reads them finds their storage, so this one never deletes it.
+     */
+    public void seeded(Collection<String> volumeIds, Collection<String> snapshotIds) {
+        Set<String> ids = new HashSet<>(volumeIds);
+        ids.addAll(snapshotIds);
+        seeded = Set.copyOf(ids);
+    }
+
+    /**
      * Tells the coming teardown or reset which volumes and snapshots EC2 has records of. Every Floci on the Docker host
      * without a resource namespace of its own keeps its files in the same Docker volume, and an ID is all that tells
      * whose a file is: only the loop devices of these are released, and a reset deletes only their files.
@@ -1644,11 +1672,16 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
 
     /**
      * Tells the coming process shutdown which volumes and snapshots EC2 has records of that end with the process, so
-     * that no later one can find them again: their storage goes with them (see {@link #stopManagedContainers}).
+     * that no later one can find them again: their storage goes with them (see {@link #stopManagedContainers}), but for
+     * the {@link #seeded} ones.
      */
     public void forgottenAtShutdown(Collection<String> volumeIds, Collection<String> snapshotIds) {
-        forgottenVolumes = Set.copyOf(volumeIds);
-        forgottenSnapshots = Set.copyOf(snapshotIds);
+        forgottenVolumes = notSeeded(volumeIds);
+        forgottenSnapshots = notSeeded(snapshotIds);
+    }
+
+    private Set<String> notSeeded(Collection<String> ids) {
+        return ids.stream().filter(id -> !seeded.contains(id)).collect(Collectors.toUnmodifiableSet());
     }
 
     /**
@@ -1830,7 +1863,7 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
     /**
      * Deletes the storage of the volumes and snapshots EC2 had records of when the reset began ({@link #stored}), but
      * for the files of Docker volumes, and what an earlier delete or reset of this process left. Any other file stays,
-     * as it can be another Floci's.
+     * as it can be another Floci's, and so does a {@link #seeded} one.
      */
     @Override
     public void clear() {
@@ -1838,8 +1871,8 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             return;
         }
         // A reset that fails has wiped the records already, so the next one finds the files here.
-        storedVolumes.stream().map(Ec2VolumeBlockDeviceManager::rawFile).forEach(undeletedFiles::add);
-        storedSnapshots.stream().map(Ec2VolumeBlockDeviceManager::snapshotFile).forEach(undeletedFiles::add);
+        notSeeded(storedVolumes).stream().map(Ec2VolumeBlockDeviceManager::rawFile).forEach(undeletedFiles::add);
+        notSeeded(storedSnapshots).stream().map(Ec2VolumeBlockDeviceManager::snapshotFile).forEach(undeletedFiles::add);
         storedVolumes = Set.of();
         storedSnapshots = Set.of();
         Set<String> files = new TreeSet<>(undeletedFiles);

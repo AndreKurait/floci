@@ -91,6 +91,17 @@ public final class FlociOwnership {
     }
 
     /**
+     * Whether what carries {@code labels}, which a record of this Floci names, has the data of a state directory
+     * although this Floci keeps its state in memory: the record came from that directory's files at the start
+     * ({@code storage.memory.load-on-start}). It goes for this run alone, so what it names stays: a Floci started on
+     * the directory again has the record, and uses it. What this run creates names no state directory.
+     */
+    public static boolean seededByState(EmulatorConfig config, Map<String, String> labels) {
+        return "memory".equals(config.storage().mode()) && labels != null
+                && labels.get(ContainerStorageHelper.STATE_LABEL) != null;
+    }
+
+    /**
      * Whether what carries {@code labels}, which no record of this Floci names, was created on another state directory:
      * a Floci started on that one again has the record. So what removes leftovers because no record names them leaves
      * it alone, though {@link #owns} goes by the port: a container can be an instance with its root disk, a volume the
@@ -118,6 +129,14 @@ public final class FlociOwnership {
      */
     public static boolean ofAnotherState(EmulatorConfig config, Map<String, String> labels) {
         return labels != null && labels.get(ContainerStorageHelper.STATE_LABEL) != null && !sameState(config, labels);
+    }
+
+    /** Goes on from why Floci refuses a name that a state directory keeps, with the {@code commands} that free it. */
+    public static String usedAgain(Map<String, String> labels, String commands) {
+        String state = labels.get(ContainerStorageHelper.STATE_LABEL);
+        return ". A Floci started on the state directory with the ID " + state.substring(state.lastIndexOf('/') + 1)
+                + " uses it again, so remove it (" + commands + ") only if that directory is gone. Set"
+                + " floci.docker.resource-namespace so this Floci uses its own names";
     }
 
     /** {@code labels} and those of {@link #labels(EmulatorConfig)}, as {@link #list} and {@link #matches} take them. */

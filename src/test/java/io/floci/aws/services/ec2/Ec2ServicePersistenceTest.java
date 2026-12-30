@@ -127,7 +127,7 @@ class Ec2ServicePersistenceTest {
         doAnswer(invocation -> {
             completion.set(invocation.getArgument(2));
             return null;
-        }).when(containers).start(any(), any(), any());
+        }).when(containers).start(any(), any(), any(), any());
         Ec2Service original = newService(dir, containers);
         Instance instance = original.runInstances(REGION, "ami-0abcdef1234567890", "t3.micro",
                 1, 1, null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();

@@ -819,18 +819,52 @@ public final class ContainerStorageHelper {
     /**
      * {@link #removeNamedVolume(EmulatorConfig, ContainerLifecycleManager, String, String)} for an engine's data
      * volume: when the policy removes it, it goes only when this Floci created it
-     * ({@link ContainerLifecycleManager#removeOwnedVolume}), and anything else under the name is kept.
+     * ({@link ContainerLifecycleManager#removeOwnedVolume}), and anything else under the name is kept. A Floci in
+     * memory also keeps the volume of a state directory whose records it loaded at its start.
      */
     public static void removeOwnedNamedVolume(
             EmulatorConfig config,
             ContainerLifecycleManager lifecycleManager,
             String volumeName,
             String storageMode) {
-        if ("memory".equals(storageMode) || config.storage().pruneVolumesOnDelete()) {
-            lifecycleManager.removeOwnedVolume(volumeName);
-        } else {
+        if (!"memory".equals(storageMode) && !config.storage().pruneVolumesOnDelete()) {
             LOG.infov("Retained Docker volume {0}. Remove manually: docker volume rm {0}", volumeName);
+            return;
         }
+        removeOwnedVolumeNotSeeded(config, lifecycleManager, volumeName);
+    }
+
+    /** What {@link #removeOwnedNamedVolume} does with a volume the policy removes, for one that goes whatever it says. */
+    public static void removeOwnedVolumeNotSeeded(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String volumeName) {
+        try {
+            if (seededByState(config, lifecycleManager, volumeName)) {
+                return;
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv("Volume {0} was not removed: {1}", volumeName, e.getMessage());
+            return;
+        }
+        lifecycleManager.removeOwnedVolume(volumeName);
+    }
+
+    /**
+     * Whether a data volume that would go with its resource stays, as {@link FlociOwnership#seededByState} says. Throws
+     * when Docker does not say what labels it has.
+     */
+    public static boolean seededByState(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String volumeName) {
+        if (!"memory".equals(config.storage().mode())
+                || !FlociOwnership.seededByState(config, lifecycleManager.volumeLabelsStrict(volumeName))) {
+            return false;
+        }
+        LOG.infov("Kept Docker volume {0}: it has the data of the state directory Floci loaded its record from."
+                + " Remove it yourself if that directory is gone: docker volume rm {0}", volumeName);
+        return true;
     }
 
     /**
@@ -847,7 +881,8 @@ public final class ContainerStorageHelper {
     /**
      * {@link #removeNamedVolumeStrict} for an engine's data volume: when the policy removes it, it goes only when
      * this Floci created it ({@link ContainerLifecycleManager#removeOwnedVolumeStrict}); anything else under the
-     * name fails the removal and is kept.
+     * name fails the removal and is kept. A Floci in memory also keeps, without failing, the volume of a state
+     * directory whose records it loaded at its start.
      */
     public static void removeOwnedNamedVolumeStrict(
             EmulatorConfig config,
@@ -865,10 +900,10 @@ public final class ContainerStorageHelper {
             ContainerLifecycleManager lifecycleManager,
             String volumeName,
             String storageMode) {
-        if ("memory".equals(storageMode) || config.storage().pruneVolumesOnDelete()) {
-            lifecycleManager.removeOwnedVolumeStrict(volumeName);
-        } else {
+        if (!"memory".equals(storageMode) && !config.storage().pruneVolumesOnDelete()) {
             LOG.infov("Retained Docker volume {0}. Remove manually: docker volume rm {0}", volumeName);
+        } else if (!seededByState(config, lifecycleManager, volumeName)) {
+            lifecycleManager.removeOwnedVolumeStrict(volumeName);
         }
     }
 
