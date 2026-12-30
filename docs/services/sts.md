@@ -139,7 +139,13 @@ a recipient. One of the `Audience` elements has to name it in every
 `AssumeRoleWithSAML` is refused with `AccessDenied` on a role IAM Identity Center manages, one whose name starts
 with `AWSReservedSSO_`, whatever its trust policy says.
 
-SAML role sessions reject `DurationSeconds` above the target role maximum. Accepted requests retain the shorter assertion expiration.
+SAML role sessions reject `DurationSeconds` above the target role maximum. The session lasts for it, or until
+the `SessionNotOnOrAfter` of the assertion's authentication statement or the end of its
+`https://aws.amazon.com/SAML/Attributes/SessionDuration`, whichever comes first. The `NotOnOrAfter` of the
+assertion's conditions says until when it is taken and does not shorten the session, as AWS's evaluation suite
+records it. Floci refuses an assertion whose `SessionNotOnOrAfter` has passed with `ExpiredTokenException`, and
+a `SessionDuration` that is no number from 900 to 43200, the range the IAM User Guide gives, with
+`InvalidIdentityToken`; both are Floci's reading, as no AWS page says what AWS answers.
 
 A SAML role session is named after the assertion's `https://aws.amazon.com/SAML/Attributes/RoleSessionName`
 attribute, which is also the `sts:RoleSessionName` the role's trust policy reads. A value outside

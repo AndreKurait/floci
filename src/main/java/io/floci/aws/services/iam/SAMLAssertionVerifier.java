@@ -24,6 +24,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,6 +78,16 @@ final class SAMLAssertionVerifier {
      */
     private static final String TRANSITIVE_TAG_KEYS =
             "https://aws.amazon.com/SAML/Attributes/TransitiveTagKeys";
+    /**
+     * What the attribute saying how long the session lasts is named. Its value "is an integer representing the number
+     * of seconds for the session", which "can range from 900 seconds (15 minutes) to 43200 seconds (12 hours)", and in
+     * an AssumeRoleWithSAML call "it can be used to shorten the duration of the session" (IAM User Guide, "Configure
+     * SAML assertions for the authentication response").
+     */
+    private static final String SESSION_DURATION = "https://aws.amazon.com/SAML/Attributes/SessionDuration";
+    private static final Pattern WHOLE_SECONDS = Pattern.compile("[0-9]{3,5}");
+    private static final int SHORTEST_SESSION = 900;
+    private static final int LONGEST_SESSION = 43_200;
     // The pattern AWS names in its error for a RoleSessionName attribute outside it.
     static final String ROLE_SESSION_NAME_INVALID = "RoleSessionName in AuthnResponse must match [a-zA-Z_0-9+=,.@-]{2,64}";
     private static final Pattern ROLE_SESSION_NAME_PATTERN = Pattern.compile("[a-zA-Z_0-9+=,.@-]{2,64}");
@@ -93,10 +104,11 @@ final class SAMLAssertionVerifier {
      * for an attribute a caller names itself: the source identity the generated table says an
      * assertion carries. {@code signingKeyHash} is the SHA-384 hash of the public key the signature was
      * verified with, in lowercase hex, which a trust policy tests as {@code aws:OriginIdentity/Issuer}.
-     * {@code keys} is the assertion as the {@code saml:} keys of the trust policy.
+     * {@code keys} is the assertion as the {@code saml:} keys of the trust policy. {@code sessionEnd} is when the
+     * identity provider ends the session, null where the assertion does not say.
      */
     record Verified(String issuer, String subject, SamlClaimKeys keys,
-                    Instant expiration, List<RolePair> roles, String roleSessionName,
+                    Instant sessionEnd, List<RolePair> roles, String roleSessionName,
                     Map<String, String> principalTags, List<String> transitiveTagKeys, String recipient,
                     Map<String, List<String>> attributes, String signingKeyHash) {}
     record RolePair(String roleArn, String principalArn) {}
@@ -267,7 +279,7 @@ final class SAMLAssertionVerifier {
             String roleSessionName = roleSessionName(attributes);
             SamlClaimKeys keys = SamlClaimKeys.of(issuer, name, format, acceptedRecipient, provider.getArn(),
                     attributes);
-            return new Verified(issuer, name, keys, notOnOrAfter, roles,
+            return new Verified(issuer, name, keys, sessionEnd(assertion, attributes, now), roles,
                     roleSessionName, principalTags(attributes), transitiveTagKeys(attributes), acceptedRecipient,
                     attributeValues(attributes), Digests.sha384Hex(certificate.getPublicKey().getEncoded()));
         } catch (InvalidAssertionException e) {
@@ -275,6 +287,40 @@ final class SAMLAssertionVerifier {
         } catch (Exception e) {
             throw new InvalidAssertionException(e);
         }
+    }
+
+    /**
+     * When the identity provider ends the session: the earliest of the {@code SessionNotOnOrAfter} of the assertion's
+     * authentication statements and of the end of its SessionDuration attribute; null where it has neither. The
+     * {@code NotOnOrAfter} of the conditions says until when the assertion is taken, not how long the session lasts.
+     */
+    private static Instant sessionEnd(Element assertion, List<Element> attributes, Instant now)
+            throws InvalidAssertionException {
+        List<Instant> ends = new ArrayList<>();
+        for (Element statement : children(assertion, SAML, "AuthnStatement")) {
+            Instant end = instant(statement.getAttribute("SessionNotOnOrAfter"));
+            if (end != null) {
+                ends.add(end);
+            }
+        }
+        for (Element attribute : attributes) {
+            if (SESSION_DURATION.equals(attribute.getAttribute("Name"))) {
+                ends.add(now.plusSeconds(sessionDuration(childText(attribute, SAML, "AttributeValue"))));
+            }
+        }
+        Instant end = ends.stream().min(Comparator.naturalOrder()).orElse(null);
+        if (end != null && !now.isBefore(end)) {
+            throw new InvalidAssertionException("session end", TOKEN_EXPIRED, "Response has expired");
+        }
+        return end;
+    }
+
+    private static int sessionDuration(String value) throws InvalidAssertionException {
+        int seconds = value != null && WHOLE_SECONDS.matcher(value).matches() ? Integer.parseInt(value) : 0;
+        if (seconds < SHORTEST_SESSION || seconds > LONGEST_SESSION) {
+            throw invalid("session duration");
+        }
+        return seconds;
     }
 
     /**
