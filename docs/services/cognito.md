@@ -72,7 +72,8 @@ one of them is refused the same way, before the password is changed or the chall
 records that answer for `DeleteUserAttributes` and `sub`; Floci gives the same answer to the other operations and
 for `identities`, which AWS documents as not directly changeable without naming an error. `AdminLinkProviderForUser`
 and a federated sign-in add to `identities`. `AdminCreateUser` and a migration trigger may give a new user a `sub`
-that no user of the pool has, but not one that a user of the pool already has.
+that no user of the pool has, but not one that a user of the pool already has. They may not give a new user
+`identities`, which a pool's schema does not declare.
 
 `CreateUserPool` supports overriding several values using user-pool tags **only** at creation time:
 * `floci:override-id`, to pin the resulting `UserPool.Id`. It must not contain `::` or end with `:`, since Floci stores a pool's users under its id and `::`. Because a pinned id is caller-chosen it can be reused, which AWS never does. `DeleteUserPool` therefore deletes everything the pool owns (users, groups, app clients, resource servers, revoked token records and outstanding verification codes) so a pool recreated on the same id starts empty rather than inheriting the deleted pool's password hashes and client secrets.
