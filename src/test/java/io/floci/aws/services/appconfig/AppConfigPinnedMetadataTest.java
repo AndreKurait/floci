@@ -75,10 +75,10 @@ class AppConfigPinnedMetadataTest {
         assertEquals("mine", service.getApplication(app).getDescription());
         assertEquals(null, service.getApplication(other).getDescription());
 
-        JsonNode environments = (JsonNode) controller.listEnvironments("orders", null, null, uri).getEntity();
+        JsonNode environments = (JsonNode) controller.listEnvironments("orders", null, uri).getEntity();
         assertEquals(env, environments.path("Items").get(0).path("Id").asString());
         assertEquals(1, environments.path("Items").size());
-        JsonNode profiles = (JsonNode) controller.listConfigurationProfiles("orders", null, null, uri).getEntity();
+        JsonNode profiles = (JsonNode) controller.listConfigurationProfiles("orders", null, uri).getEntity();
         assertEquals(profile, profiles.path("Items").get(0).path("Id").asString());
         assertEquals(1, profiles.path("Items").size());
         assertEquals(profile, ((JsonNode) controller.getConfigurationProfile("orders", "p").getEntity())
@@ -122,8 +122,8 @@ class AppConfigPinnedMetadataTest {
         assertNotFound(() -> controller.createEnvironment("orders", "{\"Name\":\"staging\"}"));
         assertNotFound(() -> controller.createConfigurationProfile("orders",
                 "{\"Name\":\"q\",\"LocationUri\":\"hosted\"}"));
-        assertNotFound(() -> controller.listEnvironments("orders", null, null, uri));
-        assertNotFound(() -> controller.listConfigurationProfiles("orders", null, null, uri));
+        assertNotFound(() -> controller.listEnvironments("orders", null, uri));
+        assertNotFound(() -> controller.listConfigurationProfiles("orders", null, uri));
         assertNotFound(() -> controller.getConfigurationProfile("orders", "p"));
         assertNotFound(() -> controller.updateConfigurationProfile("orders", "p", "{\"Description\":\"mine\"}"));
         assertNotFound(() -> controller.updateEnvironment("orders", "production", "{\"Description\":\"mine\"}"));

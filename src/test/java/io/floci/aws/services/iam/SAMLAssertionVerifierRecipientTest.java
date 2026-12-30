@@ -10,7 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * A bearer assertion names the console sign-on URL of the provider's partition. EUSC publishes
  * none and addresses the assertion to a Region's sign-in endpoint with the provider's id in the
  * path instead. Where neither is published (ISO-E, ISO-F) the commercial URL is kept, as before
- * the per-partition table, instead of refusing every assertion.
+ * the per-partition table, instead of refusing every assertion. Its audience is the entity ID of the
+ * partition's service provider metadata or the sign-on URL.
  */
 class SAMLAssertionVerifierRecipientTest {
 
@@ -43,5 +44,36 @@ class SAMLAssertionVerifierRecipientTest {
         provider.setArn("arn:" + partition + ":iam::000000000000:saml-provider/idp");
 
         assertEquals(accepted, SAMLAssertionVerifier.acceptsRecipient(provider, recipient));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "aws,        urn:amazon:webservices,                                true",
+            "aws,        https://signin.aws.amazon.com/saml,                    true",
+            "aws,        https://signin.aws.amazon.com/saml/,                   false",
+            "aws,        https://us-east-1.signin.aws.amazon.com/saml,          false",
+            "aws,        https://signin.amazonaws.cn/saml,                      false",
+            "aws,        urn:amazon:webservices:cn-north-1,                     false",
+            "aws,        urn:amazon:webservices:govcloud,                       false",
+            "aws-cn,     urn:amazon:webservices:cn-north-1,                     true",
+            "aws-cn,     https://signin.amazonaws.cn/saml,                      true",
+            "aws-cn,     urn:amazon:webservices,                                false",
+            "aws-cn,     https://signin.aws.amazon.com/saml,                    false",
+            "aws-us-gov, urn:amazon:webservices:govcloud,                       true",
+            "aws-us-gov, https://signin.amazonaws-us-gov.com/saml,              true",
+            "aws-us-gov, urn:amazon:webservices,                                false",
+            "aws-eusc,   urn:amazon:webservices,                                true",
+            "aws-eusc,   https://eusc-de-east-1.signin.amazonaws-eusc.eu/saml,  false",
+            "aws-eusc,   https://signin.aws.amazon.com/saml,                    false",
+            "aws-iso,    urn:amazon:webservices,                                true",
+            "aws-iso,    https://signin.c2shome.ic.gov/saml,                    true",
+            "aws-iso-e,  urn:amazon:webservices,                                true",
+            "aws-iso-e,  https://signin.aws.amazon.com/saml,                    false"
+    })
+    void theAudienceIsThePartitionsEntityIdOrSignOnUrl(String partition, String audience, boolean accepted) {
+        SAMLProvider provider = new SAMLProvider();
+        provider.setArn("arn:" + partition + ":iam::000000000000:saml-provider/idp");
+
+        assertEquals(accepted, SAMLAssertionVerifier.acceptsAudience(provider, audience));
     }
 }

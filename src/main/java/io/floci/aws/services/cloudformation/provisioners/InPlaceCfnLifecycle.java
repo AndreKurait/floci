@@ -24,6 +24,8 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
     static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     static final String SNAPSHOT_ATTR = "__FlociDefinitionUpdateSnapshot";
+    /** Beside a snapshot of what {@link #takeOver} found, not of what an update of the stack's own resource did. */
+    private static final String TAKEN_OVER_ATTR = "__FlociDefinitionTakenOver";
     static final String TAG_KEYS_ATTR = "__FlociDefinitionTagKeys";
 
     /** As {@link #left}, for what writes every property: a create and a rollback. */
@@ -82,6 +84,7 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
     }
 
     private void dropSnapshot(StackResource r) {
+        r.getAttributes().remove(TAKEN_OVER_ATTR);
         String recorded = r.getAttributes().remove(SNAPSHOT_ATTR);
         if (recorded == null) {
             return;
@@ -237,6 +240,7 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
      */
     void takeOver(StackResource r, String arn, Map<String, String> tags, ProvisionContext ctx, Runnable write) {
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, Map.of());
+        r.getAttributes().put(TAKEN_OVER_ATTR, "true");
         try {
             change(r, arn, tags, ctx, write);
         } catch (RuntimeException e) {
@@ -335,8 +339,23 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        return completeUpdate(resource, displacedDeleter(resource));
+    }
+
+    UpdateCleanupResult completeUpdate(StackResource resource, ReplacementCleanup.Deleter displaced) {
         dropSnapshot(resource);
-        return ReplacementCleanup.complete(resource, displacedDeleter(resource));
+        return ReplacementCleanup.complete(resource, displaced);
+    }
+
+    @Override
+    public UpdateCleanupResult completeDeleteCleanup(StackResource resource) {
+        return completeDeleteCleanup(resource, displacedDeleter(resource));
+    }
+
+    /** The delete that follows can be the rollback of the create, which puts back what that took over. */
+    UpdateCleanupResult completeDeleteCleanup(StackResource resource, ReplacementCleanup.Deleter displaced) {
+        return resource.getAttributes().containsKey(TAKEN_OVER_ATTR)
+                ? ReplacementCleanup.complete(resource, displaced) : completeUpdate(resource, displaced);
     }
 
     /**
@@ -351,5 +370,14 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
     public void clearUpdate(StackResource resource) {
         dropSnapshot(resource);
         ReplacementCleanup.clear(resource);
+    }
+
+    @Override
+    public void clearDeleteCleanup(StackResource resource) {
+        if (resource.getAttributes().containsKey(TAKEN_OVER_ATTR)) {
+            ReplacementCleanup.clear(resource);
+        } else {
+            clearUpdate(resource);
+        }
     }
 }

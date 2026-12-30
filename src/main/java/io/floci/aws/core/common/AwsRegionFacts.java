@@ -82,6 +82,15 @@ public final class AwsRegionFacts {
     }
 
     /**
+     * The entity ID of the SAML service provider metadata AWS publishes for the partition, which an identity
+     * provider names as an assertion's audience: {@code urn:amazon:webservices} in {@code aws} and
+     * {@code aws-eusc}, with a suffix in {@code aws-cn} and {@code aws-us-gov}; absent for the ISO partitions.
+     */
+    public static Optional<String> samlEntityId(String partition) {
+        return partitionText(partition, "samlEntityId");
+    }
+
+    /**
      * The regional sign-in endpoint with the SAML provider's id a SAML assertion may be addressed to,
      * with {@code {region}} and {@code {id}} placeholders, as the IAM guide of {@code aws} and
      * {@code aws-eusc} gives it ({@code https://{region}.signin.amazonaws-eusc.eu/saml/acs/{id}});

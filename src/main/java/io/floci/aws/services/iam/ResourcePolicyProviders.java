@@ -218,17 +218,22 @@ public final class ResourcePolicyProviders {
             return decision;
         }
         String account = IamConditionContextResolver.principalAccount(context);
+        boolean acceptsGrants = ResourcePolicyRequirements.grantsAllow(resourceArn)
+                || ANY_RESOURCE.equals(resourceArn) && ResourcePolicyRequirements.grantsAllowIn(action);
+        List<ResourcePolicyProvider> grantProviders = acceptsGrants ? new ArrayList<>() : List.of();
         for (ResourcePolicyProvider provider : providers) {
             if (account != null && provider.refuses(resourceArn, operationAction, account)) {
                 return ResourcePolicyDecision.EXPLICIT_DENY;
             }
+            if (acceptsGrants) {
+                grantProviders.add(provider);
+            }
         }
-        if (!(ResourcePolicyRequirements.grantsAllow(resourceArn)
-                || ANY_RESOURCE.equals(resourceArn) && ResourcePolicyRequirements.grantsAllowIn(action))) {
+        if (grantProviders.isEmpty()) {
             return decision;
         }
         List<String> grantees = new ArrayList<>();
-        for (ResourcePolicyProvider provider : providers) {
+        for (ResourcePolicyProvider provider : grantProviders) {
             grantees.addAll(provider.grantees(resourceArn, action, context, request));
         }
         if (grantees.isEmpty()) {
@@ -249,7 +254,7 @@ public final class ResourcePolicyProviders {
             default -> decision;
         };
         if (!allows(decision) && allows(granted)) {
-            for (ResourcePolicyProvider provider : providers) {
+            for (ResourcePolicyProvider provider : grantProviders) {
                 provider.decidedByGrants(resourceArn, action, account);
             }
         }

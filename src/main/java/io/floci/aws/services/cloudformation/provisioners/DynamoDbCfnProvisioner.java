@@ -137,6 +137,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private final DynamoDbCfnTableShape tableShape;
     private final DynamoDbCfnTableSettings tableSettings;
     private final DynamoDbCfnReplicas replicas;
+    private final DynamoDbCfnReplicaMembership membership;
     private final DynamoDbCfnCapacityScaling capacityScaling;
     private final DynamoDbCfnTableImport tableImport;
     private final CfnResourceAccess access;
@@ -152,6 +153,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 (scope, request) -> callDynamoDb(scope, "UpdateTable", request));
         this.tableSettings = new DynamoDbCfnTableSettings(tableShape::update, this::callCreatingRoles, access);
         this.replicas = new DynamoDbCfnReplicas(dynamoDb);
+        this.membership = new DynamoDbCfnReplicaMembership(dynamoDb);
         this.capacityScaling = new DynamoDbCfnCapacityScaling(scaling);
         this.tableImport = tableImport;
         this.access = access;
@@ -373,6 +375,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         DynamoDbCfnReplicas.Regions regions = globalTable
                 ? DynamoDbCfnReplicas.declared(props, region, engine) : null;
         JsonNode ownReplica = globalTable ? localReplica(props, region, engine) : null;
+        DynamoDbCfnReplicaMembership.Declared member = globalTable
+                ? DynamoDbCfnReplicaMembership.declared(props, ctx) : null;
         String desiredPolicy = plainTable ? declaredResourcePolicy(props, engine)
                 : globalTable ? declaredResourcePolicy(ownReplica, engine) : null;
         boolean policyManaged = plainTable ? desiredPolicy != null || ctx.previouslyDeclared(RESOURCE_POLICY)
@@ -502,7 +506,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         boolean asksForReplicas = globalTable && access.enforces();
         TableDefinition standing = asksForReplicas ? table : null;
         if (standing != null) {
-            requireReplicaChanges(r, standing, regions, ctx);
+            requireReplicaChanges(r, standing, regions, member.ofTable(own), ctx);
         }
         if (asksForReplicas) {
             requireReplicaTags(r, scope, standing, tableName, props, ctx);
@@ -630,7 +634,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                         policyApplies, priorPolicy, streamPolicyManaged ? streamPolicySnapshot(r, scope, table) : null,
                         scaled == null ? null : capacityScaling.snapshot(tableName, scaled, region));
                 if (asksForReplicas) {
-                    undoneByFormerReplicas(r, table, regions, currentTtl, props, ctx);
+                    if (!member.disassociates(table)) {
+                        undoneByFormerReplicas(r, table, regions, currentTtl, props, ctx);
+                    }
                 }
                 if (scaled != null) {
                     capacityScaling.removeDropped(tableName, scaled, region);
@@ -649,7 +655,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
             // A new table gets its replicas once it is there, so what a policy says of its tags counts.
             if (asksForReplicas && standing == null) {
-                requireReplicaChanges(r, table, regions, ctx);
+                requireReplicaChanges(r, table, regions, member, ctx);
             }
 
             // A stack that never declared a policy leaves the table's alone; removing a block the previous
@@ -715,7 +721,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
             // TimeToLiveSpecification is reconciled like the stream: declaring it enabled turns TTL on
             // for the attribute, and Enabled false or a block removed on an update turns it off.
-            if (inPlaceUpdate && DynamoDbCfnReplicas.endsStrongConsistency(table, regions)) {
+            boolean disassociates = globalTable && member.disassociates(table);
+            if (inPlaceUpdate && !disassociates && DynamoDbCfnReplicas.endsStrongConsistency(table, regions)) {
                 replicas.reconcile(scope, tableName, regions);
             }
             if (ttlApplies && currentTtl != null) {
@@ -736,9 +743,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             // rejects. DescribeTable reports the same value, so Fn::GetAtt and the API agree.
             if (GLOBAL_TABLE.equals(r.getResourceType())) {
                 r.getAttributes().put("TableId", table.getTableId());
-                List<String> added = DynamoDbCfnReplicas.changes(table, regions).added();
-                replicas.reconcile(scope, tableName, regions);
-                createReplicationRole(tableName, added);
+                if (!disassociates) {
+                    List<String> added = DynamoDbCfnReplicas.changes(table, regions).added();
+                    replicas.reconcile(scope, tableName, regions);
+                    createReplicationRole(tableName, added);
+                }
                 reportUnattachedReplicaPolicies(tableName, props, ctx);
             }
             if (scaled != null) {
@@ -747,6 +756,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             // Turned on last, so that the table a failure above leaves to delete never has it.
             if (protectionManaged && !left.test("DeletionProtectionEnabled")) {
                 reconcileDeletionProtection(scope, tableName, table, desiredProtection);
+            }
+            // The last change, as nothing puts a disassociated table back.
+            if (globalTable) {
+                membership.apply(r, scope, tableName, member.ofTable(inPlaceUpdate));
             }
             // Only a live stream has an ARN worth handing to Fn::GetAtt. Publishing one unconditionally
             // resolved to nothing on a streamless table; publishing the retained ARN of a stream that
@@ -1669,6 +1682,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("deletionProtectionEnabled", table.isDeletionProtectionEnabled());
         if (GLOBAL_TABLE.equals(r.getResourceType())) {
             DynamoDbCfnReplicas.snapshot(table, snapshot);
+            DynamoDbCfnReplicaMembership.snapshot(table, snapshot);
         }
         snapshot.set("shape", DynamoDbCfnTableShape.snapshot(table));
         snapshot.set("settings", DynamoDbCfnTableSettings.snapshot(table));
@@ -1751,11 +1765,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Puts back the tags, indexes, billing mode, encryption, capacity, deletion protection, stream
      * setting, TTL setting, recovery setting, resource policy, stream policy, Kinesis streaming
-     * destinations and replica regions an in-place {@code AWS::DynamoDB::Table} or
-     * {@code AWS::DynamoDB::GlobalTable} update changed. All of them go back or none is claimed:
-     * restoring one alone would report a rollback while the others stayed changed. A snapshot without
-     * destinations or replica regions leaves them as they are. A replacing update is undone by its
-     * recorded replacement. The snapshot is spent only once the restore succeeded: a restore that
+     * destinations, replica regions and disassociation protection an in-place
+     * {@code AWS::DynamoDB::Table} or {@code AWS::DynamoDB::GlobalTable} update changed. All of them
+     * go back or none is claimed: restoring one alone would report a rollback while the others stayed
+     * changed. A disassociated table cannot become a replica again, so its rollback fails, as on AWS.
+     * A snapshot without destinations or replica regions leaves them as they are. A replacing update is
+     * undone by its recorded replacement. The snapshot is spent only once the restore succeeded: a restore that
      * throws leaves it in place for the next attempt.
      */
     @Override
@@ -1858,8 +1873,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             reconcileDeletionProtection(scope, tableName, table,
                     snapshot.path("deletionProtectionEnabled").asBoolean());
         }
+        DynamoDbCfnReplicaMembership.requireUndoable(snapshot, tableName);
         if (regions != null) {
             replicas.reconcile(scope, tableName, regions);
+            membership.restore(snapshot, scope, tableName);
         }
         if (snapshot.has("capacityScaling")) {
             capacityScaling.restore(tableName, snapshot.get("capacityScaling"), scope.region());
@@ -1944,11 +1961,17 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Requires what the {@code UpdateTable} request needs that gives a global table the declared replicas and witness,
-     * an added replica's actions in its own Region among it.
+     * Requires what the {@code UpdateTable} requests need that give a global table the declared replicas and witness, an
+     * added replica's actions in its own Region among it, and that give the table its protection from leaving the global
+     * table or take it out.
      */
     private static void requireReplicaChanges(StackResource r, TableDefinition table,
-                                              DynamoDbCfnReplicas.Regions declared, ProvisionContext ctx) {
+                                              DynamoDbCfnReplicas.Regions declared,
+                                              DynamoDbCfnReplicaMembership.Declared member, ProvisionContext ctx) {
+        DynamoDbCfnReplicaMembership.require(r, table, !declared.replicas().isEmpty(), member, ctx);
+        if (member.disassociates(table)) {
+            return;
+        }
         DynamoDbCfnReplicas.Changes changes = DynamoDbCfnReplicas.changes(table, declared);
         DynamoDbConsistencyChange consistency = DynamoDbCfnReplicas.consistency(table, declared);
         if (!changes.isEmpty() || !consistency.equals(DynamoDbConsistencyChange.NONE)) {

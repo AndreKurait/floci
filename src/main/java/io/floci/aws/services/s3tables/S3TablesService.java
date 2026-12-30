@@ -19,7 +19,6 @@ import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
 import io.floci.aws.services.s3tables.model.TableBucket;
 import io.floci.core.lifecycle.Resettable;
-import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -51,7 +50,8 @@ public class S3TablesService implements Resettable, AccountPurgeable {
     private static final String WAREHOUSE_SCHEME = "s3://";
     private static final String NAMESPACE_INFIX = S3TablesResourceType.NAMESPACE.prefix();
     private static final int LIST_PAGE_SIZE = 1000;
-    private static final int MAX_LIST_ITEMS = 1000;
+    private static final int MAX_LIST_PAGE_SIZE = 1000;
+    private static final int MAX_CONTINUATION_TOKEN_LENGTH = 2048;
     private static final String SSE_AES256 = "AES256";
     /** What S3 Tables answers any other name of a key with (recorded by AWS's evaluation suite). */
     private static final String KEY_ARN_ONLY = "The specified KMS key ARN is invalid. Only key ARN format "
@@ -248,8 +248,8 @@ public class S3TablesService implements Resettable, AccountPurgeable {
     /** The {@code maxBuckets} table buckets after {@code continuationToken}, listed in name order. */
     public synchronized PaginatedResult<TableBucket> listTableBuckets(String prefix, Integer maxBuckets,
                                                                      String continuationToken, String region) {
-        return page(() -> listTableBuckets(prefix, region), TableBucket::getName, maxBuckets, "maxBuckets",
-                continuationToken, "tableBuckets:" + region + ":" + prefix);
+        return paginateListing("maxBuckets", maxBuckets, () -> listTableBuckets(prefix, region),
+                TableBucket::getName, continuationToken, listingScope("ListTableBuckets", region, null, prefix));
     }
 
     public synchronized void deleteTableBucket(String tableBucketArn, String region) {
@@ -376,8 +376,8 @@ public class S3TablesService implements Resettable, AccountPurgeable {
     public synchronized PaginatedResult<Namespace> listNamespaces(String tableBucketArn, String prefix,
                                                                  Integer maxNamespaces, String continuationToken,
                                                                  String region) {
-        return page(() -> listNamespaces(tableBucketArn, prefix, region), Namespace::getName, maxNamespaces,
-                "maxNamespaces", continuationToken, "namespaces:" + region + ":" + tableBucketArn + ":" + prefix);
+        return paginateListing("maxNamespaces", maxNamespaces, () -> listNamespaces(tableBucketArn, prefix, region),
+                Namespace::getName, continuationToken, listingScope("ListNamespaces", region, tableBucketArn, prefix));
     }
 
     public synchronized void deleteNamespace(String tableBucketArn, String namespaceName, String region) {
@@ -653,8 +653,9 @@ public class S3TablesService implements Resettable, AccountPurgeable {
     public synchronized PaginatedResult<S3Table> listTables(String tableBucketArn, String namespaceName,
                                                             String prefix, Integer maxTables,
                                                             String continuationToken, String region) {
-        return page(() -> listTables(tableBucketArn, namespaceName, prefix, region), S3TablesService::cursorOf,
-                maxTables, "maxTables", continuationToken,
+        // Retain the existing ListTables token scope and cursor for compatibility.
+        return paginateListing("maxTables", maxTables, () -> listTables(tableBucketArn, namespaceName, prefix, region),
+                S3TablesService::cursorOf, continuationToken,
                 "tables:" + region + ":" + tableBucketArn + ":" + namespaceName + ":" + prefix);
     }
 
@@ -664,13 +665,30 @@ public class S3TablesService implements Resettable, AccountPurgeable {
      * of one filtered listing, and the scope in the token names that listing, so another prefix or bucket
      * cannot resume it.
      */
-    private <T> PaginatedResult<T> page(Supplier<List<T>> listing, Function<T, String> cursorOf, Integer maxItems,
-                                        String maxName, String continuationToken, String scope) {
-        if (maxItems != null && (maxItems < 1 || maxItems > MAX_LIST_ITEMS)) {
-            throw badRequest(maxName + " must be between 1 and " + MAX_LIST_ITEMS + ".");
+    private <T> PaginatedResult<T> paginateListing(String field, Integer pageSize, Supplier<List<T>> listing,
+                                                   Function<T, String> cursorOf, String continuationToken, String scope) {
+        if (pageSize != null) {
+            String violation = SmithyValidationErrors.Violations.WITHOUT_VALUES.outOfRange(
+                    field, pageSize, 1, MAX_LIST_PAGE_SIZE);
+            if (violation != null) {
+                throw SmithyValidationErrors.badRequest(violation);
+            }
         }
-        return Pagination.paginate(listing.get(), cursorOf, maxItems == null ? Integer.MAX_VALUE : maxItems,
+        if (continuationToken != null) {
+            String violation = SmithyValidationErrors.Violations.WITHOUT_VALUES.lengthOutOfRange(
+                    "continuationToken", continuationToken, 1, MAX_CONTINUATION_TOKEN_LENGTH);
+            if (violation != null) {
+                throw SmithyValidationErrors.badRequest(violation);
+            }
+        }
+        return Pagination.paginate(listing.get(), cursorOf, pageSize == null ? Integer.MAX_VALUE : pageSize,
                 continuationToken, scope, token -> badRequest("Invalid continuationToken."));
+    }
+
+    /** Length-prefixed scope parts distinguish absent filters from a prefix with the same spelling. */
+    private String listingScope(String operation, String region, String tableBucketArn, String prefix) {
+        return Pagination.lengthPrefixedScope("s3tables:" + operation, ":",
+                regionResolver.getAccountId(), region, tableBucketArn, prefix);
     }
 
     /**

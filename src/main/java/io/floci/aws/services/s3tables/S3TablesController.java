@@ -64,11 +64,11 @@ public class S3TablesController {
 
     @GET
     @Path("/buckets")
-    public Response listTableBuckets(@Context HttpHeaders headers, @QueryParam("prefix") String prefix,
-                                     @QueryParam("continuationToken") String continuationToken,
-                                     @QueryParam("maxBuckets") String maxBuckets) {
+    public Response listTableBuckets(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                     @QueryParam("prefix") String prefix) {
         PaginatedResult<TableBucket> page = service.listTableBuckets(prefix,
-                Pagination.parseMaxResults(maxBuckets, "maxBuckets", "BadRequestException"), continuationToken,
+                Pagination.parseQueryMaxResults(uriInfo, "maxBuckets", "maxBuckets", "BadRequestException"),
+                Pagination.rawQueryToken(uriInfo, "continuationToken"),
                 region(headers));
         return pageResponse("tableBuckets", page.items().stream().map(this::bucketRepresentation).toList(),
                 page.nextToken());
@@ -205,13 +205,13 @@ public class S3TablesController {
 
     @GET
     @Path("/namespaces/{tableBucketARN}")
-    public Response listNamespaces(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
-                                   @QueryParam("prefix") String prefix,
-                                   @QueryParam("continuationToken") String continuationToken,
-                                   @QueryParam("maxNamespaces") String maxNamespaces) {
+    public Response listNamespaces(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                   @Encoded @PathParam("tableBucketARN") String tableBucketArn,
+                                   @QueryParam("prefix") String prefix) {
         String arn = decode(tableBucketArn);
         PaginatedResult<Namespace> page = service.listNamespaces(arn, prefix,
-                Pagination.parseMaxResults(maxNamespaces, "maxNamespaces", "BadRequestException"), continuationToken,
+                Pagination.parseQueryMaxResults(uriInfo, "maxNamespaces", "maxNamespaces", "BadRequestException"),
+                Pagination.rawQueryToken(uriInfo, "continuationToken"),
                 region(headers));
         return pageResponse("namespaces", page.items().stream().map(namespace -> namespaceSummary(arn, namespace)).toList(),
                 page.nextToken());

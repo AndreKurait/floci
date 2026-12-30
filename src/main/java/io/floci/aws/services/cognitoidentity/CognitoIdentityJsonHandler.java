@@ -22,12 +22,16 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** AWS JSON 1.1 identity-pool management and supported identity credential flows. */
 @ApplicationScoped
 public class CognitoIdentityJsonHandler {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** The operations that need no signature. */
+    private static final Set<String> PUBLIC_ACTIONS =
+            Set.of("GetId", "GetCredentialsForIdentity", "GetOpenIdToken", "UnlinkIdentity");
 
     private final CognitoIdentityService cognitoIdentityService;
     private final ObjectMapper objectMapper;
@@ -49,8 +53,7 @@ public class CognitoIdentityJsonHandler {
 
     /** Unsigned public APIs identify their region through the regional pool or identity ID. */
     public Response handle(String action, JsonNode request, String region, boolean signed) throws Exception {
-        if (!signed && ("GetId".equals(action) || "GetCredentialsForIdentity".equals(action)
-                || "GetOpenIdToken".equals(action))) {
+        if (!signed && PUBLIC_ACTIONS.contains(action)) {
             String id = text(request, "GetId".equals(action) ? "IdentityPoolId" : "IdentityId");
             if (CognitoIdentityService.isIdentityId(id)) {
                 return handle(action, request, id.substring(0, id.indexOf(':')));

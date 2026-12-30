@@ -8,6 +8,8 @@ import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashSet;
@@ -24,6 +26,7 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -180,6 +183,38 @@ class DynamoDbReplicaCfnProvisionerTest {
 
         assertEquals("CREATE_COMPLETE", again.getStatus(), again.getStatusReason());
         assertEquals("[\"team\"]", again.getAttributes().get("__FlociMovedTagKeys"));
+    }
+
+    /** An earlier image took the two properties of any value and ignored them. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            "TableType":"Regional",| ,"DisassociationProtectionEnabled":false |,{"Region":"us-west-2"}| us-west-2
+            "TableType":"Other",| ,"DisassociationProtectionEnabled":"other" |,{"Region":"us-west-2"}| us-west-2
+            ``| ,"DisassociationProtectionEnabled":false |``|
+            """)
+    void anUpdateLeavesTheMembershipThatTheTemplateHadBefore(String tableType, String protection, String other,
+                                                              String region) throws Exception {
+        TableDefinition table = new TableDefinition();
+        table.setTableName("orders");
+        table.setTableArn("arn:aws:dynamodb:us-east-1:000000000000:table/orders");
+        if (region != null) {
+            table.setGlobalTableHomeRegion("us-east-1");
+            table.setReplicaRegions(List.of(region));
+        }
+        when(dynamoDbService.describeTable("orders", "us-east-1")).thenReturn(table);
+        String former = "{\"TableName\":\"orders\"," + tableType + "\"Replicas\":[{\"Region\":\"us-east-1\"" + protection
+                + "}" + other + "]}";
+
+        StackResource updated = provisioner.provision("Orders", "AWS::DynamoDB::GlobalTable",
+                mapper.readTree(former.replace("\"us-east-1\"",
+                        "\"us-east-1\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"red\"}]")),
+                engine(), "us-east-1", "000000000000", "my-stack", "orders", Map.of(), event -> { },
+                mapper.readTree(former));
+
+        assertEquals("CREATE_COMPLETE", updated.getStatus(), updated.getStatusReason());
+        verify(dynamoDbService).tagResource(anyString(), any(), eq("us-east-1"));
+        verify(dynamoDbService, never()).disassociateReplica(anyString(), anyString());
+        verify(dynamoDbService, never()).setDisassociationProtection(anyString(), anyBoolean(), anyString());
     }
 
     private StackResource create(String template) throws Exception {

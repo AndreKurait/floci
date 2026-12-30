@@ -164,6 +164,7 @@ class CfnSchemaCoverageTest {
             Map.entry("DynamoDbCfnGlobalTable.asTable(", Set.of("ReadOnDemandThroughputSettings",
                     "ReadProvisionedThroughputSettings", "WriteOnDemandThroughputSettings",
                     "WriteProvisionedThroughputSettings")),
+            Map.entry("DynamoDbCfnReplicaMembership.declared(", Set.of("TableType")),
             Map.entry("DynamoDbCfnReplicas.declared(", Set.of("GlobalTableWitnesses", "MultiRegionConsistency")),
             Map.entry("DynamoDbCfnTableSettings.declared(", Set.of("ContributorInsightsSpecification", "OnDemandThroughput",
                     "TableClass")),

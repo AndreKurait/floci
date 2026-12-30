@@ -6,9 +6,15 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.Route53ResolverRequests;
 import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.OnFailure;
+import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.ssm.SsmClient;
 
 import java.util.List;
@@ -47,6 +53,48 @@ class CloudFormationRenamedSettingsIntegrationTest {
 
         stack.update(settings.template(null, null, ""), "UPDATE_COMPLETE");
         assertNotEquals(set, settings.read().apply(this), "Without the resource");
+    }
+
+    /** A failed create that is kept is rolled back by RollbackStack, one with {@code OnFailure} DELETE at once. */
+    @ParameterizedTest
+    @EnumSource(names = {"DO_NOTHING", "DELETE"})
+    void aFailedCreateThatIsDeletedPutsTheFormerSettingBack(OnFailure onFailure) {
+        Settings tier = setFormerTier();
+        CloudFormationClient client = stack.client(CloudFormationClient.builder());
+        String id = client.createStack(request -> request.stackName(stack.name() + "-failing").onFailure(onFailure)
+                .templateBody(tier.template("Tier", tier.value(), CfnStackWaits.failingResourceAfter("Tier"))))
+                .stackId();
+        if (onFailure == OnFailure.DO_NOTHING) {
+            CfnStackWaits.awaitStatus(client, id, "CREATE_FAILED");
+            assertEquals("Advanced", tier.read().apply(this));
+            client.rollbackStack(request -> request.stackName(id));
+        }
+        CfnStackWaits.awaitStatus(client, id, "DELETE_COMPLETE");
+        assertEquals("Intelligent-Tiering", tier.read().apply(this));
+    }
+
+    /** The rollback of a create deletes a stack that is nested in it. */
+    @Test
+    void aNestedStackThatIsRolledBackPutsTheFormerSettingBack() {
+        Settings tier = setFormerTier();
+        String bucket = stack.name();
+        S3Client s3 = stack.client(S3Client.builder().forcePathStyle(true));
+        s3.createBucket(request -> request.bucket(bucket));
+        s3.putObject(request -> request.bucket(bucket).key("child.json"),
+                RequestBody.fromString(tier.template("Tier", tier.value(), "")));
+        stack.create("""
+                {"Resources": {"Nested": {"Type": "AWS::CloudFormation::Stack", "Properties": {
+                  "TemplateURL": "http://localhost/%s/child.json"}}%s}}"""
+                .formatted(bucket, CfnStackWaits.failingResourceAfter("Nested")), "ROLLBACK_COMPLETE");
+        assertEquals("Intelligent-Tiering", tier.read().apply(this));
+        s3.deleteObject(request -> request.bucket(bucket).key("child.json"));
+        s3.deleteBucket(request -> request.bucket(bucket));
+    }
+
+    private Settings setFormerTier() {
+        stack.client(SsmClient.builder())
+                .updateServiceSetting(request -> request.settingId(TIER).settingValue("Intelligent-Tiering"));
+        return settings().getFirst();
     }
 
     private static List<Settings> settings() {

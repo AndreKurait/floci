@@ -27,12 +27,16 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Provisions the settings, locations and LF-Tags of AWS Lake Formation. */
 @ApplicationScoped
@@ -123,8 +127,10 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
         rename(wanted, "Admins", "DataLakeAdmins");
         boolean replaces = "REPLACE".equals(text(values, "MutationType"));
         String unique = creates ? UUID.randomUUID().toString() : r.getAttributes().get("UniqueId");
-        ObjectNode added = creates ? MAPPER.createObjectNode() : added(r, ADDED_ATTR);
-        ObjectNode others = without(storedSettings(region), added);
+        ObjectNode added = creates ? MAPPER.createObjectNode() : added(r.getAttributes());
+        List<Map<String, String>> peers = CfnWrittenPolicy.peersOf(ctx, r);
+        ObjectNode others = without(storedSettings(region), withoutThoseOf(added, peers));
+        ObjectNode outside = withoutThoseOf(without(others, added), peers);
         Runnable write = () -> putSettings(replaces ? wanted : merged(others, wanted), region);
         if (creates) {
             r.setPhysicalId(ctx.accountId() + "|" + unique);
@@ -133,7 +139,8 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
             change(r, null, Map.of(), ctx, write);
             r.getAttributes().put(BEFORE_UPDATE_ATTR, added.toString());
         }
-        r.getAttributes().put(ADDED_ATTR, (replaces ? wanted : without(wanted, others)).toString());
+        r.getAttributes().put(ADDED_ATTR, (replaces ? wanted : without(wanted, outside)).toString());
+        CfnWrittenPolicy.claim(r.getAttributes(), List.of(SETTINGS), null);
         r.getAttributes().put("CatalogId", ctx.accountId());
         r.getAttributes().put("UniqueId", unique);
     }
@@ -149,6 +156,15 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
                 list.valueStream().filter(entry -> !taken.contains(entry)).forEach(left::add);
                 rest.set(name, left);
             }
+        }
+        return rest;
+    }
+
+    /** {@code settings} without what other resources of the stack, with the attributes {@code peers}, added. */
+    private static ObjectNode withoutThoseOf(ObjectNode settings, List<Map<String, String>> peers) {
+        ObjectNode rest = settings;
+        for (Map<String, String> peer : peers) {
+            rest = without(rest, added(peer));
         }
         return rest;
     }
@@ -181,8 +197,9 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
         lakeFormation.putDataLakeSettings(region, request);
     }
 
-    private static ObjectNode added(StackResource r, String attribute) {
-        String added = r.getAttributes().get(attribute);
+    /** What the resource with these attributes added. */
+    private static ObjectNode added(Map<String, String> attributes) {
+        String added = attributes.get(ADDED_ATTR);
         return added == null ? MAPPER.createObjectNode() : (ObjectNode) MAPPER.readTree(added);
     }
 
@@ -256,7 +273,8 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
 
     /**
      * AWS replaces an association for every change. One on the same resource changes that resource's LF-Tags where
-     * they are: the ones the new and the old have in common would go with the old one.
+     * they are: the ones the new and the old have in common would go with the old one. One that finds an LF-Tag of its
+     * own there takes it over, so its rollback puts the former values back.
      */
     private void association(StackResource r, JsonNode values, ProvisionContext ctx) {
         String region = ctx.region();
@@ -265,12 +283,15 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
                 .map(tag -> MAPPER.convertValue(tag, LFTagPair.class)).toList();
         List<String> keys = tags.stream().map(LFTagPair::getTagKey).toList();
         String id = LakeFormationIds.association(resource, keys);
-        if (ctx.isUpdate() && sameResource(ctx.priorPhysicalId(), id)) {
-            List<String> dropped = keys(ctx.priorPhysicalId()).stream().filter(key -> !keys.contains(key)).toList();
-            List<LFTagPair> held = lakeFormation.resourceLFTags(region, null, tagged(id));
-            List<String> heldKeys = held.stream().map(LFTagPair::getTagKey).toList();
+        ctx.requireUpdateCall(r, ADD_TAGS, MAPPER.valueToTree(adding(id, tags)));
+        List<Map<String, String>> peers = CfnWrittenPolicy.peersOf(ctx, r);
+        List<LFTagPair> held = lakeFormation.resourceLFTags(region, null, tagged(id));
+        List<String> heldKeys = held.stream().map(LFTagPair::getTagKey).toList();
+        boolean inPlace = ctx.isUpdate() && sameResource(ctx.priorPhysicalId(), id);
+        if (inPlace || keys.stream().anyMatch(heldKeys::contains) || unclaimed(id, peers).size() < keys.size()) {
+            List<String> dropped = inPlace ? unclaimed(ctx.priorPhysicalId(), peers).stream()
+                    .filter(key -> !keys.contains(key)).toList() : List.of();
             List<LFTagPair> added = tags.stream().filter(tag -> !heldKeys.contains(tag.getTagKey())).toList();
-            ctx.requireUpdateCall(r, ADD_TAGS, MAPPER.valueToTree(adding(id, tags)));
             if (!dropped.isEmpty()) {
                 ctx.requireUpdateCall(r, REMOVE_TAGS,
                         MAPPER.valueToTree(removing(id, associated(id, dropped, region))));
@@ -287,10 +308,11 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
                 addTags(id, tags, region);
             });
         } else {
-            ctx.requireUpdateCall(r, ADD_TAGS, MAPPER.valueToTree(adding(id, tags)));
             addTags(id, tags, region);
             r.setPhysicalId(id);
         }
+        CfnWrittenPolicy.claim(r.getAttributes(), tags.stream().collect(Collectors.toMap(
+                tag -> claimKey(id, tag.getTagKey()), LakeFormationCfnProvisioner::tagValues, (one, other) -> other)));
         JsonNode parts = LakeFormationIds.parts(id);
         r.getAttributes().put("ResourceIdentifier", parts.path(0).toString());
         r.getAttributes().put("TagsIdentifier", LakeFormationIds.tags(parts).toString());
@@ -302,6 +324,21 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
 
     private static List<String> keys(String physicalId) {
         return LakeFormationIds.parts(physicalId).path(1).valueStream().map(JsonNodes::asText).toList();
+    }
+
+    private static String claimKey(String physicalId, String key) {
+        return "lakeformation:LFTag:" + LakeFormationIds.parts(physicalId).path(0) + ":" + key;
+    }
+
+    /** The values of {@code tag} in the form of a claim. */
+    private static String tagValues(LFTagPair tag) {
+        return tag.getTagValues() == null ? "" : tag.getTagValues().stream().sorted().toList().toString();
+    }
+
+    /** The keys of the association {@code physicalId} that none of {@code peers} puts on the resource too. */
+    private static List<String> unclaimed(String physicalId, List<Map<String, String>> peers) {
+        return keys(physicalId).stream()
+                .filter(key -> !CfnWrittenPolicy.isClaimed(peers, claimKey(physicalId, key))).toList();
     }
 
     private static Resource tagged(String physicalId) {
@@ -327,6 +364,24 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
                 .filter(tag -> keys.contains(tag.getTagKey())).toList();
     }
 
+    /** Gives the resource {@code before} again, as far as it has other LF-Tags {@code now}. */
+    private void putBackTags(String physicalId, List<LFTagPair> before, String region) {
+        List<LFTagPair> now = lakeFormation.resourceLFTags(region, null, tagged(physicalId));
+        List<LFTagPair> added = now.stream().filter(tag -> before.stream()
+                .noneMatch(former -> former.getTagKey().equals(tag.getTagKey()))).toList();
+        List<LFTagPair> changed = before.stream().filter(former -> now.stream()
+                .noneMatch(tag -> former.getTagKey().equals(tag.getTagKey())
+                        && tagValues(former).equals(tagValues(tag)))).toList();
+        if (!added.isEmpty()) {
+            access.require(REMOVE_TAGS, MAPPER.valueToTree(removing(physicalId, added)), region);
+            lakeFormation.removeLFTagsFromResource(region, removing(physicalId, added));
+        }
+        if (!changed.isEmpty()) {
+            access.require(ADD_TAGS, MAPPER.valueToTree(adding(physicalId, changed)), region);
+            addTags(physicalId, changed, region);
+        }
+    }
+
     private void addTags(String physicalId, List<LFTagPair> tags, String region) {
         lakeFormation.addLFTagsToResource(region, adding(physicalId, tags));
     }
@@ -345,7 +400,8 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
                     .<Object>map(settings -> settings).orElse(""));
             case LOCATION -> registered(physicalId, region);
             case TAG -> tagValues(physicalId, region);
-            default -> lakeFormation.resourceLFTags(region, null, tagged(physicalId));
+            default -> lakeFormation.resourceLFTags(region, null, tagged(physicalId)).stream()
+                    .collect(Collectors.toMap(LFTagPair::getTagKey, Function.identity()));
         };
     }
 
@@ -360,14 +416,8 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
                 lakeFormation.restoreResource(region, MAPPER.convertValue(held, ResourceInfo.class));
             }
             case TAG -> setTagValues(physicalId, held.valueStream().map(JsonNodes::asText).toList(), region);
-            default -> {
-                List<LFTagPair> before = held.valueStream()
-                        .map(tag -> MAPPER.convertValue(tag, LFTagPair.class)).toList();
-                List<String> keys = before.stream().map(LFTagPair::getTagKey).toList();
-                removeTags(physicalId, lakeFormation.resourceLFTags(region, null, tagged(physicalId)).stream()
-                        .map(LFTagPair::getTagKey).filter(key -> !keys.contains(key)).toList(), region);
-                addTags(physicalId, before, region);
-            }
+            default -> putBackTags(physicalId, held.valueStream()
+                    .map(tag -> MAPPER.convertValue(tag, LFTagPair.class)).toList(), region);
         }
     }
 
@@ -386,18 +436,79 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
         throw new UnsupportedOperationException("Lake Formation has no resource tags");
     }
 
+    /** What the rollback of another resource of the stack has put back before stays, although the create found none. */
+    @Override
+    public boolean undoTakeover(StackResource resource, String region, Collection<StackResource> peers) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
+        if (snapshot != null) {
+            JsonNode found = snapshot.path("held");
+            List<Map<String, String>> claims = CfnWrittenPolicy.attributesOf(peers);
+            if (ASSOCIATION.equals(resource.getResourceType())) {
+                keepTags(resource, found, claims, region);
+            } else if (found.path("settings") instanceof ObjectNode settings) {
+                keepAdded(resource, settings, claims, region);
+            }
+        }
+        return undoTakeover(resource, region);
+    }
+
+    private void keepTags(StackResource r, JsonNode found, List<Map<String, String>> peers, String region) {
+        String id = r.getPhysicalId();
+        for (LFTagPair tag : lakeFormation.resourceLFTags(region, null, tagged(id))) {
+            String key = tag.getTagKey();
+            if (!found.has(key) && CfnWrittenPolicy.holdsClaimed(
+                    CfnWrittenPolicy.claimed(peers, claimKey(id, key)), tagValues(tag))) {
+                rememberForUndo(r, key, MAPPER.valueToTree(tag));
+            }
+        }
+    }
+
+    private void keepAdded(StackResource r, ObjectNode found, List<Map<String, String>> peers, String region) {
+        ObjectNode now = storedSettings(region);
+        ObjectNode kept = without(now, withoutThoseOf(now, peers));
+        String[] names = Stream.concat(SETTING_LISTS.stream(),
+                SETTING_FLAGS.stream().filter(name -> kept.path(name).asBoolean(false))).toArray(String[]::new);
+        rememberForUndo(r, "settings", merged(found, take(kept, names)));
+    }
+
     @Override
     void deleteOwned(StackResource owner, String resourceType, String physicalId, String region) {
+        deleteOwned(owner, resourceType, physicalId, region, List.of());
+    }
+
+    /** What another resource of the stack declares too stays: an LF-Tag on its resource, an entry in the settings. */
+    private void deleteOwned(StackResource owner, String resourceType, String physicalId, String region,
+                             Collection<StackResource> peers) {
         if (SETTINGS.equals(resourceType)) {
-            takeOffAdded(added(owner, ADDED_ATTR), region);
+            takeOffAdded(withoutThoseOf(added(owner.getAttributes()), CfnWrittenPolicy.attributesOf(peers)), region);
             return;
         }
-        boolean stillTagged = ASSOCIATION.equals(resourceType) && !physicalId.equals(owner.getPhysicalId())
+        if (!ASSOCIATION.equals(resourceType)) {
+            delete(resourceType, physicalId, region);
+            return;
+        }
+        boolean stillTagged = !physicalId.equals(owner.getPhysicalId())
                 && !CfnResourceDispatcher.isStub(owner.getPhysicalId(), owner.getAttributes())
                 && sameResource(physicalId, owner.getPhysicalId());
-        if (!stillTagged) {
-            delete(resourceType, physicalId, region);
+        List<String> keys = unclaimed(physicalId, CfnWrittenPolicy.attributesOf(peers));
+        if (!stillTagged && !keys.isEmpty()) {
+            delete(resourceType, LakeFormationIds.association(
+                    (ObjectNode) LakeFormationIds.parts(physicalId).path(0), keys), region);
         }
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource, Collection<StackResource> peers) {
+        return completeUpdate(resource, deleter(resource, peers));
+    }
+
+    @Override
+    public UpdateCleanupResult completeDeleteCleanup(StackResource resource, Collection<StackResource> peers) {
+        return completeDeleteCleanup(resource, deleter(resource, peers));
+    }
+
+    private ReplacementCleanup.Deleter deleter(StackResource owner, Collection<StackResource> peers) {
+        return (type, physicalId, region) -> deleteOwned(owner, type, physicalId, region, peers);
     }
 
     /** Takes the principals the stack added off the settings, and what it allowed. Default permissions stay. */
@@ -410,7 +521,12 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
 
     @Override
     public void delete(StackResource resource, String region) {
-        deleteOwned(resource, resource.getResourceType(), resource.getPhysicalId(), region);
+        delete(resource, region, List.of());
+    }
+
+    @Override
+    public void delete(StackResource resource, String region, Collection<StackResource> peers) {
+        deleteOwned(resource, resource.getResourceType(), resource.getPhysicalId(), region, peers);
     }
 
     @Override

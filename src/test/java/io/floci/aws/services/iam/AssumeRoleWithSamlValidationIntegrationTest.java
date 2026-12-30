@@ -80,6 +80,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -190,8 +191,56 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     @Test
     void wrongAudienceIsRejected() {
         String role = createRole(true);
-        assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), "wrong-audience", ISSUER, true), PROVIDER)
-                .statusCode(400).body(containsString("InvalidIdentityToken"));
+        for (String audience : List.of("wrong-audience", "https://us-east-1.signin.aws.amazon.com/saml",
+                "urn:amazon:webservices:govcloud")) {
+            assertRefused(assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), audience, ISSUER, true),
+                    PROVIDER), "InvalidIdentityToken", SAMLAssertionVerifier.ASSERTION_INVALID);
+        }
+    }
+
+    /** AWS's evaluation suite sets the assertion's audience to the sign-in URL, and AWS takes it. */
+    @Test
+    void theSignInUrlIsAnAudienceOfAws() {
+        String role = createRole(true);
+        assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), COMMERCIAL_RECIPIENT, ISSUER, true),
+                PROVIDER).statusCode(200)
+                .body("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.Audience", equalTo(COMMERCIAL_RECIPIENT));
+    }
+
+    /**
+     * SAML 2.0 core, 2.5.1.4: "within a given &lt;AudienceRestriction&gt;, the &lt;Audience&gt;s form a disjunction (an
+     * "OR") while multiple &lt;AudienceRestriction&gt;s form a conjunction (an "AND")".
+     */
+    @Test
+    void oneAudienceOfEveryRestrictionIsAws() {
+        String role = createRole(true);
+        assume(role, assertionRestrictedTo(role, List.of(List.of("https://other.example.test", AUDIENCE))), PROVIDER)
+                .statusCode(200);
+        assume(role, assertionRestrictedTo(role, List.of(List.of(AUDIENCE), List.of(COMMERCIAL_RECIPIENT))), PROVIDER)
+                .statusCode(200);
+        for (List<List<String>> restrictions : List.of(List.<List<String>>of(), List.of(List.<String>of()),
+                List.of(List.of(AUDIENCE), List.of("https://other.example.test")))) {
+            assertRefused(assume(role, assertionRestrictedTo(role, restrictions), PROVIDER), "InvalidIdentityToken",
+                    SAMLAssertionVerifier.ASSERTION_INVALID);
+        }
+    }
+
+    /** A valid signed assertion for {@code role} with one AudienceRestriction for each list, of the audiences it holds. */
+    private static String assertionRestrictedTo(String role, List<List<String>> restrictions) {
+        return assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true, false,
+                factory -> List.of(enveloped(factory)), document -> {
+                    Element conditions = (Element) document.getElementsByTagNameNS(SAML_NS, "Conditions").item(0);
+                    conditions.removeChild(conditions.getFirstChild());
+                    for (List<String> audiences : restrictions) {
+                        Element restriction = document.createElementNS(SAML_NS, "saml:AudienceRestriction");
+                        for (String audience : audiences) {
+                            Element element = document.createElementNS(SAML_NS, "saml:Audience");
+                            element.setTextContent(audience);
+                            restriction.appendChild(element);
+                        }
+                        conditions.appendChild(restriction);
+                    }
+                });
     }
 
     /**
@@ -750,13 +799,74 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         }
     }
 
+    /** AWS's evaluation suite redeems assertions that expire in five minutes and gets the seconds it asks for. */
     @Test
-    void samlValidDurationStillUsesShorterAssertionExpiration() {
+    void theSessionOutlivesTheAssertionsConditions() {
         try (DurationFixture fixture = new DurationFixture(7200)) {
-            Instant expiry = Instant.now().plusSeconds(300).truncatedTo(ChronoUnit.SECONDS);
-            AssumeRoleWithSamlResponse result = fixture.assume(7200, expiry, true);
-            assertEquals(expiry, result.credentials().expiration());
+            Instant before = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+            AssumeRoleWithSamlResponse result = fixture.assume(7200, before.plusSeconds(300), true);
+            assertFalse(result.credentials().expiration().isBefore(before.plusSeconds(7200)));
+            assertFalse(result.credentials().expiration().isAfter(Instant.now().plusSeconds(7200)));
         }
+    }
+
+    /** The earliest of the statements' ends ends the session, before the seconds the request asks for. */
+    @Test
+    void theSessionEndsAtTheEarliestSessionNotOnOrAfter() {
+        try (DurationFixture fixture = new DurationFixture(7200)) {
+            Instant end = Instant.now().plusSeconds(1800).truncatedTo(ChronoUnit.SECONDS);
+            assertEquals(end, fixture.assume(7200, sessionEnding(end.plusSeconds(600), end))
+                    .credentials().expiration());
+            Instant before = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+            Instant asked = fixture.assume(900, sessionEnding(end)).credentials().expiration();
+            assertFalse(asked.isBefore(before.plusSeconds(900)));
+            assertTrue(asked.isBefore(end));
+            StsException ended = assertThrows(StsException.class,
+                    () -> fixture.assume(900, sessionEnding(Instant.now().minusSeconds(1))));
+            assertEquals("ExpiredTokenException", ended.awsErrorDetails().errorCode());
+        }
+    }
+
+    /** "It can be used to shorten the duration of the session", and extends none. */
+    @Test
+    void aSessionDurationAttributeShortensTheSession() {
+        try (DurationFixture fixture = new DurationFixture(7200)) {
+            for (String seconds : List.of("1800", "43200")) {
+                int lasts = Math.min(3600, Integer.parseInt(seconds));
+                Instant before = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+                Instant end = fixture.assume(3600, lasting(seconds)).credentials().expiration();
+                assertFalse(end.isBefore(before.plusSeconds(lasts)), seconds);
+                assertFalse(end.isAfter(Instant.now().plusSeconds(lasts)), seconds);
+            }
+            for (String seconds : List.of("899", "43201", "an hour", "")) {
+                StsException refused = assertThrows(StsException.class, () -> fixture.assume(3600, lasting(seconds)));
+                assertEquals("InvalidIdentityToken", refused.awsErrorDetails().errorCode(), seconds);
+                assertEquals(SAMLAssertionVerifier.ASSERTION_INVALID, refused.awsErrorDetails().errorMessage());
+            }
+        }
+    }
+
+    /** One authentication statement for each of {@code ends}, its {@code SessionNotOnOrAfter}. */
+    private static Consumer<Document> sessionEnding(Instant... ends) {
+        return document -> {
+            for (Instant end : ends) {
+                Element statement = document.createElementNS(SAML_NS, "saml:AuthnStatement");
+                statement.setAttribute("AuthnInstant", Instant.now().toString());
+                statement.setAttribute("SessionNotOnOrAfter", end.toString());
+                document.getDocumentElement().appendChild(statement);
+            }
+        };
+    }
+
+    private static Consumer<Document> lasting(String seconds) {
+        return document -> {
+            Element attribute = document.createElementNS(SAML_NS, "saml:Attribute");
+            attribute.setAttribute("Name", "https://aws.amazon.com/SAML/Attributes/SessionDuration");
+            Element value = document.createElementNS(SAML_NS, "saml:AttributeValue");
+            value.setTextContent(seconds);
+            attribute.appendChild(value);
+            document.getElementsByTagNameNS(SAML_NS, "AttributeStatement").item(0).appendChild(attribute);
+        };
     }
 
     @Test
@@ -932,9 +1042,18 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         }
 
         private AssumeRoleWithSamlResponse assume(int duration, Instant expiry, boolean sign) {
+            return assume(duration, assertion(roleArn, providerArn, expiry, AUDIENCE, ISSUER, sign));
+        }
+
+        /** An assertion valid for five minutes, with what {@code customize} adds to it. */
+        private AssumeRoleWithSamlResponse assume(int duration, Consumer<Document> customize) {
+            return assume(duration, assertion(roleArn, providerArn, Instant.now().plusSeconds(300), AUDIENCE, ISSUER,
+                    true, false, factory -> List.of(enveloped(factory)), customize));
+        }
+
+        private AssumeRoleWithSamlResponse assume(int duration, String samlAssertion) {
             AssumeRoleWithSamlResponse response = sts.assumeRoleWithSAML(b -> b.roleArn(roleArn)
-                    .principalArn(providerArn).durationSeconds(duration)
-                    .samlAssertion(assertion(roleArn, providerArn, expiry, AUDIENCE, ISSUER, sign)));
+                    .principalArn(providerArn).durationSeconds(duration).samlAssertion(samlAssertion));
             sessions.add(response.credentials().accessKeyId());
             Role role = client.getRole(b -> b.roleName(name)).role();
             FederatedSessionAssertions.assertIdentity(endpoint, iamService, role, "saml-subject", response);
