@@ -414,6 +414,28 @@
     "DestinationOptions",
     "TagFieldSpecifications"
   ],
+  "AWS::EC2::IPAM": [],
+  "AWS::EC2::IPAMAllocation": [
+    "IpamPoolId",
+    "Cidr",
+    "Description",
+    "NetmaskLength"
+  ],
+  "AWS::EC2::IPAMPool": [
+    "IpamScopeId",
+    "SourceIpamPoolId",
+    "Locale",
+    "AddressFamily",
+    "PubliclyAdvertisable",
+    "PublicIpSource",
+    "AwsService",
+    "SourceResource"
+  ],
+  "AWS::EC2::IPAMPoolCidr": [
+    "IpamPoolId",
+    "Cidr",
+    "NetmaskLength"
+  ],
   "AWS::EC2::Instance": [
     "AvailabilityZone",
     "AvailabilityZoneId",
@@ -539,6 +561,11 @@
   "AWS::EC2::VPCGatewayAttachment": [
     "VpcId"
   ],
+  "AWS::ECR::PullTimeUpdateExclusion": [
+    "PrincipalArn"
+  ],
+  "AWS::ECR::RegistryScanningConfiguration": [],
+  "AWS::ECR::ReplicationConfiguration": [],
   "AWS::ECR::Repository": [
     "RepositoryName",
     "EncryptionConfiguration",

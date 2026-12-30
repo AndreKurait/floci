@@ -8,6 +8,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -73,6 +74,31 @@ public final class ProvisionContexts {
     public static ProvisionContext standalone(String priorPhysicalId, JsonNode priorProperties) {
         return new ProvisionContext(CloudFormationTemplateEngine.standalone("000000000000", "us-east-1", "my-stack",
                 MAPPER, null), "us-east-1", "000000000000", "my-stack", priorPhysicalId, event -> {}, priorProperties);
+    }
+
+    /** The resource {@code Thing} as a stack holds it, without a physical id before its create. */
+    static StackResource resource(String type, String physicalId, Map<String, String> attributes) {
+        StackResource r = new StackResource();
+        r.setLogicalId("Thing");
+        r.setResourceType(type);
+        r.setPhysicalId(physicalId);
+        r.setAttributes(new HashMap<>(attributes));
+        return r;
+    }
+
+    /** A resource of {@code type} that {@code owner} has made in {@link #standalone} from {@code properties}. */
+    static StackResource provisioned(CfnResourceProvisioner owner, String type, String properties) {
+        StackResource r = new StackResource();
+        r.setLogicalId("Made");
+        r.setResourceType(type);
+        owner.provision(r, json(properties), standalone(null, null));
+        return r;
+    }
+
+    /** {@code current} after the update of its template from {@code before} to {@code properties}. */
+    static StackResource updated(CfnResourceProvisioner owner, StackResource current, String before,
+                                 String properties) {
+        return provisionUpdate(owner, current, json(properties), standalone(current.getPhysicalId(), json(before)));
     }
 
     /** Tags in the order given, as key and value pairs: {@code tags("team", "data", "stage", "prod")}. */

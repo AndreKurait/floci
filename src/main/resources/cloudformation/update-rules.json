@@ -655,6 +655,30 @@
     "required": ["ResourceType", "ResourceId"],
     "types": {"DeliverCrossAccountRole": "string", "DeliverLogsPermissionArn": "string", "DestinationOptions": "object", "Id": "string", "LogDestination": "string", "LogDestinationType": "string", "LogFormat": "string", "LogGroupName": "string", "MaxAggregationInterval": "integer", "ResourceId": "string", "ResourceType": "string", "TagFieldSpecifications": "array", "Tags": "array", "TrafficType": "string"}
   },
+  "AWS::EC2::IPAM": {
+    "primaryIdentifier": ["IpamId"],
+    "readOnly": ["IpamId", "Arn", "PublicDefaultScopeId", "PrivateDefaultScopeId", "ScopeCount", "ResourceDiscoveryAssociationCount", "DefaultResourceDiscoveryId", "DefaultResourceDiscoveryAssociationId"],
+    "types": {"Arn": "string", "DefaultResourceDiscoveryAssociationId": "string", "DefaultResourceDiscoveryId": "string", "DefaultResourceDiscoveryOrganizationalUnitExclusions": "array", "Description": "string", "EnablePrivateGua": "boolean", "IpamId": "string", "MeteredAccount": "string", "OperatingRegions": "array", "PrivateDefaultScopeId": "string", "PublicDefaultScopeId": "string", "ResourceDiscoveryAssociationCount": "integer", "ScopeCount": "integer", "Tags": "array", "Tier": "string"}
+  },
+  "AWS::EC2::IPAMAllocation": {
+    "primaryIdentifier": ["IpamPoolId", "IpamPoolAllocationId", "Cidr"],
+    "readOnly": ["IpamPoolAllocationId"],
+    "writeOnly": ["NetmaskLength"],
+    "required": ["IpamPoolId"],
+    "types": {"Cidr": "string", "Description": "string", "IpamPoolAllocationId": "string", "IpamPoolId": "string", "NetmaskLength": "integer"}
+  },
+  "AWS::EC2::IPAMPool": {
+    "primaryIdentifier": ["IpamPoolId"],
+    "readOnly": ["IpamPoolId", "Arn", "IpamScopeArn", "IpamScopeType", "IpamArn", "PoolDepth", "State", "StateMessage"],
+    "required": ["IpamScopeId", "AddressFamily"],
+    "types": {"AddressFamily": "string", "AllocationDefaultNetmaskLength": "integer", "AllocationMaxNetmaskLength": "integer", "AllocationMinNetmaskLength": "integer", "AllocationResourceTags": "array", "Arn": "string", "AutoImport": "boolean", "AwsService": "string", "Description": "string", "IpamArn": "string", "IpamPoolId": "string", "IpamScopeArn": "string", "IpamScopeId": "string", "IpamScopeType": "string", "Locale": "string", "PoolDepth": "integer", "ProvisionedCidrs": "array", "PublicIpSource": "string", "PubliclyAdvertisable": "boolean", "SourceIpamPoolId": "string", "SourceResource": "object", "State": "string", "StateMessage": "string", "Tags": "array"}
+  },
+  "AWS::EC2::IPAMPoolCidr": {
+    "primaryIdentifier": ["IpamPoolId", "IpamPoolCidrId"],
+    "readOnly": ["IpamPoolCidrId", "State"],
+    "required": ["IpamPoolId"],
+    "types": {"Cidr": "string", "IpamPoolCidrId": "string", "IpamPoolId": "string", "NetmaskLength": "integer", "State": "string"}
+  },
   "AWS::EC2::Instance": {
     "primaryIdentifier": ["InstanceId"],
     "readOnly": ["InstanceId", "PrivateIp", "PublicDnsName", "PublicIp", "PrivateDnsName", "VpcId", "State"],
@@ -771,6 +795,23 @@
     "readOnly": ["AttachmentType"],
     "required": ["VpcId"],
     "types": {"AttachmentType": "string", "InternetGatewayId": "string", "VpcId": "string", "VpnGatewayId": "string"}
+  },
+  "AWS::ECR::PullTimeUpdateExclusion": {
+    "primaryIdentifier": ["PrincipalArn"],
+    "required": ["PrincipalArn"],
+    "types": {"PrincipalArn": "string"}
+  },
+  "AWS::ECR::RegistryScanningConfiguration": {
+    "primaryIdentifier": ["RegistryId"],
+    "readOnly": ["RegistryId"],
+    "required": ["Rules", "ScanType"],
+    "types": {"RegistryId": "string", "Rules": "array", "ScanType": "string"}
+  },
+  "AWS::ECR::ReplicationConfiguration": {
+    "primaryIdentifier": ["RegistryId"],
+    "readOnly": ["RegistryId"],
+    "required": ["ReplicationConfiguration"],
+    "types": {"RegistryId": "string", "ReplicationConfiguration": "object"}
   },
   "AWS::ECR::Repository": {
     "primaryIdentifier": ["RepositoryName"],

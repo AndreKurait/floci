@@ -18,6 +18,7 @@ import io.floci.aws.services.docdb.container.DocDbContainerManager;
 import io.floci.aws.services.dynamodb.DynamoDbLifecycleHook;
 import io.floci.aws.services.dynamodb.DynamoDbRuntime;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendLifecycle;
+import io.floci.aws.services.ec2.Ec2IpamService;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.Ec2MetadataServerLifecycleHook;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -628,7 +629,7 @@ class EmulatorLifecycleTest {
     private List<StartupHook> ungatedStartupHooks() {
         return List.of(dynamoDbHook, sqsPollerHook, kinesisPollerHook, dynamodbStreamsPollerHook, pipesHook,
                 redshiftZeroEtlHook, rdsHook, rdsIntegrationLoaderHook, rdsIntegrationReplicatorHook,
-                new Ec2StartupHook(ec2Service));
+                new Ec2StartupHook(ec2Service, Mockito.mock(Ec2IpamService.class)));
     }
 
     /** The runtime-restore hooks that each check their own service's enabled setting. */

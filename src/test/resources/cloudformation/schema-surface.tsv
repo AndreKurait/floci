@@ -106,6 +106,10 @@ AWS::DynamoDB::Table	Arn,StreamArn	AttributeDefinitions,BillingMode,ContributorI
 AWS::EC2::EIP	AllocationId,PublicIp	Address,Domain,InstanceId,IpamPoolId,NetworkBorderGroup,PublicIpv4Pool,Tags,TransferAddress
 AWS::EC2::EgressOnlyInternetGateway	Id	Tags,VpcId
 AWS::EC2::FlowLog	Id	DeliverCrossAccountRole,DeliverLogsPermissionArn,DestinationOptions,LogDestination,LogDestinationType,LogFormat,LogGroupName,MaxAggregationInterval,ResourceId,ResourceType,TagFieldSpecifications,Tags,TrafficType
+AWS::EC2::IPAM	Arn,DefaultResourceDiscoveryAssociationId,DefaultResourceDiscoveryId,IpamId,PrivateDefaultScopeId,PublicDefaultScopeId,ResourceDiscoveryAssociationCount,ScopeCount	DefaultResourceDiscoveryOrganizationalUnitExclusions,Description,EnablePrivateGua,MeteredAccount,OperatingRegions,Tags,Tier
+AWS::EC2::IPAMAllocation	IpamPoolAllocationId	Cidr,Description,IpamPoolId,NetmaskLength
+AWS::EC2::IPAMPool	Arn,IpamArn,IpamPoolId,IpamScopeArn,IpamScopeType,PoolDepth,State,StateMessage	AddressFamily,AllocationDefaultNetmaskLength,AllocationMaxNetmaskLength,AllocationMinNetmaskLength,AllocationResourceTags,AutoImport,AwsService,Description,IpamScopeId,Locale,ProvisionedCidrs,PublicIpSource,PubliclyAdvertisable,SourceIpamPoolId,SourceResource,Tags
+AWS::EC2::IPAMPoolCidr	IpamPoolCidrId,State	Cidr,IpamPoolId,NetmaskLength
 AWS::EC2::Instance	InstanceId,PrivateDnsName,PrivateIp,PublicDnsName,PublicIp,State,VpcId	AdditionalInfo,Affinity,AvailabilityZone,AvailabilityZoneId,BlockDeviceMappings,CpuOptions,CreditSpecification,DisableApiTermination,EbsOptimized,EnclaveOptions,HibernationOptions,HostId,HostResourceGroupArn,IamInstanceProfile,ImageId,InstanceInitiatedShutdownBehavior,InstanceType,Ipv6AddressCount,Ipv6Addresses,KernelId,KeyName,LaunchTemplate,LicenseSpecifications,MetadataOptions,Monitoring,NetworkInterfaces,PlacementGroupName,PrivateDnsNameOptions,PrivateIpAddress,PropagateTagsToVolumeOnCreation,RamdiskId,SecurityGroupIds,SecurityGroups,SourceDestCheck,SsmAssociations,SubnetId,Tags,Tenancy,UserData,Volumes
 AWS::EC2::InternetGateway	InternetGatewayId	Tags
 AWS::EC2::KeyPair	KeyFingerprint,KeyPairId	KeyFormat,KeyName,KeyType,PublicKeyMaterial,Tags
@@ -125,6 +129,9 @@ AWS::EC2::SubnetRouteTableAssociation	Id	RouteTableId,SubnetId
 AWS::EC2::VPC	CidrBlockAssociations,DefaultNetworkAcl,DefaultSecurityGroup,Ipv6CidrBlocks,VpcId	CidrBlock,EnableDnsHostnames,EnableDnsSupport,InstanceTenancy,Ipv4IpamPoolId,Ipv4NetmaskLength,Tags,VpcEncryptionControl
 AWS::EC2::VPCEndpoint	CreationTimestamp,DnsEntries,Id,NetworkInterfaceIds	DnsOptions,IpAddressType,PolicyDocument,PrivateDnsEnabled,ResourceConfigurationArn,RouteTableIds,SecurityGroupIds,ServiceName,ServiceNetworkArn,ServiceRegion,SubnetIds,Tags,VpcEndpointType,VpcId
 AWS::EC2::VPCGatewayAttachment	AttachmentType	InternetGatewayId,VpcId,VpnGatewayId
+AWS::ECR::PullTimeUpdateExclusion		PrincipalArn
+AWS::ECR::RegistryScanningConfiguration	RegistryId	Rules,ScanType
+AWS::ECR::ReplicationConfiguration	RegistryId	ReplicationConfiguration
 AWS::ECR::Repository	Arn,RepositoryUri	EmptyOnDelete,EncryptionConfiguration,ImageScanningConfiguration,ImageTagMutability,ImageTagMutabilityExclusionFilters,LifecyclePolicy,RepositoryName,RepositoryPolicyText,Tags
 AWS::ECS::CapacityProvider		AutoScalingGroupProvider,ClusterName,ManagedInstancesProvider,Name,Tags
 AWS::ECS::Cluster	Arn	CapacityProviders,ClusterName,ClusterSettings,Configuration,DefaultCapacityProviderStrategy,ServiceConnectDefaults,Tags

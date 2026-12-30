@@ -76,6 +76,7 @@ import io.floci.aws.services.cloudformation.provisioners.DsqlCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DynamoDbCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2FlowLogCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2InstanceCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2IpamCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2KeyPairCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2LaunchTemplateCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkAclCfnProvisioner;
@@ -86,6 +87,7 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2VpcCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcEndpointCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcGatewayAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcrCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.EcrRegistryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCapacityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EfsCfnProvisioner;
@@ -179,6 +181,7 @@ import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.FlowLogService;
+import io.floci.aws.services.ecr.EcrJsonHandler;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
@@ -240,6 +243,7 @@ import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.transfer.TransferService;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
 import io.floci.aws.services.wafv2.WafV2Service;
+import io.floci.aws.testing.Ec2ServiceFixtures;
 import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
 
@@ -476,6 +480,7 @@ final class CfnProvisionerFixture {
             }
             if (ecrService != null) {
                 discovered.add(new EcrCfnProvisioner(ecrService));
+                discovered.add(new EcrRegistryCfnProvisioner(Mockito.mock(EcrJsonHandler.class), ecrService));
             }
             if (pipesService != null) {
                 discovered.add(new PipesCfnProvisioner(pipesService, objectMapper));
@@ -653,6 +658,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2InstanceCfnProvisioner(ec2Service));
                 discovered.add(new Ec2LaunchTemplateCfnProvisioner(ec2Service));
                 discovered.add(new Ec2NetworkCfnProvisioner(ec2Service));
+                discovered.add(new Ec2IpamCfnProvisioner(Ec2ServiceFixtures.ipams(ec2Service), ec2Service));
             }
             if (ec2Service != null && ssmService != null) {
                 discovered.add(new Ec2KeyPairCfnProvisioner(ec2Service, ssmService));
