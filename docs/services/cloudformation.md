@@ -2222,6 +2222,18 @@ The CDK then deletes that change set, and before its next deploy deletes it agai
 status, named with its stack or by its ARN alone; a `StackName` that names no stack is still a
 `ValidationError`.
 
+## Updates That Change a Resource's Type
+
+An update that gives a logical ID of the stack another `Type` is refused, as on AWS: `UpdateStack` and
+`CreateChangeSet` answer `ValidationError` `Update of resource type is not permitted. The new template modifies
+resource type of the following resources: [Name]`, and nothing changes. Give the new resource a logical ID of its own;
+the former one is then deleted. For an event of an `AWS::Serverless::Function` that changes from `Schedule` to
+`ScheduleV2`, that is a new name of the event.
+
+- Where a transform made the template, `CreateChangeSet` succeeds and the change set is `FAILED` with that reason.
+- The resource of a nested stack fails with it before the nested stack changes, and so does an instance of a stack set.
+- A new definition whose `Condition` is false only removes the former resource.
+
 ## Change-set Replacement Previews
 
 A static change to a create-only property reports `Replacement: True`. A changed create-only
