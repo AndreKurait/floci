@@ -5,6 +5,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.Filter;
 import software.amazon.awssdk.services.ec2.model.Instance;
 import software.amazon.awssdk.services.ec2.model.NetworkInterface;
@@ -14,7 +15,10 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
 import java.util.List;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class Ec2NetworkInterfaceAttachmentFilterIntegrationTest {
@@ -49,6 +53,37 @@ class Ec2NetworkInterfaceAttachmentFilterIntegrationTest {
             } finally {
                 ec2.terminateInstances(request -> request.instanceIds(instance.instanceId()));
             }
+        }
+    }
+
+    @Test
+    void aZoneWithoutInterfacesHasNone() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "100000002113", Region.US_EAST_1)) {
+            String subnet = ec2.describeSubnets().subnets().getFirst().subnetId();
+            String id = ec2.createNetworkInterface(request -> request.subnetId(subnet)).networkInterface()
+                    .networkInterfaceId();
+            try {
+                assertEquals(List.of(), ec2.describeNetworkInterfaces(request -> request.filters(
+                        filter -> filter.name("availability-zone").values("us-east-1z"))).networkInterfaces());
+            } finally {
+                ec2.deleteNetworkInterface(request -> request.networkInterfaceId(id));
+            }
+        }
+    }
+
+    /**
+     * As <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/wire/ec2/ec2mr-pip-describe-network-interfaces-maxresults-floor-and-filter-name-precedence-rejected.json">AWS's
+     * evaluation suite</a> records it.
+     */
+    @Test
+    void anUnknownNameIsRefusedAfterAMaxResultsOutOfRange() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "100000002113", Region.US_EAST_1)) {
+            Filter unknown = Filter.builder().name("bogus-filter-name").values("x").build();
+            assertAwsError("InvalidParameterValue", 400, "The filter 'bogus-filter-name' is invalid",
+                    () -> ec2.describeNetworkInterfaces(request -> request.filters(unknown)));
+            Ec2Exception range = assertThrows(Ec2Exception.class,
+                    () -> ec2.describeNetworkInterfaces(request -> request.filters(unknown).maxResults(1)));
+            assertTrue(range.awsErrorDetails().errorMessage().contains("MaxResults"), range.getMessage());
         }
     }
 

@@ -20367,9 +20367,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "group-id" -> ni.getGroups().stream()
                         .anyMatch(g -> g != null && matchesValue(values, g.getGroupId()));
                 case "status" -> matchesValue(values, ni.getStatus());
-                // interface-type is how a caller asks for exactly the endpoint interfaces this
-                // store now answers with; without an arm here the default below would match
-                // every interface instead and the filter would read as doing nothing.
                 case "interface-type" -> matchesValue(values, ni.getInterfaceType());
                 case "requester-managed" -> matchesValue(values, String.valueOf(ni.isRequesterManaged()));
                 case "ipv6-addresses.ipv6-address" -> ni.getIpv6Addresses().stream()
@@ -20388,15 +20385,31 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         matchesAttachment(ni, NetworkInterfaceAttachment::getInstanceOwnerId, values);
                 case "attachment.status" ->
                         matchesAttachment(ni, NetworkInterfaceAttachment::getStatus, values);
-                case "association.ip-owner-id" -> ni.getPrivateIpAddresses().stream()
-                        .anyMatch(ip -> ip.isPrimary() && ip.getAssociation() != null
-                                && ip.getAssociation().getIpOwnerId() != null
-                                && matchesValue(values, ip.getAssociation().getIpOwnerId()));
-                case "association.public-ip" -> ni.getPrivateIpAddresses().stream()
-                        .anyMatch(ip -> ip.isPrimary() && ip.getAssociation() != null
-                                && ip.getAssociation().getPublicIp() != null
-                                && matchesValue(values, ip.getAssociation().getPublicIp()));
-                case "private-ip-address" ->
+                case "association.allocation-id" ->
+                        matchesAssociation(ni, true, NetworkInterfaceAssociation::getAllocationId, values);
+                case "association.association-id" ->
+                        matchesAssociation(ni, true, NetworkInterfaceAssociation::getAssociationId, values);
+                case "association.ip-owner-id" ->
+                        matchesAssociation(ni, true, NetworkInterfaceAssociation::getIpOwnerId, values);
+                case "association.public-dns-name" ->
+                        matchesAssociation(ni, true, NetworkInterfaceAssociation::getPublicDnsName, values);
+                case "association.public-ip" ->
+                        matchesAssociation(ni, true, NetworkInterfaceAssociation::getPublicIp, values);
+                case "addresses.association.owner-id" ->
+                        matchesAssociation(ni, false, NetworkInterfaceAssociation::getIpOwnerId, values);
+                case "addresses.association.public-ip" ->
+                        matchesAssociation(ni, false, NetworkInterfaceAssociation::getPublicIp, values);
+                case "addresses.primary" -> ni.getPrivateIpAddresses().stream()
+                        .anyMatch(ip -> matchesValue(values, String.valueOf(ip.isPrimary())));
+                case "availability-zone" -> ni.getAvailabilityZone() != null
+                        && matchesValue(values, ni.getAvailabilityZone());
+                case "availability-zone-id" -> ni.getAvailabilityZone() != null
+                        && matchesValue(values, AvailabilityZoneIds.forZoneName(region, ni.getAvailabilityZone()));
+                case "source-dest-check" -> matchesValue(values, String.valueOf(ni.isSourceDestCheck()));
+                case "requester-id" -> ni.getRequesterId() != null && matchesValue(values, ni.getRequesterId());
+                // No interface here reports an operator.
+                case "operator.managed" -> matchesValue(values, "false");
+                case "private-ip-address", "addresses.private-ip-address" ->
                     matchesValue(values, ni.getPrivateIpAddress()) ||
                     ni.getPrivateIpAddresses().stream()
                         .anyMatch(ip -> matchesValue(values, ip.getPrivateIpAddress()));
@@ -20404,7 +20417,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "owner-id" -> matchesValue(values, ni.getOwnerId());
                 case "mac-address" -> matchesValue(values, ni.getMacAddress());
                 case "private-dns-name" -> matchesValue(values, ni.getPrivateDnsName());
-                default -> true;
+                default -> false;
             };
         }
         // These are the AWS-documented DescribeAddresses filters this store can back with
@@ -21755,6 +21768,32 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     // ─── Network Interfaces ──────────────────────────────────────────────────────────
 
+    /** The filter names DescribeNetworkInterfaces documents, and {@code tag-value}. It refuses any other. */
+    static final Set<String> DESCRIBE_NETWORK_INTERFACES_FILTER_NAMES = Set.of(
+            "addresses.association.owner-id", "addresses.association.public-ip", "addresses.primary",
+            "addresses.private-ip-address", "association.allocation-id", "association.association-id",
+            "association.ip-owner-id", "association.public-dns-name", "association.public-ip",
+            "attachment.attach-time", "attachment.attachment-id", "attachment.delete-on-termination",
+            "attachment.device-index", "attachment.instance-id", "attachment.instance-owner-id",
+            "attachment.status", "availability-zone", "availability-zone-id", "description", "group-id",
+            "interface-type", "ipv6-addresses.ipv6-address", "mac-address", "network-interface-id",
+            "operator.managed", "operator.principal", "owner-id", "private-dns-name", "private-ip-address",
+            "requester-id", "requester-managed", "source-dest-check", "status", "subnet-id", "tag-key",
+            "tag-value", "vpc-id");
+
+    /**
+     * Whether an Elastic IP association of {@code ni} has {@code property} as one of {@code values}: the primary
+     * private address's alone for the {@code association.*} filters, any private address's for the
+     * {@code addresses.association.*} ones.
+     */
+    private boolean matchesAssociation(NetworkInterface ni, boolean primaryOnly,
+                                       Function<NetworkInterfaceAssociation, String> property, List<String> values) {
+        return ni.getPrivateIpAddresses().stream()
+                .filter(ip -> ip.getAssociation() != null && (ip.isPrimary() || !primaryOnly))
+                .map(ip -> property.apply(ip.getAssociation()))
+                .anyMatch(value -> value != null && matchesValue(values, value));
+    }
+
     public NetworkInterfaceListResult describeNetworkInterfaces(String region, List<String> networkInterfaceIds,
                                                                  Map<String, List<String>> filters) {
         return describeNetworkInterfaces(callerAccountId(), region, networkInterfaceIds, filterList(filters), 0, null);
@@ -21927,6 +21966,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     "Value (" + maxResults + ") for parameter MaxResults is invalid. "
                             + "Expecting a value between 5 and 1000.", 400);
         }
+        // AWS reports a MaxResults out of range first.
+        requireSupportedFilters(filterNames(filters), DESCRIBE_NETWORK_INTERFACES_FILTER_NAMES);
         int offset = decodeToken(nextToken);
 
         // Phase 6: validate NetworkInterfaceId format
