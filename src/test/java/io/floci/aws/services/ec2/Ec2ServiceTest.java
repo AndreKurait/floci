@@ -5562,6 +5562,37 @@ class Ec2ServiceTest {
                 .networkInterfaces().getFirst().getStatus());
     }
 
+    /** Catches: an interface that is free, and so can be attached elsewhere, while an instance still has its device. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anAttachmentStaysDetachingWhileTheInstanceKeepsTheDevice(boolean force) {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager);
+        String region = "us-east-1";
+        String subnetId = publicSubnet(service, region, "10.246.0.0/24");
+        Instance instance = runningContainerInstance(service, region, subnetId, null);
+        NetworkInterface extra = service.createNetworkInterface(region, subnetId, null, null, List.of(), List.of(),
+                List.of());
+        String attachment = service.attachNetworkInterface(region, extra.getNetworkInterfaceId(),
+                instance.getInstanceId(), 1).getAttachmentId();
+        when(manager.unplugNetworkInterface(any(), any())).thenReturn(Optional.of("busy"), Optional.empty());
+
+        service.beginNetworkInterfaceDetachment(region, attachment, false);
+
+        assertEquals(List.of(extra.getNetworkInterfaceId()), interfacesWithAttachmentStatus(service, region, "detaching"));
+        assertEquals(List.of(instance.getInstanceId()), instancesWithAttachmentStatus(service, region, "detaching"));
+        assertEquals("in-use", extra.getStatus());
+        if (force) {
+            when(manager.unplugNetworkInterface(any(), any())).thenReturn(Optional.of("busy"));
+        }
+
+        service.beginNetworkInterfaceDetachment(region, attachment, force);
+
+        assertEquals(List.of(), interfacesWithAttachmentStatus(service, region, "detaching"));
+        assertEquals("available", extra.getStatus());
+        assertEquals("attached", service.attachmentStatus(attachment));
+    }
+
     /** Catches: a call that fails because an instance it has nothing to do with is closed. */
     @Test
     void aClosedNamespaceFailsOnlyTheCallsThatChangeItsOwnVpcsRoutes() {
