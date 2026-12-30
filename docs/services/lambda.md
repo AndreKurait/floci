@@ -682,6 +682,12 @@ rejected with `InvalidParameterValueException`. A version referenced by an alias
 version or in `AdditionalVersionWeights`, returns `ResourceConflictException`. Deleting a version that
 does not exist succeeds silently.
 
+`AddPermission`, `RemovePermission`, `UpdateAlias` and `PublishVersion` with a `RevisionId` other than the latest answer
+`412` `PreconditionFailedException` and change nothing, as `UpdateFunctionCode` and `UpdateFunctionConfiguration` do. A
+policy's revision is the one `GetPolicy` answers; it moves with the policy's statements, not with the function. A
+published version gives the function a new revision too; with nothing changed since, publishing again answers that
+version and keeps the revision, which AWS's pages leave open.
+
 Lambda [never reuses a version number](https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html),
 and neither does Floci. A function deleted and created again under the same name goes on with the
 number after the last one published, also after a restart with persistent storage. A stack that is
@@ -874,7 +880,7 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
 `ResourceNotFoundException` for an unknown configuration. A malformed ARN or out-of-range
 `MaxItems` is rejected with `InvalidParameterValueException` first.
 
-`PutResourcePolicy`, `GetResourcePolicy` and `DeleteResourcePolicy` serve Lambda web functions only. A function's whole resource policy can be written through CloudFormation (`AWS::Lambda::ResourcePolicy`) and read with `GetPolicy`, but not through these three operations. Floci also does not advance a policy `RevisionId` on each write, as AWS does; `GetPolicy` returns the function's revision. For a policy written through CloudFormation, `GetPolicy` also reports `"Version": "2012-10-17"` and `"Id": "default"` whatever the document says, where AWS returns the document's own `Version` and `Id`, and no `Id` when it has none. What `AWS::Lambda::ResourcePolicy` checks, and where it differs from AWS: [Lambda resource policies](cloudformation.md#lambda-resource-policies).
+`PutResourcePolicy`, `GetResourcePolicy` and `DeleteResourcePolicy` serve Lambda web functions only. A function's whole resource policy can be written through CloudFormation (`AWS::Lambda::ResourcePolicy`) and read with `GetPolicy`, but not through these three operations. For a policy written through CloudFormation, `GetPolicy` also reports `"Version": "2012-10-17"` and `"Id": "default"` whatever the document says, where AWS returns the document's own `Version` and `Id`, and no `Id` when it has none. What `AWS::Lambda::ResourcePolicy` checks, and where it differs from AWS: [Lambda resource policies](cloudformation.md#lambda-resource-policies).
 
 ## Configuration
 
