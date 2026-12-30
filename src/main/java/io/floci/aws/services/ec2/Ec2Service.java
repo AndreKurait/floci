@@ -12699,9 +12699,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     public record InstanceBlockDeviceMappingChange(String deviceName, String volumeId, boolean deleteOnTermination) {}
 
-    public void checkInstanceBlockDeviceMappings(String region, String instanceId,
-                                                 List<InstanceBlockDeviceMappingChange> changes) {
-        resolveInstanceBlockDeviceMappings(region, instanceId, changes);
+    /**
+     * Refuses what {@link #modifyInstanceBlockDeviceMappings} would refuse and changes nothing. Returns
+     * what the volumes of {@code changes} have now, each by its own ID.
+     */
+    public List<InstanceBlockDeviceMappingChange> checkInstanceBlockDeviceMappings(
+            String region, String instanceId, List<InstanceBlockDeviceMappingChange> changes) {
+        List<InstanceBlockDeviceMappingChange> current = new ArrayList<>();
+        for (String volumeId : resolveInstanceBlockDeviceMappings(region, instanceId, changes).keySet()) {
+            getRequiredVolume(region, volumeId).getAttachments().stream()
+                    .filter(attachment -> instanceId.equals(attachment.getInstanceId())).findFirst()
+                    .ifPresent(attachment -> current.add(new InstanceBlockDeviceMappingChange(
+                            null, volumeId, attachment.isDeleteOnTermination())));
+        }
+        return current;
     }
 
     public void modifyInstanceBlockDeviceMappings(String region, String instanceId,
