@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.iam.IamRequestShapes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
@@ -27,6 +28,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.UnaryOperator;
 
 /**
  * CloudFormation provisioning for {@code AWS::IAM::Role}, moved out of the
@@ -39,8 +41,9 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String DURATION_SNAPSHOT_ATTR = "__FlociRoleDurationSnapshot";
 
-    private static final String INLINE_NAMES_ATTR = "__FlociInlinePolicyNames";
-    private static final String MANAGED_ARNS_ATTR = "__FlociManagedPolicyArns";
+    /** Users have the names under the same attributes. */
+    static final String INLINE_NAMES_ATTR = "__FlociInlinePolicyNames";
+    static final String MANAGED_ARNS_ATTR = "__FlociManagedPolicyArns";
     private static final String TAG_KEYS_ATTR = "__FlociRoleTagKeys";
 
     private final IamService iamService;
@@ -57,18 +60,19 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
+        NamedChange change = ctx.changes("AWS::IAM::Role", props, ctx.resolveOptional(props, "RoleName"),
+                r.getLogicalId(), 64, false, UnaryOperator.identity());
+        if (change.replaces()) {
+            ReplacementCleanup.replace(r, ctx, replacement -> settle(replacement, change.name(), props, ctx));
+        } else {
+            settle(r, change.name(), props, ctx);
+        }
+    }
+
+    /** Creates the role, or gives the one {@code r} already names what the template says. */
+    private void settle(StackResource r, String resolvedRoleName, JsonNode props, ProvisionContext ctx) {
         String existingRoleName = r.getPhysicalId();
-        String roleName = ctx.resolveOptional(props, "RoleName");
-        if (roleName == null || roleName.isBlank()) {
-            roleName = existingRoleName != null && !existingRoleName.isBlank()
-                    ? existingRoleName
-                    : ctx.generatePhysicalName(r.getLogicalId(), 64, false);
-        }
-        final String resolvedRoleName = roleName;
-        if (existingRoleName != null && !existingRoleName.equals(resolvedRoleName)) {
-            throw new AwsException("ValidationError",
-                    "Updating RoleName requires resource replacement, which is not supported.", 400);
-        }
         JsonNode assumeDocNode = props != null ? props.get("AssumeRolePolicyDocument") : null;
         String resolvedAssumeDoc = assumeDocNode != null ? ctx.engine().resolveJsonAttributeStrict(assumeDocNode) : null;
         String assumeDoc = resolvedAssumeDoc != null
@@ -431,6 +435,9 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
+        }
         if (!requiresUpdateRecovery(resource)) {
             return false;
         }
@@ -562,13 +569,14 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
-        clearUpdate(resource);
-        return UpdateCleanupResult.notApplicable();
+        resource.getAttributes().remove(DURATION_SNAPSHOT_ATTR);
+        return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(DURATION_SNAPSHOT_ATTR);
+        ReplacementCleanup.clear(resource);
     }
 
     /**

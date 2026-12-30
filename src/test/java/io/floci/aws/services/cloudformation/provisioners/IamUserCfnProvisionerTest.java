@@ -9,6 +9,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamUser;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testutil.IamInlinePolicyMock;
 import io.floci.aws.testutil.IamServiceTestHelper;
 import org.junit.jupiter.api.BeforeEach;
@@ -207,20 +208,40 @@ class IamUserCfnProvisionerTest {
     }
 
     @Test
-    void updatingUserNameRequiresReplacement() {
+    void anotherUserNameMakesANewUserAndLeavesTheOldOne() {
         StackResource r = resource();
         r.setPhysicalId("old-user");
+        r.getAttributes().put("__FlociGroups", "old-group");
+        when(iam.createUser("new-user", "/", null)).thenReturn(new IamUser("AIDAnew", "new-user", "/",
+                "arn:aws:iam::" + ACCOUNT_ID + ":user/new-user"));
 
-        AwsException failure = assertThrows(AwsException.class, () ->
-                provisioner.provision(r, props("""
-                        {
-                          "UserName": "new-user"
-                        }
-                        """), updateCtx("old-user")));
+        provisioner.provision(r, props("""
+                {
+                  "UserName": "new-user"
+                }
+                """), updateCtx("old-user"));
 
-        assertEquals("ValidationError", failure.getErrorCode());
-        assertTrue(failure.getMessage().contains("resource replacement"));
-        verify(iam, never()).createUser(any(), any(), any());
+        assertEquals("new-user", r.getPhysicalId());
+        assertEquals("arn:aws:iam::" + ACCOUNT_ID + ":user/new-user", r.getAttributes().get("Arn"));
+        assertNull(r.getAttributes().get("__FlociGroups"));
+        assertNull(r.getAttributes().get(CfnRollback.USER_UPDATE_SNAPSHOT_ATTR));
+        verify(iam, never()).deleteUser(any());
+        verify(iam, never()).removeUserFromGroup(any(), any());
+    }
+
+    /** What the failed attempt made and could not take away again is deleted later; the old user stays the stack's. */
+    @Test
+    void aNewUserThatCannotBeTakenAwayAgainIsOwedADelete() {
+        StackResource r = updated("", TEAM.formatted("before"));
+        doThrow(new AwsException("ServiceFailure", "try again", 500)).when(realIam).deleteUser("new-user");
+        doThrow(new AwsException("ServiceFailure", "tag failed", 500)).when(realIam).tagUser(eq("new-user"), any());
+
+        AwsRefusals.assertRefused("ServiceFailure", 500, "tag failed", () -> owner.provision(r,
+                props("{\"UserName\": \"new-user\", " + TEAM.formatted("after") + "}"), updateCtx("app-user")));
+
+        assertEquals("app-user", r.getPhysicalId());
+        assertEquals(realIam.getUser("app-user").getArn(), r.getAttributes().get("Arn"));
+        assertEquals(Set.of("new-user"), ReplacementCleanup.owedPhysicalIds(r));
     }
 
     @Test

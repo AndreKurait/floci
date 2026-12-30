@@ -17,6 +17,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * The replacement lifecycle for provisioners whose replacing update simply creates the new entity
@@ -42,6 +43,9 @@ public final class ReplacementCleanup {
     private static final Logger LOG = Logger.getLogger(ReplacementCleanup.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int MAX_ATTEMPTS = 3;
+    private static final Set<String> RESTORED_KEYS = Set.of(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR,
+            IamRoleCfnProvisioner.INLINE_NAMES_ATTR, IamRoleCfnProvisioner.MANAGED_ARNS_ATTR,
+            IamUserCfnProvisioner.GROUPS_ATTR);
 
     /** Deletes a displaced entity; the caller's own idempotent delete arm. */
     @FunctionalInterface
@@ -114,6 +118,28 @@ public final class ReplacementCleanup {
     }
 
     /**
+     * Has {@code create} make the entity that replaces the one {@code r} names, on a resource that knows nothing of
+     * the old one, and gives {@code r} what it published. A create that fails leaves {@code r} as it was; what it made
+     * and could not take away again is owed a delete.
+     */
+    static void replace(StackResource r, ProvisionContext ctx, Consumer<StackResource> create) {
+        StackResource replacement = new StackResource();
+        replacement.setLogicalId(r.getLogicalId());
+        replacement.setResourceType(r.getResourceType());
+        try {
+            create.accept(replacement);
+        } catch (RuntimeException e) {
+            if ("true".equals(replacement.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR))) {
+                recordOrphan(r, replacement.getPhysicalId(), r.getResourceType(), ctx.region());
+            }
+            throw e;
+        }
+        r.setPhysicalId(replacement.getPhysicalId());
+        r.getAttributes().keySet().removeIf(ReplacementCleanup::restoredOnRevert);
+        r.getAttributes().putAll(replacement.getAttributes());
+    }
+
+    /**
      * Undoes this update's replacement when a later resource failed the stack update: the resource
      * names the prior entity again, with the attributes it had, and the replacement is deleted. The
      * prior entity was displaced, never changed, so nothing is written to it. A stub migration that
@@ -183,12 +209,12 @@ public final class ReplacementCleanup {
      * {@link CfnRollback#USES_ATTR_PREFIX} ones, which describe the entity as the public ones do.
      * So are the {@code __Floci...TagKeys} records of the tag keys the stack owns, which name the
      * live entity's tags as {@link Ec2Tags#recordKeys} writes them. So is an ECR repository's
-     * {@link CfnRollback#ECR_EMPTY_ON_DELETE_ATTR}, which decides how the stack deletes it. Other {@code __Floci} keys are
-     * rollback bookkeeping that outlives the revert.
+     * {@link CfnRollback#ECR_EMPTY_ON_DELETE_ATTR}, which decides how the stack deletes it, and the policies and groups
+     * the stack gave an IAM role or user. Other {@code __Floci} keys are rollback bookkeeping that outlives the revert.
      */
     private static boolean restoredOnRevert(String key) {
         return !key.startsWith("__Floci") || key.startsWith(CfnRollback.USES_ATTR_PREFIX)
-                || key.endsWith("TagKeys") || key.equals(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR);
+                || key.endsWith("TagKeys") || RESTORED_KEYS.contains(key);
     }
 
     /**
