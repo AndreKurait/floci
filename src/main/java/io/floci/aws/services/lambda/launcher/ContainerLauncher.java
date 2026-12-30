@@ -657,6 +657,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                         : awsConfigMount.isPresent() ? WorkloadEndpointEnvironment.MOUNTED_AWS_CONFIG
                         : WorkloadEndpointEnvironment.HOST_CREDENTIALS)) {
             WorkloadEndpointEnvironment.strip(env);
+        } else if (vpcNetwork != null) {
+            WorkloadEndpointEnvironment.warnIfUnreachable(config, "Lambda");
         }
         LambdaRuntimeEnv.addFunctionEnvironment(env, fn, roleCredentials.isPresent());
         if (provisioned) {

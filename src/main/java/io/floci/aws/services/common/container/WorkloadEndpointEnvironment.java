@@ -38,6 +38,8 @@ public final class WorkloadEndpointEnvironment {
 
     /** The launchers and reasons already said at INFO, which later launches say at debug level. */
     private static final Set<String> KEPT_NOTICES = ConcurrentHashMap.newKeySet();
+    /** The launchers whose unreachable endpoint was already warned of. */
+    private static final Set<String> UNREACHABLE_NOTICES = ConcurrentHashMap.newKeySet();
 
     private WorkloadEndpointEnvironment() {
     }
@@ -92,6 +94,24 @@ public final class WorkloadEndpointEnvironment {
         } else {
             LOG.debugv("{0} keeps Floci''s endpoint variables in a workload: {1}", launcher, reason);
         }
+    }
+
+    /**
+     * Warns that the endpoint variables kept in a workload of {@code launcher}, in a protected namespace, name an
+     * address it cannot reach: with VPC routing its namespace drops what goes to Floci's own address. Its calls then
+     * time out, which says nothing of the cause. At WARN once per launcher, and at debug level after that. Silent
+     * without VPC routing, and where both settings are on, as {@link #keptBecause} then said what keeps the variables.
+     */
+    public static void warnIfUnreachable(EmulatorConfig config, String launcher) {
+        if (!config.network().vpcRouting().enabled()
+                || config.network().vpcRouting().publicAwsApi() && config.dns().spoofAwsEndpoints()) {
+            return;
+        }
+        LOG.logv(UNREACHABLE_NOTICES.add(launcher) ? Logger.Level.WARN : Logger.Level.DEBUG,
+                "{0} workloads in a VPC cannot reach the AWS_ENDPOINT_URL Floci gives them, so their AWS calls time out: "
+                        + "VPC routing drops their traffic to Floci''s own address. Set both "
+                        + "FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API=true and FLOCI_DNS_SPOOF_AWS_ENDPOINTS=true to let "
+                        + "them call AWS by its own names along the routes of their subnet.", launcher);
     }
 
     /** Why a workload on {@code network}, Docker's default bridge when empty, has no resolver of Floci's. */

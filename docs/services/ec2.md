@@ -2626,6 +2626,11 @@ from protected EC2 and Docker Lambda workloads. SDKs select their normal AWS
 endpoints, so API calls exercise their declared routes and security groups. Region,
 credentials, IMDS and the Lambda Runtime API keep their existing configuration.
 Explicit function or image endpoint settings remain application inputs.
+With `FLOCI_NETWORK_VPC_ROUTING_ENABLED=true` but not both of
+`FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API=true` and `FLOCI_DNS_SPOOF_AWS_ENDPOINTS=true`,
+a protected EC2 instance, ECS task or Lambda function that keeps `AWS_ENDPOINT_URL` cannot
+reach it, as its namespace drops traffic to Floci's own address: AWS calls time out, and
+Floci logs a warning at the first such launch of each of the three services.
 
 In this mode, public NAT creation without an attached internet gateway returns a
 failed gateway with failure code `Gateway.NotAttached`. Runtime programming errors fail route API calls.

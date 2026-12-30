@@ -103,6 +103,7 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.RetryingTarCopier;
 import io.smallrye.config.EnvConfigSource;
@@ -1163,6 +1164,21 @@ class ContainerLauncherTest {
         assertEquals(override, spec.env().stream().anyMatch(value -> value.startsWith("AWS_ENDPOINT_URL=")));
         assertTrue(spec.env().contains("AWS_REGION=us-east-1"));
         assertTrue(spec.env().stream().anyMatch(value -> value.startsWith("AWS_LAMBDA_RUNTIME_API=")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anEndpointThatVpcRoutingCutsOffIsWarnedOfForAFunctionInAVpcOnly(boolean attached) {
+        if (attached) {
+            protectedNetwork();
+        }
+        lenient().when(config.network().vpcRouting().enabled()).thenReturn(true);
+
+        List<String> logged = LogCapture.formattedFromThisThread(WorkloadEndpointEnvironment.class,
+                () -> assertDoesNotThrow(() -> launcher.launch(protectedFunction())));
+
+        assertEquals(attached, logged.stream().anyMatch(line -> line.startsWith("Lambda workloads in a VPC cannot")),
+                logged.toString());
     }
 
     @Test

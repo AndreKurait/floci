@@ -3589,6 +3589,9 @@ public class EcsContainerManager implements DnsClientVpcSource {
                             : WorkloadEndpointEnvironment.noResolverOn(containerBuilder.resolveDockerNetwork(network));
                 },
                 hostCredentials);
+        if (!byName && protectsTaskNetwork(taskDef)) {
+            WorkloadEndpointEnvironment.warnIfUnreachable(config, "ECS");
+        }
         return new TaskEndpointNames(byName, byName);
     }
 
