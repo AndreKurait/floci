@@ -13780,6 +13780,19 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
+    /** Gives the subscription exactly these settings, as a rollback puts back the ones it had. */
+    public synchronized EventSubscription replaceEventSubscriptionSettings(
+            String region, String subscriptionName, String sourceType, List<String> sourceIds,
+            List<String> eventCategories, boolean enabled) {
+        EventSubscription subscription = requireEventSubscription(region, subscriptionName);
+        subscription.setSourceType(sourceType);
+        subscription.setSourceIdsList(new ArrayList<>(sourceIds));
+        subscription.setEventCategoriesList(new ArrayList<>(eventCategories));
+        subscription.setEnabled(enabled);
+        eventSubscriptions.put(eventSubscriptionKey(region, subscriptionName), subscription);
+        return subscription;
+    }
+
     public synchronized EventSubscription deleteEventSubscription(String region, String subscriptionName) {
         EventSubscription subscription = requireEventSubscription(region, subscriptionName);
         eventSubscriptions.delete(eventSubscriptionKey(region, subscriptionName));
@@ -14445,6 +14458,24 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return currentView(endpoint, cluster);
     }
 
+    /**
+     * Gives a custom endpoint exactly these settings, as a rollback puts back the ones it had: a list may name an
+     * instance that is the writer now, and a static list that deletes have emptied stays one.
+     */
+    public synchronized DbClusterEndpoint replaceClusterEndpointSettings(
+            String region, String endpointId, String customType, List<String> staticMembers,
+            List<String> excludedMembers, boolean exclusionList) {
+        String effectiveRegion = effectiveRegion(region);
+        DbClusterEndpoint endpoint = requireClusterEndpoint(effectiveRegion, endpointId);
+        endpoint.setCustomEndpointType(customType);
+        endpoint.setStaticMembers(new ArrayList<>(staticMembers));
+        endpoint.setExcludedMembers(new ArrayList<>(excludedMembers));
+        endpoint.setExclusionList(exclusionList);
+        clusterEndpoints.put(clusterEndpointKey(effectiveRegion, endpoint.getDbClusterEndpointIdentifier()), endpoint);
+        routeClusterNames(getDbCluster(endpoint.getDbClusterIdentifier(), effectiveRegion));
+        return endpoint;
+    }
+
     /** Deletes a custom endpoint; the response reports it as {@code deleting}, as AWS does. */
     public synchronized DbClusterEndpoint deleteDbClusterEndpoint(String region, String endpointId) {
         String effectiveRegion = effectiveRegion(region);
@@ -14590,7 +14621,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return clusterEndpointHost(cluster);
     }
 
-    private DbClusterEndpoint requireClusterEndpoint(String region, String endpointId) {
+    /** The custom endpoint as it is stored: its member lists may name an instance that is the writer now. */
+    public DbClusterEndpoint requireClusterEndpoint(String region, String endpointId) {
         if (isBlank(endpointId)) {
             throw new AwsException("InvalidParameterValue", "DBClusterEndpointIdentifier is required.", 400);
         }

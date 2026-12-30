@@ -327,6 +327,10 @@ public class GlueService {
         return customEntities;
     }
 
+    public String customEntityTypeArn(String region, String name) {
+        return customEntities.arn(region, name);
+    }
+
     public SecurityConfiguration createSecurityConfiguration(String name, JsonNode encryptionConfiguration,
                                                               String region) {
         validateSecurityConfigurationName(name);
@@ -3635,7 +3639,7 @@ public class GlueService {
                                         table.catalogId() != null ? table.catalogId() : accountId))));
     }
 
-    private String dataQualityRulesetArn(String region, String name) {
+    public String dataQualityRulesetArn(String region, String name) {
         return regionResolver.buildArn("glue", region, "dataQualityRuleset/" + name);
     }
 

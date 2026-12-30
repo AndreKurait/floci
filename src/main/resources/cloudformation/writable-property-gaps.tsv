@@ -136,6 +136,10 @@ AWS::CodeBuild::SourceCredential	Username	accepted and not stored, as ImportSour
 AWS::CodeDeploy::DeploymentGroup	Deployment	accepted and ignored; the stack creates the group without running a first deployment
 AWS::CodeDeploy::DeploymentGroup	DeploymentQueue	accepted and ignored
 AWS::CodeDeploy::DeploymentGroup	Ec2DeploymentOptions	accepted and ignored
+AWS::Cognito::IdentityPool	CognitoEvents	accepted and ignored, as Floci has no Cognito Sync
+AWS::Cognito::IdentityPool	CognitoStreams	accepted and ignored, as Floci has no Cognito Sync
+AWS::Cognito::IdentityPool	PushSync	accepted and ignored, as Floci has no Cognito Sync
+AWS::Cognito::ManagedLoginBranding	ReturnMergedResources	accepted and ignored, as it says what a read returns
 AWS::Cognito::UserPoolClient	PublishSecretsInAWSSecretsManager	accepted and ignored
 AWS::Cognito::UserPoolDomain	Routing	accepted and ignored, as the CognitoCfnProvisioner javadoc records
 AWS::Cognito::UserPoolIdentityProvider	AcrMapping	accepted and ignored
@@ -222,6 +226,7 @@ AWS::EC2::VPCEndpoint	ResourceConfigurationArn	accepted and ignored
 AWS::EC2::VPCEndpoint	ServiceNetworkArn	accepted and ignored
 AWS::EC2::VPCEndpoint	ServiceRegion	accepted and ignored
 AWS::EC2::VPCEndpoint	Tags	accepted and ignored
+AWS::ECR::PullThroughCacheRule	UpstreamRoleArn	accepted and ignored
 AWS::ECS::CapacityProvider	ClusterName	accepted and ignored
 AWS::ECS::CapacityProvider	ManagedInstancesProvider	accepted and ignored
 AWS::ECS::Cluster	CapacityProviders	accepted and ignored
@@ -321,6 +326,7 @@ AWS::Events::Archive	KmsKeyIdentifier	documented as ignored (docs/services/cloud
 AWS::Events::EventBus	DeadLetterConfig	rejected with a ValidationError, not supported by Floci
 AWS::Events::EventBus	KmsKeyIdentifier	rejected with a ValidationError, not supported by Floci
 AWS::Events::EventBus	LogConfig	rejected with a ValidationError, not supported by Floci
+AWS::Glue::DataQualityRuleset	ClientToken	accepted and ignored: a stack makes the ruleset once and repeats no request
 AWS::IAM::Role	MaxSigninSessionDuration	accepted and ignored
 AWS::IAM::User	LoginProfile	documented as ignored (docs/services/cloudformation.md, IAM)
 AWS::KMS::Key	BypassPolicyLockoutSafetyCheck	accepted and ignored
@@ -488,6 +494,7 @@ AWS::RDS::DBInstance	UseLatestRestorableTime	accepted and ignored
 AWS::RDS::DBParameterGroup	Tags	accepted and ignored
 AWS::RDS::DBProxyTargetGroup	Tags	accepted and ignored
 AWS::RDS::DBSubnetGroup	Tags	accepted and ignored
+AWS::RDS::GlobalCluster	EngineLifecycleSupport	accepted and ignored
 AWS::Redshift::Cluster	AllowVersionUpgrade	accepted and ignored
 AWS::Redshift::Cluster	AquaConfigurationStatus	accepted and ignored
 AWS::Redshift::Cluster	AutomatedSnapshotRetentionPeriod	accepted and ignored

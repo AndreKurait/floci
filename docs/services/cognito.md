@@ -858,6 +858,8 @@ limit the CSS to the classes and properties AWS accepts.
 | SetRiskConfiguration | Replaces the threat protection settings of a user pool, or of one app client. A call that gives no settings removes them. |
 | DescribeRiskConfiguration | Returns the settings of the user pool or app client itself. A client that uses the pool's has none of its own, so the answer leaves out `RiskConfiguration`. |
 
+A `ClientId` of `ALL` names the user pool itself, as a request without one does.
+
 An address in `BlockedIPRangeList` cannot sign in or sign up while the pool has `UserPoolTier`
 `PLUS` and `AdvancedSecurityMode` `ENFORCED`. The settings of the app client apply when it has any,
 and otherwise the pool's. `InitiateAuth`, `AdminInitiateAuth`, `RespondToAuthChallenge`,
@@ -891,7 +893,8 @@ notification email is sent.
 | DeleteManagedLoginBranding | Deletes a branding from its app client. |
 
 `CreateManagedLoginBranding` must name either `UseCognitoProvidedValues` or `Settings`; a
-request with neither is rejected. One branding per app client: a second
+request with neither is rejected. `UpdateManagedLoginBranding` must too, and what it names replaces
+the other: `UseCognitoProvidedValues` also drops the branding's assets. One branding per app client: a second
 `CreateManagedLoginBranding` for the same client is rejected with
 `ManagedLoginBrandingExistsException`. `ManagedLoginBrandingId` must be a
 version 4 UUID, and a malformed one is rejected before the lookup, as AWS does.

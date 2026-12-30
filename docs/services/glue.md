@@ -384,7 +384,7 @@ ARN `arn:aws:glue:<region>:<account>:dataQualityRuleset/<name>`.
 | GetSchemaByDefinition | Finds a schema version that matches a supplied definition. |
 | GetSchemaVersion | Returns a stored schema version. |
 | ListSchemaVersions | Lists versions for a schema. |
-| DeleteSchemaVersions | Deletes schema versions from a schema. |
+| DeleteSchemaVersions | Deletes schema versions from a schema, the latest one too. The checkpoint version stays. |
 | GetSchemaVersionsDiff | Returns the diff between two schema version numbers. |
 | CheckSchemaVersionValidity | Validates a schema definition for the supplied data format. |
 

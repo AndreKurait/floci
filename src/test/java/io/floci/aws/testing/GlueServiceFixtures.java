@@ -1,7 +1,10 @@
 package io.floci.aws.testing;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.glue.GlueCatalogService;
+import io.floci.aws.services.glue.GlueJsonHandler;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
 import io.floci.aws.services.kms.KmsService;
@@ -36,5 +39,12 @@ public final class GlueServiceFixtures {
         GlueService glue = new GlueService(storage, schemaRegistry, regions,
                 new ResourceGroupsTaggingService(storage, regions), kms);
         return new Wiring(glue, schemaRegistry, kms, regions);
+    }
+
+    /** The JSON actions of {@code glue} in an account without federated catalogs, runs and a schema registry. */
+    public static GlueJsonHandler handler(GlueService glue) {
+        GlueCatalogService catalogs = new GlueCatalogService(new InMemoryStorageFactory(ACCOUNT), null, null,
+                new RegionResolver(REGION, ACCOUNT), null, JacksonConfig.jsonMapper());
+        return new GlueJsonHandler(glue, null, null, null, null, catalogs, JacksonConfig.jsonMapper());
     }
 }

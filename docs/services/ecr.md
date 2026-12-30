@@ -196,16 +196,19 @@ changing image pull-time tracking.
 
 ## CloudFormation
 
-`AWS::ECR::Repository` and three types for the registry itself are provisioned. As the settings are stored and
-not acted on, so are those that a stack makes: no image is replicated or scanned.
+`AWS::ECR::Repository`, three types for the registry itself and two for what it holds for one repository prefix are
+provisioned. As the settings are stored and not acted on, so are those that a stack makes: no image is replicated,
+scanned or cached, and no repository is created from a template.
 
 | Type | `Ref` | `Fn::GetAtt` | Delete |
 |---|---|---|---|
 | `AWS::ECR::RegistryScanningConfiguration` | the registry ID | `RegistryId` | puts `BASIC` with no rules back |
 | `AWS::ECR::ReplicationConfiguration` | the registry ID | `RegistryId` | clears the rules |
 | `AWS::ECR::PullTimeUpdateExclusion` | the principal's ARN | none | removes the principal from the list |
+| `AWS::ECR::PullThroughCacheRule` | the `EcrRepositoryPrefix` | none | deletes the rule |
+| `AWS::ECR::RepositoryCreationTemplate` | the `Prefix` | `CreatedAt`, `UpdatedAt` | deletes the template |
 
-`RegistryId` is read-only: a template that sets it is refused before the registry changes.
+`RegistryId`, `CreatedAt` and `UpdatedAt` are read-only: a template that sets one is refused before anything changes.
 
 A registry has one scanning configuration and one replication configuration in each Region. As with AWS's resource
 handler, a stack that creates replication rules fails when the registry has some already, and an update fails when
@@ -215,6 +218,12 @@ configuration under another logical ID stays: the last resource that declares it
 under another logical ID fail the update, as the registry has some already. Another `PrincipalArn` replaces an
 exclusion, and a principal the registry excludes already fails the resource. AWS finds such a
 principal before it creates anything, in the validation of the stack; Floci finds it when the resource is created.
+
+Every property of a pull through cache rule is create-only, so a change needs another `EcrRepositoryPrefix` with it, and
+one without is refused. `UpstreamRoleArn` is ignored, as `CreatePullThroughCacheRule` does in Floci. A repository
+creation template changes in place under its `Prefix`. A property the update drops goes back to what a new template has,
+which is Floci's own reading: AWS does not describe that case. A prefix that has a rule or a template already fails the
+resource.
 
 ## Configuration
 

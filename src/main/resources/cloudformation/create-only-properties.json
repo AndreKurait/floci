@@ -132,8 +132,16 @@
   "AWS::ApiGatewayV2::Integration": [
     "ApiId"
   ],
+  "AWS::ApiGatewayV2::IntegrationResponse": [
+    "ApiId",
+    "IntegrationId"
+  ],
   "AWS::ApiGatewayV2::Route": [
     "ApiId"
+  ],
+  "AWS::ApiGatewayV2::RouteResponse": [
+    "ApiId",
+    "RouteId"
   ],
   "AWS::ApiGatewayV2::Stage": [
     "StageName",
@@ -341,6 +349,18 @@
   "AWS::CodePipeline::Webhook": [
     "Name"
   ],
+  "AWS::Cognito::IdentityPool": [],
+  "AWS::Cognito::IdentityPoolPrincipalTag": [
+    "IdentityPoolId",
+    "IdentityProviderName"
+  ],
+  "AWS::Cognito::LogDeliveryConfiguration": [
+    "UserPoolId"
+  ],
+  "AWS::Cognito::ManagedLoginBranding": [
+    "UserPoolId",
+    "ClientId"
+  ],
   "AWS::Cognito::UserPool": [],
   "AWS::Cognito::UserPoolClient": [
     "GenerateSecret",
@@ -362,6 +382,14 @@
   "AWS::Cognito::UserPoolResourceServer": [
     "UserPoolId",
     "Identifier"
+  ],
+  "AWS::Cognito::UserPoolRiskConfigurationAttachment": [
+    "UserPoolId",
+    "ClientId"
+  ],
+  "AWS::Cognito::UserPoolUICustomizationAttachment": [
+    "UserPoolId",
+    "ClientId"
   ],
   "AWS::Cognito::UserPoolUser": [
     "DesiredDeliveryMediums",
@@ -539,6 +567,15 @@
   "AWS::EC2::VPCGatewayAttachment": [
     "VpcId"
   ],
+  "AWS::ECR::PullThroughCacheRule": [
+    "EcrRepositoryPrefix",
+    "UpstreamRegistryUrl",
+    "CredentialArn",
+    "UpstreamRegistry",
+    "CustomRoleArn",
+    "UpstreamRoleArn",
+    "UpstreamRepositoryPrefix"
+  ],
   "AWS::ECR::PullTimeUpdateExclusion": [
     "PrincipalArn"
   ],
@@ -549,6 +586,9 @@
     "EncryptionConfiguration",
     "EncryptionConfiguration/EncryptionType",
     "EncryptionConfiguration/KmsKey"
+  ],
+  "AWS::ECR::RepositoryCreationTemplate": [
+    "Prefix"
   ],
   "AWS::ECS::CapacityProvider": [
     "AutoScalingGroupProvider/AutoScalingGroupArn",
@@ -815,6 +855,36 @@
     "StartingPosition",
     "PointInTimeConfiguration"
   ],
+  "AWS::Glue::CustomEntityType": [
+    "Name"
+  ],
+  "AWS::Glue::DataCatalogEncryptionSettings": [
+    "CatalogId"
+  ],
+  "AWS::Glue::DataQualityRuleset": [
+    "Name"
+  ],
+  "AWS::Glue::Registry": [
+    "Name"
+  ],
+  "AWS::Glue::Schema": [
+    "Registry",
+    "Name",
+    "DataFormat",
+    "SchemaDefinition"
+  ],
+  "AWS::Glue::SchemaVersion": [
+    "Schema",
+    "SchemaDefinition"
+  ],
+  "AWS::Glue::SchemaVersionMetadata": [
+    "SchemaVersionId",
+    "Key",
+    "Value"
+  ],
+  "AWS::Glue::SecurityConfiguration": [
+    "Name"
+  ],
   "AWS::GuardDuty::MalwareProtectionPlan": [],
   "AWS::IAM::AccessKey": [
     "UserName",
@@ -1002,6 +1072,10 @@
     "SourceParameters/SelfManagedKafkaParameters/AdditionalBootstrapServers",
     "SourceParameters/SelfManagedKafkaParameters/ConsumerGroupID"
   ],
+  "AWS::RDS::ClusterSnapshot": [
+    "DBClusterSnapshotIdentifier",
+    "DBClusterIdentifier"
+  ],
   "AWS::RDS::DBCluster": [
     "ClusterScalabilityType",
     "DBClusterIdentifier",
@@ -1020,6 +1094,10 @@
     "SourceRegion",
     "StorageEncrypted",
     "UseLatestRestorableTime"
+  ],
+  "AWS::RDS::DBClusterEndpoint": [
+    "DBClusterEndpointIdentifier",
+    "DBClusterIdentifier"
   ],
   "AWS::RDS::DBClusterParameterGroup": [
     "DBClusterParameterGroupName",
@@ -1054,12 +1132,32 @@
     "TargetConnectionNetworkType",
     "VpcSubnetIds"
   ],
+  "AWS::RDS::DBProxyEndpoint": [
+    "DBProxyName",
+    "DBProxyEndpointName",
+    "EndpointNetworkType",
+    "VpcSubnetIds"
+  ],
   "AWS::RDS::DBProxyTargetGroup": [
     "DBProxyName",
     "TargetGroupName"
   ],
+  "AWS::RDS::DBSnapshot": [
+    "DBSnapshotIdentifier",
+    "DBInstanceIdentifier"
+  ],
   "AWS::RDS::DBSubnetGroup": [
     "DBSubnetGroupName"
+  ],
+  "AWS::RDS::EventSubscription": [
+    "SubscriptionName",
+    "SnsTopicArn"
+  ],
+  "AWS::RDS::GlobalCluster": [
+    "GlobalClusterIdentifier",
+    "SourceDBClusterIdentifier",
+    "StorageEncrypted",
+    "Engine"
   ],
   "AWS::Redshift::Cluster": [
     "ClusterIdentifier",
