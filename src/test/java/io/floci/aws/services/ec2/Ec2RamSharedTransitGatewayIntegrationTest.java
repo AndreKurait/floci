@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.testing.RamShares.share;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -249,21 +250,6 @@ class Ec2RamSharedTransitGatewayIntegrationTest {
             assertEquals(List.of(), ownerEc2.getTransitGatewayRouteTablePropagations(request -> request
                     .transitGatewayRouteTableId(other)).transitGatewayRouteTablePropagations());
         }
-    }
-
-    /** Shares {@code arn} with {@code consumer}, who accepts. */
-    private static void share(RamClient ownerRam, RamClient consumerRam, String consumer, String arn) {
-        String shareArn = ownerRam.createResourceShare(request -> request
-                .name("tgw-accepted-" + UUID.randomUUID())
-                .principals(consumer)
-                .resourceArns(arn)
-                .allowExternalPrincipals(true)).resourceShare().resourceShareArn();
-        String invitationArn = consumerRam.getResourceShareInvitations(
-                request -> request.resourceShareArns(shareArn)).resourceShareInvitations().getFirst()
-                .resourceShareInvitationArn();
-        consumerRam.acceptResourceShareInvitation(request -> request
-                .resourceShareInvitationArn(invitationArn)
-                .clientToken(UUID.randomUUID().toString()));
     }
 
     private static void assertNotFound(Runnable call) {
