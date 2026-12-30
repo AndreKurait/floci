@@ -1,7 +1,6 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -35,16 +34,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** IPv4 and IPv6 prefixes given to and taken from network interfaces. */
 @QuarkusTest
 class Ec2InterfacePrefixIntegrationTest {
-    private static final String ACCOUNT = "555566668171";
     private static final Region REGION = Region.US_WEST_2;
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
     @Inject
     Ec2Service service;
 
-    private Ec2Client ec2;
+    private final Ec2Client ec2 = account.client(Ec2Client.builder(), REGION);
     private String subnet;
     /** The first four groups of the subnet's IPv6 block. */
     private String ipv6;
@@ -188,7 +186,6 @@ class Ec2InterfacePrefixIntegrationTest {
         // A t3.micro interface holds two private addresses.
         Instance launched = ec2.runInstances(request -> request.imageId("ami-amazonlinux2023")
                 .instanceType(InstanceType.T3_MICRO).minCount(1).maxCount(1).subnetId(subnet)).instances().getFirst();
-        cleanup.register(() -> ec2.terminateInstances(request -> request.instanceIds(launched.instanceId())));
         String eni = launched.networkInterfaces().getFirst().networkInterfaceId();
 
         String ipv4Prefix = assignIpv4(eni, request -> request.ipv4PrefixCount(1)).getFirst();
@@ -218,7 +215,6 @@ class Ec2InterfacePrefixIntegrationTest {
         Instance launched = ec2.runInstances(request -> request.imageId("ami-amazonlinux2023")
                 .instanceType(InstanceType.T3_MICRO).minCount(1).maxCount(1).networkInterfaces(primary -> primary
                         .deviceIndex(0).networkInterfaceId(eni))).instances().getFirst();
-        cleanup.register(() -> ec2.terminateInstances(request -> request.instanceIds(launched.instanceId())));
 
         InstanceNetworkInterface held = byFilter("instance-id", launched.instanceId()).networkInterfaces().getFirst();
         assertEquals("10.172.0.64/28", held.ipv4Prefixes().getFirst().ipv4Prefix());
@@ -236,7 +232,7 @@ class Ec2InterfacePrefixIntegrationTest {
     }
 
     private Map<String, String> metadata(Instance launched) {
-        return service.networkMetadata(service.findInstanceForAccount(ACCOUNT, REGION.id(), launched.instanceId())
+        return service.networkMetadata(service.findInstanceForAccount(account.id(), REGION.id(), launched.instanceId())
                 .orElseThrow()).values().iterator().next();
     }
 
@@ -280,11 +276,8 @@ class Ec2InterfacePrefixIntegrationTest {
     }
 
     private void network(String subnetBlock) {
-        ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, REGION);
-        cleanup.register(ec2::close);
         String vpc = ec2.createVpc(request -> request.cidrBlock("10.172.0.0/16").amazonProvidedIpv6CidrBlock(true))
                 .vpc().vpcId();
-        cleanup.register(() -> ec2.deleteVpc(request -> request.vpcId(vpc)));
         String vpcBlock = ec2.describeVpcs(request -> request.vpcIds(vpc)).vpcs().getFirst()
                 .ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock();
         // The second /64 of the VPC's /56, whose fourth group is never zero.
@@ -292,20 +285,11 @@ class Ec2InterfacePrefixIntegrationTest {
         ipv6 = block.substring(0, block.indexOf("::/64"));
         subnet = ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock(subnetBlock).ipv6CidrBlock(block))
                 .subnet().subnetId();
-        String made = subnet;
-        cleanup.register(() -> ec2.deleteSubnet(request -> request.subnetId(made)));
     }
 
     private String create(Consumer<CreateNetworkInterfaceRequest.Builder> extra) {
-        String eni = ec2.createNetworkInterface(request -> extra.accept(request.subnetId(subnet)))
+        return ec2.createNetworkInterface(request -> extra.accept(request.subnetId(subnet)))
                 .networkInterface().networkInterfaceId();
-        cleanup.register(() -> {
-            if (!ec2.describeNetworkInterfaces(request -> request.filters(Filter.builder().name("network-interface-id")
-                    .values(eni).build())).networkInterfaces().isEmpty()) {
-                ec2.deleteNetworkInterface(request -> request.networkInterfaceId(eni));
-            }
-        });
-        return eni;
     }
 
     private NetworkInterface describe(String eni) {

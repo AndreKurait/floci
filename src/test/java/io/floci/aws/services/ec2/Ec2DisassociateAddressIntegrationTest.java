@@ -1,11 +1,9 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Address;
 
@@ -25,20 +23,16 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 @QuarkusTest
 class Ec2DisassociateAddressIntegrationTest {
 
-    private static final String ACCOUNT = "555566668263";
-
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
     @Test
     void anAssociationThatIsNotThereIsRefusedAndTheLiveOneStays() {
-        Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1);
+        Ec2Client ec2 = account.client(Ec2Client.builder());
         String subnet = ec2.describeSubnets().subnets().getFirst().subnetId();
         String networkInterface = ec2.createNetworkInterface(request -> request.subnetId(subnet)).networkInterface()
                 .networkInterfaceId();
-        cleanup.register(() -> ec2.deleteNetworkInterface(request -> request.networkInterfaceId(networkInterface)));
         String allocation = ec2.allocateAddress(request -> {}).allocationId();
-        cleanup.register(() -> ec2.releaseAddress(request -> request.allocationId(allocation)));
         String association = ec2.associateAddress(request -> request.allocationId(allocation)
                 .networkInterfaceId(networkInterface)).associationId();
 

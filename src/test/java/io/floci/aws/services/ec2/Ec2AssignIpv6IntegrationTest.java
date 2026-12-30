@@ -1,7 +1,6 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -28,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @QuarkusTest
 class Ec2AssignIpv6IntegrationTest {
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
     @Test
     void assignmentsShareOwnershipAndReleaseTheLastFreeAddress() {
@@ -171,12 +170,7 @@ class Ec2AssignIpv6IntegrationTest {
     }
 
     private String launchToken(Fixture fixture) {
-        String token = UUID.randomUUID().toString();
-        cleanup.register(() -> fixture.client().describeInstances(request -> request.filters(
-                Filter.builder().name("client-token").values(token).build())).reservations().forEach(reservation ->
-                        reservation.instances().forEach(instance -> fixture.client().terminateInstances(
-                                request -> request.instanceIds(instance.instanceId())))));
-        return token;
+        return UUID.randomUUID().toString();
     }
 
     private static List<Instance> launch(Fixture fixture, String token, int minimum, int maximum) {
@@ -190,29 +184,24 @@ class Ec2AssignIpv6IntegrationTest {
     }
 
     private Fixture fixture(int ipv6PrefixLength) {
-        Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "555566667790", Region.US_WEST_2);
-        cleanup.register(client::close);
+        Ec2Client client = account.client(Ec2Client.builder(), Region.US_WEST_2);
         String vpc = client.createVpc(request -> request.cidrBlock("10.233.0.0/16").amazonProvidedIpv6CidrBlock(true))
                 .vpc().vpcId();
-        cleanup.register(() -> client.deleteVpc(request -> request.vpcId(vpc)));
         String vpcBlock = client.describeVpcs(request -> request.vpcIds(vpc)).vpcs().getFirst()
                 .ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock();
         // The /56's network address is also the network address of its first smaller block.
         String subnetBlock = vpcBlock.substring(0, vpcBlock.indexOf('/')) + "/" + ipv6PrefixLength;
         String subnet = client.createSubnet(request -> request.vpcId(vpc).cidrBlock("10.233.0.0/24")
                 .ipv6CidrBlock(subnetBlock)).subnet().subnetId();
-        cleanup.register(() -> client.deleteSubnet(request -> request.subnetId(subnet)));
         String network = subnetBlock.substring(0, subnetBlock.indexOf('/'));
         return new Fixture(client, subnet, network, network.substring(0, network.indexOf("::") + 2));
     }
 
     private String create(Fixture fixture, Consumer<CreateNetworkInterfaceRequest.Builder> extra) {
-        String eni = fixture.client().createNetworkInterface(request -> {
+        return fixture.client().createNetworkInterface(request -> {
             request.subnetId(fixture.subnet());
             extra.accept(request);
         }).networkInterface().networkInterfaceId();
-        cleanup.register(() -> fixture.client().deleteNetworkInterface(request -> request.networkInterfaceId(eni)));
-        return eni;
     }
 
     private static NetworkInterface describe(Fixture fixture, String eni) {

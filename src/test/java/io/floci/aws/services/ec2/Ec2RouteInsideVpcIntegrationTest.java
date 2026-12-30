@@ -1,12 +1,10 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.ConnectivityType;
 import software.amazon.awssdk.services.ec2.model.CreateRouteRequest;
@@ -32,13 +30,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class Ec2RouteInsideVpcIntegrationTest {
 
-    private static final String ACCOUNT = "000000000422";
     private static final String VPC_BLOCK = "10.64.0.0/16";
     private static final String MORE_SPECIFIC = "more specific than one of this VPC's CIDR blocks";
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
-    private Ec2Client client;
+    final TestAccount account = new TestAccount();
+    private final Ec2Client client = account.client(Ec2Client.builder());
     private String vpc;
     private String subnet;
     private String table;
@@ -46,19 +43,11 @@ class Ec2RouteInsideVpcIntegrationTest {
 
     @BeforeEach
     void createNetwork() {
-        client = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1);
-        cleanup.register(client::close);
         vpc = client.createVpc(request -> request.cidrBlock(VPC_BLOCK)).vpc().vpcId();
-        cleanup.register(() -> client.deleteVpc(request -> request.vpcId(vpc)));
         subnet = client.createSubnet(request -> request.vpcId(vpc).cidrBlock("10.64.200.0/24")).subnet().subnetId();
-        cleanup.register(() -> client.deleteSubnet(request -> request.subnetId(subnet)));
         table = client.createRouteTable(request -> request.vpcId(vpc)).routeTable().routeTableId();
-        cleanup.register(() -> client.deleteRouteTable(request -> request.routeTableId(table)));
         internetGateway = client.createInternetGateway(request -> {}).internetGateway().internetGatewayId();
-        cleanup.register(() -> client.deleteInternetGateway(request -> request.internetGatewayId(internetGateway)));
         client.attachInternetGateway(request -> request.internetGatewayId(internetGateway).vpcId(vpc));
-        cleanup.register(() -> client.detachInternetGateway(request -> request.internetGatewayId(internetGateway)
-                .vpcId(vpc)));
     }
 
     @Test
@@ -69,10 +58,8 @@ class Ec2RouteInsideVpcIntegrationTest {
     @Test
     void aPeeringConnectionIsRefusedForARouteInsideTheVpc() {
         String peer = client.createVpc(request -> request.cidrBlock("10.65.0.0/16")).vpc().vpcId();
-        cleanup.register(() -> client.deleteVpc(request -> request.vpcId(peer)));
         String peering = client.createVpcPeeringConnection(request -> request.vpcId(vpc).peerVpcId(peer))
                 .vpcPeeringConnection().vpcPeeringConnectionId();
-        cleanup.register(() -> client.deleteVpcPeeringConnection(request -> request.vpcPeeringConnectionId(peering)));
 
         assertRefused("10.64.2.0/24", request -> request.vpcPeeringConnectionId(peering));
     }
@@ -80,11 +67,8 @@ class Ec2RouteInsideVpcIntegrationTest {
     @Test
     void aTransitGatewayIsRefusedForARouteInsideTheVpc() {
         String gateway = client.createTransitGateway(request -> {}).transitGateway().transitGatewayId();
-        cleanup.register(() -> client.deleteTransitGateway(request -> request.transitGatewayId(gateway)));
-        String attachment = client.createTransitGatewayVpcAttachment(request -> request.transitGatewayId(gateway)
-                .vpcId(vpc).subnetIds(subnet)).transitGatewayVpcAttachment().transitGatewayAttachmentId();
-        cleanup.register(() -> client.deleteTransitGatewayVpcAttachment(request -> request
-                .transitGatewayAttachmentId(attachment)));
+        client.createTransitGatewayVpcAttachment(request -> request.transitGatewayId(gateway).vpcId(vpc)
+                .subnetIds(subnet));
 
         assertRefused("10.64.3.0/24", request -> request.transitGatewayId(gateway));
         // Outside the VPC's blocks the same gateway is a target, as before.
@@ -98,7 +82,6 @@ class Ec2RouteInsideVpcIntegrationTest {
         String endpoint = client.createVpcEndpoint(request -> request.vpcId(vpc)
                 .serviceName("com.amazonaws.us-east-1.s3").vpcEndpointType(VpcEndpointType.GATEWAY))
                 .vpcEndpoint().vpcEndpointId();
-        cleanup.register(() -> client.deleteVpcEndpoints(request -> request.vpcEndpointIds(endpoint)));
 
         assertRefused("10.64.4.0/24", request -> request.vpcEndpointId(endpoint));
     }
@@ -129,7 +112,6 @@ class Ec2RouteInsideVpcIntegrationTest {
                 .serviceName("com.amazonaws.vpce.us-east-1.vpce-svc-0123456789abcdef0")
                 .vpcEndpointType(VpcEndpointType.GATEWAY_LOAD_BALANCER).subnetIds(subnet))
                 .vpcEndpoint().vpcEndpointId();
-        cleanup.register(() -> client.deleteVpcEndpoints(request -> request.vpcEndpointIds(endpoint)));
 
         client.createRoute(request -> request.routeTableId(table).destinationCidrBlock("10.64.7.0/24")
                 .vpcEndpointId(endpoint));
@@ -197,20 +179,15 @@ class Ec2RouteInsideVpcIntegrationTest {
     void anIpv6RouteInsideTheVpcsBlockIsHeldToTheSameRule() {
         String ipv6Vpc = client.createVpc(request -> request.cidrBlock("10.68.0.0/16")
                 .amazonProvidedIpv6CidrBlock(true)).vpc().vpcId();
-        cleanup.register(() -> client.deleteVpc(request -> request.vpcId(ipv6Vpc)));
         String block = client.describeVpcs(request -> request.vpcIds(ipv6Vpc)).vpcs().getFirst()
                 .ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock();
         // The block's network address is also the network address of its first smaller block.
         String inside = block.substring(0, block.indexOf('/')) + "/64";
         String ipv6Subnet = client.createSubnet(request -> request.vpcId(ipv6Vpc).cidrBlock("10.68.1.0/24"))
                 .subnet().subnetId();
-        cleanup.register(() -> client.deleteSubnet(request -> request.subnetId(ipv6Subnet)));
         String ipv6Table = client.createRouteTable(request -> request.vpcId(ipv6Vpc)).routeTable().routeTableId();
-        cleanup.register(() -> client.deleteRouteTable(request -> request.routeTableId(ipv6Table)));
         String eigw = client.createEgressOnlyInternetGateway(request -> request.vpcId(ipv6Vpc))
                 .egressOnlyInternetGateway().egressOnlyInternetGatewayId();
-        cleanup.register(() -> client.deleteEgressOnlyInternetGateway(request -> request
-                .egressOnlyInternetGatewayId(eigw)));
 
         Ec2Exception refused = assertThrows(Ec2Exception.class, () -> client.createRoute(request -> request
                 .routeTableId(ipv6Table).destinationIpv6CidrBlock(inside).egressOnlyInternetGatewayId(eigw)));
@@ -292,15 +269,11 @@ class Ec2RouteInsideVpcIntegrationTest {
     void theIpv6BlockOfTheVpcIsHeldToTheRulesOfTheLocalRoute() {
         String ipv6Vpc = client.createVpc(request -> request.cidrBlock("10.68.0.0/16")
                 .amazonProvidedIpv6CidrBlock(true)).vpc().vpcId();
-        cleanup.register(() -> client.deleteVpc(request -> request.vpcId(ipv6Vpc)));
         String block = client.describeVpcs(request -> request.vpcIds(ipv6Vpc)).vpcs().getFirst()
                 .ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock();
         String ipv6Table = createRouteTableIn(ipv6Vpc);
         String ipv6Gateway = client.createInternetGateway(request -> {}).internetGateway().internetGatewayId();
-        cleanup.register(() -> client.deleteInternetGateway(request -> request.internetGatewayId(ipv6Gateway)));
         client.attachInternetGateway(request -> request.internetGatewayId(ipv6Gateway).vpcId(ipv6Vpc));
-        cleanup.register(() -> client.detachInternetGateway(request -> request.internetGatewayId(ipv6Gateway)
-                .vpcId(ipv6Vpc)));
 
         for (RouteTable each : vpcRouteTables(ipv6Vpc)) {
             assertLocal(each, "10.68.0.0/16");
@@ -327,8 +300,6 @@ class Ec2RouteInsideVpcIntegrationTest {
         String block = association.ipv6CidrBlock();
         String eigw = client.createEgressOnlyInternetGateway(request -> request.vpcId(vpc))
                 .egressOnlyInternetGateway().egressOnlyInternetGatewayId();
-        cleanup.register(() -> client.deleteEgressOnlyInternetGateway(request -> request
-                .egressOnlyInternetGatewayId(eigw)));
         client.createRoute(request -> request.routeTableId(table).destinationIpv6CidrBlock("::/0")
                 .egressOnlyInternetGatewayId(eigw));
 
@@ -371,13 +342,9 @@ class Ec2RouteInsideVpcIntegrationTest {
     @Test
     void aRouteInAnotherVpcDoesNotKeepABlockOutOfThisOne() {
         String other = client.createVpc(request -> request.cidrBlock("10.71.0.0/16")).vpc().vpcId();
-        cleanup.register(() -> client.deleteVpc(request -> request.vpcId(other)));
         String otherTable = createRouteTableIn(other);
         String otherGateway = client.createInternetGateway(request -> {}).internetGateway().internetGatewayId();
-        cleanup.register(() -> client.deleteInternetGateway(request -> request.internetGatewayId(otherGateway)));
         client.attachInternetGateway(request -> request.internetGatewayId(otherGateway).vpcId(other));
-        cleanup.register(() -> client.detachInternetGateway(request -> request.internetGatewayId(otherGateway)
-                .vpcId(other)));
         client.createRoute(request -> request.routeTableId(otherTable).destinationCidrBlock("10.72.0.0/16")
                 .gatewayId(otherGateway));
 
@@ -397,9 +364,7 @@ class Ec2RouteInsideVpcIntegrationTest {
     }
 
     private String createRouteTableIn(String vpcId) {
-        String created = client.createRouteTable(request -> request.vpcId(vpcId)).routeTable().routeTableId();
-        cleanup.register(() -> client.deleteRouteTable(request -> request.routeTableId(created)));
-        return created;
+        return client.createRouteTable(request -> request.vpcId(vpcId)).routeTable().routeTableId();
     }
 
     private List<RouteTable> vpcRouteTables(String vpcId) {
@@ -438,17 +403,13 @@ class Ec2RouteInsideVpcIntegrationTest {
     }
 
     private String privateNatGateway() {
-        String nat = client.createNatGateway(request -> request.subnetId(subnet)
+        return client.createNatGateway(request -> request.subnetId(subnet)
                 .connectivityType(ConnectivityType.PRIVATE)).natGateway().natGatewayId();
-        cleanup.register(() -> client.deleteNatGateway(request -> request.natGatewayId(nat)));
-        return nat;
     }
 
     private String networkInterface(String subnetId) {
-        String eni = client.createNetworkInterface(request -> request.subnetId(subnetId))
+        return client.createNetworkInterface(request -> request.subnetId(subnetId))
                 .networkInterface().networkInterfaceId();
-        cleanup.register(() -> client.deleteNetworkInterface(request -> request.networkInterfaceId(eni)));
-        return eni;
     }
 
     private Route route(String destination) {

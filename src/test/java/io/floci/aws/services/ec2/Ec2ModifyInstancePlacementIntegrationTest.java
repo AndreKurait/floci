@@ -1,9 +1,7 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
@@ -29,20 +27,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** ModifyInstancePlacement: the placement group, tenancy, Dedicated Host and affinity of an instance. */
 @QuarkusTest
 class Ec2ModifyInstancePlacementIntegrationTest {
-    private static final String ACCOUNT = "555566668183";
     private static final Region REGION = Region.EU_NORTH_1;
     private static final String ZONE = "eu-north-1a";
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
-    private Ec2Client ec2;
-
-    @BeforeEach
-    void client() {
-        ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, REGION);
-        cleanup.register(ec2::close);
-    }
+    private final Ec2Client ec2 = account.client(Ec2Client.builder(), REGION);
 
     @Test
     void aStoppedInstanceMovesIntoAGroupToAnotherAndOut() {
@@ -167,7 +158,7 @@ class Ec2ModifyInstancePlacementIntegrationTest {
             assertAwsError("MissingParameter", 400, () -> modify(instance, nothing));
         }
         assertAwsError("UnsupportedOperation", 400, () -> modify(instance, change -> change.hostResourceGroupArn(
-                "arn:aws:resource-groups:eu-north-1:" + ACCOUNT + ":group/hosts")));
+                "arn:aws:resource-groups:eu-north-1:" + account.id() + ":group/hosts")));
         assertAwsError("InvalidInstanceID.NotFound", 400,
                 () -> modify("i-0123456789abcdef0", change -> change.tenancy("default")));
         assertPlaced(instance, "default", null, null);
@@ -202,33 +193,19 @@ class Ec2ModifyInstancePlacementIntegrationTest {
     }
 
     private String host(String type) {
-        String host = ec2.allocateHosts(request -> request.instanceType(type).availabilityZone(ZONE).quantity(1))
+        return ec2.allocateHosts(request -> request.instanceType(type).availabilityZone(ZONE).quantity(1))
                 .hostIds().getFirst();
-        cleanup.register(() -> ec2.releaseHosts(request -> request.hostIds(host)));
-        return host;
     }
 
     private PlacementGroup group(Consumer<CreatePlacementGroupRequest.Builder> settings) {
         String name = "moved-" + UUID.randomUUID();
-        PlacementGroup made = ec2.createPlacementGroup(request -> settings.accept(request.groupName(name)))
-                .placementGroup();
-        cleanup.register(() -> {
-            if (!ec2.describePlacementGroups(request -> request.filters(filter -> filter.name("group-name")
-                    .values(name))).placementGroups().isEmpty()) {
-                ec2.deletePlacementGroup(request -> request.groupName(name));
-            }
-        });
-        return made;
+        return ec2.createPlacementGroup(request -> settings.accept(request.groupName(name))).placementGroup();
     }
 
     private String launch(InstanceType type) {
         String launched = ec2.runInstances(request -> request.imageId("ami-0abcdef1234567890").instanceType(type)
                 .minCount(1).maxCount(1).placement(placement -> placement.availabilityZone(ZONE))).instances()
                 .getFirst().instanceId();
-        cleanup.register(() -> {
-            ec2.terminateInstances(request -> request.instanceIds(launched));
-            awaitState(launched, InstanceStateName.TERMINATED);
-        });
         awaitState(launched, InstanceStateName.RUNNING);
         return launched;
     }

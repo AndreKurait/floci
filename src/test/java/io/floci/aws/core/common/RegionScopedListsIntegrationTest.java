@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -265,8 +266,8 @@ class RegionScopedListsIntegrationTest {
         given().header("Authorization", auth(OTHER, "cognito-idp"))
                 .header("X-Amz-Target", "AWSCognitoIdentityProviderService.DescribeUserPoolDomain")
                 .contentType(COGNITO_JSON).body("{\"Domain\": \"" + domain + "\"}")
-            .when().post("/").then().statusCode(400)
-            .body("__type", endsWith("ResourceNotFoundException"));
+            .when().post("/").then().statusCode(200)
+            .body("DomainDescription", equalTo(Map.of()));
 
         // An ARN naming the pool's id under another region or account names another pool.
         String[] arn = poolArn.split(":", 6);

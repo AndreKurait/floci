@@ -248,6 +248,70 @@ class ElbV2ZoneBatchTest {
         assertTrue(frontends.addresses(balancer, null).isEmpty());
     }
 
+    /** Each call can wait for a pass over the routes of every namespace, one after another where the calls are. */
+    @Test
+    void aReleaseGivesUpTheRoutesOfAllZonesInOneCallAndBeforeAnInterfaceIsFree() {
+        LoadBalancer balancer = balancer();
+        manager.reconcile(balancer, () -> { });
+
+        manager.release(balancer, () -> { });
+
+        InOrder ordered = inOrder(firewall, routing, ec2);
+        ordered.verify(firewall).unregisterAll(List.of("eni-a", "eni-b", "eni-c"));
+        ordered.verify(routing).unregisterRest(ACCOUNT, REGION, List.of("eni-a", "eni-b", "eni-c"));
+        ordered.verify(ec2).releaseNetworkInterfaceFromService(REGION, "eni-a");
+        verify(routing, never()).unregister(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void aReleaseOfASingleInterfaceGivesUpOnlyWhatIsLeftOfItsRoutes() {
+        LoadBalancer balancer = balancer();
+        manager.reconcile(balancer, () -> { });
+        balancer.getBackendNetworkInterfaceIds().removeAll(List.of("eni-b", "eni-c"));
+
+        manager.release(balancer, () -> { });
+
+        verify(firewall).unregister("eni-a");
+        verify(routing).unregisterRest(ACCOUNT, REGION, List.of("eni-a"));
+        verify(routing, never()).unregister(anyString(), anyString(), anyString());
+        assertEquals(List.of(), balancer.getBackendNetworkInterfaceIds());
+    }
+
+    @Test
+    void aReleaseWaitsForNoMoreThanTheZoneInWhichAListenerIsJustClosing() throws Exception {
+        LoadBalancer balancer = balancer();
+        manager.reconcile(balancer, () -> { });
+        manager.selectFrontend("listener", BALANCER, 8443);
+        manager.publishFrontend("listener", BALANCER, 8443, this, new Backend(18443, false, () -> true));
+        steps.clear();
+        CompletableFuture<String> closing = new CompletableFuture<>();
+        CountDownLatch proceed = new CountDownLatch(1);
+        onStep = (step, zone) -> {
+            if (step.equals("publish") && closing.complete(zone)) {
+                await(proceed);
+            }
+        };
+        manager.forgetFrontend("listener");
+        CompletableFuture<Void> listener = CompletableFuture.runAsync(
+                () -> manager.withdrawFrontend("listener", this), Thread::startVirtualThread);
+        String first = "publish " + closing.get(10, TimeUnit.SECONDS);
+        Thread release = Thread.ofPlatform().start(() -> manager.release(balancer, () -> { }));
+        for (long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                release.getState() != Thread.State.BLOCKED && System.nanoTime() < until; ) {
+            Thread.sleep(5);
+        }
+        assertEquals(Thread.State.BLOCKED, release.getState(), "the release waits for the listener's turn");
+
+        proceed.countDown();
+        listener.get(10, TimeUnit.SECONDS);
+        release.join(TimeUnit.SECONDS.toMillis(10));
+
+        assertEquals(List.of(first, "publish a", "publish b", "publish c"),
+                steps.stream().filter(step -> step.startsWith("publish")).toList(),
+                "the zone that was closing, and then all of them once");
+        assertEquals(List.of(), balancer.getBackendNetworkInterfaceIds());
+    }
+
     @Test
     void aReleaseDuringTheConnectionLeavesNothingBehind() throws Exception {
         LoadBalancer balancer = balancer();

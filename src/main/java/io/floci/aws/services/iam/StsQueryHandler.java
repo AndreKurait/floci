@@ -65,8 +65,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -214,6 +216,10 @@ public class StsQueryHandler {
         if (validation != null) {
             return validation;
         }
+        Response policyArns = policyArnRefusal("AssumeRole", params, arn -> true);
+        if (policyArns != null) {
+            return policyArns;
+        }
         MfaOutcome mfa = authenticateMfa(params, iamAction, getParam(params, "RoleArn"));
         if (mfa.denial() != null) {
             return mfa.denial();
@@ -277,6 +283,11 @@ public class StsQueryHandler {
         if (collision != null) {
             return collision;
         }
+        Response missingPolicy = policyArnRefusal("AssumeRole", params,
+                arn -> iamService.managedSessionPolicyExists(roleArn, arn));
+        if (missingPolicy != null) {
+            return missingPolicy;
+        }
 
         Map<String, String> effectiveTags = StsSessionTags.inherit(sessionTags, inheritedTags);
         String sessionRoleArn = canonicalRoleArn(role, accountId, roleName);
@@ -288,8 +299,7 @@ public class StsQueryHandler {
         // these temporary credentials to the assumed role's account. The session records the
         // role's own ARN, path included: it is the session's aws:PrincipalArn, and it keeps naming
         // the role that issued the session even if a role of the same name replaces it later.
-        StsSessionPolicies.Resolved sessionPolicy = StsSessionPolicies.resolve(params, accountId,
-                AwsArnUtils.parse(sessionRoleArn).partition(), iamService);
+        StsSessionPolicies.Resolved sessionPolicy = StsSessionPolicies.resolve(params, sessionRoleArn, iamService);
         iamService.registerAssumeRoleSession(
                 accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration, sessionPolicy.inline(), callerAccountId,
                 sessionName, assumedRoleId,
@@ -985,6 +995,10 @@ public class StsQueryHandler {
         if (validation != null) {
             return validation;
         }
+        Response policyArns = policyArnRefusal("AssumeRoleWithWebIdentity", params, arn -> true);
+        if (policyArns != null) {
+            return policyArns;
+        }
         Response roleArnShape = validateIamRoleArn(getParam(params, "RoleArn"));
         if (roleArnShape != null) {
             return roleArnShape;
@@ -1098,6 +1112,11 @@ public class StsQueryHandler {
         Instant expiration = clock.instant().plusSeconds(claimedDuration == null ? durationSeconds
                 : Math.min(durationSeconds, claimedDuration));
 
+        Response missingPolicy = policyArnRefusal("AssumeRoleWithWebIdentity", params,
+                arn -> iamService.managedSessionPolicyExists(roleArn, arn));
+        if (missingPolicy != null) {
+            return missingPolicy;
+        }
         String sessionRoleArn = canonicalRoleArn(role, accountId, roleName);
         String assumedRoleArn = assumedRoleArn(sessionRoleArn, accountId, roleName, sessionName);
         String assumedRoleId = assumedRoleId(role, sessionName);
@@ -1108,8 +1127,7 @@ public class StsQueryHandler {
         String subject = verified != null ? verified.subject() : "web-identity-subject";
         String sourceIdentity = verified != null ? verified.sourceIdentity() : null;
 
-        StsSessionPolicies.Resolved sessionPolicy = StsSessionPolicies.resolve(params, accountId,
-                AwsArnUtils.parse(sessionRoleArn).partition(), iamService);
+        StsSessionPolicies.Resolved sessionPolicy = StsSessionPolicies.resolve(params, sessionRoleArn, iamService);
         iamService.registerSession(
                 accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration, sessionPolicy.inline(), callerAccountId,
                 sessionName, assumedRoleId, carriedTags,
@@ -1598,6 +1616,10 @@ public class StsQueryHandler {
         if (validation != null) {
             return validation;
         }
+        Response policyArns = policyArnRefusal("AssumeRoleWithSAML", params, arn -> true);
+        if (policyArns != null) {
+            return policyArns;
+        }
         String roleArn = getParam(params, "RoleArn");
         String principalArn = getParam(params, "PrincipalArn");
         int durationSeconds = getIntParam(params, "DurationSeconds", 3600);
@@ -1706,6 +1728,11 @@ public class StsQueryHandler {
         if (session.tooLarge()) {
             return session.refusal();
         }
+        Response missingPolicy = policyArnRefusal("AssumeRoleWithSAML", params,
+                arn -> iamService.managedSessionPolicyExists(getParam(params, "RoleArn"), arn));
+        if (missingPolicy != null) {
+            return missingPolicy;
+        }
 
         Instant requestedExpiration = clock.instant().plusSeconds(durationSeconds);
         Instant expiration = verified.expiration().isBefore(requestedExpiration) ? verified.expiration() : requestedExpiration;
@@ -1716,8 +1743,7 @@ public class StsQueryHandler {
         String assumedRoleArn = assumedRoleArn(sessionRoleArn, accountId, roleName, sessionName);
         String assumedRoleId = assumedRoleId(role, sessionName);
 
-        StsSessionPolicies.Resolved sessionPolicy = StsSessionPolicies.resolve(params, accountId,
-                AwsArnUtils.parse(sessionRoleArn).partition(), iamService);
+        StsSessionPolicies.Resolved sessionPolicy = StsSessionPolicies.resolve(params, sessionRoleArn, iamService);
         iamService.registerSession(accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration,
                 sessionPolicy.inline(), callerAccountId, sessionName, assumedRoleId, verified.principalTags(),
                 StsSessionTags.transitive(verified.principalTags(), verified.transitiveTagKeys(), Map.of()),
@@ -1769,6 +1795,10 @@ public class StsQueryHandler {
         if (validation != null) {
             return validation;
         }
+        Response policyArns = policyArnRefusal("GetFederationToken", params, arn -> true);
+        if (policyArns != null) {
+            return policyArns;
+        }
         StsSessionPolicies.checkFederatedInline(getParam(params, "Policy"));
         AssembledSession session = assembledSession("GetFederationToken", params);
         if (session.tooLarge()) {
@@ -1776,6 +1806,11 @@ public class StsQueryHandler {
         }
         String name = getParam(params, "Name");
         int durationSeconds = longTermTokenDuration(params);
+        Response missingPolicy = policyArnRefusal("GetFederationToken", params,
+                arn -> iamService.managedSessionPolicyExists(null, arn));
+        if (missingPolicy != null) {
+            return missingPolicy;
+        }
 
         String accessKeyId = "ASIA" + randomId(16);
         String secretKey = randomSecret(40);
@@ -1785,8 +1820,7 @@ public class StsQueryHandler {
         String federatedUserId = accountId + ":" + name;
         String federatedUserArn = regionResolver.buildGlobalArn("sts", accountId, StsResourceType.FEDERATED_USER.prefix() + name);
 
-        StsSessionPolicies.Resolved sessionPolicy = StsSessionPolicies.resolve(params, accountId,
-                AwsRegions.partitionFor(regionResolver.getRegion()), iamService);
+        StsSessionPolicies.Resolved sessionPolicy = StsSessionPolicies.resolve(params, null, iamService);
         // The session is scoped by its session policy within the permissions of the caller that
         // minted it, so the caller is recorded with it.
         iamService.registerIssuedSession(accessKeyId, secretKey, sessionToken, federatedUserArn, expiration,
@@ -2257,6 +2291,27 @@ public class StsQueryHandler {
         return AwsQueryLists.members(params, "Audience", null).stream()
                 .map(member -> Objects.requireNonNullElse(params.getFirst(member.prefix()), ""))
                 .toList();
+    }
+
+    /**
+     * The refusal of the managed session policies {@code operation}'s request names, where AWS's evaluation suite
+     * records STS refusing such a request ({@link StsPolicyArnAnswers}); null where it records none. Whether a policy
+     * exists is answered by {@code exists}: each handler asks it of every ARN, "it does", before anything else it
+     * reads, so only the number and the form of the ARNs are refused there, and asks again of the policies the session
+     * is to have once the caller may have it, so a caller the role does not trust learns nothing of its account's
+     * policies. Where the suite records it, it records neither order apart.
+     */
+    private Response policyArnRefusal(String operation, MultivaluedMap<String, String> params,
+                                      Predicate<String> exists) {
+        OptionalInt limit = StsRequestShapes.policyArnLimit(operation);
+        if (limit.isEmpty()) {
+            return null;
+        }
+        return StsPolicyArnAnswers.refusal(operation, managedSessionPolicyArns(params), limit.getAsInt(),
+                        exists)
+                .map(refusal -> AwsQueryResponse.error(refusal.code(), refusal.message(), AwsNamespaces.STS,
+                        refusal.status()))
+                .orElse(null);
     }
 
     /** The ARNs of the managed session policies the request names, whether or not a policy has them. */

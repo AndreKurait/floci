@@ -33,6 +33,8 @@ import static org.mockito.Mockito.when;
 class RedshiftDbIdentityProvisionerTest {
 
     private static final String BACKEND = "000000000000:warehouse";
+    /** What each sign-in begins with: the search path first, so no later name means an object of a user. */
+    private static final String SEARCH_PATH = "SET search_path = pg_catalog, pg_temp";
     private static final String SCHEMA_GRANT = "GRANT USAGE, CREATE ON SCHEMA public TO PUBLIC";
 
     private final RedshiftDbIdentityProvisioner provisioner =
@@ -48,7 +50,7 @@ class RedshiftDbIdentityProvisionerTest {
 
         assertEquals("role \"restricted\" does not exist", refused.getMessage());
         assertEquals("28000", refused.getSQLState());
-        assertEquals(List.of(SCHEMA_GRANT), executed, "it is neither created nor given a password");
+        assertEquals(List.of(SEARCH_PATH, SCHEMA_GRANT), executed, "it is neither created nor given a password");
     }
 
     @ParameterizedTest
@@ -60,7 +62,7 @@ class RedshiftDbIdentityProvisionerTest {
 
         assertEquals("role \"etl_readers\" is not permitted to log in", refused.getMessage());
         assertEquals("28000", refused.getSQLState());
-        assertEquals(List.of(SCHEMA_GRANT), executed);
+        assertEquals(List.of(SEARCH_PATH, SCHEMA_GRANT), executed);
     }
 
     /** PostgreSQL keeps the names that begin with pg_ for roles of its own. */
@@ -75,7 +77,7 @@ class RedshiftDbIdentityProvisionerTest {
 
         assertEquals("role \"pg_read_all_data\" is not permitted for IAM session handover", refused.getMessage());
         assertEquals("28000", refused.getSQLState());
-        assertEquals(List.of(SCHEMA_GRANT), executed);
+        assertEquals(List.of(SEARCH_PATH, SCHEMA_GRANT), executed);
     }
 
     @ParameterizedTest
@@ -106,7 +108,7 @@ class RedshiftDbIdentityProvisionerTest {
 
         assertEquals("role \"etl_writers\" does not exist", refused.getMessage());
         assertEquals("42704", refused.getSQLState());
-        assertEquals(List.of(SCHEMA_GRANT), executed);
+        assertEquals(List.of(SEARCH_PATH, SCHEMA_GRANT), executed);
     }
 
     @Test
@@ -118,7 +120,7 @@ class RedshiftDbIdentityProvisionerTest {
 
         assertEquals("restricted", prepared.databaseRole());
         assertNotNull(prepared.backendPassword(), "it logs in as itself, not as the master");
-        assertEquals(List.of(SCHEMA_GRANT, "GRANT \"etl_readers\" TO \"restricted\"",
+        assertEquals(List.of(SEARCH_PATH, SCHEMA_GRANT, "GRANT \"etl_readers\" TO \"restricted\"",
                 "ALTER ROLE \"restricted\" PASSWORD '" + prepared.backendPassword() + "'"), executed);
 
         executed.clear();

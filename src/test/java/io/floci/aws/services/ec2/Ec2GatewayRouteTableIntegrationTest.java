@@ -1,7 +1,6 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,16 +28,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class Ec2GatewayRouteTableIntegrationTest {
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
-    private Ec2Client ec2;
+    private final Ec2Client ec2 = account.client(Ec2Client.builder(), Region.US_WEST_2);
     private String vpc;
     private String gateway;
 
     @BeforeEach
     void aVpcWithAnInternetGateway() {
-        ec2 = AwsTestClients.create(Ec2Client.builder(), "555566668132", Region.US_WEST_2);
-        cleanup.register(ec2::close);
         vpc = vpc();
         gateway = internetGateway();
         attach(gateway);
@@ -89,7 +86,6 @@ class Ec2GatewayRouteTableIntegrationTest {
     @Test
     void aVirtualPrivateGatewayMovesToAnotherTable() {
         String vpn = ec2.createVpnGateway(request -> request.type(GatewayType.IPSEC_1)).vpnGateway().vpnGatewayId();
-        cleanup.register(() -> ec2.deleteVpnGateway(request -> request.vpnGatewayId(vpn)));
         ec2.attachVpnGateway(request -> request.vpnGatewayId(vpn).vpcId(vpc));
         String first = table(vpc);
         String second = table(vpc);
@@ -119,11 +115,8 @@ class Ec2GatewayRouteTableIntegrationTest {
         String subnet = subnet("10.98.1.0/24");
         String card = ec2.createNetworkInterface(request -> request.subnetId(subnet)).networkInterface()
                 .networkInterfaceId();
-        cleanup.register(() -> ec2.deleteNetworkInterface(request -> request.networkInterfaceId(card)));
         String vpn = ec2.createVpnGateway(request -> request.type(GatewayType.IPSEC_1)).vpnGateway().vpnGatewayId();
-        cleanup.register(() -> ec2.deleteVpnGateway(request -> request.vpnGatewayId(vpn)));
         ec2.attachVpnGateway(request -> request.vpnGatewayId(vpn).vpcId(vpc));
-        cleanup.register(() -> ec2.detachVpnGateway(request -> request.vpnGatewayId(vpn).vpcId(vpc)));
 
         String open = table(vpc);
         ec2.createRoute(request -> request.routeTableId(open).destinationCidrBlock("0.0.0.0/0").gatewayId(gateway));
@@ -193,37 +186,23 @@ class Ec2GatewayRouteTableIntegrationTest {
     }
 
     private String vpc() {
-        String made = ec2.createVpc(request -> request.cidrBlock("10.98.0.0/16")).vpc().vpcId();
-        cleanup.register(() -> ec2.deleteVpc(request -> request.vpcId(made)));
-        return made;
+        return ec2.createVpc(request -> request.cidrBlock("10.98.0.0/16")).vpc().vpcId();
     }
 
     private String internetGateway() {
-        String made = ec2.createInternetGateway().internetGateway().internetGatewayId();
-        cleanup.register(() -> ec2.deleteInternetGateway(request -> request.internetGatewayId(made)));
-        return made;
+        return ec2.createInternetGateway().internetGateway().internetGatewayId();
     }
 
     private void attach(String internetGateway) {
         ec2.attachInternetGateway(request -> request.internetGatewayId(internetGateway).vpcId(vpc));
-        cleanup.register(() -> {
-            if (!ec2.describeInternetGateways(request -> request.internetGatewayIds(internetGateway))
-                    .internetGateways().getFirst().attachments().isEmpty()) {
-                ec2.detachInternetGateway(request -> request.internetGatewayId(internetGateway).vpcId(vpc));
-            }
-        });
     }
 
     private String table(String ofVpc) {
-        String made = ec2.createRouteTable(request -> request.vpcId(ofVpc)).routeTable().routeTableId();
-        cleanup.register(() -> ec2.deleteRouteTable(request -> request.routeTableId(made)));
-        return made;
+        return ec2.createRouteTable(request -> request.vpcId(ofVpc)).routeTable().routeTableId();
     }
 
     private String subnet(String cidrBlock) {
-        String made = ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock(cidrBlock)).subnet().subnetId();
-        cleanup.register(() -> ec2.deleteSubnet(request -> request.subnetId(made)));
-        return made;
+        return ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock(cidrBlock)).subnet().subnetId();
     }
 
     private static Filter filter(String name, String value) {
