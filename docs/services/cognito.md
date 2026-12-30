@@ -242,12 +242,12 @@ AWS.
 
 | Action | Description |
 |--------|-------------|
-| CreateUserPoolClient | Creates an app client for a user pool, including optional generated secret handling. As on AWS, an `AllowedOAuthScopes` entry that no resource server of the pool defines fails with `ScopeDoesNotExistException`, and a `SupportedIdentityProviders` entry the pool does not have with `InvalidParameterException`, so create the resource server and the provider first (in a stack with `DependsOn`). |
+| CreateUserPoolClient | Creates an app client for a user pool, including optional generated secret handling. As on AWS, an `AllowedOAuthScopes` entry that no resource server of the pool defines fails with `ScopeDoesNotExistException`, and a `SupportedIdentityProviders` entry the pool does not have with `InvalidParameterException`, so create the resource server and the provider first (in a stack with `DependsOn`). `CallbackURLs` and `AllowedOAuthScopes` are stored without `AllowedOAuthFlowsUserPoolClient` as well, and have no effect until it is `true`. |
 | DescribeUserPoolClient | Returns the app client configuration, with [AWS's value for a setting that was never given](#settings-that-were-never-given). |
-| ListUserPoolClients | Lists app clients for a user pool, ordered by client id. Returns up to `MaxResults` clients (1 to 60; 60 when omitted) and a `NextToken` while more remain. |
+| ListUserPoolClients | Lists app clients for a user pool, ordered by client id. Returns up to `MaxResults` clients (0 to 60; 60 when 0 or omitted) and a `NextToken` while more remain. |
 | UpdateUserPoolClient | Updates an app client's settings. As on AWS, a setting the request omits is reset to its default, the one a new client gets. An omitted `ClientName` keeps the client's name, since the API documents no default for it. New scopes and providers have to exist as for `CreateUserPoolClient`; those the client has already stay. |
 | DeleteUserPoolClient | Deletes an app client from a user pool. |
-| AddUserPoolClientSecret | Adds a client secret to an app client, up to 2. A supplied `ClientSecret` must be 24 to 64 word characters; without one Floci generates the secret and returns its value. While a client has two, each request that has to prove the client's secret can use either, as on AWS. A client created without a secret has one from then on, and its requests need it; AWS takes the call only for a client created with a secret. |
+| AddUserPoolClientSecret | Adds a client secret to an app client, up to 2. A supplied `ClientSecret` must be 24 to 64 word characters, `+` or `-`; without one Floci generates the secret and returns its value. While a client has two, each request that has to prove the client's secret can use either, as on AWS. A client created without a secret has one from then on, and its requests need it; AWS takes the call only for a client created with a secret. |
 | ListUserPoolClientSecrets | Lists an app client's client secrets, without their values. |
 | DeleteUserPoolClientSecret | Deletes one of an app client's client secrets. The client's only secret cannot be deleted. Requests that use the deleted one are refused from then on, and those without one still are, also after the secret that the client was created with is deleted. |
 
@@ -409,7 +409,7 @@ always returns it.
 | Action | Description |
 |--------|-------------|
 | CreateUserPoolDomain | Creates a Cognito prefix domain, or a custom domain when `CustomDomainConfig.CertificateArn` is given. As on AWS, the certificate must exist in ACM in us-east-1 with status `ISSUED`; the domain is listed under the certificate's `InUseBy` until it is deleted. |
-| DescribeUserPoolDomain | Returns a domain's description, including `CloudFrontDistribution` for custom domains. |
+| DescribeUserPoolDomain | Returns a domain's description, including `CloudFrontDistribution` for custom domains. A prefix domain can be named by its AWS host name, too. As on AWS, the `DomainDescription` of a domain that does not exist is empty. |
 | UpdateUserPoolDomain | Replaces a custom domain's certificate or changes the managed login version in place. The domain keeps its `CloudFrontDistribution`, and its `InUseBy` entry moves to the new certificate. |
 | DeleteUserPoolDomain | Deletes a domain from its user pool. |
 
@@ -1068,8 +1068,7 @@ A stack sets the branding with `AWS::Cognito::UserPoolUICustomizationAttachment`
 | SetRiskConfiguration | Replaces the threat protection settings of a user pool, or of one app client. A call that gives no settings removes them. |
 | DescribeRiskConfiguration | Returns the settings of the user pool or app client itself. A client that uses the pool's has none of its own, so the answer leaves out `RiskConfiguration`. |
 
-Both need threat protection, as `AdminListUserAuthEvents` does, and fail with `UserPoolAddOnNotEnabledException`
-without it. Address ranges must be in CIDR notation.
+As on AWS, both actions work without threat protection. Address ranges must be in CIDR notation.
 
 An address in `BlockedIPRangeList` cannot sign in or sign up while the pool has `UserPoolTier`
 `PLUS` and `AdvancedSecurityMode` `ENFORCED`. The settings of the app client apply when it has any,
