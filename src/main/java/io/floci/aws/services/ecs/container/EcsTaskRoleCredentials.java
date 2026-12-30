@@ -3,6 +3,7 @@ package io.floci.aws.services.ecs.container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -231,7 +232,7 @@ public class EcsTaskRoleCredentials {
             return;
         }
         SessionCredential session = stored.getLast();
-        String roleId = session.getAssumedRoleId() == null ? null : session.getAssumedRoleId().split(":", 2)[0];
+        String roleId = CallerArns.roleId(session.getAssumedRoleId());
         Issued issued = new Issued(session, "/v2/credentials/" + UUID.randomUUID(), roleId,
                 new ArrayList<>(stored.subList(0, stored.size() - 1)), null);
         byPath.put(issued.path, issued);

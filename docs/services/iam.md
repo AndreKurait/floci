@@ -991,6 +991,7 @@ Admin for the calling account, `GetOpenIDConnectProvider` also returns its resol
 | ListSAMLProviderTags | Lists tags stored for a SAML identity provider. |
 
 A provider is identified by name, giving an ARN of the form `arn:aws:iam::<account>:saml-provider/<name>`.
+`<account>` is the caller's own account: an IAM user's or a role session's as much as a root user's.
 The name must match `[A-Za-z0-9+=,.@_-]{1,128}`, and creating the same name twice returns
 `EntityAlreadyExists`. An empty or unparseable metadata document returns `InvalidInput`. `Tags` on the
 create request are validated before anything is stored, so a request carrying more than 50 of them
@@ -1535,9 +1536,17 @@ the part Floci does not record.
 `GenerateServiceLastAccessedDetails` resolves the ARN first and returns `NoSuchEntity` for one that
 names nothing, rather than handing out a job ID that could never be meaningful. That resolution
 checks the whole ARN: an ARN whose account is not the caller's, or whose path is not the resolved
-entity's own, names no entity and is rejected rather than falling back to a same-named local one. A
+entity's own, names no entity and is rejected rather than falling back to a same-named local one. The
+caller's account is the one the calling user or the session's role belongs to. A
 job belongs to the account that created it, an unknown `JobId` is `NoSuchEntity`, and `Granularity`
 is validated against `SERVICE_LEVEL`/`ACTION_LEVEL` and echoed back as `JobType`.
+
+A report is read by who generated it. The [reference](https://docs.aws.amazon.com/IAM/latest/APIReference/API_GetServiceLastAccessedDetails.html)
+has it that the `JobId` "must be used by the same role within a session, or by the same user", and to every other
+principal of the account, its root user among them, the job does not exist: `NoSuchEntity` on
+both readers. Any session of the role that generated a report reads it. A key IAM does not hold, such as `test`, is the
+account's root user here as elsewhere. A job stored before Floci kept who generated it is still read by its whole
+account.
 
 Declared constraints are read before any of those lookups, because the validation AWS runs ahead of
 an operation never reaches its store: a request that breaks one is a 400 whether or not the job or

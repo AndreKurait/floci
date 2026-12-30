@@ -67,6 +67,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -212,14 +213,14 @@ public class IamQueryHandler {
             case "ListMFADeviceTags" -> handleListMFADeviceTags(params);
 
             // Identity providers & server certificates
-            case "ListSAMLProviders" -> handleListSAMLProviders(authorization);
-            case "CreateSAMLProvider" -> handleCreateSAMLProvider(params, authorization);
-            case "GetSAMLProvider" -> handleGetSAMLProvider(params, authorization);
-            case "UpdateSAMLProvider" -> handleUpdateSAMLProvider(params, authorization);
-            case "DeleteSAMLProvider" -> handleDeleteSAMLProvider(params, authorization);
-            case "TagSAMLProvider" -> handleTagSAMLProvider(params, authorization);
-            case "UntagSAMLProvider" -> handleUntagSAMLProvider(params, authorization);
-            case "ListSAMLProviderTags" -> handleListSAMLProviderTags(params, authorization);
+            case "ListSAMLProviders" -> handleListSAMLProviders();
+            case "CreateSAMLProvider" -> handleCreateSAMLProvider(params);
+            case "GetSAMLProvider" -> handleGetSAMLProvider(params);
+            case "UpdateSAMLProvider" -> handleUpdateSAMLProvider(params);
+            case "DeleteSAMLProvider" -> handleDeleteSAMLProvider(params);
+            case "TagSAMLProvider" -> handleTagSAMLProvider(params);
+            case "UntagSAMLProvider" -> handleUntagSAMLProvider(params);
+            case "ListSAMLProviderTags" -> handleListSAMLProviderTags(params);
             case "ListOpenIDConnectProviders" -> handleListOpenIDConnectProviders(params);
             case "CreateOpenIDConnectProvider" -> handleCreateOpenIDConnectProvider(params);
             case "GetOpenIDConnectProvider" -> handleGetOpenIDConnectProvider(params);
@@ -380,15 +381,15 @@ public class IamQueryHandler {
             case "GetContextKeysForPrincipalPolicy" -> handleGetContextKeysForPrincipalPolicy(params);
 
             // Last-Accessed Reporting (Access Advisor)
-            case "GenerateServiceLastAccessedDetails" -> handleGenerateServiceLastAccessedDetails(params, authorization);
-            case "GetServiceLastAccessedDetails" -> handleGetServiceLastAccessedDetails(params, authorization);
+            case "GenerateServiceLastAccessedDetails" -> handleGenerateServiceLastAccessedDetails(params);
+            case "GetServiceLastAccessedDetails" -> handleGetServiceLastAccessedDetails(params);
             case "GetServiceLastAccessedDetailsWithEntities" ->
-                    handleGetServiceLastAccessedDetailsWithEntities(params, authorization);
+                    handleGetServiceLastAccessedDetailsWithEntities(params);
             case "GenerateOrganizationsAccessReport" ->
-                    handleGenerateOrganizationsAccessReport(params, authorization);
+                    handleGenerateOrganizationsAccessReport(params);
             case "GetOrganizationsAccessReport" ->
-                    handleGetOrganizationsAccessReport(params, authorization);
-            case "ListPoliciesGrantingServiceAccess" -> handleListPoliciesGrantingServiceAccess(params, authorization);
+                    handleGetOrganizationsAccessReport(params);
+            case "ListPoliciesGrantingServiceAccess" -> handleListPoliciesGrantingServiceAccess(params);
 
             // Delegation requests
             case "CreateDelegationRequest" -> handleCreateDelegationRequest(params);
@@ -742,26 +743,26 @@ public class IamQueryHandler {
                 .build();
     }
 
-    private Response handleListSAMLProviders(String authorization) {
+    private Response handleListSAMLProviders() {
         XmlBuilder xml = new XmlBuilder().start("SAMLProviderList");
-        for (SAMLProvider provider : samlProviderService.list(accountResolver.resolve(authorization))) {
+        for (SAMLProvider provider : samlProviderService.list(regionResolver.getAccountId())) {
             xml.start("member").elem("Arn", provider.getArn()).end("member");
         }
         xml.end("SAMLProviderList");
         return Response.ok(AwsQueryResponse.envelope("ListSAMLProviders", AwsNamespaces.IAM, xml.build())).build();
     }
 
-    private Response handleCreateSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
+    private Response handleCreateSAMLProvider(MultivaluedMap<String, String> params) {
         SAMLProvider provider = samlProviderService.create(regionResolver.getPartition(),
-                accountResolver.resolve(authorization), getParam(params, "Name"),
+                regionResolver.getAccountId(), getParam(params, "Name"),
                 getParam(params, "SAMLMetadataDocument"), extractTags(params, false));
         return Response.ok(AwsQueryResponse.envelope("CreateSAMLProvider", AwsNamespaces.IAM,
                 new XmlBuilder().elem("SAMLProviderArn", provider.getArn())
                         .raw(tagsElement(new TreeMap<>(provider.getTags()))).build())).build();
     }
 
-    private Response handleGetSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleGetSAMLProvider(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         SAMLProvider provider = samlProviderService.getForAccount(accountId, getParam(params, "SAMLProviderArn"));
         // AWS returns the document as uploaded. Providers stored before it was kept fall back to
         // a minimal document rebuilt from the entity ID and certificate.
@@ -775,34 +776,34 @@ public class IamQueryHandler {
                         .raw(tagsElement(new TreeMap<>(provider.getTags()))).build())).build();
     }
 
-    private Response handleUpdateSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleUpdateSAMLProvider(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         SAMLProvider provider = samlProviderService.update(accountId,
                 getParam(params, "SAMLProviderArn"), getParam(params, "SAMLMetadataDocument"));
         return Response.ok(AwsQueryResponse.envelope("UpdateSAMLProvider", AwsNamespaces.IAM,
                 new XmlBuilder().elem("SAMLProviderArn", provider.getArn()).build())).build();
     }
 
-    private Response handleDeleteSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleDeleteSAMLProvider(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         samlProviderService.delete(accountId, getParam(params, "SAMLProviderArn"));
         return Response.ok(AwsQueryResponse.envelopeNoResult("DeleteSAMLProvider", AwsNamespaces.IAM)).build();
     }
 
-    private Response handleTagSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleTagSAMLProvider(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         samlProviderService.tag(accountId, getParam(params, "SAMLProviderArn"), extractTags(params, false));
         return Response.ok(AwsQueryResponse.envelopeNoResult("TagSAMLProvider", AwsNamespaces.IAM)).build();
     }
 
-    private Response handleUntagSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleUntagSAMLProvider(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         samlProviderService.untag(accountId, getParam(params, "SAMLProviderArn"), extractTagKeys(params));
         return Response.ok(AwsQueryResponse.envelopeNoResult("UntagSAMLProvider", AwsNamespaces.IAM)).build();
     }
 
-    private Response handleListSAMLProviderTags(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleListSAMLProviderTags(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         return pagedTags("ListSAMLProviderTags",
                 samlProviderService.listTags(accountId, getParam(params, "SAMLProviderArn")), params);
     }
@@ -2831,9 +2832,8 @@ public class IamQueryHandler {
      * here rather than recomputed per read. The ARN is resolved first, because AWS answers
      * {@code NoSuchEntity} for one that names nothing.
      */
-    private Response handleGenerateServiceLastAccessedDetails(MultivaluedMap<String, String> params,
-                                                              String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleGenerateServiceLastAccessedDetails(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         String arn = requireParam(params, "Arn");
         // The same rule as the readers below: the granularity is a declared enum, so it is read
         // before the ARN is resolved rather than inside the generate it is passed to.
@@ -2842,10 +2842,22 @@ public class IamQueryHandler {
         // Already sorted and expanded, including the wildcard and NotAction grants that name no
         // namespace of their own.
         List<String> granted = policyEvaluator.servicesGrantedBy(target.policyDocuments());
-        ServiceLastAccessedJob job = serviceLastAccessedService.generate(accountId, arn,
+        ServiceLastAccessedJob job = serviceLastAccessedService.generate(accountId, reportReader(accountId), arn,
                 params.getFirst("Granularity"), granted, target.entities());
         return Response.ok(AwsQueryResponse.envelope("GenerateServiceLastAccessedDetails", AwsNamespaces.IAM,
                 new XmlBuilder().elem("JobId", job.getJobId()).build())).build();
+    }
+
+    /**
+     * Who signs the request, as the one a report is generated for and read by: a user or, whatever its session, a role
+     * by its unique ID, and the account for its root user, whom a key IAM does not hold acts as.
+     */
+    private String reportReader(String accountId) {
+        IamService.CallerArns caller = iamService.resolveCallerArns(requestContext.getAccessKeyId()).orElse(null);
+        if (caller == null) {
+            return accountId;
+        }
+        return Objects.requireNonNullElse(caller.userOrRoleId(), caller.principalArn());
     }
 
     /**
@@ -2854,12 +2866,11 @@ public class IamQueryHandler {
      * than omitting the service. Floci records no access, so every entry here is that "no attempt"
      * shape, over the service list captured when the job ran.
      */
-    private Response handleGetServiceLastAccessedDetails(MultivaluedMap<String, String> params,
-                                                         String authorization) {
+    private Response handleGetServiceLastAccessedDetails(MultivaluedMap<String, String> params) {
         String jobId = validatedJobId(params);
         validatePagingInputs("GetServiceLastAccessedDetails", params);
-        ServiceLastAccessedJob job = serviceLastAccessedService.get(
-                accountResolver.resolve(authorization), jobId);
+        String accountId = regionResolver.getAccountId();
+        ServiceLastAccessedJob job = serviceLastAccessedService.get(accountId, jobId, reportReader(accountId));
         Page<String> page = paginate("GetServiceLastAccessedDetails", job.getServiceNamespaces(), Function.identity(), params);
         XmlBuilder xml = new XmlBuilder()
                 .elem("JobStatus", "COMPLETED")
@@ -2891,10 +2902,9 @@ public class IamQueryHandler {
      * unreachable here: it reports concurrent generations for the account, and a Floci job is
      * complete the moment it is created, so two can never overlap.
      */
-    private Response handleGenerateOrganizationsAccessReport(MultivaluedMap<String, String> params,
-                                                             String authorization) {
+    private Response handleGenerateOrganizationsAccessReport(MultivaluedMap<String, String> params) {
         OrganizationsAccessReportJob job = organizationsAccessReportService.generate(
-                accountResolver.resolve(authorization), requireParam(params, "EntityPath"),
+                regionResolver.getAccountId(), requireParam(params, "EntityPath"),
                 params.getFirst("OrganizationsPolicyId"));
         return Response.ok(AwsQueryResponse.envelope("GenerateOrganizationsAccessReport",
                 AwsNamespaces.IAM,
@@ -2912,15 +2922,14 @@ public class IamQueryHandler {
      * path naming something outside the organization lands, the operation publishing no
      * synchronous error for one.
      */
-    private Response handleGetOrganizationsAccessReport(MultivaluedMap<String, String> params,
-                                                        String authorization) {
+    private Response handleGetOrganizationsAccessReport(MultivaluedMap<String, String> params) {
         String jobId = validatedJobId(params);
         // Read before the lookup, because a value outside the enum is a bad request whether or not
         // the job exists: validating it after would answer NoSuchEntity for a request AWS rejects.
         String sortKey = validatedSortKey(params);
         validatePagingInputs("GetOrganizationsAccessReport", params);
         OrganizationsAccessReportJob job = organizationsAccessReportService.get(
-                accountResolver.resolve(authorization), jobId);
+                regionResolver.getAccountId(), jobId);
         XmlBuilder xml = new XmlBuilder()
                 .elem("JobStatus", job.getJobStatus())
                 .elem("JobCreationDate", isoDate(job.getJobCreationDate()))
@@ -3111,13 +3120,12 @@ public class IamQueryHandler {
      * or role report that entity itself. {@code LastAuthenticated} stays absent throughout, since
      * Floci records no access.
      */
-    private Response handleGetServiceLastAccessedDetailsWithEntities(MultivaluedMap<String, String> params,
-                                                                     String authorization) {
+    private Response handleGetServiceLastAccessedDetailsWithEntities(MultivaluedMap<String, String> params) {
         String jobId = validatedJobId(params);
         String namespace = requireParam(params, "ServiceNamespace");
         validatePagingInputs("GetServiceLastAccessedDetailsWithEntities", params);
-        ServiceLastAccessedJob job = serviceLastAccessedService.get(
-                accountResolver.resolve(authorization), jobId);
+        String accountId = regionResolver.getAccountId();
+        ServiceLastAccessedJob job = serviceLastAccessedService.get(accountId, jobId, reportReader(accountId));
         requireReadableNamespace(namespace, job);
         // The report named the services it covers, so an entity is only reported for one of those.
         List<ServiceLastAccessedEntity> reported = job.getServiceNamespaces().contains(namespace)
@@ -3149,9 +3157,8 @@ public class IamQueryHandler {
      * it purely over permissions-policy logic, so it is answered from the identity's policies as
      * they stand.
      */
-    private Response handleListPoliciesGrantingServiceAccess(MultivaluedMap<String, String> params,
-                                                             String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleListPoliciesGrantingServiceAccess(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         String arn = requireParam(params, "Arn");
         // The vendored request shape carries the member now, so the declared constraints are read
         // ahead of this method: an absent list is the required member it declares, a list over 200

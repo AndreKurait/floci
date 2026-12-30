@@ -7924,6 +7924,19 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             return TYPE_USER.equals(principalType) || TYPE_ASSUMED_ROLE.equals(principalType) ? principalArn : null;
         }
 
+        /**
+         * The unique ID of the IAM user or role this caller is, a role's for one of its sessions. Null for a caller
+         * that has none, an account's root say.
+         */
+        public String userOrRoleId() {
+            return TYPE_ASSUMED_ROLE.equals(principalType) ? roleId(userId) : userId;
+        }
+
+        /** The unique ID of the role a session is of: its own is the role's and its name, {@code AROA...:my-session}. */
+        public static String roleId(String assumedRoleId) {
+            return assumedRoleId == null ? null : assumedRoleId.split(":", 2)[0];
+        }
+
         /** A caller without stored principal tags, including account-root and federated identities. */
         public CallerArns(String callerArn, String principalArn, String principalType, String userId,
                           String userName, boolean permissionsBoundary) {

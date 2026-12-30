@@ -132,7 +132,7 @@ class EksWorkerAuthentication {
         }
         // A role session's unique id is its role's, then the session's name: "AROA...:my-session".
         int colon = caller.userId().indexOf(':');
-        String principalId = role && colon > 0 ? caller.userId().substring(0, colon) : caller.userId();
+        String principalId = caller.userOrRoleId();
         String sessionName = role && colon > 0 ? caller.userId().substring(colon + 1) : "";
         Optional<AccessEntry> entry = entries.standardEntry(cluster, account, caller.principalArn(), principalId);
         if (entry.isEmpty() || entry.get().username() == null) {
