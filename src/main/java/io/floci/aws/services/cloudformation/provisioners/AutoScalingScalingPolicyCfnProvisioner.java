@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.autoscaling.model.ScalingPolicy;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -22,7 +23,7 @@ import java.util.Set;
  * at create time and rewrites the policy in place. AutoScalingGroupName is createOnly: another group
  * gets a new policy, and the one on the old group is deleted once the stack update is done.
  * MetricAggregationType, PredictiveScalingConfiguration and the whole of TargetTrackingConfiguration
- * are stored on the policy and described as given; Floci scales a group by a policy only when
+ * are stored on the policy and described; Floci scales a group by a policy only when
  * ExecutePolicy asks for it, so none of them acts on the group. A property left out of the template
  * clears what the policy held. A failed stack update rolls the policy back by rewriting the
  * previous template's properties.
@@ -81,11 +82,15 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
             }
         }
         String adjustmentType = ctx.resolveOptional(props, "AdjustmentType");
+        String policyType = ctx.resolveOptional(props, "PolicyType");
+        PredictiveScalingConfiguration predictive = AutoScalingService.predictiveScalingConfiguration(
+                resolved(props, "PredictiveScalingConfiguration", ctx));
         if (!ctx.takesFormerValues()) {
-            autoScalingService.requireAdjustmentType(ctx.region(), asgName, policyName, adjustmentType);
+            autoScalingService.requireNewSettings(ctx.region(), asgName, policyName, policyType, adjustmentType,
+                    predictive);
         }
         ScalingPolicy policy = autoScalingService.putScalingPolicy(ctx.region(), asgName, policyName,
-                ctx.resolveOptional(props, "PolicyType"),
+                policyType,
                 adjustmentType,
                 nullableInt(ctx.resolveOptional(props, "ScalingAdjustment")),
                 nullableInt(ctx.resolveOptional(props, "Cooldown")),
@@ -94,7 +99,7 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
                 new ScalingPolicy.Steps(stepAdjustments(props, ctx),
                         nullableInt(ctx.resolveOptional(props, "MinAdjustmentMagnitude")),
                         ctx.resolveOptional(props, "MetricAggregationType"), null),
-                predictiveScaling(props, ctx));
+                predictive);
         r.getAttributes().put("PolicyName", policyName);
         return policy;
     }
@@ -155,42 +160,6 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
         return steps;
     }
 
-    private static ScalingPolicy.PredictiveScalingConfiguration predictiveScaling(JsonNode props, ProvisionContext ctx) {
-        JsonNode node = resolved(props, "PredictiveScalingConfiguration", ctx);
-        if (node == null) {
-            return null;
-        }
-        ScalingPolicy.PredictiveScalingConfiguration configuration = new ScalingPolicy.PredictiveScalingConfiguration();
-        configuration.setMode(text(node, "Mode", ctx));
-        configuration.setMaxCapacityBreachBehavior(text(node, "MaxCapacityBreachBehavior", ctx));
-        configuration.setSchedulingBufferTime(nullableInt(text(node, "SchedulingBufferTime", ctx)));
-        configuration.setMaxCapacityBuffer(nullableInt(text(node, "MaxCapacityBuffer", ctx)));
-        List<ScalingPolicy.PredictiveScalingMetricSpecification> specifications = new ArrayList<>();
-        JsonNode list = node.get("MetricSpecifications");
-        if (list != null && list.isArray()) {
-            for (JsonNode item : list) {
-                ScalingPolicy.PredictiveScalingMetricSpecification specification =
-                        new ScalingPolicy.PredictiveScalingMetricSpecification();
-                specification.setTargetValue(nullableDouble(text(item, "TargetValue", ctx), "TargetValue"));
-                specification.setPredefinedMetricPairSpecification(
-                        predefinedMetric(item.get("PredefinedMetricPairSpecification"), ctx));
-                specification.setPredefinedScalingMetricSpecification(
-                        predefinedMetric(item.get("PredefinedScalingMetricSpecification"), ctx));
-                specification.setPredefinedLoadMetricSpecification(
-                        predefinedMetric(item.get("PredefinedLoadMetricSpecification"), ctx));
-                specification.setCustomizedScalingMetricDataQueries(
-                        customizedQueries(item.get("CustomizedScalingMetricSpecification"), ctx));
-                specification.setCustomizedLoadMetricDataQueries(
-                        customizedQueries(item.get("CustomizedLoadMetricSpecification"), ctx));
-                specification.setCustomizedCapacityMetricDataQueries(
-                        customizedQueries(item.get("CustomizedCapacityMetricSpecification"), ctx));
-                specifications.add(specification);
-            }
-        }
-        configuration.setMetricSpecifications(specifications);
-        return configuration;
-    }
-
     private static ScalingPolicy.PredefinedMetricSpecification predefinedMetric(JsonNode node, ProvisionContext ctx) {
         if (node == null || node.isNull()) {
             return null;
@@ -199,11 +168,6 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
         specification.setPredefinedMetricType(text(node, "PredefinedMetricType", ctx));
         specification.setResourceLabel(text(node, "ResourceLabel", ctx));
         return specification;
-    }
-
-    private static List<ScalingPolicy.TargetTrackingMetricDataQuery> customizedQueries(
-            JsonNode specification, ProvisionContext ctx) {
-        return specification == null ? new ArrayList<>() : metricDataQueries(specification.get("MetricDataQueries"), ctx);
     }
 
     private static List<ScalingPolicy.TargetTrackingMetricDataQuery> metricDataQueries(

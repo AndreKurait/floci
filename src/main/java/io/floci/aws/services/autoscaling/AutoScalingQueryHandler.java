@@ -7,9 +7,13 @@ import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.AwsQueryLists.IndexedMember;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.AwsRequestIds;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.QueryJson;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.services.applicationautoscaling.PredictiveScalingForecaster;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration;
 import io.floci.aws.services.autoscaling.AutoScalingService.AutoScalingInstanceDetails;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
@@ -35,9 +39,11 @@ import io.floci.aws.services.autoscaling.model.WarmPoolConfiguration;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -57,6 +63,7 @@ import java.util.Set;
 @ApplicationScoped
 public class AutoScalingQueryHandler {
 
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Logger LOG = Logger.getLogger(AutoScalingQueryHandler.class);
     private static final String NS = AwsNamespaces.AUTOSCALING;
     private static final DateTimeFormatter ISO_FMT =
@@ -66,14 +73,17 @@ public class AutoScalingQueryHandler {
     private final AutoScalingNotifications notifications;
     private final AutoScalingReconciler reconciler;
     private final AutoScalingInstanceLauncher launcher;
+    private final PredictiveScalingForecasts forecasts;
 
     @Inject
     AutoScalingQueryHandler(AutoScalingService service, AutoScalingNotifications notifications,
-                            AutoScalingReconciler reconciler, AutoScalingInstanceLauncher launcher) {
+                            AutoScalingReconciler reconciler, AutoScalingInstanceLauncher launcher,
+                            PredictiveScalingForecasts forecasts) {
         this.service = service;
         this.notifications = notifications;
         this.reconciler = reconciler;
         this.launcher = launcher;
+        this.forecasts = forecasts;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> p, String region) {
@@ -139,6 +149,7 @@ public class AutoScalingQueryHandler {
                 case "DeletePolicy"                 -> handleDeletePolicy(p, region);
                 case "ExecutePolicy"                -> handleExecutePolicy(p, region);
                 case "DescribePolicies"             -> handleDescribePolicies(p, region);
+                case "GetPredictiveScalingForecast" -> handleGetPredictiveScalingForecast(p, region);
                 case "PutScheduledUpdateGroupAction" -> handlePutScheduledUpdateGroupAction(p, region);
                 case "DeleteScheduledAction"         -> handleDeleteScheduledAction(p, region);
                 case "DescribeScheduledActions"      -> handleDescribeScheduledActions(p, region);
@@ -1349,9 +1360,11 @@ public class AutoScalingQueryHandler {
         ScalingPolicy.Steps steps = new ScalingPolicy.Steps(parseStepAdjustments(p),
                 parseOptionalInt(p.getFirst("MinAdjustmentMagnitude"), "MinAdjustmentMagnitude"),
                 p.getFirst("MetricAggregationType"), nullableBoolParam(p, "Enabled"));
-        ScalingPolicy.PredictiveScalingConfiguration predictive = parsePredictiveScalingConfiguration(p);
-        service.requireAdjustmentType(region, group, name, adjustmentType);
-        ScalingPolicy policy = service.putScalingPolicy(region, group, name, p.getFirst("PolicyType"), adjustmentType,
+        PredictiveScalingConfiguration predictive = parsePredictiveScalingConfiguration(p);
+        AutoScalingRequestShapes.check("PutScalingPolicy", p);
+        String type = p.getFirst("PolicyType");
+        service.requireNewSettings(region, group, name, type, adjustmentType, predictive);
+        ScalingPolicy policy = service.putScalingPolicy(region, group, name, type, adjustmentType,
                 scalingAdjustment, cooldown, warmup, targetTracking, steps, predictive);
         return ok(new XmlBuilder()
                 .start("PutScalingPolicyResponse", NS)
@@ -1362,6 +1375,21 @@ public class AutoScalingQueryHandler {
                   .end("PutScalingPolicyResult")
                   .raw(AwsQueryResponse.responseMetadata())
                 .end("PutScalingPolicyResponse").build());
+    }
+
+    /** The one boolean member of the configuration is read as every other of a request, {@code 1} and {@code 0} too. */
+    private static PredictiveScalingConfiguration parsePredictiveScalingConfiguration(
+            MultivaluedMap<String, String> p) {
+        MultivaluedMap<String, String> given = new MultivaluedHashMap<>();
+        p.forEach((name, values) -> {
+            if (name.startsWith("PredictiveScalingConfiguration.")) {
+                String value = values.getFirst();
+                given.putSingle(name, !name.endsWith(".ReturnData") ? value
+                        : String.valueOf(parseOptionalBoolean(value)));
+            }
+        });
+        return AutoScalingService.predictiveScalingConfiguration(
+                QueryJson.read(given, MAPPER, member -> "string").path("PredictiveScalingConfiguration"));
     }
 
     private List<ScalingPolicy.StepAdjustment> parseStepAdjustments(MultivaluedMap<String, String> p) {
@@ -1438,7 +1466,10 @@ public class AutoScalingQueryHandler {
                 xml.elem("EstimatedInstanceWarmup", String.valueOf(policy.getEstimatedInstanceWarmup()));
             }
             appendTargetTrackingConfigurationXml(xml, policy.getTargetTrackingConfiguration());
-            appendPredictiveScalingConfigurationXml(xml, policy.getPredictiveScalingConfiguration());
+            if (policy.getPredictiveScalingConfiguration() != null) {
+                QueryJson.write(xml, "PredictiveScalingConfiguration",
+                        MAPPER.valueToTree(policy.getPredictiveScalingConfiguration()));
+            }
             xml.end("member");
         }
         xml.end("ScalingPolicies")
@@ -1446,6 +1477,48 @@ public class AutoScalingQueryHandler {
            .raw(AwsQueryResponse.responseMetadata())
            .end("DescribePoliciesResponse");
         return ok(xml.build());
+    }
+
+    private Response handleGetPredictiveScalingForecast(MultivaluedMap<String, String> p, String region) {
+        AutoScalingRequestShapes.check("GetPredictiveScalingForecast", p);
+        Instant start = parseInstant("StartTime", p.getFirst("StartTime"));
+        Instant end = parseInstant("EndTime", p.getFirst("EndTime"));
+        List<String> missing = new ArrayList<>();
+        if (start == null) {
+            missing.add(SmithyValidationErrors.notNull("startTime"));
+        }
+        if (end == null) {
+            missing.add(SmithyValidationErrors.notNull("endTime"));
+        }
+        if (!missing.isEmpty()) {
+            throw SmithyValidationErrors.validationError(missing);
+        }
+        PredictiveScalingForecaster.Forecast forecast = forecasts.forecast(region,
+                p.getFirst("AutoScalingGroupName"), p.getFirst("PolicyName"), start, end);
+        XmlBuilder xml = new XmlBuilder()
+                .start("GetPredictiveScalingForecastResponse", NS)
+                  .start("GetPredictiveScalingForecastResult")
+                    .start("LoadForecast").start("member");
+        appendSeries(xml, forecast.timestamps(), forecast.load());
+        QueryJson.write(xml, "MetricSpecification", MAPPER.valueToTree(forecast.specification()));
+        xml.end("member").end("LoadForecast").start("CapacityForecast");
+        appendSeries(xml, forecast.timestamps(), forecast.capacity());
+        xml.end("CapacityForecast");
+        // AWS leaves the time out while it has made no forecast. Floci makes one at each request.
+        if (forecast.load().stream().anyMatch(load -> !load.isNaN())) {
+            xml.elem("UpdateTime", ISO_FMT.format(Instant.now()));
+        }
+        return ok(xml.end("GetPredictiveScalingForecastResult")
+                  .raw(AwsQueryResponse.responseMetadata())
+                .end("GetPredictiveScalingForecastResponse").build());
+    }
+
+    private static void appendSeries(XmlBuilder xml, List<Instant> timestamps, List<Double> values) {
+        xml.start("Timestamps");
+        timestamps.forEach(timestamp -> xml.elem("member", ISO_FMT.format(timestamp)));
+        xml.end("Timestamps").start("Values");
+        values.forEach(value -> xml.elem("member", String.valueOf(value)));
+        xml.end("Values");
     }
 
     private static final String TTC = "TargetTrackingConfiguration.";
@@ -1665,137 +1738,6 @@ public class AutoScalingQueryHandler {
             }
             xml.end("member");
         }
-        xml.end(element);
-    }
-
-    private static final String PSC = "PredictiveScalingConfiguration.";
-    private static final String PSC_SPECS = PSC + "MetricSpecifications.member.";
-
-    private ScalingPolicy.PredictiveScalingConfiguration parsePredictiveScalingConfiguration(
-            MultivaluedMap<String, String> p) {
-        String mode = p.getFirst(PSC + "Mode");
-        String breachBehavior = p.getFirst(PSC + "MaxCapacityBreachBehavior");
-        Integer schedulingBufferTime = parseOptionalInt(
-                p.getFirst(PSC + "SchedulingBufferTime"), PSC + "SchedulingBufferTime");
-        Integer maxCapacityBuffer = parseOptionalInt(
-                p.getFirst(PSC + "MaxCapacityBuffer"), PSC + "MaxCapacityBuffer");
-        List<ScalingPolicy.PredictiveScalingMetricSpecification> specifications = new ArrayList<>();
-        for (int i = 1; hasParameterWithPrefix(p, PSC_SPECS + i + "."); i++) {
-            specifications.add(parsePredictiveMetricSpecification(p, PSC_SPECS + i + "."));
-        }
-        if (mode == null && breachBehavior == null && schedulingBufferTime == null
-                && maxCapacityBuffer == null && specifications.isEmpty()) {
-            return null;
-        }
-        ScalingPolicy.PredictiveScalingConfiguration configuration = new ScalingPolicy.PredictiveScalingConfiguration();
-        configuration.setMode(mode);
-        configuration.setMaxCapacityBreachBehavior(breachBehavior);
-        configuration.setSchedulingBufferTime(schedulingBufferTime);
-        configuration.setMaxCapacityBuffer(maxCapacityBuffer);
-        configuration.setMetricSpecifications(specifications);
-        return configuration;
-    }
-
-    private static boolean hasParameterWithPrefix(MultivaluedMap<String, String> p, String prefix) {
-        return p.keySet().stream().anyMatch(name -> name.startsWith(prefix));
-    }
-
-    private static ScalingPolicy.PredictiveScalingMetricSpecification parsePredictiveMetricSpecification(
-            MultivaluedMap<String, String> p, String base) {
-        ScalingPolicy.PredictiveScalingMetricSpecification specification =
-                new ScalingPolicy.PredictiveScalingMetricSpecification();
-        specification.setTargetValue(parseOptionalDouble(p, base + "TargetValue"));
-        specification.setPredefinedMetricPairSpecification(
-                parsePredefinedMetric(p, base + "PredefinedMetricPairSpecification."));
-        specification.setPredefinedScalingMetricSpecification(
-                parsePredefinedMetric(p, base + "PredefinedScalingMetricSpecification."));
-        specification.setPredefinedLoadMetricSpecification(
-                parsePredefinedMetric(p, base + "PredefinedLoadMetricSpecification."));
-        specification.setCustomizedScalingMetricDataQueries(parseMetricDataQueries(
-                p, base + "CustomizedScalingMetricSpecification.MetricDataQueries.member.", "MetricDataQueries"));
-        specification.setCustomizedLoadMetricDataQueries(parseMetricDataQueries(
-                p, base + "CustomizedLoadMetricSpecification.MetricDataQueries.member.", "MetricDataQueries"));
-        specification.setCustomizedCapacityMetricDataQueries(parseMetricDataQueries(
-                p, base + "CustomizedCapacityMetricSpecification.MetricDataQueries.member.", "MetricDataQueries"));
-        return specification;
-    }
-
-    private static ScalingPolicy.PredefinedMetricSpecification parsePredefinedMetric(
-            MultivaluedMap<String, String> p, String prefix) {
-        String type = p.getFirst(prefix + "PredefinedMetricType");
-        String resourceLabel = p.getFirst(prefix + "ResourceLabel");
-        if (type == null && resourceLabel == null) {
-            return null;
-        }
-        ScalingPolicy.PredefinedMetricSpecification specification = new ScalingPolicy.PredefinedMetricSpecification();
-        specification.setPredefinedMetricType(type);
-        specification.setResourceLabel(resourceLabel);
-        return specification;
-    }
-
-    private static void appendPredictiveScalingConfigurationXml(
-            XmlBuilder xml, ScalingPolicy.PredictiveScalingConfiguration configuration) {
-        if (configuration == null) {
-            return;
-        }
-        xml.start("PredictiveScalingConfiguration").start("MetricSpecifications");
-        for (ScalingPolicy.PredictiveScalingMetricSpecification specification : configuration.getMetricSpecifications()) {
-            xml.start("member");
-            if (specification.getTargetValue() != null) {
-                xml.elem("TargetValue", String.valueOf(specification.getTargetValue()));
-            }
-            appendPredefinedMetricXml(xml, "PredefinedMetricPairSpecification",
-                    specification.getPredefinedMetricPairSpecification());
-            appendPredefinedMetricXml(xml, "PredefinedScalingMetricSpecification",
-                    specification.getPredefinedScalingMetricSpecification());
-            appendPredefinedMetricXml(xml, "PredefinedLoadMetricSpecification",
-                    specification.getPredefinedLoadMetricSpecification());
-            appendPredictiveCustomizedXml(xml, "CustomizedScalingMetricSpecification",
-                    specification.getCustomizedScalingMetricDataQueries());
-            appendPredictiveCustomizedXml(xml, "CustomizedLoadMetricSpecification",
-                    specification.getCustomizedLoadMetricDataQueries());
-            appendPredictiveCustomizedXml(xml, "CustomizedCapacityMetricSpecification",
-                    specification.getCustomizedCapacityMetricDataQueries());
-            xml.end("member");
-        }
-        xml.end("MetricSpecifications");
-        if (configuration.getMode() != null) {
-            xml.elem("Mode", configuration.getMode());
-        }
-        if (configuration.getSchedulingBufferTime() != null) {
-            xml.elem("SchedulingBufferTime", String.valueOf(configuration.getSchedulingBufferTime()));
-        }
-        if (configuration.getMaxCapacityBreachBehavior() != null) {
-            xml.elem("MaxCapacityBreachBehavior", configuration.getMaxCapacityBreachBehavior());
-        }
-        if (configuration.getMaxCapacityBuffer() != null) {
-            xml.elem("MaxCapacityBuffer", String.valueOf(configuration.getMaxCapacityBuffer()));
-        }
-        xml.end("PredictiveScalingConfiguration");
-    }
-
-    private static void appendPredefinedMetricXml(
-            XmlBuilder xml, String element, ScalingPolicy.PredefinedMetricSpecification specification) {
-        if (specification == null) {
-            return;
-        }
-        xml.start(element);
-        if (specification.getPredefinedMetricType() != null) {
-            xml.elem("PredefinedMetricType", specification.getPredefinedMetricType());
-        }
-        if (specification.getResourceLabel() != null) {
-            xml.elem("ResourceLabel", specification.getResourceLabel());
-        }
-        xml.end(element);
-    }
-
-    private static void appendPredictiveCustomizedXml(
-            XmlBuilder xml, String element, List<ScalingPolicy.TargetTrackingMetricDataQuery> queries) {
-        if (queries == null || queries.isEmpty()) {
-            return;
-        }
-        xml.start(element);
-        appendMetricDataQueriesXml(xml, "MetricDataQueries", queries);
         xml.end(element);
     }
 

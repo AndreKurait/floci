@@ -72,7 +72,8 @@ class AutoScalingDescribeDeletedGroupTest {
         AtomicReference<Response> response = new AtomicReference<>();
         AtomicReference<Throwable> failure = new AtomicReference<>();
         AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
-                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class));
+                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
+                mock(PredictiveScalingForecasts.class));
         Thread reader = Thread.ofPlatform().name("asg-list-reader").unstarted(() -> {
             try {
                 response.set(handler.handle("DescribeAutoScalingGroups", new MultivaluedHashMap<>(), REGION));
@@ -103,7 +104,8 @@ class AutoScalingDescribeDeletedGroupTest {
         AutoScalingService service = newService();
         createGroup(service, "stays");
         AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
-                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class));
+                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
+                mock(PredictiveScalingForecasts.class));
         AtomicBoolean done = new AtomicBoolean();
         AtomicReference<Throwable> failure = new AtomicReference<>();
         Thread churn = Thread.ofPlatform().name("asg-churn").unstarted(() -> {
