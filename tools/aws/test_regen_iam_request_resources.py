@@ -5192,7 +5192,19 @@ def test_a_key_whose_name_gives_no_member_reads_the_one_its_source_names(monkeyp
         "ec2:InstanceID": {"member": "InstanceId"},
         "ec2:Market": {"member": "InstanceLifecycle", "unset": "on-demand"},
         "ec2:Tokens": {"member": "MetadataOptions.HttpTokens", "asked": {"ec2:ChangeOptions": "HttpTokens"}}}}}
-    # A namespace with no such source reads none of them.
+    # Botocore naming the same member, here for the values the key's row gives, takes nothing of what a call asks for.
+    named_member_source(monkeypatch, tmp_path, {"key": "ec2:Tokens", "member": "MetadataOptions.HttpTokens"},
+                        asked=[{"keys": ["ec2:Tokens"], "actions": ["ChangeOptions"]}])
+    monkeypatch.setattr(r, "inferred_keys", lambda *ignored: {"ec2:Tokens": {"member": "MetadataOptions.HttpTokens"}})
+    assert r.resource_keys([NAMED_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"instance": {
+        "ec2:Tokens": {"member": "MetadataOptions.HttpTokens", "asked": {"ec2:ChangeOptions": "HttpTokens"}}}}}
+    monkeypatch.setattr(r, "inferred_keys", lambda *ignored: {"ec2:Tokens": {"member": "InstanceId"}})
+    with pytest.raises(ValueError, match="reads ec2:Tokens from ec2's instance, whose member it names itself"):
+        r.resource_keys([NAMED_DOCUMENT], Path("."), {"ec2": ["ec2"]})
+
+
+def test_a_namespace_without_a_source_of_named_members_reads_none(monkeypatch, tmp_path):
+    named_member_source(monkeypatch, tmp_path)
     monkeypatch.setattr(r, "NAMED_MEMBER_SOURCES", {})
     assert r.resource_keys([NAMED_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"instance": {
         "ec2:InstanceID": {"member": "InstanceId"}}}}
