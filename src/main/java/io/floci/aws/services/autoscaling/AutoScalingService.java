@@ -1189,16 +1189,18 @@ public class AutoScalingService implements PassedRoleLookup {
      */
     private void terminateOnGroupDeletion(AutoScalingGroup group, List<AsgInstance> members, List<String> terminating) {
         List<String> ids = members.stream().map(AsgInstance::getInstanceId).toList();
+        List<String> gone = new ArrayList<>();
         try {
             if (elbV2Service != null) {
                 deregisterFromTargetGroups(elbV2Service, group, ids);
             }
             deregisterFromClassicLoadBalancers(elbClassicService, group, ids);
-            terminateOnDeletion(group, ids, terminating);
+            terminateOnDeletion(group, ids, terminating, gone);
         } catch (RuntimeException failure) {
             List<String> staying = members.stream()
                     .filter(member -> "InService".equals(member.getLifecycleState()))
-                    .map(AsgInstance::getInstanceId).filter(id -> !terminating.contains(id)).toList();
+                    .map(AsgInstance::getInstanceId).filter(id -> !terminating.contains(id) && !gone.contains(id))
+                    .toList();
             if (elbV2Service != null) {
                 registerWithTargetGroups(elbV2Service, group, attachedTargetGroups(group), staying, false);
             }
@@ -1207,8 +1209,12 @@ public class AutoScalingService implements PassedRoleLookup {
         }
     }
 
-    /** In one call, as each call waits until the network routes have followed. */
-    private void terminateOnDeletion(AutoScalingGroup asg, List<String> instanceIds, List<String> terminating) {
+    /**
+     * In one call, as each call waits until the network routes have followed. An instance EC2 no longer has is added
+     * to {@code gone}.
+     */
+    private void terminateOnDeletion(AutoScalingGroup asg, List<String> instanceIds, List<String> terminating,
+                                     List<String> gone) {
         AutoScalingEventPublisher.Termination termination = terminationObserver(asg, instanceIds);
         try {
             terminateEc2Instances(asg, ec2Service, instanceIds, termination);
@@ -1222,7 +1228,9 @@ public class AutoScalingService implements PassedRoleLookup {
             // whole call for it, so the others go one by one.
             if (instanceIds.size() > 1) {
                 instanceIds.stream().filter(instanceId -> !ending.contains(instanceId))
-                        .forEach(instanceId -> terminateOnDeletion(asg, List.of(instanceId), terminating));
+                        .forEach(instanceId -> terminateOnDeletion(asg, List.of(instanceId), terminating, gone));
+            } else {
+                gone.addAll(instanceIds);
             }
             return;
         }

@@ -91,17 +91,18 @@ class AutoScalingTargetGroupAttachmentTest {
         order.verify(service.ec2Service).terminateInstances(REGION, List.of(IN_SERVICE, STANDBY));
     }
 
-    /** EC2 no longer has one member, so the others are ended one by one until one is refused. */
+    /** EC2 no longer has one member, which stays out; so the others are ended one by one until one is refused. */
     @Test
     void rejectedTerminationRestoresTheTrafficOfTheMembersThatStay() {
         group.setLoadBalancerNames(List.of("classic"));
         group.getInstances().clear();
-        List<String> ids = List.of("i-ended", "i-refused", "i-next");
+        List<String> ids = List.of("i-ended", "i-gone", "i-refused", "i-next");
         ids.forEach(id -> group.getInstances().add(AutoScalingGroupFixtures.member(id, "InService")));
         group.getInstances().add(AutoScalingGroupFixtures.member(STANDBY, "Standby"));
-        List<String> all = List.of("i-ended", "i-refused", "i-next", STANDBY);
-        doThrow(new AwsException("InvalidInstanceID.NotFound", "Already removed", 400))
-                .when(service.ec2Service).terminateInstances(REGION, all);
+        List<String> all = List.of("i-ended", "i-gone", "i-refused", "i-next", STANDBY);
+        AwsException missing = new AwsException("InvalidInstanceID.NotFound", "Already removed", 400);
+        doThrow(missing).when(service.ec2Service).terminateInstances(REGION, all);
+        doThrow(missing).when(service.ec2Service).terminateInstances(REGION, List.of("i-gone"));
         AwsException failure = new AwsException("InternalError", "Termination failed", 500);
         doThrow(failure).when(service.ec2Service).terminateInstances(REGION, List.of("i-refused"));
 
