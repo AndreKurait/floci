@@ -83,16 +83,16 @@ class CognitoIdentityStateTest {
         assertEquals(restored.described(), restarted.describeIdentity(linked.identityId(), REGION));
         assertEquals(guest.creationDate(), restored.creationDate());
         assertEquals(List.of("alice", "bob"), restored.developerUserIdentifiers());
-        CognitoIdentityService.DeveloperLookup page = restarted.lookupDeveloper(pool.getIdentityPoolId(),
+        CognitoIdentityService.DeveloperUsers page = restarted.lookupDeveloperIdentity(pool.getIdentityPoolId(),
                 restored.identityId(), null, 1, null, REGION);
         assertEquals(List.of("alice"), page.developerUserIdentifiers());
-        assertEquals(List.of("bob"), restarted.lookupDeveloper(pool.getIdentityPoolId(), restored.identityId(),
+        assertEquals(List.of("bob"), restarted.lookupDeveloperIdentity(pool.getIdentityPoolId(), restored.identityId(),
                 null, 1, page.nextToken(), REGION).developerUserIdentifiers());
-        restarted.unlinkDeveloper(pool.getIdentityPoolId(), restored.identityId(), PROVIDER, "alice", REGION);
-        restarted.unlinkDeveloper(pool.getIdentityPoolId(), restored.identityId(), PROVIDER, "bob", REGION);
+        restarted.unlinkDeveloperIdentity(restored.identityId(), pool.getIdentityPoolId(), PROVIDER, "alice", REGION);
+        restarted.unlinkDeveloperIdentity(restored.identityId(), pool.getIdentityPoolId(), PROVIDER, "bob", REGION);
         CognitoIdentityService afterUnlink = service(ACCOUNT);
         CognitoIdentity disabled = afterUnlink.publicIdentity(restored.identityId(), REGION);
-        assertEquals(List.of(), afterUnlink.describeIdentity(restored.identityId(), REGION).logins());
+        assertEquals(List.of("DISABLED"), afterUnlink.describeIdentity(restored.identityId(), REGION).logins());
         assertFalse(disabled.active());
         assertTrue(disabled.authenticated(), "Last unlink must never turn an authenticated identity into a guest");
         assertTrue(afterUnlink.listIdentities(pool.getIdentityPoolId(), 60, null, true, REGION).identities().isEmpty());
@@ -122,7 +122,7 @@ class CognitoIdentityStateTest {
         assertEquals(alice.described(), owner.describeIdentity(alice.identityId(), REGION));
         CognitoIdentityService foreign = service("999999999999");
         assertThrows(AwsException.class, () -> foreign.describeIdentity(alice.identityId(), REGION));
-        assertThrows(AwsException.class, () -> foreign.lookupDeveloper(pool.getIdentityPoolId(), null, "alice",
+        assertThrows(AwsException.class, () -> foreign.lookupDeveloperIdentity(pool.getIdentityPoolId(), null, "alice",
                 60, null, REGION));
         assertEquals(alice, foreign.publicIdentity(alice.identityId(), REGION), "Public identity lookup resolves its owner");
         assertThrows(AwsException.class, () -> owner.publicIdentity(alice.identityId(), "us-west-2"));

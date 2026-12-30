@@ -99,8 +99,11 @@ class CognitoIdentityDataPlaneSdkIntegrationTest {
                         .developerUserIdentifier("alice").maxResults(1));
                 assertEquals(guest, lookup.identityId());
                 assertEquals(List.of("alice"), lookup.developerUserIdentifierList());
+                LookupDeveloperIdentityResponse users = admin.lookupDeveloperIdentity(r -> r.identityPoolId(pool)
+                        .identityId(guest).maxResults(1));
+                assertEquals(List.of("alice"), users.developerUserIdentifierList());
                 assertEquals(List.of("bob"), admin.lookupDeveloperIdentity(r -> r.identityPoolId(pool)
-                        .identityId(guest).maxResults(1).nextToken(lookup.nextToken())).developerUserIdentifierList());
+                        .identityId(guest).maxResults(1).nextToken(users.nextToken())).developerUserIdentifierList());
                 assertThrows(CognitoIdentityException.class, () -> publicClient.getOpenIdToken(r -> r.identityId(guest)));
                 admin.unlinkDeveloperIdentity(r -> r.identityPoolId(pool).identityId(guest)
                         .developerProviderName(PROVIDER).developerUserIdentifier("alice"));

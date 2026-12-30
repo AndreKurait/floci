@@ -254,7 +254,7 @@ class CognitoIdentitySigningInteropTest {
         assertEquals(original.identityId(), service.developerIdentity(pool.getIdentityPoolId(), null,
                 Map.of(DEVELOPER, "developer-user"), REGION).identityId());
         assertEquals(original.creationDate(), service.publicIdentity(issued.identityId(), REGION).creationDate());
-        assertEquals(List.of("developer-user"), service.lookupDeveloper(pool.getIdentityPoolId(),
+        assertEquals(List.of("developer-user"), service.lookupDeveloperIdentity(pool.getIdentityPoolId(),
                 issued.identityId(), null, 60, null, REGION).developerUserIdentifiers());
     }
 
@@ -286,7 +286,7 @@ class CognitoIdentitySigningInteropTest {
         IdentityPool pool = pool(REGION);
         CognitoIdentityService.DeveloperOpenIdToken issued = issue(pool, REGION);
 
-        service.unlinkDeveloper(pool.getIdentityPoolId(), issued.identityId(), DEVELOPER, "developer-user", REGION);
+        service.unlinkDeveloperIdentity(issued.identityId(), pool.getIdentityPoolId(), DEVELOPER, "developer-user", REGION);
         CognitoIdentity disabled = service.publicIdentity(issued.identityId(), REGION);
         assertFalse(disabled.active());
         assertTrue(disabled.authenticated());
@@ -311,11 +311,11 @@ class CognitoIdentitySigningInteropTest {
         CognitoIdentityService.DeveloperOpenIdToken bob = linked(pool, alice.identityId(), "bob");
         requireCredentials(credentials, alice);
 
-        service.unlinkDeveloper(pool.getIdentityPoolId(), alice.identityId(), DEVELOPER, "alice", REGION);
+        service.unlinkDeveloperIdentity(alice.identityId(), pool.getIdentityPoolId(), DEVELOPER, "alice", REGION);
         requireOnlyTheRoleAtSts(credentials, alice);
         requireCredentials(credentials, bob);
 
-        service.unlinkDeveloper(pool.getIdentityPoolId(), alice.identityId(), DEVELOPER, "bob", REGION);
+        service.unlinkDeveloperIdentity(alice.identityId(), pool.getIdentityPoolId(), DEVELOPER, "bob", REGION);
         assertTrue(service.publicIdentity(alice.identityId(), REGION).active());
         requireOnlyTheRoleAtSts(credentials, alice);
         requireOnlyTheRoleAtSts(credentials, bob);
