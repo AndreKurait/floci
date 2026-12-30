@@ -911,6 +911,30 @@ class RedshiftServerlessServiceTest {
         verify(endpoints).release(any(Endpoint.class));
     }
 
+    /** Another workgroup of the name would get the contents of this one at the next start. */
+    @Test
+    void theNoteOfARestoreIsTheWorkgroupsOwnAndGoesWithIt() {
+        ArgumentCaptor<RedshiftServerlessRuntime.RestoreNotes> notes =
+                ArgumentCaptor.forClass(RedshiftServerlessRuntime.RestoreNotes.class);
+        service.registerWorkgroupVpcs();
+        verify(runtime).restoreNotes(notes.capture());
+        create("note-ns");
+        createWorkgroup("note-wg", "note-ns");
+        Path first = notes.getValue().of(ACCOUNT_ID, REGION, "note-wg");
+
+        doAnswer(invocation -> {
+            assertEquals(first, notes.getValue().of(ACCOUNT_ID, REGION, "note-wg"));
+            return null;
+        }).when(runtime).forgetInterruptedRestore(ACCOUNT_ID, REGION, "note-wg");
+        service.deleteWorkgroup("note-wg", REGION);
+
+        verify(runtime).forgetInterruptedRestore(ACCOUNT_ID, REGION, "note-wg");
+        assertNull(notes.getValue().of(ACCOUNT_ID, REGION, "note-wg"));
+        createWorkgroup("note-wg", "note-ns");
+        assertNotEquals(first, notes.getValue().of(ACCOUNT_ID, REGION, "note-wg"));
+        assertNull(notes.getValue().of("999999999999", REGION, "note-wg"));
+    }
+
     @Test
     void deleteWorkgroupStopsTheRuntimeFirstAndKeepsTheWorkgroupWhenThatFails() {
         create("stop-ns");

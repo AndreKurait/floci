@@ -244,6 +244,14 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
     @PostConstruct
     void registerWorkgroupVpcs() {
         runtime.workgroupVpcs(this::workgroupVpc);
+        runtime.restoreNotes(this::restoreNote);
+    }
+
+    /** Under the workgroup's ID, which no later workgroup of its name has. */
+    private Path restoreNote(String accountId, String region, String workgroupName) {
+        String id = workgroups.getForAccount(accountId, storageKey(region, workgroupName))
+                .map(Workgroup::getWorkgroupId).orElse(null);
+        return id == null ? null : dumpDir(accountId, region).resolve("restores").resolve(id).resolve("running");
     }
 
     /**
@@ -1641,6 +1649,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
             throw new AwsException("InternalServerException",
                     "Failed to stop workgroup " + workgroupName + "; it was not deleted", 500);
         }
+        runtime.forgetInterruptedRestore(workgroups.accountId(), region, workgroupName);
         workgroups.delete(storageKey(region, workgroupName));
         endpoints.release(deleted.getEndpoint());
         deleted.setStatus("DELETING");

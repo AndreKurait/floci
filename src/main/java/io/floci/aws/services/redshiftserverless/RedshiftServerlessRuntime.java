@@ -15,8 +15,10 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.SecureRandom;
 import java.util.List;
 import java.util.Optional;
@@ -57,11 +59,18 @@ public class RedshiftServerlessRuntime {
         VpcResource of(String accountId, String region, String workgroupName);
     }
 
+    /** The file that says a restore of the workgroup is running, null where that is not kept. */
+    @FunctionalInterface
+    public interface RestoreNotes {
+        Path of(String accountId, String region, String workgroupName);
+    }
+
     private final RedshiftContainerManager containerManager;
     private final RedshiftProxyManager proxyManager;
     private final RedshiftCredentialBroker credentialBroker;
     private final SecureRandom random = new SecureRandom();
     private volatile WorkgroupVpcs workgroupVpcs = (accountId, region, workgroupName) -> VpcResource.UNKNOWN;
+    private volatile RestoreNotes restoreNotes = (accountId, region, workgroupName) -> null;
 
     @Inject
     public RedshiftServerlessRuntime(RedshiftContainerManager containerManager, RedshiftProxyManager proxyManager,
@@ -73,6 +82,10 @@ public class RedshiftServerlessRuntime {
 
     public void workgroupVpcs(WorkgroupVpcs workgroupVpcs) {
         this.workgroupVpcs = workgroupVpcs;
+    }
+
+    public void restoreNotes(RestoreNotes restoreNotes) {
+        this.restoreNotes = restoreNotes;
     }
 
     public static String backendId(String region, String workgroupName) {
@@ -92,6 +105,9 @@ public class RedshiftServerlessRuntime {
             RedshiftContainerHandle handle = adopt
                     ? containerManager.adoptOrStart(accountId, backendId, masterUsername, masterPassword, dbName, "serverless")
                     : containerManager.start(accountId, backendId, masterUsername, masterPassword, dbName, "serverless");
+            if (adopt) {
+                undoInterruptedRestore(accountId, region, workgroupName, backendId, masterUsername, dbName);
+            }
             proxyManager.startProxy(relayKey(accountId, backendId), endpoint.getPort(),
                     handle.getHost(), handle.getPort(), endpoint.getAddress(),
                     masterUsername, masterPassword, dbName,
@@ -116,58 +132,167 @@ public class RedshiftServerlessRuntime {
      * contents are dumped first, and when the replay fails they are put back, so a bad dump never
      * leaves the workgroup empty or half restored. That dump is kept until {@code afterRestore} has
      * committed the namespace's credentials and metadata too, and for good where it could not be put back.
+     * The next {@link #start} puts it back if Floci stops before the replay has ended.
      *
      * @param dumpedBy see {@link RedshiftContainerManager#readContents}
      */
     public void restoreSnapshot(String accountId, String region, String workgroupName, String masterUsername,
                                 String dbName, Path dumpFile, String dumpedBy, Runnable afterRestore) {
         String backendId = backendId(region, workgroupName);
+        Path note = restoreNotes.of(accountId, region, workgroupName);
         Path safety;
         try {
-            safety = Files.createTempFile("redshift-serverless-restore-" + workgroupName + "-", ".sql");
+            safety = safetyFile(note, workgroupName);
         } catch (IOException e) {
-            throw new AwsException("InternalServerException",
-                    "Failed to prepare the restore of workgroup " + workgroupName + ": " + e.getMessage(), 500);
+            throw notPrepared(workgroupName, e);
         }
         boolean needed = false;
         try {
             containerManager.takeSnapshot(accountId, backendId, masterUsername, dbName, safety, true);
             RedshiftContainerManager.Contents contents = containerManager.readContents(accountId, backendId,
                     masterUsername, dbName, dumpFile, dumpedBy);
+            begin(note, safety, workgroupName);
             List<Long> broughtRoles = List.of();
             try {
                 containerManager.resetUserSchemas(accountId, backendId, masterUsername, dbName, List.of());
                 broughtRoles = containerManager.replaceData(accountId, backendId, masterUsername, dbName, contents);
+                // The snapshot is complete, so a stop from here on leaves it. With the note a start would undo it.
+                end(note);
                 afterRestore.run();
             } catch (RuntimeException | Error e) {
-                needed = !putBack(accountId, backendId, masterUsername, dbName, safety, broughtRoles, e);
+                needed = !putBack(accountId, backendId, masterUsername, dbName, note, safety, broughtRoles, e);
                 throw e;
             }
         } finally {
             if (!needed) {
-                try {
-                    Files.deleteIfExists(safety);
-                } catch (IOException e) {
-                    LOG.warnv(e, "Could not delete the pre-restore dump {0}", safety);
-                }
+                deleteQuietly(safety);
             }
         }
     }
 
     /** Whether the workgroup has its former contents and users again. */
-    private boolean putBack(String accountId, String backendId, String masterUsername, String dbName, Path safety,
-                            List<Long> broughtRoles, Throwable failure) {
+    private boolean putBack(String accountId, String backendId, String masterUsername, String dbName, Path note,
+                            Path safety, List<Long> broughtRoles, Throwable failure) {
+        boolean back = false;
         try {
-            containerManager.resetUserSchemas(accountId, backendId, masterUsername, dbName, broughtRoles);
-            containerManager.replaceData(accountId, backendId, masterUsername, dbName,
-                    containerManager.readContents(accountId, backendId, masterUsername, dbName, safety,
-                            masterUsername));
-            return true;
+            begin(note, safety, backendId);
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "A start will not put back the previous contents of {0} if Floci stops now. They are in {1}",
+                    backendId, safety);
+        }
+        try {
+            replaceWithFormer(accountId, backendId, masterUsername, dbName, safety, broughtRoles);
+            back = true;
+            end(note);
         } catch (RuntimeException | Error rollbackFailure) {
-            LOG.errorv(rollbackFailure, "Could not put back the previous contents of {0} after a failed restore."
-                    + " They are in {1}", backendId, safety);
+            if (!back) {
+                LOG.errorv(rollbackFailure, "Could not put back the previous contents of {0} after a failed restore."
+                        + " They are in {1}", backendId, safety);
+            }
+            // Somebody may repair the database by hand now, which a start must not undo.
+            deleteQuietly(note);
             failure.addSuppressed(rollbackFailure);
-            return false;
+        }
+        return back;
+    }
+
+    private void replaceWithFormer(String accountId, String backendId, String masterUsername, String dbName,
+                                   Path safety, List<Long> broughtRoles) {
+        RedshiftContainerManager.Contents former = containerManager.readContents(accountId, backendId, masterUsername,
+                dbName, safety, masterUsername);
+        containerManager.resetUserSchemas(accountId, backendId, masterUsername, dbName, broughtRoles);
+        containerManager.replaceData(accountId, backendId, masterUsername, dbName, former);
+    }
+
+    /**
+     * Puts the former contents back where a stop of Floci interrupted a restore, which left a part of the snapshot. A
+     * failure propagates, so nobody works with that part, and the next start tries again.
+     */
+    private void undoInterruptedRestore(String accountId, String region, String workgroupName, String backendId,
+                                        String masterUsername, String dbName) {
+        Path note = restoreNotes.of(accountId, region, workgroupName);
+        if (note == null || !Files.exists(note)) {
+            return;
+        }
+        try {
+            Path safety = noted(note);
+            LOG.warnv("Floci stopped while workgroup {0} was restored. Its former contents are put back from {1}",
+                    workgroupName, safety);
+            replaceWithFormer(accountId, backendId, masterUsername, dbName, safety, List.of());
+            Files.delete(note);
+            deleteQuietly(safety);
+        } catch (IOException e) {
+            throw new UncheckedIOException("The former contents of workgroup " + workgroupName
+                    + " could not be put back", e);
+        }
+    }
+
+    /** For a workgroup that is deleted. */
+    public void forgetInterruptedRestore(String accountId, String region, String workgroupName) {
+        Path note = restoreNotes.of(accountId, region, workgroupName);
+        if (note == null || !Files.exists(note)) {
+            return;
+        }
+        try {
+            deleteQuietly(noted(note));
+        } catch (IOException e) {
+            LOG.warnv(e, "Could not read {0}, which names the former contents of workgroup {1}", note, workgroupName);
+        }
+        deleteQuietly(note);
+    }
+
+    /** The dump the note names, which stands beside it. */
+    private static Path noted(Path note) throws IOException {
+        Path safety = note.resolveSibling(Files.readString(note)).normalize();
+        if (!note.getParent().equals(safety.getParent())) {
+            throw new IOException(note + " names a file outside its directory");
+        }
+        return safety;
+    }
+
+    private static Path safetyFile(Path note, String workgroupName) throws IOException {
+        String prefix = "redshift-serverless-restore-" + workgroupName + "-";
+        return note == null ? Files.createTempFile(prefix, ".sql")
+                : Files.createTempFile(Files.createDirectories(note.getParent()), prefix, ".sql");
+    }
+
+    private static void begin(Path note, Path safety, String workgroupName) {
+        if (note == null) {
+            return;
+        }
+        try {
+            Path whole = Files.createTempFile(note.getParent(), "note-", ".tmp");
+            Files.writeString(whole, safety.getFileName().toString());
+            Files.move(whole, note, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            throw notPrepared(workgroupName, e);
+        }
+    }
+
+    private static void end(Path note) {
+        if (note == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(note);
+        } catch (IOException e) {
+            throw new AwsException("InternalServerException", "Failed to end the restore: " + e.getMessage(), 500);
+        }
+    }
+
+    private static AwsException notPrepared(String workgroupName, IOException e) {
+        return new AwsException("InternalServerException",
+                "Failed to prepare the restore of workgroup " + workgroupName + ": " + e.getMessage(), 500);
+    }
+
+    private static void deleteQuietly(Path file) {
+        if (file == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException e) {
+            LOG.warnv(e, "Could not delete {0} of a workgroup''s restore", file);
         }
     }
 
