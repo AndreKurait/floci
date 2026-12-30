@@ -1,14 +1,13 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.core.common.PostgresWire;
-import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Partition;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
-import io.floci.aws.services.redshift.spectrum.SpectrumGlueAccess.GlueRequest;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
@@ -17,7 +16,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 /** Mirrors Glue metadata into the tables exposed by the SVV external catalog views. */
 @ApplicationScoped
@@ -31,40 +29,19 @@ public class ExternalMetadataWriter {
     private static final int KINESIS_SCHEMA_KIND = 9;
     /** The {@code eskind} that SVV_EXTERNAL_SCHEMAS gives a schema over an Amazon MSK cluster. */
     private static final int MSK_SCHEMA_KIND = 10;
-    private final GlueService glueService;
+    private final ExternalGlueCatalog catalog;
     private final ObjectMapper objectMapper;
 
-    public ExternalMetadataWriter(GlueService glueService, ObjectMapper objectMapper) {
-        this.glueService = glueService;
+    @Inject
+    public ExternalMetadataWriter(ExternalGlueCatalog catalog, ObjectMapper objectMapper) {
+        this.catalog = catalog;
         this.objectMapper = objectMapper;
     }
 
-    /**
-     * Mirrors what the schema's role may read of its Glue database. A role {@code glueAccess} does not let list the
-     * tables leaves none in the views, and one it does not let list a table's partitions leaves those out: Redshift
-     * needs these permissions for the views alone, so the statement that refreshes them does not fail for them.
-     */
-    public void refresh(BackendSql backend, SpectrumSession session, ExternalSchemaBinding binding,
-                        SpectrumGlueAccess glueAccess) {
-        String database = binding.glueDatabase();
-        List<Table> tables = mayRead(session, binding, glueAccess, GlueRequest.getTables(database))
-                ? RequestScopes.callAs(session.accountId(), () -> glueService.getTables(database)) : List.of();
-        Map<String, List<Partition>> partitions = new LinkedHashMap<>();
-        for (Table table : tables) {
-            if (mayRead(session, binding, glueAccess, GlueRequest.getPartitions(database, table.getName()))) {
-                partitions.put(table.getName(), RequestScopes.callAs(session.accountId(),
-                        () -> glueService.getPartitions(database, table.getName())));
-            }
-        }
-        run(backend, refreshSql(binding, tables, partitions), false);
-    }
-
-    private static boolean mayRead(SpectrumSession session, ExternalSchemaBinding binding,
-                                   SpectrumGlueAccess glueAccess, GlueRequest request) {
-        Optional<String> refusal = glueAccess.refusal(session, binding.iamRoleArn(), request);
-        refusal.ifPresent(reason -> LOG.debugv("External schema {0} is not mirrored in full: {1}",
-                binding.schemaName(), reason));
-        return refusal.isEmpty();
+    /** Lists what the schema's role may list, so the views show no table or partition it may not. */
+    public void refresh(BackendSql backend, RedshiftRoleCaller caller, ExternalSchemaBinding binding) {
+        ExternalGlueCatalog.Listing listing = catalog.listing(binding, caller);
+        run(backend, refreshSql(binding, listing.tables(), listing.partitions()), false);
     }
 
     public void refreshKinesis(BackendSql backend, KinesisSchemaBinding binding) {
@@ -219,6 +196,15 @@ public class ExternalMetadataWriter {
                 + literal(json(payload)) + "::jsonb)";
     }
 
+    private static Map<String, Object> dataCatalogOptions(ExternalSchemaBinding binding) {
+        Map<String, Object> options = new LinkedHashMap<>();
+        options.put("IAM_ROLE", binding.iamRoleArn());
+        if (binding.catalogRoleArn() != null) {
+            options.put("CATALOG_ROLE", binding.catalogRoleArn());
+        }
+        return options;
+    }
+
     String refreshSql(ExternalSchemaBinding binding, List<Table> tables,
                       Map<String, List<Partition>> partitionsByTable) {
         List<Map<String, Object>> tableRows = new ArrayList<>();
@@ -249,7 +235,7 @@ public class ExternalMetadataWriter {
         }
         Map<String, Object> payload = row(
                 "databasename", binding.glueDatabase(),
-                "esoptions", json(Map.of("IAM_ROLE", binding.iamRoleArn())),
+                "esoptions", json(dataCatalogOptions(binding)),
                 "tables", tableRows,
                 "columns", columnRows,
                 "partitions", partitionRows);

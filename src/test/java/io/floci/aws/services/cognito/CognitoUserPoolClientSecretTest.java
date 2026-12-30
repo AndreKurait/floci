@@ -6,12 +6,12 @@ import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.acm.AcmService;
+import io.floci.aws.services.cognito.model.CognitoUser;
+import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolClientSecret;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ParkingStore;
-import io.floci.aws.testing.ThreadStates;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -21,96 +21,126 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Queue;
-import java.util.concurrent.ConcurrentLinkedQueue;
 
+import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
+import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
-/** The secrets added to and deleted from an app client are stored, and no other change of the client undoes that. */
+/** The secrets added to and deleted from an app client are stored, and an update beside the call loses neither. */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class CognitoUserPoolClientSecretTest {
 
     private static final String SECRET = "a".repeat(24);
 
+    private final StorageBackend<String, UserPool> pools = new InMemoryStorage<>();
+    private final StorageBackend<String, CognitoUser> users = new InMemoryStorage<>();
     private final ParkingStore<UserPoolClient> clients = new ParkingStore<>();
-    private final Queue<RuntimeException> refusals = new ConcurrentLinkedQueue<>();
     private CognitoService service = service(clients);
     private String pool;
     private String client;
 
-    @AfterEach
-    void release() {
-        clients.release();
-    }
-
     @Test
-    void aSecretAddedWhileTheClientIsUpdatedIsKept() throws InterruptedException {
+    void anAddedSecretIsListedAfterARestart(@TempDir Path directory) {
+        Path file = directory.resolve("cognito-clients.json");
+        restart(file);
         createClient();
         String first = secrets().getFirst();
 
-        overlap(this::rename, () -> service.addUserPoolClientSecret(client, SECRET, pool));
+        service.addUserPoolClientSecret(client, SECRET, pool);
 
-        assertEquals(List.of(), List.copyOf(refusals));
-        assertEquals("renamed", service.describeUserPoolClient(client).getClientName());
+        restart(file);
         assertEquals(List.of(first, SECRET), secrets());
     }
 
     @Test
-    void aSecretDeletedWhileTheClientIsUpdatedStaysDeleted() throws InterruptedException {
+    void aDeletedSecretIsGoneAfterARestart(@TempDir Path directory) {
+        Path file = directory.resolve("cognito-clients.json");
+        restart(file);
         createClient();
-        String leaked = service.listUserPoolClientSecrets(pool, client).getFirst().getClientSecretId();
+        String first = service.listUserPoolClientSecrets(pool, client).getFirst().getClientSecretId();
         service.addUserPoolClientSecret(client, SECRET, pool);
 
-        overlap(this::rename, () -> service.deleteUserPoolClientSecret(client, leaked, pool));
+        service.deleteUserPoolClientSecret(client, first, pool);
 
-        assertEquals(List.of(), List.copyOf(refusals));
-        assertEquals("renamed", service.describeUserPoolClient(client).getClientName());
+        restart(file);
         assertEquals(List.of(SECRET), secrets());
         assertNull(service.describeUserPoolClient(client).getClientSecret());
     }
 
     @Test
-    void aClientDeletedWhileASecretIsAddedStaysDeleted() throws InterruptedException {
+    void aSignInStillNeedsTheSecretThatStaysAfterARestart(@TempDir Path directory) {
+        Path file = directory.resolve("cognito-clients.json");
+        restart(file);
+        createClient();
+        service.adminCreateUser(pool, "alice", Map.of(), "TempPass1!");
+        UserPoolClientSecret first = service.listUserPoolClientSecrets(pool, client).getFirst();
+        service.addUserPoolClientSecret(client, SECRET, pool);
+        service.deleteUserPoolClientSecret(client, first.getClientSecretId(), pool);
+
+        restart(file);
+
+        assertEquals("NEW_PASSWORD_REQUIRED", signIn(Map.of("SECRET_HASH", secretHash(client, SECRET, "alice"))));
+        assertRefused("NotAuthorizedException",
+                "Client " + client + " is configured with secret but SECRET_HASH was not received",
+                () -> signIn(Map.of()));
+        assertRefused("NotAuthorizedException", "Unable to verify secret hash for client " + client,
+                () -> signIn(Map.of("SECRET_HASH", secretHash(client, first.getClientSecretValue(), "alice"))));
+    }
+
+    @Test
+    void aSecretAddedWhileTheClientIsUpdatedIsKept() throws Exception {
+        createClient();
+        String first = secrets().getFirst();
+
+        clients.parkNextWrite();
+        assertOperationWaitsForParkedStore(clients, this::rename,
+                () -> service.addUserPoolClientSecret(client, SECRET, pool));
+
+        assertEquals("renamed", service.describeUserPoolClient(client).getClientName());
+        assertEquals(List.of(first, SECRET), secrets());
+    }
+
+    @Test
+    void aSecretDeletedWhileTheClientIsUpdatedStaysDeleted() throws Exception {
+        createClient();
+        String first = service.listUserPoolClientSecrets(pool, client).getFirst().getClientSecretId();
+        service.addUserPoolClientSecret(client, SECRET, pool);
+
+        clients.parkNextWrite();
+        assertOperationWaitsForParkedStore(clients, this::rename,
+                () -> service.deleteUserPoolClientSecret(client, first, pool));
+
+        assertEquals("renamed", service.describeUserPoolClient(client).getClientName());
+        assertEquals(List.of(SECRET), secrets());
+    }
+
+    @Test
+    void aClientDeletedWhileASecretIsAddedStaysDeleted() throws Exception {
         createClient();
 
-        overlap(() -> service.addUserPoolClientSecret(client, SECRET, pool),
+        clients.parkNextWrite();
+        assertOperationWaitsForParkedStore(clients, () -> service.addUserPoolClientSecret(client, SECRET, pool),
                 () -> service.deleteUserPoolClient(pool, client));
 
-        assertEquals(List.of(), List.copyOf(refusals));
         assertEquals(List.of(), clients.scan(key -> true));
     }
 
     /** As CloudFormation deletes one, by its ID alone. */
     @Test
-    void aClientDeletedByItsIdWhileItIsUpdatedStaysDeleted() throws InterruptedException {
+    void aClientDeletedByItsIdWhileItIsUpdatedStaysDeleted() throws Exception {
         createClient();
 
-        overlap(this::rename, () -> service.deleteUserPoolClient(client));
+        clients.parkNextWrite();
+        assertOperationWaitsForParkedStore(clients, this::rename, () -> service.deleteUserPoolClient(client));
 
-        assertEquals(List.of(), List.copyOf(refusals));
         assertEquals(List.of(), clients.scan(key -> true));
-    }
-
-    @Test
-    void theSecretsAreAsTheyWereLeftAfterARestart(@TempDir Path directory) {
-        Path file = directory.resolve("clients.json");
-        service = service(new PersistentStorage<>(file, new TypeReference<>() { }));
-        createClient();
-        String first = service.listUserPoolClientSecrets(pool, client).getFirst().getClientSecretId();
-
-        service.addUserPoolClientSecret(client, SECRET, pool);
-        assertEquals(2, stored(file).getUserPoolClientSecrets().size());
-
-        service.deleteUserPoolClientSecret(client, first, pool);
-        assertEquals(List.of(SECRET), stored(file).getUserPoolClientSecrets().stream()
-                .map(UserPoolClientSecret::getClientSecretValue).toList());
-        assertNull(stored(file).getClientSecret());
     }
 
     @ParameterizedTest
@@ -134,31 +164,19 @@ class CognitoUserPoolClientSecretTest {
         assertEquals(before, secrets());
     }
 
-    /** Holds {@code change} as it stores the client until {@code other} is done or waits for it. */
-    private void overlap(Runnable change, Runnable other) throws InterruptedException {
-        Thread changing = new Thread(() -> recordRefusal(change), "change");
-        Thread waiting = new Thread(() -> recordRefusal(other), "other");
-        clients.parkNextWrite();
-        changing.start();
-        assertTrue(clients.awaitParked(), "the change stores the client");
-        waiting.start();
-        ThreadStates.awaitBlockedOrDone(waiting);
-        clients.release();
-        changing.join();
-        waiting.join();
-    }
-
-    private void recordRefusal(Runnable call) {
-        try {
-            call.run();
-        } catch (RuntimeException e) {
-            refusals.add(e);
-        }
-    }
-
     private void createClient() {
         pool = service.createUserPool(Map.of("PoolName", "pool"), "us-east-1").getId();
-        client = service.createUserPoolClient(pool, "client", true, false, List.of(), List.of()).getClientId();
+        client = service.createUserPoolClient(pool, "client", true, false, List.of(), List.of(), null, List.of(),
+                null, List.of("ALLOW_ADMIN_USER_PASSWORD_AUTH"), null, null, List.of(), null, List.of(), null, null, null,
+                List.of(), null, null).getClientId();
+    }
+
+    /** The challenge that a sign-in with the user's temporary password is answered with. */
+    private Object signIn(Map<String, String> hash) {
+        Map<String, String> parameters = new HashMap<>(hash);
+        parameters.putAll(Map.of("USERNAME", "alice", "PASSWORD", "TempPass1!"));
+        return service.adminInitiateAuth(pool, client, "ADMIN_USER_PASSWORD_AUTH", parameters, Map.of())
+                .get("ChallengeName");
     }
 
     private void rename() {
@@ -170,15 +188,16 @@ class CognitoUserPoolClientSecretTest {
                 .map(UserPoolClientSecret::getClientSecretValue).toList();
     }
 
-    private UserPoolClient stored(Path file) {
-        PersistentStorage<String, UserPoolClient> restarted = new PersistentStorage<>(file, new TypeReference<>() { });
-        restarted.load();
-        return restarted.get(client).orElseThrow();
+    /** Starts the service on the app clients the file has. */
+    private void restart(Path file) {
+        PersistentStorage<String, UserPoolClient> stored = new PersistentStorage<>(file, new TypeReference<>() { });
+        stored.load();
+        service = service(stored);
     }
 
-    private static CognitoService service(StorageBackend<String, UserPoolClient> clients) {
-        return new CognitoService(new InMemoryStorage<>(), clients, new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), "http://localhost:4566", "cloudfront.net",
+    private CognitoService service(StorageBackend<String, UserPoolClient> clients) {
+        return new CognitoService(pools, clients, new InMemoryStorage<>(), users, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), "http://localhost:4566", "cloudfront.net",
                 new RegionResolver("us-east-1", "000000000000"), null, mock(AcmService.class));
     }
 }

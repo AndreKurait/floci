@@ -38,6 +38,7 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.zip.GZIPInputStream;
 
 import static io.floci.aws.testing.EnforcementFixtures.createKmsKeyNamed;
@@ -993,12 +994,12 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                 .header("x-amz-server-side-encryption", "aws:kms")
                 .multiPart("key", "invalid.txt")
                 .multiPart("x-amz-credential", presignedCredential(accessKeyId))
-                .multiPart("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", "approved-key")
-                .multiPart("file", "invalid.txt", "invalid".getBytes(StandardCharsets.UTF_8), "text/plain");
+                .multiPart("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", "approved-key");
         if (encryption != null) {
             upload.multiPart("X-Amz-Server-Side-Encryption", encryption);
         }
-        upload.when()
+        upload.multiPart("file", "invalid.txt", "invalid".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
                 .post("/" + bucket)
         .then()
                 .statusCode(400)
@@ -1063,15 +1064,19 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
     /** Posts a form dated {@code date} with every field a presigned POST has but {@code missing}. */
     private static ValidatableResponse postForm(String bucket, String accessKeyId, Instant date, String missing) {
         String amzDate = AMZ_DATE_FMT.format(date);
-        String policy = """
-                {"expiration":"%s","conditions":[{"bucket":"%s"},["starts-with","$key",""]]}"""
-                .formatted(Instant.now().plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS), bucket);
         Map<String, String> fields = new LinkedHashMap<>();
         fields.put("key", "posted.txt");
         fields.put("x-amz-credential", accessKeyId + "/" + amzDate.substring(0, 8) + "/" + REGION
                 + "/s3/aws4_request");
         fields.put("x-amz-algorithm", "AWS4-HMAC-SHA256");
         fields.put("x-amz-date", amzDate);
+        fields.remove(missing);
+        // Every field of the form but its signature "must appear in the list of conditions".
+        String conditions = fields.keySet().stream().map(name -> ",[\"starts-with\",\"$" + name + "\",\"\"]")
+                .collect(Collectors.joining());
+        String policy = """
+                {"expiration":"%s","conditions":[{"bucket":"%s"}%s]}""".formatted(
+                Instant.now().plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS), bucket, conditions);
         fields.put("policy", Base64.getEncoder().encodeToString(policy.getBytes(StandardCharsets.UTF_8)));
         fields.put("x-amz-signature", "0".repeat(64));
         fields.remove(missing);

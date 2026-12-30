@@ -15,12 +15,14 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.node.ArrayNode;
 
+import java.util.Map;
 import java.util.stream.Stream;
 
 import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 
 /** An app client with a secret is served with any secret it has now, and with nothing else. */
 @QuarkusTest
@@ -106,6 +108,43 @@ class CognitoClientSecretsIntegrationTest {
         refreshGrant(refreshToken, second).statusCode(200);
         revoke(refreshToken, second).statusCode(200);
         refreshGrant(refreshToken, second).statusCode(400).body("error", equalTo("invalid_grant"));
+    }
+
+    @Test
+    void anAuthorizationCodeTakesEitherSecretAndNotTheDeletedOne() {
+        String second = addSecret();
+        redeemUnknownCode(first).body("error", equalTo("invalid_grant"));
+        redeemUnknownCode(second).body("error", equalTo("invalid_grant"));
+
+        deleteTheFirstSecret();
+
+        redeemUnknownCode(second).body("error", equalTo("invalid_grant"));
+        redeemUnknownCode(first).body("error", equalTo("invalid_client"));
+        redeemUnknownCode(null).body("error", equalTo("invalid_client"));
+    }
+
+    @Test
+    void theClientIsDescribedWithoutASecretOnceItsFirstOneIsDeleted() {
+        addSecret();
+        describe().body("UserPoolClient.ClientSecret", equalTo(first));
+
+        deleteTheFirstSecret();
+
+        describe().body("UserPoolClient.ClientSecret", nullValue());
+    }
+
+    @Test
+    void aClientMadeWithoutASecretHasToProveTheOneItWasGiven() {
+        client = send("CreateUserPoolClient", """
+                {"UserPoolId":"%s","ClientName":"public","ExplicitAuthFlows":["ALLOW_USER_PASSWORD_AUTH",
+                "ALLOW_REFRESH_TOKEN_AUTH"]}""".formatted(pool)).statusCode(200)
+                .extract().path("UserPoolClient.ClientId");
+        signIn(null).statusCode(200);
+
+        String given = addSecret();
+
+        signIn(hash(given)).statusCode(200);
+        hashMissing(signIn(null));
     }
 
     @Test
@@ -269,14 +308,28 @@ class CognitoClientSecretsIntegrationTest {
                 .formatted(client, refreshToken, member("ClientSecret", secret)));
     }
 
+    private ValidatableResponse describe() {
+        return send("DescribeUserPoolClient", ofTheClient("")).statusCode(200);
+    }
+
     private ValidatableResponse revoke(String refreshToken, String secret) {
         return send("RevokeToken", """
                 {"ClientId":"%s","Token":"%s"%s}""".formatted(client, refreshToken, member("ClientSecret", secret)));
     }
 
     private ValidatableResponse refreshGrant(String refreshToken, String secret) {
-        return given().formParam("grant_type", "refresh_token").formParam("client_id", client)
-                .formParam("refresh_token", refreshToken).formParam("client_secret", secret == null ? "" : secret)
+        return grant("refresh_token", secret, Map.of("refresh_token", refreshToken));
+    }
+
+    /** Redeems a code that does not exist, which is said only to a request that proves the client's secret. */
+    private ValidatableResponse redeemUnknownCode(String secret) {
+        return grant("authorization_code", secret, Map.of("code", "unknown", "redirect_uri", "https://app.test/"))
+                .statusCode(400);
+    }
+
+    private ValidatableResponse grant(String type, String secret, Map<String, String> parameters) {
+        return given().formParam("grant_type", type).formParam("client_id", client).formParams(parameters)
+                .formParam("client_secret", secret == null ? "" : secret)
                 .when().post("/cognito-idp/oauth2/token").then();
     }
 

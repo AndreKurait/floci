@@ -1209,6 +1209,44 @@ FROM lake.events e JOIN public.customers c ON e.customer_id = c.id
 GROUP BY c.country ORDER BY total DESC;
 ```
 
+`IAM_ROLE` reads the data and, unless the schema names a `CATALOG_ROLE`, the Glue Data Catalog. Both take one
+role or a comma-separated chain of up to 10 roles without spaces:
+
+```sql
+CREATE EXTERNAL SCHEMA shared FROM DATA CATALOG
+DATABASE 'analytics' IAM_ROLE '<associated-role-arn>'
+CATALOG_ROLE '<associated-role-arn>,arn:aws:iam::111122223333:role/CatalogReader';
+```
+
+The catalog is the one of the account that the last role reading it belongs to, so the schema above reads the
+`analytics` database of account `111122223333`. An `IAM_ROLE` chain that ends in another account reads that
+account's catalog too. To chain into another account for the data only, name a role of the cluster's own
+account as `CATALOG_ROLE`. A `CATALOG_ROLE`, or a chain that reads the catalog, that Redshift cannot assume is
+refused with SQLSTATE `42501`. So is a single role of another account, which must be chained from a role of the
+cluster's account. When a schema also names a `CATALOG_ROLE`, creating it checks only the format of
+its `IAM_ROLE` chain, and a query fails if that chain cannot be assumed. When a schema names a `CATALOG_ROLE` or
+reads another account's catalog and its database does not exist, the statement fails with `42P01` unless it
+creates the database.
+
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the last role also needs these Glue actions, decided by its
+identity policies, its permissions boundary, service control policies and the catalog's resource policy on the catalog,
+the database and, where the operation names one, the table, with the names as Glue stores them, in lower case. A refusal
+is SQLSTATE `42501` before Glue is asked, so it does not tell whether what the statement names exists.
+
+| Statement | Glue actions |
+|---|---|
+| `CREATE EXTERNAL SCHEMA` | `glue:GetDatabase`, and `glue:CreateDatabase` when it creates the database |
+| `CREATE EXTERNAL TABLE` | `glue:CreateTable` |
+| `ALTER TABLE ... ADD PARTITION` | `glue:GetTable`, `glue:BatchCreatePartition` |
+| `DROP TABLE` | `glue:DeleteTable` |
+| `DROP SCHEMA` without `CASCADE` | `glue:GetTables` |
+| A query | `glue:GetTable`, and `glue:GetPartitions` for a table with partition keys that is not Iceberg |
+
+The actions of a query are checked before cached data is used, so a revoke stops the next query. The `svv_external_*`
+views are filled when a statement refreshes the schema, and list no tables or partitions when the role may not call
+`glue:GetTables` or `glue:GetPartitions`. What they listed before a permission was removed stays until the next refresh.
+`IAM_ROLE 'SESSION'`, `CATALOG_ROLE 'SESSION'` and `CATALOG_ID` are not supported.
+
 This path needs Docker for PostgreSQL and the existing floci-duck runtime used to read external
 data. Use the `floci.duck` configuration described under [Athena](athena.md) to supply a reachable
 runtime when container management is unsuitable.
@@ -1281,29 +1319,10 @@ Those checks see the keys S3 offers a request on the bucket, such as `aws:Resour
 owner's account, the bucket's tags and, for a read of an object, its tags as `s3:ExistingObjectTag/<key>`, so a policy
 matching on them decides as it would at S3.
 
-With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the Glue catalog is read and changed as the external schema's
-role as well. The role has to be associated with the cluster and trust `redshift.amazonaws.com`, and its policies, its
-permissions boundary, the account's service control policies and the catalog's resource policy have to allow each
-call on the catalog, the database and, where the operation names one, the table, with the names as Glue stores them,
-in lower case:
-
-| Statement | Permissions of the role |
-|---|---|
-| `CREATE EXTERNAL SCHEMA` | `glue:GetDatabase`, and `glue:CreateDatabase` when `CREATE EXTERNAL DATABASE IF NOT EXISTS` creates the database |
-| `CREATE EXTERNAL TABLE` | `glue:CreateTable` |
-| A query on an external table | `glue:GetTable`, and `glue:GetPartitions` for a table with partition keys |
-| `ALTER TABLE ... ADD PARTITION` | `glue:GetTable` and `glue:BatchCreatePartition` |
-| `DROP TABLE` | `glue:DeleteTable` |
-| `DROP SCHEMA` without `CASCADE` | `glue:GetTables` |
-
-A refusal fails the statement with SQLSTATE `42501` before Glue is asked, so it does not tell whether what the
-statement names exists. A query is checked every time, ahead of the cache. The `svv_external_*` views list only what
-the role may read when a statement refreshes them: no table without `glue:GetTables`, and no partition of a table
-without `glue:GetPartitions` on it. What they listed before a permission was removed stays until the next refresh.
-
 With `floci.services.redshift.spectrum-lake-formation-enforcement=true`
 (`FLOCI_SERVICES_REDSHIFT_SPECTRUM_LAKE_FORMATION_ENFORCEMENT`, default `false`), a query on an external
-table also needs a Lake Formation `SELECT` grant for the IAM role bound to its external schema. The grant can
+table also needs a Lake Formation `SELECT` grant for the role that reads its external schema's Data
+Catalog: the `CATALOG_ROLE`, or the `IAM_ROLE` when the schema names none. The grant can
 be on the table, on every table of its database (`TableWildcard`), or on the whole table through a column
 wildcard without exclusions; `ALL` also counts. A grant to `IAM_ALLOWED_PRINCIPALS` leaves the table to IAM
 alone, so only the Glue and S3 checks above apply to it, as in AWS's IAM-only and hybrid modes. Floci's Glue never
@@ -1320,10 +1339,9 @@ external table is not followed, so a query on such a view is not checked until t
 
 Writes to external relations are rejected. AWS prohibits external UPDATE/DELETE but supports
 some external INSERT operations; external INSERT is an intentional Floci limitation here. Use
-schema-qualified external table names. Lake Formation column and tag permissions and `IAM_ROLE SESSION` are outside this
-implementation. Role chaining is supported for Spectrum external schemas, though AWS does not allow chaining with a Lake
-Formation enabled catalog. Under IAM enforcement Floci refuses the Glue calls of a schema whose `IAM_ROLE` is a chain
-with SQLSTATE `42501`, so such a schema works with enforcement off only. Metadata is exposed through
+schema-qualified external table names. Lake Formation column and tag permissions
+and `IAM_ROLE SESSION` are outside this implementation. Role chaining is supported for Spectrum external
+schemas, though AWS does not allow chaining with a Lake Formation enabled catalog. Metadata is exposed through
 `svv_external_schemas`, `svv_external_tables`, `svv_external_columns` and `svv_external_partitions`.
 
 Schemas created without a matching Glue database retain the legacy Phase 1 path described above.

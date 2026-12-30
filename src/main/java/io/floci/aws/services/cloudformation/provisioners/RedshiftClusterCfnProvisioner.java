@@ -300,16 +300,6 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                     ownerAccount, nodeType, subnetGroup, manageMasterPassword,
                     ctx.resolveOptional(props, "MasterPasswordSecretKmsKeyId"), ctx.region(),
                     operationCaller.caller(ctx.region()));
-            String parameterGroup = ctx.resolveOptional(props, "ClusterParameterGroupName");
-            if (parameterGroup != null || !securityGroups.isEmpty()) {
-                try {
-                    cluster = redshiftService.modifyCluster(id, nodeType, numberOfNodes(props, ctx),
-                            null, parameterGroup, securityGroups);
-                } catch (RuntimeException failure) {
-                    CfnRollback.removeCreated(r, ctx, id, failure, () -> redshiftService.deleteCluster(id));
-                    throw failure;
-                }
-            }
         } else if (manageMasterPassword) {
             String kmsKeyId = ctx.resolveOptional(props, "MasterPasswordSecretKmsKeyId");
             cluster = redshiftService.createClusterWithManagedMasterPassword(id, nodeType, masterUsername,
@@ -320,8 +310,20 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                     subnetGroup, securityGroups);
         }
 
-        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        // The calls below answer with whatever has the name by then, and the clean-up is to take this one alone.
+        Cluster made = ctx.reusesPriorEntity(id) ? null : cluster;
         try {
+            Map<String, String> tags = ctx.resolveTags(props, "Tags");
+            if (made != null) {
+                redshiftService.requireCreated(made);
+            }
+            if (made != null && snapshotIdentifier != null) {
+                String parameterGroup = ctx.resolveOptional(props, "ClusterParameterGroupName");
+                if (parameterGroup != null || !securityGroups.isEmpty()) {
+                    cluster = redshiftService.modifyCluster(id, nodeType, numberOfNodes(props, ctx),
+                            null, parameterGroup, securityGroups);
+                }
+            }
             cluster = reconcileCluster(id, props, ctx, cluster, settings, modifies);
             if (ctx.reusesPriorEntity(id) && ctx.changesTagsAlone(r)) {
                 // The only update of a cluster whose rollback puts everything back.
@@ -332,9 +334,12 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                 giveTags(redshiftService.clusterArn(id), tags);
             }
             cluster = carryOutResourceAction(id, resourceAction, cluster);
+            if (made != null) {
+                redshiftService.requireCreated(made);
+            }
         } catch (RuntimeException failure) {
-            if (!ctx.reusesPriorEntity(id)) {
-                CfnRollback.removeCreated(r, ctx, id, failure, () -> redshiftService.deleteCluster(id));
+            if (made != null) {
+                CfnRollback.removeCreated(r, ctx, id, failure, () -> redshiftService.deleteCreated(made));
             }
             throw failure;
         }

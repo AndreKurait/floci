@@ -2058,17 +2058,15 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     public UserPoolClientSecret addUserPoolClientSecret(String clientId, String clientSecret, String userPoolId) {
-        synchronized (poolLock(userPoolId)) {
-            UserPoolClient client = copyOf(clientInPool(userPoolId, clientId));
-
+        // First, since a miss names the client, also for a pool that does not exist.
+        clientInPool(userPoolId, clientId);
+        return changeUserPoolClient(userPoolId, clientId, client -> {
             if (client.getUserPoolClientSecrets().size() >= 2) {
                 throw new AwsException("LimitExceededException",
                         "Client secrets cannot exceed limit of 2 secrets.", 400);
             }
 
-            if (clientSecret == null) {
-                clientSecret = generateSecretValue();
-            } else if (!CUSTOM_CLIENT_SECRET.matcher(clientSecret).matches()) {
+            if (clientSecret != null && !CUSTOM_CLIENT_SECRET.matcher(clientSecret).matches()) {
                 throw new AwsException("InvalidParameterException",
                         "Client secret format is invalid.", 400);
             }
@@ -2076,20 +2074,19 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             UserPoolClientSecret userPoolClientSecret = new UserPoolClientSecret(
                     clientId + "--" + epochMillis,
                     epochMillis / 1000,
-                    clientSecret
+                    clientSecret == null ? generateSecretValue() : clientSecret
             );
 
             client.getUserPoolClientSecrets().add(userPoolClientSecret);
-            clientStore.put(clientId, client);
 
             return userPoolClientSecret;
-        }
+        });
     }
 
     public void deleteUserPoolClientSecret(String clientId, String clientSecretId, String userPoolId) {
-        synchronized (poolLock(userPoolId)) {
-            UserPoolClient client = copyOf(clientInPool(userPoolId, clientId));
-
+        // First, since a miss names the client, also for a pool that does not exist.
+        clientInPool(userPoolId, clientId);
+        changeUserPoolClient(userPoolId, clientId, client -> {
             UserPoolClientSecret userPoolClientSecret = client.getUserPoolClientSecrets().stream()
                     .filter(s -> s.getClientSecretId().equals(clientSecretId))
                     .findFirst()
@@ -2107,9 +2104,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 client.setClientSecret(null);
             }
 
-            client.getUserPoolClientSecrets().remove(userPoolClientSecret);
-            clientStore.put(clientId, client);
-        }
+            return client.getUserPoolClientSecrets().remove(userPoolClientSecret);
+        });
     }
 
     // ──────────────────────────── Resource Servers ────────────────────────────

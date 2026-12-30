@@ -49,9 +49,8 @@ class SpectrumCatalogRegionTest {
             throw new AwsException("EntityNotFoundException", "Database not found: sales", 400);
         });
         SpectrumQueryPreparation preparation = new SpectrumQueryPreparation(mock(ExternalCatalogRegistry.class),
-                mock(ExternalTableMaterializer.class), new ExternalStatementParser(), glue,
-                mock(SpectrumGlueAccess.class), mock(ExternalMetadataWriter.class),
-                new ExternalCatalogLocks(), clusterRegion);
+                mock(ExternalTableMaterializer.class), new ExternalStatementParser(), UncheckedGlueCatalog.of(glue),
+                mock(ExternalMetadataWriter.class), new ExternalCatalogLocks(), clusterRegion);
 
         preparation.prepare("CREATE EXTERNAL SCHEMA lake FROM DATA CATALOG DATABASE 'sales' IAM_ROLE '" + ROLE + "'",
                 SESSION, mock(BackendSql.class));

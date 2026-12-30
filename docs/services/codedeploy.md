@@ -188,9 +188,10 @@ later shifts unexecuted, and mark the interrupted `AllowTraffic` event `Skipped`
 `LambdaAllAtOnce` moves traffic immediately.
 
 `ListDeploymentTargets` takes the `targetFilters` AWS defines. `TargetStatus` keeps the targets in any of the
-listed statuses, and an unknown status raises `InvalidInstanceStatusException`. `ServerInstanceLabel` raises
-`InvalidDeploymentInstanceTypeException` on a Lambda deployment. Floci keeps no label on a target, so on any
-other deployment it keeps none. Any other filter name raises `InvalidTargetFilterNameException`.
+listed statuses, and an unknown status raises `InvalidInstanceStatusException`. `ServerInstanceLabel` requires
+labeled blue/green instances. Floci runs Server deployments in place, so `Blue` and `Green` raise
+`InvalidDeploymentInstanceTypeException` and any other label raises `InvalidInstanceTypeException`. Any other
+filter name raises `InvalidTargetFilterNameException`.
 
 ### Tagging
 

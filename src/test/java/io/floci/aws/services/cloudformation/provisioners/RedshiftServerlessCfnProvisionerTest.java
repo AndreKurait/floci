@@ -50,6 +50,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -506,7 +507,7 @@ class RedshiftServerlessCfnProvisionerTest {
                 () -> provisioner.provision(resource(NAMESPACE_TYPE, null), props, ctx(null)));
 
         assertEquals("ValidationException", refused.getErrorCode());
-        verify(service).deleteNamespace("my-ns", REGION, null);
+        verify(service).deleteCreated(any(Namespace.class), eq(REGION), isNull());
         verify(resourcePolicies, never()).put(any(), any());
     }
 
@@ -523,7 +524,7 @@ class RedshiftServerlessCfnProvisionerTest {
         assertThrows(AwsException.class,
                 () -> provisioner.provision(resource(NAMESPACE_TYPE, null), props, ctx(null)));
 
-        verify(service).deleteNamespace("my-ns", REGION, null);
+        verify(service).deleteCreated(any(Namespace.class), eq(REGION), isNull());
     }
 
     @Test
@@ -870,6 +871,10 @@ class RedshiftServerlessCfnProvisionerTest {
     private void aWorkgroupThatCanBeCreated() {
         when(service.createWorkgroup(eq("my-wg"), eq("my-ns"), any(WorkgroupSettings.class), anyMap(), eq(REGION)))
                 .thenReturn(workgroup("my-wg", "my-ns"));
+        doAnswer(call -> {
+            call.getArgument(2, Runnable.class).run();
+            return null;
+        }).when(service).restoreCreated(any(), eq(REGION), any());
     }
 
     private void aWorkgroupThatCanBeUpdated() {
@@ -980,7 +985,7 @@ class RedshiftServerlessCfnProvisionerTest {
                 resource(WORKGROUP_TYPE, null), workgroupProps().put("SnapshotName", "snap-1"), ctx(null)));
 
         assertEquals("ResourceNotFoundException", refused.getErrorCode());
-        verify(service).deleteWorkgroup("my-wg", REGION);
+        verify(service).deleteCreated(any(Workgroup.class), eq(REGION));
     }
 
     @Test
