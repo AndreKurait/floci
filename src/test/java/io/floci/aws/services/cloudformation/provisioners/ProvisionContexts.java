@@ -4,9 +4,11 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.testing.AwsRefusals;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -65,6 +67,29 @@ public final class ProvisionContexts {
                 ctx.region(), ctx.accountId(), ctx.stackName(), previous.getPhysicalId(), previous.getAttributes(),
                 ctx.progress(), ctx.priorProperties(), ctx.changes(), ctx.delegatedRoleBoundaryArn(),
                 ctx.priorEngine(), ctx.callerPrincipalArn());
+    }
+
+    /** The resource {@code Thing} of {@code type} as {@code owner} makes it for {@code my-stack} in us-east-1. */
+    static StackResource provisionCreate(CfnResourceProvisioner owner, String type, String properties) {
+        StackResource r = resource(type, null, Map.of());
+        owner.provision(r, json(properties), standalone(null, null));
+        return r;
+    }
+
+    /** An update of what {@link #provisionCreate} made, from {@code priorProperties} to {@code properties}. */
+    static StackResource provisionUpdate(CfnResourceProvisioner owner, StackResource previous, String priorProperties,
+                                         String properties) {
+        return provisionUpdate(owner, previous, json(properties),
+                standalone(previous.getPhysicalId(), json(priorProperties)));
+    }
+
+    /** {@code owner} makes {@code type} from {@code properties}, but not once they set {@code readOnly} as well. */
+    static void assertReadOnlyRefused(CfnResourceProvisioner owner, String type, String properties, String readOnly,
+                                      String value) {
+        String set = ((ObjectNode) json(properties)).set(readOnly, json(value)).toString();
+        AwsRefusals.assertRefused("InvalidRequest",
+                readOnly + " is a ReadOnly property which cannot be specified in the template",
+                () -> provisionCreate(owner, type, set));
     }
 
     /**

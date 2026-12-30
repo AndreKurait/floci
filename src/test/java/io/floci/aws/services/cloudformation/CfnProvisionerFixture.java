@@ -74,15 +74,21 @@ import io.floci.aws.services.cloudformation.provisioners.ConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CustomResourceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DsqlCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DynamoDbCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2DhcpCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2EipAssociationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2FlowLogCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2InstanceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2KeyPairCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2LaunchTemplateCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkAclCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkInterfaceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2SecurityGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2SecurityGroupRuleCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2TaggedResourceCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2TransitGatewayCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2VpcCidrBlockCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcEndpointCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcGatewayAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcrCfnProvisioner;
@@ -178,6 +184,7 @@ import io.floci.aws.services.dsql.DsqlService;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
+import io.floci.aws.services.ec2.Ec2CustomerGatewayService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.FlowLogService;
 import io.floci.aws.services.ecr.EcrJsonHandler;
@@ -242,6 +249,7 @@ import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.transfer.TransferService;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
 import io.floci.aws.services.wafv2.WafV2Service;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
 
@@ -648,6 +656,13 @@ final class CfnProvisionerFixture {
             }
             if (ec2Service != null) {
                 discovered.add(new Ec2VpcCfnProvisioner(ec2Service));
+                discovered.add(new Ec2VpcCidrBlockCfnProvisioner(ec2Service));
+                discovered.add(new Ec2DhcpCfnProvisioner(ec2Service));
+                discovered.add(new Ec2EipAssociationCfnProvisioner(ec2Service));
+                discovered.add(new Ec2NetworkInterfaceCfnProvisioner(ec2Service));
+                discovered.add(new Ec2TaggedResourceCfnProvisioner(ec2Service,
+                        new Ec2CustomerGatewayService(new InMemoryStorageFactory("000000000000"), ec2Service)));
+                discovered.add(new Ec2TransitGatewayCfnProvisioner(ec2Service));
                 discovered.add(new Ec2VpcEndpointCfnProvisioner(ec2Service));
                 discovered.add(new Ec2VpcGatewayAttachmentCfnProvisioner(ec2Service));
                 discovered.add(new Ec2NetworkAclCfnProvisioner(ec2Service));

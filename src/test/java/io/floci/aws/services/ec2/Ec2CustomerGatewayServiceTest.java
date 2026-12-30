@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -66,6 +67,15 @@ class Ec2CustomerGatewayServiceTest {
 
         assertEquals(first, service.create(REGION, request("198.51.100.7", 65010, null, null), List.of()));
         assertEquals(List.of(first), service.describe(REGION, List.of()));
+    }
+
+    @Test
+    void aCreateSaysWhetherItMadeTheGateway() {
+        Ec2CustomerGatewayService.CreateRequest request = request("198.51.100.7", 65010, null, null);
+        Ec2CustomerGatewayService.CreateResult first = service.createOrFind(REGION, request, List.of());
+
+        assertTrue(first.made());
+        assertFalse(service.createOrFind(REGION, request, List.of()).made());
     }
 
     @Test
