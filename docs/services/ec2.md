@@ -717,7 +717,7 @@ naming different VPCs find nothing.
 | DescribeVpnGateways | Validates filters and returns empty discovery results; explicit IDs return not-found errors. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | CreateDefaultVpc | Creates or returns the default VPC for the region. |
 | AssociateVpcCidrBlock | Adds a secondary CIDR block association to a VPC. |
-| DisassociateVpcCidrBlock | Removes a secondary CIDR block association from a VPC. |
+| DisassociateVpcCidrBlock | Removes a secondary CIDR block association from a VPC. The primary block is refused with `OperationNotPermitted`, a block a subnet lies in with `InvalidCidrBlock.InUse`. |
 
 `DescribeVpnGateways` provides discovery compatibility when no resources exist; virtual
 private gateway lifecycles are not modelled.

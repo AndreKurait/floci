@@ -122,12 +122,8 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
         if (vpc.getCidrBlock() != null) {
             r.getAttributes().put("CidrBlock", vpc.getCidrBlock());
         }
-        r.getAttributes().put("CidrBlockAssociations", vpc.getCidrBlockAssociationSet().stream()
-                .map(VpcCidrBlockAssociation::getAssociationId)
-                .collect(Collectors.joining(",")));
-        r.getAttributes().put("Ipv6CidrBlocks", vpc.getIpv6CidrBlockAssociationSet().stream()
-                .map(VpcIpv6CidrBlockAssociation::getIpv6CidrBlock)
-                .collect(Collectors.joining(",")));
+        r.getAttributes().put("CidrBlockAssociations", associationIds(vpc));
+        r.getAttributes().put("Ipv6CidrBlocks", ipv6Blocks(vpc));
         // Fn::GetAtt DefaultSecurityGroup: CDK's Custom::VpcRestrictDefaultSG handler
         // depends on it resolving to the VPC's default security group id.
         ec2Service.describeSecurityGroups(region, List.of(), List.of("default"), Map.of()).stream()
@@ -303,5 +299,19 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
 
     private static boolean isDedicatedToDefault(Vpc existing, String desiredTenancy) {
         return DEDICATED_TENANCY.equals(existing.getInstanceTenancy()) && DEFAULT_TENANCY.equals(desiredTenancy);
+    }
+
+    /** What {@code Fn::GetAtt CidrBlockAssociations} answers for the blocks the VPC has now. */
+    static String associationIds(Vpc vpc) {
+        return vpc.getCidrBlockAssociationSet().stream()
+                .map(VpcCidrBlockAssociation::getAssociationId)
+                .collect(Collectors.joining(","));
+    }
+
+    /** What {@code Fn::GetAtt Ipv6CidrBlocks} answers for the blocks the VPC has now. */
+    static String ipv6Blocks(Vpc vpc) {
+        return vpc.getIpv6CidrBlockAssociationSet().stream()
+                .map(VpcIpv6CidrBlockAssociation::getIpv6CidrBlock)
+                .collect(Collectors.joining(","));
     }
 }

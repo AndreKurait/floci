@@ -15,8 +15,10 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.List;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -37,12 +39,13 @@ class CfnPropertyTypesTest {
                 "AWS::Test::Thing": {"type": "structure", "members": {
                   "Config": "AWS::Test::Thing/Config", "Pattern": "Json", "Ratio": "Double"}},
                 "AWS::Test::Thing/Config": {"type": "structure", "members": {
-                  "Headers": "AWS::Test::Thing/Config.Headers", "Count": "Integer",
+                  "Headers": "AWS::Test::Thing/Config.Headers", "Count": "Integer", "Asn": "Long",
                   "Children": "AWS::Test::Thing/Config.Children"}},
                 "AWS::Test::Thing/Config.Headers": {"type": "map", "value": "String"},
                 "AWS::Test::Thing/Config.Children": {"type": "list", "member": "AWS::Test::Thing/Config"},
                 "String": {"type": "string"},
                 "Integer": {"type": "integer"},
+                "Long": {"type": "long"},
                 "Boolean": {"type": "boolean"},
                 "Double": {"type": "double"},
                 "Json": {"type": "json"}
@@ -79,6 +82,17 @@ class CfnPropertyTypesTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> read("{\"Headers\": \"x\"}", "AWS::Test::Thing/Config"));
         assertEquals("Property [Headers] expected type: JSONObject, found: String", e.getMessage());
+    }
+
+    @Test
+    void anIntegerIsReadIn32BitsAndOneOfFormatInt64In64() {
+        JsonNode read = read("{\"Asn\": \"4200000001\", \"Count\": 2147483647}", "AWS::Test::Thing/Config");
+
+        assertEquals(List.of(4200000001L, 2147483647),
+                List.of(read.path("Asn").longValue(), read.path("Count").intValue()));
+        assertEquals(json("{\"Asn\": 64512}"), read("{\"Asn\": \"64512\"}", "AWS::Test::Thing/Config"));
+        assertRefused("ValidationError", "Property [Asn] expected type: Integer, found: Float",
+                () -> read("{\"Asn\": 4.5}", "AWS::Test::Thing/Config"));
     }
 
     @Test

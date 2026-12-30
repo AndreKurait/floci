@@ -19,6 +19,8 @@ public class VpcIpv6CidrBlockAssociation {
     /** Amazon's own pool, the only one an AmazonProvidedIpv6CidrBlock request can draw from. */
     private String ipv6Pool = "Amazon";
     private String networkBorderGroup;
+    private String ipSource = "amazon";
+    private String ipv6AddressAttribute = "public";
 
     public VpcIpv6CidrBlockAssociation() {}
 
@@ -42,4 +44,10 @@ public class VpcIpv6CidrBlockAssociation {
 
     public String getNetworkBorderGroup() { return networkBorderGroup; }
     public void setNetworkBorderGroup(String networkBorderGroup) { this.networkBorderGroup = networkBorderGroup; }
+
+    public String getIpSource() { return ipSource; }
+    public void setIpSource(String ipSource) { this.ipSource = ipSource; }
+
+    public String getIpv6AddressAttribute() { return ipv6AddressAttribute; }
+    public void setIpv6AddressAttribute(String attribute) { this.ipv6AddressAttribute = attribute; }
 }

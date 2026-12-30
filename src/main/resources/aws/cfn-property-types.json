@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_cfn_property_types.py",
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
-    "retrieved": "2026-12-29",
+    "retrieved": "2026-12-30",
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
@@ -21,12 +21,24 @@
     "AWS::AmplifyUIBuilder::Theme": "AWS::AmplifyUIBuilder::Theme",
     "AWS::ApiGateway::DocumentationPart": "AWS::ApiGateway::DocumentationPart",
     "AWS::ApiGateway::DocumentationVersion": "AWS::ApiGateway::DocumentationVersion",
+    "AWS::ApiGateway::VpcLink": "AWS::ApiGateway::VpcLink",
     "AWS::AutoScaling::LaunchConfiguration": "AWS::AutoScaling::LaunchConfiguration",
     "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
     "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
     "AWS::DSQL::Cluster": "AWS::DSQL::Cluster",
+    "AWS::EC2::CapacityReservation": "AWS::EC2::CapacityReservation",
+    "AWS::EC2::CustomerGateway": "AWS::EC2::CustomerGateway",
+    "AWS::EC2::DHCPOptions": "AWS::EC2::DHCPOptions",
+    "AWS::EC2::EIPAssociation": "AWS::EC2::EIPAssociation",
+    "AWS::EC2::Host": "AWS::EC2::Host",
     "AWS::EC2::Instance": "AWS::EC2::Instance",
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
+    "AWS::EC2::NetworkInterface": "AWS::EC2::NetworkInterface",
+    "AWS::EC2::NetworkInterfaceAttachment": "AWS::EC2::NetworkInterfaceAttachment",
+    "AWS::EC2::TransitGateway": "AWS::EC2::TransitGateway",
+    "AWS::EC2::TransitGatewayRouteTable": "AWS::EC2::TransitGatewayRouteTable",
+    "AWS::EC2::VPCCidrBlock": "AWS::EC2::VPCCidrBlock",
+    "AWS::EC2::VPCDHCPOptionsAssociation": "AWS::EC2::VPCDHCPOptionsAssociation",
     "AWS::ECS::TaskDefinition": "AWS::ECS::TaskDefinition",
     "AWS::EKS::Cluster": "AWS::EKS::Cluster",
     "AWS::EMR::Cluster": "AWS::EMR::Cluster",
@@ -2514,6 +2526,41 @@
       "type": "string",
       "minLength": 1
     },
+    "AWS::ApiGateway::VpcLink": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "Description": "String",
+        "Tags": "AWS::ApiGateway::VpcLink.Tags",
+        "TargetArns": "AWS::ApiGateway::VpcLink.TargetArns",
+        "VpcLinkId": "String"
+      },
+      "required": [
+        "Name",
+        "TargetArns"
+      ]
+    },
+    "AWS::ApiGateway::VpcLink.Tags": {
+      "type": "list",
+      "member": "AWS::ApiGateway::VpcLink/Tag",
+      "uniqueItems": true
+    },
+    "AWS::ApiGateway::VpcLink.TargetArns": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::ApiGateway::VpcLink/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
     "AWS::AutoScaling::LaunchConfiguration": {
       "type": "structure",
       "members": {
@@ -2806,11 +2853,232 @@
     "AWS::DSQL::Cluster/Timespec": {
       "type": "structure",
       "members": {
-        "Seconds": "Integer",
+        "Seconds": "Long",
         "Nanoseconds": "Integer"
       },
       "required": [
         "Seconds"
+      ]
+    },
+    "AWS::EC2::CapacityReservation": {
+      "type": "structure",
+      "members": {
+        "Tenancy": "String",
+        "EndDateType": "String",
+        "TagSpecifications": "AWS::EC2::CapacityReservation.TagSpecifications",
+        "UnusedReservationBillingOwnerId": "String",
+        "TotalInstanceCount": "Integer",
+        "CreateDate": "String",
+        "EbsOptimized": "Boolean",
+        "OutPostArn": "String",
+        "StartDate": "String",
+        "OwnerId": "String",
+        "InstanceType": "String",
+        "CapacityReservationFleetId": "String",
+        "AvailabilityZoneId": "String",
+        "AvailabilityZone": "String",
+        "EndDate": "String",
+        "InstanceCount": "Integer",
+        "CapacityReservationArn": "String",
+        "PlacementGroupArn": "String",
+        "DeliveryPreference": "String",
+        "CommitmentInfo": "AWS::EC2::CapacityReservation.CommitmentInfo",
+        "State": "String",
+        "AvailableInstanceCount": "Integer",
+        "ReservationType": "String",
+        "InstancePlatform": "String",
+        "Id": "String",
+        "CapacityAllocationSet": "AWS::EC2::CapacityReservation.CapacityAllocationSet",
+        "EphemeralStorage": "Boolean",
+        "InstanceMatchCriteria": "String"
+      },
+      "required": [
+        "InstanceCount",
+        "InstancePlatform",
+        "InstanceType"
+      ]
+    },
+    "AWS::EC2::CapacityReservation.CapacityAllocationSet": {
+      "type": "list",
+      "member": "AWS::EC2::CapacityReservation/CapacityAllocation",
+      "uniqueItems": false
+    },
+    "AWS::EC2::CapacityReservation.CommitmentInfo": {
+      "type": "structure",
+      "members": {
+        "CommittedInstanceCount": "Integer",
+        "CommitmentEndDate": "String"
+      }
+    },
+    "AWS::EC2::CapacityReservation.TagSpecifications": {
+      "type": "list",
+      "member": "AWS::EC2::CapacityReservation/TagSpecification",
+      "uniqueItems": false
+    },
+    "AWS::EC2::CapacityReservation/CapacityAllocation": {
+      "type": "structure",
+      "members": {
+        "AllocationType": "String",
+        "Count": "Integer"
+      }
+    },
+    "AWS::EC2::CapacityReservation/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::CapacityReservation/TagSpecification": {
+      "type": "structure",
+      "members": {
+        "ResourceType": "String",
+        "Tags": "AWS::EC2::CapacityReservation/TagSpecification.Tags"
+      }
+    },
+    "AWS::EC2::CapacityReservation/TagSpecification.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::CapacityReservation/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::CustomerGateway": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "CustomerGatewayId": "String",
+        "IpAddress": "String",
+        "BgpAsnExtended": "Double",
+        "BgpAsn": "Integer",
+        "Tags": "AWS::EC2::CustomerGateway.Tags",
+        "CertificateArn": "AWS::EC2::CustomerGateway.CertificateArn",
+        "DeviceName": "String"
+      },
+      "required": [
+        "IpAddress",
+        "Type"
+      ]
+    },
+    "AWS::EC2::CustomerGateway.CertificateArn": {
+      "type": "string",
+      "pattern": "^arn:(aws[a-zA-Z-]*)?:acm:[a-z]{2}((-gov)|(-iso([a-z]{1})?))?-[a-z]+-\\d{1}:\\d{12}:certificate\\/[a-zA-Z0-9-_]+$"
+    },
+    "AWS::EC2::CustomerGateway.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::CustomerGateway/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::CustomerGateway/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::DHCPOptions": {
+      "type": "structure",
+      "members": {
+        "DhcpOptionsId": "String",
+        "DomainName": "String",
+        "DomainNameServers": "AWS::EC2::DHCPOptions.DomainNameServers",
+        "NetbiosNameServers": "AWS::EC2::DHCPOptions.NetbiosNameServers",
+        "NetbiosNodeType": "Integer",
+        "NtpServers": "AWS::EC2::DHCPOptions.NtpServers",
+        "Ipv6AddressPreferredLeaseTime": "Integer",
+        "Tags": "AWS::EC2::DHCPOptions.Tags"
+      }
+    },
+    "AWS::EC2::DHCPOptions.DomainNameServers": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::EC2::DHCPOptions.NetbiosNameServers": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::EC2::DHCPOptions.NtpServers": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EC2::DHCPOptions.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::DHCPOptions/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::DHCPOptions/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::EC2::DHCPOptions/Tag.Key",
+        "Value": "AWS::EC2::DHCPOptions/Tag.Value"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::DHCPOptions/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::EC2::DHCPOptions/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::EC2::EIPAssociation": {
+      "type": "structure",
+      "members": {
+        "PrivateIpAddress": "String",
+        "InstanceId": "String",
+        "AllocationId": "String",
+        "Id": "String",
+        "NetworkInterfaceId": "String",
+        "EIP": "String"
+      }
+    },
+    "AWS::EC2::Host": {
+      "type": "structure",
+      "members": {
+        "HostId": "String",
+        "AutoPlacement": "String",
+        "AvailabilityZone": "String",
+        "HostRecovery": "String",
+        "InstanceType": "String",
+        "InstanceFamily": "String",
+        "OutpostArn": "String",
+        "HostMaintenance": "String",
+        "AssetId": "String",
+        "Tags": "AWS::EC2::Host.Tags"
+      },
+      "required": [
+        "AvailabilityZone"
+      ]
+    },
+    "AWS::EC2::Host.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::Host/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::Host/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
       ]
     },
     "AWS::EC2::Instance": {
@@ -3675,6 +3943,270 @@
         "Min": "Integer",
         "Max": "Integer"
       }
+    },
+    "AWS::EC2::NetworkInterface": {
+      "type": "structure",
+      "members": {
+        "Description": "String",
+        "PrivateIpAddress": "String",
+        "PrivateIpAddresses": "AWS::EC2::NetworkInterface.PrivateIpAddresses",
+        "SecondaryPrivateIpAddressCount": "Integer",
+        "PrimaryPrivateIpAddress": "String",
+        "Ipv4Prefixes": "AWS::EC2::NetworkInterface.Ipv4Prefixes",
+        "Ipv4PrefixCount": "Integer",
+        "GroupSet": "AWS::EC2::NetworkInterface.GroupSet",
+        "Ipv6Addresses": "AWS::EC2::NetworkInterface.Ipv6Addresses",
+        "Ipv6Prefixes": "AWS::EC2::NetworkInterface.Ipv6Prefixes",
+        "Ipv6PrefixCount": "Integer",
+        "SubnetId": "String",
+        "SourceDestCheck": "Boolean",
+        "InterfaceType": "String",
+        "SecondaryPrivateIpAddresses": "AWS::EC2::NetworkInterface.SecondaryPrivateIpAddresses",
+        "Ipv6AddressCount": "Integer",
+        "EnablePrimaryIpv6": "Boolean",
+        "PrimaryIpv6Address": "String",
+        "ConnectionTrackingSpecification": "AWS::EC2::NetworkInterface/ConnectionTrackingSpecification",
+        "Id": "String",
+        "Tags": "AWS::EC2::NetworkInterface.Tags",
+        "VpcId": "String",
+        "PublicIpDnsHostnameTypeSpecification": "String",
+        "PublicIpDnsNameOptions": "AWS::EC2::NetworkInterface/PublicIpDnsNameOptions"
+      },
+      "required": [
+        "SubnetId"
+      ]
+    },
+    "AWS::EC2::NetworkInterface.GroupSet": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EC2::NetworkInterface.Ipv4Prefixes": {
+      "type": "list",
+      "member": "AWS::EC2::NetworkInterface/Ipv4PrefixSpecification",
+      "uniqueItems": false
+    },
+    "AWS::EC2::NetworkInterface.Ipv6Addresses": {
+      "type": "list",
+      "member": "AWS::EC2::NetworkInterface/InstanceIpv6Address",
+      "uniqueItems": true
+    },
+    "AWS::EC2::NetworkInterface.Ipv6Prefixes": {
+      "type": "list",
+      "member": "AWS::EC2::NetworkInterface/Ipv6PrefixSpecification",
+      "uniqueItems": false
+    },
+    "AWS::EC2::NetworkInterface.PrivateIpAddresses": {
+      "type": "list",
+      "member": "AWS::EC2::NetworkInterface/PrivateIpAddressSpecification",
+      "uniqueItems": false
+    },
+    "AWS::EC2::NetworkInterface.SecondaryPrivateIpAddresses": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EC2::NetworkInterface.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::NetworkInterface/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::NetworkInterface/ConnectionTrackingSpecification": {
+      "type": "structure",
+      "members": {
+        "TcpEstablishedTimeout": "Integer",
+        "UdpStreamTimeout": "Integer",
+        "UdpTimeout": "Integer"
+      }
+    },
+    "AWS::EC2::NetworkInterface/InstanceIpv6Address": {
+      "type": "structure",
+      "members": {
+        "Ipv6Address": "String"
+      },
+      "required": [
+        "Ipv6Address"
+      ]
+    },
+    "AWS::EC2::NetworkInterface/Ipv4PrefixSpecification": {
+      "type": "structure",
+      "members": {
+        "Ipv4Prefix": "String"
+      },
+      "required": [
+        "Ipv4Prefix"
+      ]
+    },
+    "AWS::EC2::NetworkInterface/Ipv6PrefixSpecification": {
+      "type": "structure",
+      "members": {
+        "Ipv6Prefix": "String"
+      },
+      "required": [
+        "Ipv6Prefix"
+      ]
+    },
+    "AWS::EC2::NetworkInterface/PrivateIpAddressSpecification": {
+      "type": "structure",
+      "members": {
+        "PrivateIpAddress": "String",
+        "Primary": "Boolean"
+      },
+      "required": [
+        "PrivateIpAddress",
+        "Primary"
+      ]
+    },
+    "AWS::EC2::NetworkInterface/PublicIpDnsNameOptions": {
+      "type": "structure",
+      "members": {
+        "DnsHostnameType": "String",
+        "PublicIpv4DnsName": "String",
+        "PublicIpv6DnsName": "String",
+        "PublicDualStackDnsName": "String"
+      }
+    },
+    "AWS::EC2::NetworkInterface/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::NetworkInterfaceAttachment": {
+      "type": "structure",
+      "members": {
+        "AttachmentId": "String",
+        "DeleteOnTermination": "Boolean",
+        "DeviceIndex": "String",
+        "InstanceId": "String",
+        "NetworkInterfaceId": "String",
+        "EnaSrdSpecification": "AWS::EC2::NetworkInterfaceAttachment/EnaSrdSpecification",
+        "EnaQueueCount": "Integer"
+      },
+      "required": [
+        "DeviceIndex",
+        "InstanceId",
+        "NetworkInterfaceId"
+      ]
+    },
+    "AWS::EC2::NetworkInterfaceAttachment/EnaSrdSpecification": {
+      "type": "structure",
+      "members": {
+        "EnaSrdEnabled": "Boolean",
+        "EnaSrdUdpSpecification": "AWS::EC2::NetworkInterfaceAttachment/EnaSrdSpecification.EnaSrdUdpSpecification"
+      }
+    },
+    "AWS::EC2::NetworkInterfaceAttachment/EnaSrdSpecification.EnaSrdUdpSpecification": {
+      "type": "structure",
+      "members": {
+        "EnaSrdUdpEnabled": "Boolean"
+      }
+    },
+    "AWS::EC2::TransitGateway": {
+      "type": "structure",
+      "members": {
+        "DefaultRouteTablePropagation": "String",
+        "TransitGatewayArn": "String",
+        "Description": "String",
+        "AutoAcceptSharedAttachments": "String",
+        "DefaultRouteTableAssociation": "String",
+        "Id": "String",
+        "VpnEcmpSupport": "String",
+        "DnsSupport": "String",
+        "SecurityGroupReferencingSupport": "String",
+        "MulticastSupport": "String",
+        "AmazonSideAsn": "Long",
+        "TransitGatewayCidrBlocks": "AWS::EC2::TransitGateway.TransitGatewayCidrBlocks",
+        "Tags": "AWS::EC2::TransitGateway.Tags",
+        "AssociationDefaultRouteTableId": "String",
+        "PropagationDefaultRouteTableId": "String",
+        "EncryptionSupport": "String",
+        "EncryptionSupportState": "String"
+      }
+    },
+    "AWS::EC2::TransitGateway.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::TransitGateway/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::TransitGateway.TransitGatewayCidrBlocks": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::EC2::TransitGateway/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::TransitGatewayRouteTable": {
+      "type": "structure",
+      "members": {
+        "TransitGatewayRouteTableId": "String",
+        "TransitGatewayId": "String",
+        "Tags": "AWS::EC2::TransitGatewayRouteTable.Tags"
+      },
+      "required": [
+        "TransitGatewayId"
+      ]
+    },
+    "AWS::EC2::TransitGatewayRouteTable.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::TransitGatewayRouteTable/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::TransitGatewayRouteTable/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::VPCCidrBlock": {
+      "type": "structure",
+      "members": {
+        "CidrBlock": "String",
+        "Ipv6Pool": "String",
+        "Id": "String",
+        "VpcId": "String",
+        "Ipv6CidrBlock": "String",
+        "Ipv4IpamPoolId": "String",
+        "Ipv4NetmaskLength": "Integer",
+        "Ipv6IpamPoolId": "String",
+        "Ipv6NetmaskLength": "Integer",
+        "AmazonProvidedIpv6CidrBlock": "Boolean",
+        "Ipv6AddressAttribute": "String",
+        "IpSource": "String",
+        "Ipv6CidrBlockNetworkBorderGroup": "String"
+      },
+      "required": [
+        "VpcId"
+      ]
+    },
+    "AWS::EC2::VPCDHCPOptionsAssociation": {
+      "type": "structure",
+      "members": {
+        "DhcpOptionsId": "String",
+        "VpcId": "String"
+      },
+      "required": [
+        "VpcId",
+        "DhcpOptionsId"
+      ]
     },
     "AWS::ECS::TaskDefinition": {
       "type": "structure",
@@ -6014,7 +6546,7 @@
     "AWS::EMRServerless::Application/InitialCapacityConfig": {
       "type": "structure",
       "members": {
-        "WorkerCount": "Integer",
+        "WorkerCount": "Long",
         "WorkerConfiguration": "AWS::EMRServerless::Application/WorkerConfiguration"
       },
       "required": [
@@ -7620,6 +8152,9 @@
     },
     "Json": {
       "type": "json"
+    },
+    "Long": {
+      "type": "long"
     },
     "String": {
       "type": "string"
