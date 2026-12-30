@@ -50,10 +50,16 @@ A stack makes `AWS::LakeFormation::DataLakeSettings`, `Resource`, `Tag`, `TagAss
   `SELECT` on a table, or any grant on columns, fails when the principal has a permission on the resource already.
 - `Permissions` revokes what its stack granted, and leaves what others granted.
 - `DataLakeSettings` changes the settings of the account. `MutationType` is `APPEND` when it is not given, as AWS's page
-  names no default. What the stack added is taken off again when the template drops it or the stack is deleted;
+  names no default. What the stack added is taken off again when the template drops it or the stack is deleted, but
+  not while another `DataLakeSettings` of the stack declares it too, as after an update that renames one;
   `REPLACE` does not bring the earlier settings back. Settings stored without `CreateTableDefaultPermissions` hand new
   tables to Lake Formation.
 - A location that is registered already, and an LF-Tag that exists, are refused.
+- A `TagAssociation` gives an LF-Tag that is on its resource already its own values, and its rollback puts the former
+  ones back. An LF-Tag that several associations of a stack put on one resource stays there until the last of them
+  drops it. So it stays when an update renames an association or moves the LF-Tag to another one. That is Floci's own
+  reading: AWS's page names only the calls that
+  [a create and a delete make](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-lakeformation-tagassociation.html).
 - With IAM enforcement on, the stack's caller needs `iam:PassRole` for the `RoleArn` of a `Resource`, and
   `lakeformation:AddLFTagsToResource` and `lakeformation:RemoveLFTagsFromResource` for the LF-Tags a `TagAssociation`
   puts on a resource and takes off it. The rollback of an update needs the first for the LF-Tags it puts back and the
