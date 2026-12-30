@@ -13,6 +13,7 @@ import io.floci.aws.testutil.RecreatedIamRole;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -27,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -137,14 +139,16 @@ class IamRoleCfnProvisionerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {3599, 43201})
-    void durationRangeUsesTheIamQueryValidationMessage(int duration) {
-        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(resource(),
-                props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":" + duration + "}"), ctx()));
-
-        String bound = duration < 3600 ? "greater than or equal to 3600" : "less than or equal to 43200";
-        assertEquals("1 validation error detected: Value at 'maxSessionDuration' failed to satisfy constraint: "
-                + "Member must have value " + bound, failure.getMessage());
+    @CsvSource({
+            "MaxSessionDuration, 3599, greater than or equal to 3600",
+            "MaxSessionDuration, 43201, less than or equal to 43200",
+            "MaxSigninSessionDuration, 3599, greater than or equal to 3600",
+            "MaxSigninSessionDuration, 7776001, less than or equal to 7776000"})
+    void durationRangeUsesTheIamQueryValidationMessage(String property, int duration, String bound) {
+        assertRefused("ValidationError", "1 validation error detected: Value at 'm" + property.substring(1)
+                + "' failed to satisfy constraint: Member must have value " + bound,
+                () -> provisioner.provision(resource(),
+                        props("{\"RoleName\":\"app-role\",\"" + property + "\":" + duration + "}"), ctx()));
         verifyNoInteractions(iam);
     }
 
@@ -948,6 +952,62 @@ class IamRoleCfnProvisionerTest {
 
         assertEquals("", realIam.getRole("app-role").getDescription());
         assertTrue(owner.rollbackUpdate(r));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"7200, 28800", ", 28800"})
+    void failedUpdateOfTheRoleItselfRestoresTheSigninDuration(Integer before, int after) {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        String missing = "arn:aws:iam::" + ACCOUNT_ID + ":policy/missing";
+        StackResource r = resource();
+        owner.provision(r, signinLimited(before), ctx());
+        assertEquals(before, realIam.getRole("app-role").getMaxSigninSessionDuration());
+
+        assertRefused("NoSuchEntity", 404, "Policy " + missing + " does not exist or is not attachable.",
+                () -> owner.provision(r, signinLimited(after, missing), ctx()));
+
+        assertEquals(before, realIam.getRole("app-role").getMaxSigninSessionDuration());
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals(before, realIam.getRole("app-role").getMaxSigninSessionDuration());
+    }
+
+    @Test
+    void rollbackKeepsASigninDurationChangedAfterTheUpdateAndUndoesTheRest() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        String added = realIam.createPolicy("added", "/", null, MANAGED_POLICY, Map.of()).getArn();
+        StackResource r = resource();
+        owner.provision(r, signinLimited(7200), ctx());
+        owner.provision(r, signinLimited(28800, added), ctx());
+        realIam.updateRole("app-role", null, 0, 43200, false);
+
+        assertRefused("ConcurrentModification", 409, "Cannot restore the sign-in session duration of role app-role "
+                + "because it was changed after the update.", () -> owner.rollbackUpdate(r));
+
+        assertEquals(43200, realIam.getRole("app-role").getMaxSigninSessionDuration());
+        assertEquals(List.of(), realIam.getRole("app-role").getAttachedPolicyArns());
+        assertTrue(owner.requiresUpdateRecovery(r));
+    }
+
+    /** The snapshot of a skipped rollback stays, so the limit to go back to is older than the last update. */
+    @Test
+    void rollbackAfterASkippedOneRestoresTheOldestSigninDuration() {
+        IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(realIam);
+        StackResource r = resource();
+        owner.provision(r, signinLimited(7200), ctx());
+        owner.provision(r, signinLimited(28800), ctx());
+        owner.provision(r, signinLimited(43200), ctx());
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(7200, realIam.getRole("app-role").getMaxSigninSessionDuration());
+    }
+
+    private JsonNode signinLimited(Integer seconds, String... managedPolicyArns) {
+        ObjectNode properties = (ObjectNode) described(null, 7200, managedPolicyArns);
+        return seconds == null ? properties : properties.put("MaxSigninSessionDuration", seconds);
     }
 
     private JsonNode described(String description, int duration, String... managedPolicyArns) {

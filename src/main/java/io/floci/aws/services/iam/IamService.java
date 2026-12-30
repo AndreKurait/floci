@@ -1529,8 +1529,16 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public IamRole createRole(String roleName, String path, String assumeRolePolicyDocument,
                               String description, int maxSessionDuration, Map<String, String> tags,
                               String permissionsBoundaryArn) {
-        return createRole(roleName, path, assumeRolePolicyDocument, description, maxSessionDuration, tags,
-                permissionsBoundaryArn, false);
+        return createRole(roleName, path, assumeRolePolicyDocument, description, maxSessionDuration, null, tags,
+                permissionsBoundaryArn);
+    }
+
+    /** {@code maxSigninSessionDuration} is null for a role without a limit of its own. */
+    public IamRole createRole(String roleName, String path, String assumeRolePolicyDocument,
+                              String description, int maxSessionDuration, Integer maxSigninSessionDuration,
+                              Map<String, String> tags, String permissionsBoundaryArn) {
+        return createRole(roleName, path, assumeRolePolicyDocument, description, maxSessionDuration,
+                maxSigninSessionDuration, tags, permissionsBoundaryArn, false);
     }
 
     /**
@@ -1539,8 +1547,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * ({@link ServiceLinkedRoleRefusals#reserved}).
      */
     private IamRole createRole(String roleName, String path, String assumeRolePolicyDocument,
-                               String description, int maxSessionDuration, Map<String, String> tags,
-                               String permissionsBoundaryArn, boolean serviceLinked) {
+                               String description, int maxSessionDuration, Integer maxSigninSessionDuration,
+                               Map<String, String> tags, String permissionsBoundaryArn, boolean serviceLinked) {
         validateRoleName(roleName);
         String normalizedPath = normalizePath(path);
         if (!serviceLinked) {
@@ -1568,6 +1576,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             if (maxSessionDuration > 0) {
                 role.setMaxSessionDuration(maxSessionDuration);
             }
+            role.setMaxSigninSessionDuration(maxSigninSessionDuration);
             if (tags != null) {
                 role.setTags(mergeTagsWithinQuota(role.getTags(), tags, "TagsPerRole", true));
             }
@@ -1856,6 +1865,19 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 + " is an AWS service linked role, max session duration cannot be changed.");
     }
 
+    private static void requireMaxSigninSessionDurationChangeable(IamRole role, String roleName) {
+        refuseIfServiceLinked(role, () -> roleName
+                + " is an AWS service linked role, max signin session duration cannot be changed.");
+    }
+
+    /** A request may set the sign-in session limit or take it off, not both. */
+    private static void requireOneSigninSessionChange(Integer maxSigninSessionDuration, boolean reset) {
+        if (maxSigninSessionDuration != null && reset) {
+            throw new AwsException("InvalidInput",
+                    "MaxSigninSessionDuration and ResetMaxSigninSessionDuration cannot both be specified.", 400);
+        }
+    }
+
     /**
      * Refuses {@code operation} on a role IAM Identity Center made, as its guide says IAM answers a change to one
      * ({@link IdentityCenterRoles}), then on a service-linked role as {@link #requireNotServiceLinked} does.
@@ -2071,7 +2093,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             // policy carry the universal principal the name was derived from.
             String trustPolicy = RoleTrustPolicies.serviceLinked(ServicePrincipals.canonical(awsServiceName));
             IamRole role = createRole(roleName, serviceLinkedRolePath(awsServiceName),
-                    trustPolicy, description, 0, Map.of(), null, true);
+                    trustPolicy, description, 0, null, Map.of(), null, true);
             role.setServiceLinkedRole(true);
             role.getAttachedPolicyArns().addAll(serviceLinkedRolePolicyArns(awsServiceName));
             roles.put(roleName, role);
@@ -2223,10 +2245,22 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * request carrying both is refused whole, before the description is written.
      */
     public IamRole updateRole(String roleName, String description, int maxSessionDuration) {
-        return updateRole("UpdateRole", roleName, description, maxSessionDuration);
+        return updateRole(roleName, description, maxSessionDuration, null, false);
     }
 
-    private IamRole updateRole(String operation, String roleName, String description, int maxSessionDuration) {
+    /**
+     * As above, with the limit of a sign-in session: {@code maxSigninSessionDuration} sets it,
+     * {@code resetMaxSigninSessionDuration} takes it off, and with neither it stays.
+     */
+    public IamRole updateRole(String roleName, String description, int maxSessionDuration,
+                              Integer maxSigninSessionDuration, boolean resetMaxSigninSessionDuration) {
+        return updateRole("UpdateRole", roleName, description, maxSessionDuration, maxSigninSessionDuration,
+                resetMaxSigninSessionDuration);
+    }
+
+    private IamRole updateRole(String operation, String roleName, String description, int maxSessionDuration,
+                               Integer maxSigninSessionDuration, boolean resetMaxSigninSessionDuration) {
+        requireOneSigninSessionChange(maxSigninSessionDuration, resetMaxSigninSessionDuration);
         validateRoleName(roleName);
         validateRoleDescription(description);
         synchronized (resourceNameLock) {
@@ -2237,11 +2271,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             if (maxSessionDuration > 0) {
                 requireMaxSessionDurationChangeable(role, roleName);
             }
+            boolean signinSessionChanges = maxSigninSessionDuration != null || resetMaxSigninSessionDuration;
+            if (signinSessionChanges) {
+                requireMaxSigninSessionDurationChangeable(role, roleName);
+            }
             if (description != null) {
                 role.setDescription(description);
             }
             if (maxSessionDuration > 0) {
                 role.setMaxSessionDuration(maxSessionDuration);
+            }
+            if (signinSessionChanges) {
+                role.setMaxSigninSessionDuration(maxSigninSessionDuration);
             }
             roles.put(roleName, role);
             return role;
@@ -2267,7 +2308,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * {@code arn:aws:iam::*:role/aws-service-role/*} for editing the description of one.
      */
     public IamRole updateRoleDescription(String roleName, String description) {
-        return updateRole("UpdateRoleDescription", roleName, description, 0);
+        return updateRole("UpdateRoleDescription", roleName, description, 0, null, false);
     }
 
     public void updateAssumeRolePolicy(String roleName, String policyDocument) {
@@ -3973,6 +4014,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /** A user holds at most one login profile: creating a second is EntityAlreadyExists. */
     public LoginProfile createLoginProfile(String userName, String password, boolean passwordResetRequired) {
+        return createLoginProfile(userName, password, passwordResetRequired, null);
+    }
+
+    /** {@code maxSigninSessionDuration} is null for a profile without a limit of its own. */
+    public LoginProfile createLoginProfile(String userName, String password, boolean passwordResetRequired,
+                                           Integer maxSigninSessionDuration) {
         getUser(userName);
         LoginProfile profile;
         synchronized (loginProfileLock) {
@@ -3990,6 +4037,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             Instant now = clock.instant();
             profile.setCreateDate(now);
             profile.setPasswordLastChanged(now);
+            profile.setMaxSigninSessionDuration(maxSigninSessionDuration);
             loginProfiles.put(userName, profile);
         }
         LOG.infov("Created IAM login profile for user: {0}", userName);
@@ -4011,6 +4059,16 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * clear the reset-required flag, and vice versa.
      */
     public void updateLoginProfile(String userName, String password, Boolean passwordResetRequired) {
+        updateLoginProfile(userName, password, passwordResetRequired, null, false);
+    }
+
+    /**
+     * As above, with the limit of a sign-in session: {@code maxSigninSessionDuration} sets it,
+     * {@code resetMaxSigninSessionDuration} takes it off, and with neither it stays.
+     */
+    public void updateLoginProfile(String userName, String password, Boolean passwordResetRequired,
+                                   Integer maxSigninSessionDuration, boolean resetMaxSigninSessionDuration) {
+        requireOneSigninSessionChange(maxSigninSessionDuration, resetMaxSigninSessionDuration);
         synchronized (loginProfileLock) {
             LoginProfile profile = getLoginProfile(userName);
             if (password != null) {
@@ -4022,6 +4080,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             }
             if (passwordResetRequired != null) {
                 profile.setPasswordResetRequired(passwordResetRequired);
+            }
+            if (maxSigninSessionDuration != null || resetMaxSigninSessionDuration) {
+                profile.setMaxSigninSessionDuration(maxSigninSessionDuration);
             }
             loginProfiles.put(userName, profile);
         }

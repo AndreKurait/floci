@@ -67,6 +67,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -104,6 +105,9 @@ public class IamQueryHandler {
     private static final Set<String> SORT_KEYS = Set.of("SERVICE_NAMESPACE_ASCENDING",
             "SERVICE_NAMESPACE_DESCENDING", "LAST_AUTHENTICATED_TIME_ASCENDING",
             "LAST_AUTHENTICATED_TIME_DESCENDING");
+    /** The sign-in session limit, in seconds, that a read answers for a role without one of its own. */
+    private static final int DEFAULT_MAX_SIGNIN_SESSION_DURATION = 3600;
+
     private static final int MAX_TAG_LIST_MEMBERS = 50;
     private static final int MAX_TAG_KEY_LENGTH = 128;
     private static final int MAX_TAG_VALUE_LENGTH = 256;
@@ -634,7 +638,8 @@ public class IamQueryHandler {
             throw new AwsException("ValidationError", "The request must contain the parameter Password.", 400);
         }
         boolean passwordResetRequired = getBooleanParam(params, "PasswordResetRequired", false);
-        LoginProfile profile = iamService.createLoginProfile(userName, password, passwordResetRequired);
+        LoginProfile profile = iamService.createLoginProfile(userName, password, passwordResetRequired,
+                getOptionalIntParam(params, "MaxSigninSessionDuration"));
         String result = new XmlBuilder().start("LoginProfile").raw(loginProfileXml(profile)).end("LoginProfile").build();
         return Response.ok(AwsQueryResponse.envelope("CreateLoginProfile", AwsNamespaces.IAM, result)).build();
     }
@@ -653,7 +658,9 @@ public class IamQueryHandler {
         }
         String password = getParam(params, "Password");
         Boolean passwordResetRequired = getOptionalBooleanParam(params, "PasswordResetRequired");
-        iamService.updateLoginProfile(userName, password, passwordResetRequired);
+        iamService.updateLoginProfile(userName, password, passwordResetRequired,
+                getOptionalIntParam(params, "MaxSigninSessionDuration"),
+                getBooleanParam(params, "ResetMaxSigninSessionDuration", false));
         return Response.ok(AwsQueryResponse.envelopeNoResult("UpdateLoginProfile", AwsNamespaces.IAM)).build();
     }
 
@@ -734,11 +741,16 @@ public class IamQueryHandler {
                 "The Access Key with id " + accessKeyId + " cannot be found.", 404);
     }
 
+    private static String maxSigninSessionDurationXml(Integer seconds) {
+        return seconds == null ? "" : new XmlBuilder().elem("MaxSigninSessionDuration", seconds.longValue()).build();
+    }
+
     private String loginProfileXml(LoginProfile profile) {
         return new XmlBuilder()
                 .elem("PasswordResetRequired", profile.isPasswordResetRequired())
                 .elem("UserName", profile.getUserName())
                 .elem("CreateDate", isoDate(profile.getCreateDate()))
+                .raw(maxSigninSessionDurationXml(profile.getMaxSigninSessionDuration()))
                 .build();
     }
 
@@ -1489,15 +1501,15 @@ public class IamQueryHandler {
         // restricts one, and what the call asked for applies only when it does not.
         String boundary = iamService.delegatedRoleBoundaryArn(requestContext.getAccessKeyId())
                 .orElseGet(() -> getParam(params, "PermissionsBoundary"));
-        IamRole role = iamService.createRole(roleName, path, trustPolicy, description, maxSession, tags,
-                boundary);
+        IamRole role = iamService.createRole(roleName, path, trustPolicy, description, maxSession,
+                getOptionalIntParam(params, "MaxSigninSessionDuration"), tags, boundary);
         String result = new XmlBuilder().start("Role").raw(roleXml(role, true)).end("Role").build();
         return Response.ok(AwsQueryResponse.envelope("CreateRole", AwsNamespaces.IAM, result)).build();
     }
 
     private Response handleGetRole(MultivaluedMap<String, String> params) {
         IamRole role = iamService.getValidatedRole(getParam(params, "RoleName"));
-        String result = new XmlBuilder().start("Role").raw(roleXml(role, true)).end("Role").build();
+        String result = new XmlBuilder().start("Role").raw(readRoleXml(role, true)).end("Role").build();
         return Response.ok(AwsQueryResponse.envelope("GetRole", AwsNamespaces.IAM, result)).build();
     }
 
@@ -1529,13 +1541,15 @@ public class IamQueryHandler {
 
     private Response handleListRoles(MultivaluedMap<String, String> params) {
         return pagedList("ListRoles", iamService.listRoles(getParam(params, "PathPrefix")), IamRole::getRoleName,
-                params, (xml, r) -> xml.start("member").raw(roleXml(r, false)).end("member"));
+                params, (xml, r) -> xml.start("member").raw(readRoleXml(r, false)).end("member"));
     }
 
     private Response handleUpdateRole(MultivaluedMap<String, String> params) {
         iamService.updateRole(getParam(params, "RoleName"),
                 getParam(params, "Description"),
-                getIntParam(params, "MaxSessionDuration", 0));
+                getIntParam(params, "MaxSessionDuration", 0),
+                getOptionalIntParam(params, "MaxSigninSessionDuration"),
+                getBooleanParam(params, "ResetMaxSigninSessionDuration", false));
         return Response.ok(AwsQueryResponse.envelopeNoResult("UpdateRole", AwsNamespaces.IAM)).build();
     }
 
@@ -3923,6 +3937,19 @@ public class IamQueryHandler {
      * instance profile are a subset too, as GetInstanceProfile's own example response shows.
      */
     private String roleXml(IamRole r, boolean detailed) {
+        return roleXml(r, detailed, r.getMaxSigninSessionDuration());
+    }
+
+    /**
+     * A role as GetRole and ListRoles answer it: with the sign-in session limit that applies to it,
+     * which is an hour for a role without one of its own.
+     */
+    private String readRoleXml(IamRole r, boolean detailed) {
+        return roleXml(r, detailed,
+                Objects.requireNonNullElse(r.getMaxSigninSessionDuration(), DEFAULT_MAX_SIGNIN_SESSION_DURATION));
+    }
+
+    private String roleXml(IamRole r, boolean detailed, Integer maxSigninSessionDuration) {
         return new XmlBuilder()
                 .elem("Path", r.getPath())
                 .elem("RoleName", r.getRoleName())
@@ -3930,6 +3957,7 @@ public class IamQueryHandler {
                 .elem("Arn", r.getArn())
                 .elem("CreateDate", isoDate(r.getCreateDate()))
                 .elem("MaxSessionDuration", (long) r.getMaxSessionDuration())
+                .raw(maxSigninSessionDurationXml(maxSigninSessionDuration))
                 .elem("AssumeRolePolicyDocument", r.getAssumeRolePolicyDocument())
                 .elem("Description", r.getDescription())
                 .raw(detailed ? permissionsBoundaryXml(r.getPermissionsBoundaryArn()) : "")

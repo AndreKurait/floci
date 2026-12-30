@@ -39,6 +39,9 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String DURATION_SNAPSHOT_ATTR = "__FlociRoleDurationSnapshot";
 
+    /** The sign-in session limit in a snapshot and its changes. */
+    private static final String SIGNIN_DURATION = "signinDuration";
+
     private static final String INLINE_NAMES_ATTR = "__FlociInlinePolicyNames";
     private static final String MANAGED_ARNS_ATTR = "__FlociManagedPolicyArns";
     private static final String TAG_KEYS_ATTR = "__FlociRoleTagKeys";
@@ -86,6 +89,10 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         MultivaluedMap<String, String> durationParams = new MultivaluedHashMap<>();
         durationParams.putSingle("RoleName", resolvedRoleName);
         durationParams.putSingle("MaxSessionDuration", Integer.toString(maxSessionDuration));
+        Integer maxSigninSessionDuration = ctx.resolveOptionalInt(props, "MaxSigninSessionDuration");
+        if (maxSigninSessionDuration != null) {
+            durationParams.putSingle("MaxSigninSessionDuration", Integer.toString(maxSigninSessionDuration));
+        }
         IamRequestShapes.check("UpdateRole", durationParams);
         List<String> managedPolicyArns = ctx.resolveStringList(props, "ManagedPolicyArns");
         // Blank means absent: Fn::If with Ref AWS::NoValue resolves to "" (CDK bootstrap does this).
@@ -173,6 +180,10 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             }
             if (!createdRole && maxSessionDuration != priorMaxSessionDuration) {
                 iamService.updateRole(resolvedRoleName, null, maxSessionDuration);
+            }
+            // As for the description, a limit the stack never declared stays.
+            if (maxSigninSessionDuration != null || ctx.previouslyDeclared("MaxSigninSessionDuration")) {
+                updateSigninSessionDuration(snapshot, resolvedRoleName, maxSigninSessionDuration);
             }
             // createRole() only applies PermissionsBoundary on first create. On adoption, set a
             // changed boundary, and remove one only if the role has one and the template dropped it.
@@ -378,6 +389,22 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         });
     }
 
+    /** {@link #updateDescription} for the limit of a sign-in session, null for none. */
+    private void updateSigninSessionDuration(ObjectNode snapshot, String roleName, Integer seconds) {
+        iamService.withRole(roleName, role -> {
+            Integer prior = role.getMaxSigninSessionDuration();
+            if (Objects.equals(seconds, prior)) {
+                return role;
+            }
+            iamService.updateRole(roleName, null, 0, seconds, seconds == null);
+            if (!snapshot.has(SIGNIN_DURATION)) {
+                snapshot.put(SIGNIN_DURATION, prior);
+            }
+            snapshot.withObject("/changes").put(SIGNIN_DURATION, seconds);
+            return role;
+        });
+    }
+
     private static JsonNode readSnapshot(StackResource resource) {
         try {
             return MAPPER.readTree(resource.getAttributes().get(DURATION_SNAPSHOT_ATTR));
@@ -458,6 +485,17 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             if (snapshot.path("changes").has("description")) {
                 undo.attempt(() -> restoreDescription(roleName, CfnRollback.snapshotText(snapshot, "description"),
                         CfnRollback.snapshotText(snapshot.path("changes"), "description")));
+            }
+            if (snapshot.path("changes").has(SIGNIN_DURATION)) {
+                undo.attempt(() -> {
+                    String prior = CfnRollback.snapshotText(snapshot, SIGNIN_DURATION);
+                    if (undo.needsRestore("sign-in session duration", prior,
+                            CfnRollback.snapshotText(snapshot.path("changes"), SIGNIN_DURATION),
+                            Objects.toString(role.getMaxSigninSessionDuration(), null))) {
+                        iamService.updateRole(roleName, null, 0, prior == null ? null : Integer.valueOf(prior),
+                                prior == null);
+                    }
+                });
             }
             // Tags are put back from the snapshot the update took, like the duration: the touched keys
             // that the role had get their prior value again, and one the update added is removed.

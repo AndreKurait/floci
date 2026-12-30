@@ -24,6 +24,10 @@ uses 3,600 seconds. Updates preserve the role's identity, and failed updates
 restore its previous duration. The limit controls new STS sessions without
 changing credentials already issued.
 
+`MaxSigninSessionDuration`, 3,600 to 7,776,000 seconds, is applied the same way and
+[kept on the role](iam.md#roles). An update that removes the property takes the limit off, and one
+set outside the stack stays when the template never declared one.
+
 ## IAM role description
 
 `AWS::IAM::Role` applies a change to `Description` to the existing role. An update that removes the
