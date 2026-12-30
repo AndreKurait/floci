@@ -8,6 +8,11 @@ Set `floci.services.rds.proxy-bind-address` (`FLOCI_SERVICES_RDS_PROXY_BIND_ADDR
 
 `CreateDBInstance` returns `creating`. Use the SDK instance-available waiter before modifying the instance, taking a snapshot or connecting to the database. A standalone instance starts its database and proxy in the background. Its record is visible to `DescribeDBInstances` while startup runs. Modify and reboot requests during startup return `InvalidDBInstanceState`. If you delete the instance while its container or proxy is starting, it stays `deleting` until Floci can remove those resources.
 
+A database that gets its data from another one is `creating` until it has all of it: a restored snapshot or point in
+time, a read replica, a secondary cluster of a global database, the green side of a blue/green deployment. If Floci stops
+before that, the database is `failed` from the next start on. It then has only a part of its data, so it can only be
+deleted, a cluster with deletion protection too, and the log names what it was filled from.
+
 A state reset waits up to 15 seconds for instance startup. If startup is still running, reset returns
 HTTP 503 before stopping any managed containers or clearing stored data. A create refused during
 reset leaves its identifier free. Retry the create with the same name once the reset finishes or is refused.
