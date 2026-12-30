@@ -13,6 +13,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -43,6 +44,39 @@ public class RedshiftDbIdentityProvisioner {
         Connection open() throws SQLException;
     }
 
+    /**
+     * What sessions that signed in through IAM gave the roles of a backend for a time, at any moment since this
+     * opened: groups, and passwords in place of the roles' own.
+     */
+    public static final class TemporaryAccess implements AutoCloseable {
+        private final TempGroupGrantTracker.Watch groups;
+        private final TempRolePasswordTracker.Watch passwords;
+
+        private TemporaryAccess(TempGroupGrantTracker.Watch groups, TempRolePasswordTracker.Watch passwords) {
+            this.groups = groups;
+            this.passwords = passwords;
+        }
+
+        public boolean hasGroup(String roleName, String groupName) {
+            return groups.sawMember(roleName, groupName);
+        }
+
+        public boolean hasPassword(String roleName) {
+            return passwords.sawTemporaryPassword(roleName);
+        }
+
+        /** The hash of the own password of a role that {@link #hasPassword}, empty where it has none. */
+        public Optional<String> ownPasswordHash(String roleName) {
+            return passwords.ownHash(roleName);
+        }
+
+        @Override
+        public void close() {
+            groups.close();
+            passwords.close();
+        }
+    }
+
     private final TempGroupGrantTracker grantTracker;
     private final TempRolePasswordTracker passwordTracker;
 
@@ -51,6 +85,11 @@ public class RedshiftDbIdentityProvisioner {
                                          TempRolePasswordTracker passwordTracker) {
         this.grantTracker = grantTracker;
         this.passwordTracker = passwordTracker;
+    }
+
+    /** Watches the backend until the caller closes it, so that what it reads there can be told from what stays. */
+    public TemporaryAccess temporaryAccess(String backendKey) {
+        return new TemporaryAccess(grantTracker.watch(backendKey), passwordTracker.watch(backendKey));
     }
 
     /**

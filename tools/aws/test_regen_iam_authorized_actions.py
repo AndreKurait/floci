@@ -1981,6 +1981,51 @@ def test_the_built_document_carries_the_vendored_mapping_and_a_malformed_one_is_
 
 
 # --------------------------------------------------------------------------- #
+# samlClaims: a SAML assertion as the keys of a trust policy
+# --------------------------------------------------------------------------- #
+SAML_KEYS = {
+    "keys": [{"key": "sub", "list": False, "attribute": False}, {"key": "aud", "list": False, "attribute": False},
+             {"key": "cn", "list": True, "attribute": True}, {"key": "uid", "list": False, "attribute": True},
+             {"key": "edupersonprincipalname", "list": False, "attribute": True}],
+    "session": {"keys": ["sub"]},
+    "attributes": {"rows": [{"attribute": "urn:oid:2.5.4.3", "key": "cn", "list": True},
+                            {"attribute": "urn:oid:1.3.6.1.4.1.5923.1.1.1.6", "key": "edupersonprincipalname",
+                             "list": False}]},
+    "identifiers": [{"identifier": "2.5.4.3", "key": "cn"}, {"identifier": "0.9.2342.19200300.100.1.1", "key": "uid"}],
+    "values": {"subjectType": {"prefix": "urn:oasis:names:tc:SAML:2.0:nameid-format"}},
+}
+SAML_SECTION = {"attributes": {"urn:oid:1.3.6.1.4.1.5923.1.1.1.6": "edupersonprincipalname", "urn:oid:2.5.4.3": "cn"},
+                "identifiers": {"0.9.2342.19200300.100.1.1": ["uid"], "1.3.6.1.4.1.5923.1.1.1.6":
+                                ["edupersonprincipalname"], "2.5.4.3": ["cn"]},
+                "claims": ["aud", "sub"], "unmapped": ["uid"], "single": ["edupersonprincipalname"],
+                "session": ["sub"], "subjectTypePrefix": "urn:oasis:names:tc:SAML:2.0:nameid-format"}
+
+
+def test_an_assertion_s_attributes_are_the_keys_the_guide_maps_them_to():
+    assert r.saml_claims(SAML_KEYS) == SAML_SECTION
+
+
+@pytest.mark.parametrize("broken", [
+    None, {}, {"attributes": {}}, {"attributes": {"urn:oid:2.5.4.3": ""}}, {"attributes": {" ": "cn"}},
+    {"claims": []}, {"claims": ["sub", "aud"]}, {"session": []}, {"identifiers": {"urn:oid:2.5.4.3": ["cn"]}},
+    {"identifiers": {"2.5.4.3": []}},
+    # A key is held one way, in any case, and a session keeps none an attribute gives.
+    {"claims": ["CN", "aud", "sub"]}, {"unmapped": ["cn"]}, {"single": ["sub"]}, {"session": ["cn"]},
+    {"subjectTypePrefix": ""}, {"subjectTypePrefix": "urn:x:"},
+])
+def test_the_built_document_carries_the_saml_keys_and_malformed_ones_are_refused(broken):
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    assert document["samlClaims"] == r.saml_claims(r.load_saml_claims())
+    assert r.validate(document, []) == []
+    problem = ("samlClaims is not the key each attribute of an assertion is read as, the keys holding its other parts, "
+               "those no attribute is named for, the ones of its other parts a session keeps, and the prefix a subject "
+               "type is written without")
+    assert problem not in r.validate(dict(document, samlClaims=SAML_SECTION), [])
+    section = {**SAML_SECTION, **broken} if broken else broken
+    assert problem in r.validate(dict(document, samlClaims=section), [])
+
+
+# --------------------------------------------------------------------------- #
 # webIdentitySession: the claims a web identity token names, limits and authorizes its session with
 # --------------------------------------------------------------------------- #
 SESSION_CLAIMS = {
@@ -9365,6 +9410,65 @@ def test_a_page_the_reference_or_botocore_no_longer_agrees_with_fails_the_genera
                                                                                     message):
     with pytest.raises(ValueError, match=message):
         r.ses_override_companions(documents, source, models or ses_override_models())
+
+
+STACKS = {"Name": "cloudformation", "Operations": [
+    {"Name": "CreateStack", "AuthorizedActions": [{"Service": "cloudformation", "Name": "CreateStack"}],
+     "SDK": [{"Name": "cloudformation"}]},
+    {"Name": "SetStackPolicy", "AuthorizedActions": [{"Service": "cloudformation", "Name": "SetStackPolicy"}],
+     "SDK": [{"Name": "cloudformation"}]},
+    {"Name": "UpdateStack", "AuthorizedActions": [{"Service": "cloudformation", "Name": "SetStackPolicy"},
+                                                  {"Service": "cloudformation", "Name": "UpdateStack"}],
+     "SDK": [{"Name": "cloudformation"}]}], "Actions": [
+    {"Name": name, "Resources": [{"Name": "stack"}]} for name in ("CreateStack", "SetStackPolicy", "UpdateStack")]}
+STACK_POLICY = {"requirements": [{"purpose": "modify the policy", "action": "cloudformation:SetStackPolicy"}]}
+
+
+def stack_models(update: dict | None = None) -> dict:
+    """botocore's CloudFormation, whose requests give a stack policy in a body or by a URL."""
+    policy = {"StackName": {"shape": "S", "documentation": "The name of the stack."},
+              "StackPolicyBody": {"shape": "S", "documentation": "<p>Structure with the stack policy body.</p>"},
+              "StackPolicyURL": {"shape": "S", "documentation": "<p>Location of the <i>stack</i> policy.</p>"}}
+    requests = {"CreateStack": policy, "SetStackPolicy": policy, "UpdateStack": update or {
+        **policy, "StackPolicyDuringUpdateBody": {
+            "shape": "S", "documentation": "Structure that contains the temporary overriding stack policy body."}}}
+    return {"cloudformation": {
+        "operations": {name: {"input": {"shape": f"{name}Input"}} for name in requests},
+        "shapes": {"S": {"type": "string"}, **{f"{name}Input": {"type": "structure", "members": members}
+                                               for name, members in requests.items()}}}}
+
+
+def test_an_update_giving_a_stack_policy_needs_the_action_that_sets_one_on_the_stack():
+    needed = [{"action": "cloudformation:SetStackPolicy", "member": member, "types": ["stack"],
+               "callerPolicyWhenChained": False}
+              for member in ("StackPolicyBody", "StackPolicyURL", "StackPolicyDuringUpdateBody")]
+    assert r.stack_policy_companions([STACKS], STACK_POLICY, stack_models()) == {
+        "cloudformation": {"UpdateStack": needed}}
+    assert r.stack_policy_companions([STACKS], None) == {}
+    # A reference of other namespaces only gives the action's none.
+    assert r.stack_policy_companions([RDS_DATA], STACK_POLICY, stack_models()) == {}
+
+
+def test_the_vendored_page_and_botocore_give_an_update_the_action_for_each_policy():
+    needed = r.stack_policy_companions([STACKS], r.load_stack_policy_permissions())["cloudformation"]
+    assert sorted(each["member"] for each in needed["UpdateStack"]) == [
+        "StackPolicyBody", "StackPolicyDuringUpdateBody", "StackPolicyDuringUpdateURL", "StackPolicyURL"]
+    assert json.loads(r.OUTPUT.read_text())["companions"]["cloudformation"] == needed
+
+
+@pytest.mark.parametrize("documents, models, message", [
+    ([{**STACKS, "Actions": STACKS["Actions"][:1]}], None, "does not list"),
+    ([{**STACKS, "Actions": [{"Name": "SetStackPolicy"}]}], None, "gives it no resource type"),
+    ([STACKS], stack_models({"StackPolicyBody": {"shape": "S", "documentation": "The stack policy."}}),
+     "that action's own request gives a stack policy in"),
+    ([STACKS], stack_models({"StackPolicyBody": {"shape": "S", "documentation": "A stack policy."},
+                             "StackPolicyURL": {"shape": "S", "documentation": "A stack policy."},
+                             "StackPolicyMode": {"shape": "S", "documentation": "A mode."}}), "as no stack policy"),
+])
+def test_a_stack_policy_the_reference_or_botocore_no_longer_agrees_with_fails_the_generation(documents, models,
+                                                                                            message):
+    with pytest.raises(ValueError, match=message):
+        r.stack_policy_companions(documents, STACK_POLICY, models or stack_models())
 
 
 SES_IDENTITIES = {"Name": "ses", "Operations": [

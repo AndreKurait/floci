@@ -173,12 +173,13 @@ class OpenSearchCfnProvisionerTest {
         when(openSearch.createDomain(any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(domain(true));
         when(openSearch.endpointHost(any())).thenReturn("");
+        when(openSearch.hasGone(any(), eq(REGION))).thenReturn(true);
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> provisioner.provision(resource(), template(), ctx(null, null)));
 
         assertEquals("NotStabilized", failure.getErrorCode());
-        verify(openSearch).deleteDomain("logs", REGION);
+        verify(openSearch).deleteCreated(any(), eq(REGION));
     }
 
     @Test

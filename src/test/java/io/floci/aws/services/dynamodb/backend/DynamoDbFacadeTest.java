@@ -114,7 +114,9 @@ class DynamoDbFacadeTest {
 
         assertEquals(List.of(
                 new Invocation("createTable", DEFAULT_ACCOUNT, OTHER_REGION),
+                new Invocation("hasGone", DEFAULT_ACCOUNT, OTHER_REGION),
                 new Invocation("listTagsOfResource", DEFAULT_ACCOUNT, OTHER_REGION),
+                new Invocation("hasGone", DEFAULT_ACCOUNT, OTHER_REGION),
                 new Invocation("deleteTable", DEFAULT_ACCOUNT, OTHER_REGION)), backend.invocations());
     }
 
@@ -134,9 +136,11 @@ class DynamoDbFacadeTest {
 
         assertEquals(List.of(
                 new Invocation("createTable", OWNER_ACCOUNT, OTHER_REGION),
+                new Invocation("hasGone", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("listTagsOfResource", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("describeTable", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("applyReplicaUpdates", OWNER_ACCOUNT, OTHER_REGION),
+                new Invocation("hasGone", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("applyReplicaUpdates", OWNER_ACCOUNT, OTHER_REGION)), backend.invocations());
     }
 

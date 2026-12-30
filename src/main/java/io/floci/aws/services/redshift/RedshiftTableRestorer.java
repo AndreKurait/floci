@@ -107,7 +107,7 @@ public class RedshiftTableRestorer {
         try {
             return RedshiftSnapshotTableExtractor.restoreScript(dump, sourceSchema, sourceTable, targetSchema,
                     newTableName, caseSensitive);
-        } catch (IOException e) {
+        } catch (IOException | IllegalArgumentException e) {
             LOG.warnv(e, "Could not read the snapshot dump {0}", dump);
             throw new AwsException("InternalFailure", "The data of the snapshot could not be read: " + e.getMessage(),
                     500);
@@ -195,7 +195,7 @@ public class RedshiftTableRestorer {
         Path file;
         try {
             file = Files.createTempFile("redshift-table-restore-", ".sql");
-            Files.writeString(file, script, StandardCharsets.UTF_8);
+            Files.writeString(file, script, StandardCharsets.ISO_8859_1);
         } catch (IOException e) {
             throw new AwsException("InternalFailure", "The table restore could not be prepared: " + e.getMessage(),
                     500);

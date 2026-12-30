@@ -190,9 +190,9 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         publish(r, created);
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, templateTags);
         // Its endpoint and certificate authority are there once its control plane answers.
-        CfnRollback.guarded(r, ctx, true, () -> delete(CLUSTER, created.getName(), ctx.region()),
-                EksMemberProvisioner.NOTHING, () -> publish(r, EksMemberProvisioner.active(CLUSTER, created.getName(),
-                        created, () -> eksService.describeCluster(created.getName()), Cluster::getStatus,
+        CfnRollback.guardedCreate(r, ctx, () -> eksService.hasGone(created), () -> eksService.deleteCreated(created),
+                () -> publish(r, EksMemberProvisioner.active(CLUSTER, created.getName(), created,
+                        () -> eksService.describeCluster(created.getName()), Cluster::getStatus,
                         Cluster::getHealth)));
         if (updates && !replaces) {
             // The cluster the update started from is gone, so this one is the update's to undo.

@@ -883,6 +883,18 @@ def test_ids_listed_whatever_they_are_of_are_the_resources():
         {"action": "test:TagThings", "call": "test:TagThings", "members": {"Resources[]": "Id"}}]
 
 
+def test_what_the_service_gives_the_resource_is_told_from_what_a_template_gives_it():
+    entry = {"identifier": ["Id"], "needs": {
+        "create": [{"action": "test:CreateThing", "call": "test:CreateThing", "members": {"Name": "Name", "Of": "PartId"}}],
+        "tag": [{"action": "test:TagThing", "call": "test:TagThing", "members": {"Thing": "ThingArn"}}]},
+             "granting": {"Policy": {"give": [{"action": "test:PutPolicy", "members": {"Thing": "StreamArn"}}]}}}
+    creates = {"test:CreateThing": {"resources": [fill("ThingName", "Name")]}}
+
+    assert r.assigned(entry, ["Id", "Name", "PartId", "ThingArn", "StreamArn", "Status"], creates) == [
+        "Id", "PartId", "StreamArn", "ThingArn"]
+    assert r.assigned(entry, [], creates) == []
+
+
 def test_a_page_names_the_member_of_the_requests_that_have_it(monkeypatch):
     monkeypatch.setattr(r, "PAGES", {(THING, "update"): {"members": {"JoinedThingId": "Id"}}})
     operations = {"test:UpdateThing": [fill("JoinedThingId", "JoinedThingId")],

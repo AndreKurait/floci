@@ -6523,12 +6523,19 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * {@code aws:SourceIdentity}, the OIDC provider its role was assumed through as {@code aws:FederatedProvider}.
      */
     public void recordCarriedKey(String sessionAccessKeyId, String key, String value) {
-        if (sessionAccessKeyId == null || key == null || value == null) {
+        if (key != null && value != null) {
+            recordCarriedKeys(sessionAccessKeyId, Map.of(key, value));
+        }
+    }
+
+    /** Records several such values together, by the key each is carried as ({@link #recordCarriedKey}). */
+    public void recordCarriedKeys(String sessionAccessKeyId, Map<String, String> values) {
+        if (sessionAccessKeyId == null || values.isEmpty()) {
             return;
         }
         sessions.get(sessionAccessKeyId).ifPresent(session -> {
             Map<String, String> keys = new LinkedHashMap<>(session.getCarriedKeys());
-            keys.put(key, value);
+            keys.putAll(values);
             session.setCarriedKeys(keys);
             sessions.put(sessionAccessKeyId, session);
         });

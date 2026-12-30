@@ -209,6 +209,32 @@ class CfnHandlerRequestsTest {
     }
 
     @Test
+    void anIdTheServiceAssignsIsNotTakenFromWhatTheResourceWasMadeWith() {
+        assertEquals(Map.of("ApplicationId", "app", "EnvironmentId", "mine"), CfnHandlerRequests.identified(
+                "AWS::AppConfig::Environment", "mine", object().put("ApplicationId", "app").put("EnvironmentId", "other")));
+        assertEquals(Map.of("TopicArn", "arn:aws:sns:us-east-1:111111111111:mine"), CfnHandlerRequests.identified(
+                "AWS::SNS::Topic", "arn:aws:sns:us-east-1:111111111111:mine",
+                object().put("TopicArn", "arn:aws:sns:us-east-1:111111111111:other")));
+    }
+
+    /** AWS's schema has the name of a placement group as read-only, and a template gives it all the same. */
+    @ParameterizedTest
+    @CsvSource({"AWS::EC2::PlacementGroup, GroupName, true",
+            "AWS::ElastiCache::ParameterGroup, CacheParameterGroupName, true",
+            "AWS::Redshift::ClusterSubnetGroup, ClusterSubnetGroupName, true",
+            "AWS::ElasticBeanstalk::ConfigurationTemplate, TemplateName, true",
+            "AWS::EC2::SubnetNetworkAclAssociation, AssociationId, false", "AWS::MSK::ServerlessCluster, Arn, false",
+            "AWS::EC2::EIP, AllocationId, false", "AWS::EC2::EIP, PublicIp, false"})
+    void aNameTheResourceGetsFromItsTemplateIsReadFromIt(String type, String property, boolean read) {
+        ObjectNode properties = object().put(property, "one").put("Tags", "kept");
+
+        JsonNode settable = CfnHandlerRequests.settable(type, properties);
+
+        assertEquals(read, settable.has(property));
+        assertTrue(settable.has("Tags") && properties.has(property), "the template itself was changed");
+    }
+
+    @Test
     void aBodyHasAMemberInsideAStructureAndOneOfAListAndLeavesOutWhatHasNoValue() {
         ObjectNode values = object().put("ResourceArn", "arn:acl").put("Name", "thing");
         values.putArray("Groups").add("one").add("two");

@@ -7,9 +7,12 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TempGroupGrantTrackerTest {
 
@@ -182,5 +185,29 @@ class TempGroupGrantTrackerTest {
 
         kept.release(group -> events.add("REVOKE:" + group));
         assertEquals(List.of("GRANT:g1", "GRANT:g1"), events);
+    }
+
+    /** While somebody reads the memberships of a backend, a lease may begin or end at any time. */
+    @Test
+    void aWatchKnowsWhatALeaseHeldAtAnyTimeSinceItOpened() throws SQLException {
+        TempGroupGrantTracker.Lease before = tracker.acquire("k", "ended", List.of("g"), group -> { });
+        before.release(group -> { });
+        TempGroupGrantTracker.Lease held = tracker.acquire("k", "held", List.of("g"), group -> { });
+        TempGroupGrantTracker.Lease stuck = tracker.acquire("k", "stuck", List.of("g"), group -> { });
+        assertThrows(SQLException.class, () -> stuck.release(group -> {
+            throw new SQLException("no connection");
+        }));
+
+        try (TempGroupGrantTracker.Watch watch = tracker.watch("k")) {
+            held.release(group -> { });
+            tracker.acquire("k", "begun", List.of("g"), group -> assertTrue(watch.sawMember("begun", group)))
+                    .release(group -> { });
+            tracker.acquire("k", "permanent", List.of("g"), group -> { }, null, group -> true);
+            tracker.acquire("other", "elsewhere", List.of("g"), group -> { });
+
+            assertEquals(List.of("held", "stuck", "begun"), Stream.of("ended", "held", "stuck", "begun", "permanent",
+                    "elsewhere").filter(role -> watch.sawMember(role, "g")).toList());
+            assertFalse(watch.sawMember("held", "h"));
+        }
     }
 }

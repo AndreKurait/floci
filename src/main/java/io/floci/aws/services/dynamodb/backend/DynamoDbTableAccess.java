@@ -77,6 +77,15 @@ public interface DynamoDbTableAccess {
     /** Deletes the table, or refuses as DeleteTable does while its deletion protection is on. */
     void deleteTable(Scope scope, String tableName);
 
+    /**
+     * As {@link #deleteTable}, for a table that whoever created it can't finish, unless it has gone by now: another
+     * one that has its name by then stays.
+     */
+    void deleteCreated(Scope scope, TableDefinition created);
+
+    /** Whether {@code created} has gone since its create, whether or not another one has its name. */
+    boolean hasGone(Scope scope, TableDefinition created);
+
     TableDefinition enableStream(Scope scope, String tableName, String viewType);
 
     /**

@@ -103,6 +103,11 @@ public class CfnResourceDispatcher {
         return registry.isCustomResourceType(resourceType);
     }
 
+    /** Whether a provisioner serves {@code resourceType}, so a stack's resource of it is created and updated. */
+    public boolean provisions(String resourceType) {
+        return registry.forType(resourceType).isPresent();
+    }
+
     public Map<String, CfnReplacement> conditionalReplacements(String resourceType, JsonNode priorProperties,
                                                                JsonNode properties) {
         return registry.forType(resourceType)
@@ -321,7 +326,7 @@ public class CfnResourceDispatcher {
     }
 
     /**
-     * {@code inStack} is false for Cloud Control's {@code CreateResource}, which has no stack events to
+     * {@code inStack} is false for Cloud Control's requests, which have no stack events to
      * name an ignored property in, so the properties Floci does not apply are neither named nor refused.
      */
     private StackResource provision(String logicalId, String resourceType, JsonNode properties,
@@ -631,6 +636,21 @@ public class CfnResourceDispatcher {
         }
     }
 
+    /** The same for an update, of the keys it gives that the resource did not have. */
+    private static void requireNoNewReservedTags(String resourceType, JsonNode properties, JsonNode priorProperties,
+                                                 CloudFormationTemplateEngine engine) {
+        String pointer = CfnHandlerRequests.tagPointer(resourceType);
+        String operation = tagAction(resourceType);
+        if (properties == null || pointer == null || operation == null) {
+            return;
+        }
+        List<String> keys = new ArrayList<>(desiredTagKeys(pointer, properties, engine));
+        if (priorProperties != null) {
+            keys.removeAll(desiredTagKeys(pointer, priorProperties, engine));
+        }
+        ReservedTagKeys.requireNone(operation, keys, List.of(), false);
+    }
+
     /**
      * The keys the desired state gives at {@code pointer}, the type's tag property: a top-level {@code Tags}, or the
      * {@code Tags} of each element of a list of tag specifications, or of the one at an index.
@@ -671,6 +691,12 @@ public class CfnResourceDispatcher {
                         && action.startsWith(namespace.get() + ":")).findFirst()
                 .or(() -> create.stream().filter(action -> action.contains(":Create")).findFirst())
                 .orElseGet(() -> create.isEmpty() ? null : create.get(0));
+    }
+
+    /** The action an update that adds a tag is refused under, or its create action where the type names none. */
+    private static String tagAction(String resourceType) {
+        return CfnHandlerRequests.needs(resourceType, Work.TAG).stream()
+                .map(CfnHandlerRequests.Need::action).findFirst().orElseGet(() -> createAction(resourceType));
     }
 
     /**
@@ -795,6 +821,80 @@ public class CfnResourceDispatcher {
             CfnRollback.commitCreate(resource);
         }
         return resource;
+    }
+
+    /**
+     * Updates in place a resource {@link #provisionStandalone} created, the Cloud Control {@code UpdateResource} path,
+     * from {@code priorProperties} to {@code properties}, with everything asked that a stack's update asks. The caller
+     * refuses a change of a create-only property; one its provisioner finds to need a new resource is refused here.
+     *
+     * <p>A failed update comes back {@code CREATE_FAILED} with the physical id it had and with the attributes to keep:
+     * those it had, and what the attempt left for a later update or delete to clean up. As in AWS, what the attempt had
+     * already changed stays changed, unless the provisioner undoes it, and the next update then writes every property.
+     */
+    public StackResource updateStandalone(String resourceType, JsonNode properties, JsonNode priorProperties,
+                                          String region, String accountId, String physicalId,
+                                          Map<String, String> attributes) {
+        CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone(accountId, region,
+                STANDALONE_STACK, objectMapper,
+                value -> dynamicReferences.resolveDynamicReferences(value, region, false));
+        requireNoNewReservedTags(resourceType, properties, priorProperties, engine);
+        StackResource former = new StackResource();
+        former.setResourceType(resourceType);
+        former.setPhysicalId(physicalId);
+        former.setAttributes(new HashMap<>(attributes));
+        PropertyChanges changes = PropertyChanges.between(resourceType, true, priorProperties, properties, null, null,
+                false);
+        StackResource updated = provision(STANDALONE_RESOURCE, resourceType, properties, engine, region, accountId,
+                STANDALONE_STACK, physicalId, attributes, event -> {}, priorProperties,
+                requiresUpdateRecovery(former) ? changes.rewritingUnchanged() : changes,
+                null, null, null, null, null, true, false, false);
+        if ("CREATE_FAILED".equals(updated.getStatus())) {
+            if (CfnExceptions.REPLACEMENT_REFUSED.equals(updated.getStatusReason())) {
+                updated.setStatusReason("The change needs a new resource, which UpdateResource does not make.");
+            }
+            return failedStandaloneUpdate(former, updated, region);
+        }
+        UpdateCleanupResult cleanup = completeUpdate(updated, region);
+        while (cleanup.applicable() && !cleanup.complete() && cleanup.attempts() < UpdateCleanupResult.MAX_ATTEMPTS) {
+            cleanup = completeUpdate(updated, region);
+        }
+        if (cleanup.applicable() && !cleanup.complete()) {
+            LOG.warnv("Could not delete {0} {1}, which an update displaced: {2}", resourceType,
+                    cleanup.previousPhysicalId(), cleanup.failureReason());
+            leaveOwedDelete(updated, cleanup.failureReason());
+        }
+        clearUpdate(updated);
+        CfnRollback.commitCreate(updated);
+        return updated;
+    }
+
+    /**
+     * What is kept of a failed update. One whose provisioner has undone it, or did not run, owes nothing of it. Any
+     * other is undone where the provisioner has a record of it, and else, as where that is refused, stays owed.
+     */
+    private StackResource failedStandaloneUpdate(StackResource former, StackResource attempted, String region) {
+        if (!retainsFailedUpdateState(attempted)) {
+            mergeFailedUpdateResourceTracking(former, attempted);
+            former.setLogicalId(attempted.getLogicalId());
+            former.setStatus(attempted.getStatus());
+            former.setStatusReason(attempted.getStatusReason());
+            former.setErrorCode(attempted.getErrorCode());
+            return former;
+        }
+        if (attempted.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR) != null) {
+            oweAsBefore(attempted);
+            return attempted;
+        }
+        attempted.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
+        try {
+            rollbackUpdate(attempted, region, event -> {});
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not undo the failed update of {0} {1}", attempted.getResourceType(),
+                    former.getPhysicalId());
+            oweUndo(attempted);
+        }
+        return attempted;
     }
 
     /** A name of the form {@link #provisionStandalone} generates for a resource whose properties give it none. */

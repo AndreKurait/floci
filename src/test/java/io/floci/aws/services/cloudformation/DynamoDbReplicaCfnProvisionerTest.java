@@ -148,7 +148,7 @@ class DynamoDbReplicaCfnProvisionerTest {
         when(dynamoDbService.createTable(eq("orders"), anyList(), anyList(), any(), any(), anyList(), anyList(),
                 eq("us-east-1"))).thenReturn(table);
         assertReplicaRefused(create(added));
-        verify(dynamoDbService).deleteTable("orders", "us-east-1");
+        verify(dynamoDbService).deleteCreated(table, "us-east-1");
         verify(dynamoDbService, never()).applyReplicaUpdates(anyString(), anyList(), anyList(), anyString());
     }
 
