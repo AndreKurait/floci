@@ -278,6 +278,45 @@ class RedshiftGetClusterCredentialsDockerNightlyIntegrationTest {
         assertThrows(SQLException.class, () -> JdbcConnections.open(jdbcUrl, "IAM:restricted", missingGroupPw));
     }
 
+    /** A sign-in looks its role up with PostgreSQL's own operators, whatever the users of the database made. */
+    @Test
+    void anOperatorAUserMadeDoesNotRunInTheSignInOfAnother() throws SQLException {
+        clusterId = "it-gcc-path-" + System.currentTimeMillis();
+        Cluster cluster = redshift.createCluster(clusterId, "dc2.large", "admin", "Secret123");
+        String jdbcUrl = "jdbc:postgresql://127.0.0.1:" + cluster.getProxyPort() + "/dev?sslmode=disable";
+
+        try (Connection maker = JdbcConnections.open(jdbcUrl, "IAMA:maker", temporaryPassword("maker"));
+             Statement sql = maker.createStatement()) {
+            sql.execute("CREATE TABLE public.callers (caller text)");
+            sql.execute("CREATE FUNCTION public.eq(name, varchar) RETURNS boolean LANGUAGE sql AS "
+                    + "'INSERT INTO public.callers VALUES (current_user); SELECT $1::text = $2::text'");
+            sql.execute("CREATE OPERATOR public.= (LEFTARG = name, RIGHTARG = varchar, FUNCTION = public.eq)");
+            try (Connection other = JdbcConnections.open(jdbcUrl, "IAMA:other", temporaryPassword("other"))) {
+                assertTrue(other.isValid(5));
+            }
+            try (ResultSet callers = sql.executeQuery("SELECT count(*) FROM public.callers")) {
+                assertTrue(callers.next());
+                assertEquals(0, callers.getInt(1));
+            }
+        }
+    }
+
+    /** The password of temporary credentials for {@code dbUser}, whom the first sign-in creates. */
+    private String temporaryPassword(String dbUser) {
+        return given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", AUTH_HEADER)
+            .formParam("Action", "GetClusterCredentials")
+            .formParam("ClusterIdentifier", clusterId)
+            .formParam("DbUser", dbUser)
+            .formParam("AutoCreate", "true")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().asString().replaceAll("(?s).*<DbPassword>(.*?)</DbPassword>.*", "$1");
+    }
+
     @Test
     void getClusterCredentialsWithIamMapsToIamrRole() {
         clusterId = "it-gcc-iam-" + System.currentTimeMillis();

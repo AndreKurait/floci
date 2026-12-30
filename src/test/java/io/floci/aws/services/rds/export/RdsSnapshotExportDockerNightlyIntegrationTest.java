@@ -25,6 +25,8 @@ import software.amazon.awssdk.services.rds.model.ExportTask;
 import software.amazon.awssdk.services.rds.model.StartExportTaskResponse;
 
 import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -45,6 +47,7 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -89,14 +92,7 @@ class RdsSnapshotExportDockerNightlyIntegrationTest {
         String taskId = "export-" + suffix;
         s3Service.createBucket(bucket, "us-east-1");
         try (RdsClient rds = rdsClient()) {
-            rds.createDBInstance(request -> request
-                    .dbInstanceIdentifier(dbId)
-                    .engine("postgres")
-                    .masterUsername(MASTER_USER)
-                    .masterUserPassword(MASTER_PASSWORD)
-                    .dbName("appdb")
-                    .allocatedStorage(20)
-                    .dbInstanceClass("db.t3.micro"));
+            createPostgres(rds, dbId);
             try {
                 DBInstance instance = waitForAvailableInstance(rds, dbId);
                 asMaster(instance.endpoint().port(),
@@ -193,14 +189,7 @@ class RdsSnapshotExportDockerNightlyIntegrationTest {
         String taskId = "export-" + suffix;
         s3Service.createBucket(bucket, "us-east-1");
         try (RdsClient rds = rdsClient()) {
-            rds.createDBInstance(request -> request
-                    .dbInstanceIdentifier(dbId)
-                    .engine("postgres")
-                    .masterUsername(MASTER_USER)
-                    .masterUserPassword(MASTER_PASSWORD)
-                    .dbName("appdb")
-                    .allocatedStorage(20)
-                    .dbInstanceClass("db.t3.micro"));
+            createPostgres(rds, dbId);
             try {
                 DBInstance instance = waitForAvailableInstance(rds, dbId);
                 asMaster(instance.endpoint().port(),
@@ -208,19 +197,7 @@ class RdsSnapshotExportDockerNightlyIntegrationTest {
                         "CREATE TABLE late_events () INHERITS (events)",
                         "INSERT INTO events VALUES (1)",
                         "INSERT INTO late_events VALUES (2)");
-                String snapshotArn = rds.createDBSnapshot(request -> request
-                        .dbInstanceIdentifier(dbId)
-                        .dbSnapshotIdentifier(dbId + "-snap")).dbSnapshot().dbSnapshotArn();
-
-                rds.startExportTask(request -> request
-                        .exportTaskIdentifier(taskId)
-                        .sourceArn(snapshotArn)
-                        .s3BucketName(bucket)
-                        .iamRoleArn("arn:aws:iam::000000000000:role/export")
-                        .kmsKeyId("alias/export")
-                        .exportOnly("appdb.public.events", "appdb.public.late_events"));
-                ExportTask finished = awaitTerminal(rds, taskId);
-                assertThat(finished.failureCause(), finished.status(), equalTo("COMPLETE"));
+                exportSnapshot(rds, dbId, bucket, taskId, "appdb.public.events", "appdb.public.late_events");
 
                 for (Map.Entry<String, Integer> table : Map.of("events", 1, "late_events", 2).entrySet()) {
                     String dataKey = s3Service.listObjects(bucket, taskId + "/appdb/public." + table.getKey() + "/",
@@ -244,14 +221,7 @@ class RdsSnapshotExportDockerNightlyIntegrationTest {
         String taskId = "export-" + suffix;
         s3Service.createBucket(bucket, "us-east-1");
         try (RdsClient rds = rdsClient()) {
-            rds.createDBInstance(request -> request
-                    .dbInstanceIdentifier(dbId)
-                    .engine("postgres")
-                    .masterUsername(MASTER_USER)
-                    .masterUserPassword(MASTER_PASSWORD)
-                    .dbName("appdb")
-                    .allocatedStorage(20)
-                    .dbInstanceClass("db.t3.micro"));
+            createPostgres(rds, dbId);
             try {
                 DBInstance instance = waitForAvailableInstance(rds, dbId);
                 asMaster(instance.endpoint().port(),
@@ -260,19 +230,8 @@ class RdsSnapshotExportDockerNightlyIntegrationTest {
                         "INSERT INTO labelled VALUES (7, 'not a number')",
                         "CREATE TABLE mixed (\"Foo\" int, \"foo\" text)",
                         "INSERT INTO mixed VALUES (7, 'seven')");
-                String snapshotArn = rds.createDBSnapshot(request -> request
-                        .dbInstanceIdentifier(dbId)
-                        .dbSnapshotIdentifier(dbId + "-snap")).dbSnapshot().dbSnapshotArn();
-
-                rds.startExportTask(request -> request
-                        .exportTaskIdentifier(taskId)
-                        .sourceArn(snapshotArn)
-                        .s3BucketName(bucket)
-                        .iamRoleArn("arn:aws:iam::000000000000:role/export")
-                        .kmsKeyId("alias/export")
-                        .exportOnly("appdb.public.labelled", "appdb.public.mixed"));
-                ExportTask finished = awaitTerminal(rds, taskId);
-                assertThat(finished.failureCause(), finished.status(), equalTo("COMPLETE"));
+                ExportTask finished = exportSnapshot(rds, dbId, bucket, taskId, "appdb.public.labelled",
+                        "appdb.public.mixed");
                 assertThat(finished.warningMessage(), containsString("appdb.public.mixed was skipped"));
                 assertThat(s3Service.listObjects(bucket, taskId + "/appdb/public.mixed/", null, 1000), hasSize(0));
 
@@ -289,6 +248,91 @@ class RdsSnapshotExportDockerNightlyIntegrationTest {
                 rds.deleteDBInstance(request -> request.dbInstanceIdentifier(dbId).skipFinalSnapshot(true));
             }
         }
+    }
+
+    /**
+     * A value of a user's type is exported as the type's output function writes it, also where the type has a cast to
+     * text of its own, and a database is opened by its name, also where the name reads like a connection string.
+     */
+    @Test
+    void aTypeWithACastOfItsOwnAndADatabaseNamedLikeAConnectionStringAreExportedAsTheyAre() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String dbId = "export-own-" + suffix;
+        String bucket = "rds-export-" + suffix;
+        String taskId = "export-" + suffix;
+        String oddDatabase = "dbname=postgres options=-csearch_path=public";
+        s3Service.createBucket(bucket, "us-east-1");
+        try (RdsClient rds = rdsClient()) {
+            createPostgres(rds, dbId);
+            try {
+                int port = waitForAvailableInstance(rds, dbId).endpoint().port();
+                asMaster(port,
+                        "CREATE TYPE mood AS ENUM ('sad', 'ok')",
+                        "CREATE FUNCTION mood_text(mood) RETURNS text LANGUAGE sql AS "
+                                + "'SELECT ''cast by '' || current_user'",
+                        "CREATE CAST (mood AS text) WITH FUNCTION mood_text(mood)",
+                        "CREATE TABLE feelings (id int, feeling mood)",
+                        "INSERT INTO feelings VALUES (1, 'ok'), (2, NULL)",
+                        "CREATE DATABASE \"" + oddDatabase + "\" ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C' "
+                                + "TEMPLATE template0");
+                asMasterIn(port, oddDatabase,
+                        "CREATE TABLE greetings (word text)",
+                        "INSERT INTO greetings VALUES ('Gr\u00fc\u00dfe')");
+                exportSnapshot(rds, dbId, bucket, taskId);
+
+                List<Map<String, Object>> feelings = exportedRows(bucket, taskId + "/appdb/public.feelings/",
+                        "SELECT feeling FROM %s ORDER BY id");
+                assertThat(feelings, hasSize(2));
+                assertEquals("ok", feelings.get(0).get("feeling"));
+                assertNull(feelings.get(1).get("feeling"));
+                List<Map<String, Object>> greetings = exportedRows(bucket,
+                        taskId + "/" + ExportLayout.pathComponent(oddDatabase) + "/public.greetings/",
+                        "SELECT word FROM %s");
+                assertThat(greetings, hasSize(1));
+                assertEquals("Gr\u00fc\u00dfe", greetings.getFirst().get("word"));
+            } finally {
+                rds.deleteDBInstance(request -> request.dbInstanceIdentifier(dbId).skipFinalSnapshot(true));
+            }
+        }
+    }
+
+    /** Runs {@code sql} on the one Parquet file under {@code prefix}, copied to a key a query can name. */
+    private List<Map<String, Object>> exportedRows(String bucket, String prefix, String sql) {
+        String key = s3Service.listObjects(bucket, prefix, null, 1000).stream().map(S3Object::getKey)
+                .filter(name -> name.endsWith(".parquet")).findFirst().orElseThrow();
+        String copy = "read/" + UUID.randomUUID() + ".parquet";
+        s3Service.putObject(bucket, copy, s3Service.getObject(bucket, key).getData(), "application/octet-stream",
+                Map.of());
+        return duckClient.query(sql.formatted("read_parquet('s3://" + bucket + "/" + copy + "')"), null);
+    }
+
+    private static void createPostgres(RdsClient rds, String dbId) {
+        rds.createDBInstance(request -> request
+                .dbInstanceIdentifier(dbId)
+                .engine("postgres")
+                .masterUsername(MASTER_USER)
+                .masterUserPassword(MASTER_PASSWORD)
+                .dbName("appdb")
+                .allocatedStorage(20)
+                .dbInstanceClass("db.t3.micro"));
+    }
+
+    /** Exports a snapshot of the instance, all of it where {@code only} is empty, and waits until that is complete. */
+    private static ExportTask exportSnapshot(RdsClient rds, String dbId, String bucket, String taskId,
+                                             String... only) throws InterruptedException {
+        String snapshotArn = rds.createDBSnapshot(request -> request
+                .dbInstanceIdentifier(dbId)
+                .dbSnapshotIdentifier(dbId + "-snap")).dbSnapshot().dbSnapshotArn();
+        rds.startExportTask(request -> request
+                .exportTaskIdentifier(taskId)
+                .sourceArn(snapshotArn)
+                .s3BucketName(bucket)
+                .iamRoleArn("arn:aws:iam::000000000000:role/export")
+                .kmsKeyId("alias/export")
+                .exportOnly(only));
+        ExportTask finished = awaitTerminal(rds, taskId);
+        assertThat(finished.failureCause(), finished.status(), equalTo("COMPLETE"));
+        return finished;
     }
 
     private static ExportTask awaitTerminal(RdsClient rds, String taskId) throws InterruptedException {
@@ -313,13 +357,18 @@ class RdsSnapshotExportDockerNightlyIntegrationTest {
     }
 
     private static void asMaster(int port, String... statements) throws SQLException {
+        asMasterIn(port, "appdb", statements);
+    }
+
+    private static void asMasterIn(int port, String database, String... statements) throws SQLException {
         Properties master = new Properties();
         master.setProperty("user", MASTER_USER);
         master.setProperty("password", MASTER_PASSWORD);
         master.setProperty("sslmode", "disable");
         // The driver itself rather than DriverManager, which does not see it from a test profile's
         // class loader once another profile has run.
-        try (Connection connection = new Driver().connect("jdbc:postgresql://127.0.0.1:" + port + "/appdb", master);
+        try (Connection connection = new Driver().connect("jdbc:postgresql://127.0.0.1:" + port + "/"
+                + URLEncoder.encode(database, StandardCharsets.UTF_8), master);
              Statement statement = connection.createStatement()) {
             for (String sql : statements) {
                 statement.execute(sql);

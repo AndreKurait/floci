@@ -3,6 +3,7 @@ package io.floci.aws.services.redshiftdata;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.RedshiftZeroEtlEndpoints;
@@ -38,7 +39,7 @@ import java.util.regex.Pattern;
 public class RedshiftZeroEtlWriter {
 
     private static final Pattern TABLE_NAME = Pattern.compile("^[a-zA-Z_][a-zA-Z0-9_]*$");
-    private static final String LANDING_TABLE_DDL = "CREATE TABLE IF NOT EXISTS %s ("
+    private static final String LANDING_TABLE_DDL = "CREATE TABLE IF NOT EXISTS public.%s ("
             + "event_id TEXT PRIMARY KEY, "
             + "event_name TEXT NOT NULL, "
             + "event_source TEXT, "
@@ -49,8 +50,8 @@ public class RedshiftZeroEtlWriter {
             + "old_image_json TEXT, "
             + "new_image_json TEXT, "
             + "ingested_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP";
-    private static final String INSERT_RECORD = "INSERT INTO %s (event_id, event_name, event_source, aws_region, "
-            + "sequence_number, approximate_creation_datetime, keys_json, old_image_json, new_image_json) "
+    private static final String INSERT_RECORD = "INSERT INTO public.%s (event_id, event_name, event_source, "
+            + "aws_region, sequence_number, approximate_creation_datetime, keys_json, old_image_json, new_image_json) "
             + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING";
     private static final String COLUMNS_OF_TABLE = "SELECT column_name, data_type FROM information_schema.columns "
             + "WHERE table_schema = 'public' AND table_name = ?";
@@ -80,7 +81,7 @@ public class RedshiftZeroEtlWriter {
     /** {@code targetArn} names a Redshift Serverless namespace or a provisioned cluster. */
     public void createLandingTable(String accountId, String targetArn, String tableName) {
         String safeTableName = validateTableName(tableName);
-        try (Connection connection = connectionFactory.open(target(accountId, targetArn));
+        try (Connection connection = open(target(accountId, targetArn));
              Statement statement = connection.createStatement()) {
             statement.executeUpdate(LANDING_TABLE_DDL.formatted(safeTableName) + ")");
         } catch (SQLException e) {
@@ -109,7 +110,7 @@ public class RedshiftZeroEtlWriter {
     public boolean createCurrentStateTable(String accountId, String targetArn, RedshiftZeroEtlCurrentState state,
                                            String integrationId) {
         String marker = ownerMarker(integrationId);
-        try (Connection connection = connectionFactory.open(target(accountId, targetArn))) {
+        try (Connection connection = open(target(accountId, targetArn))) {
             connection.setAutoCommit(false);
             try {
                 boolean exists;
@@ -186,7 +187,7 @@ public class RedshiftZeroEtlWriter {
 
     /** Empties the current-state table, for an integration starting its backfill over a table left behind. */
     public void resetCurrentStateTable(String accountId, String targetArn, RedshiftZeroEtlCurrentState state) {
-        try (Connection connection = connectionFactory.open(target(accountId, targetArn));
+        try (Connection connection = open(target(accountId, targetArn));
              Statement statement = connection.createStatement()) {
             statement.executeUpdate(state.resetSql());
         } catch (SQLException e) {
@@ -206,7 +207,7 @@ public class RedshiftZeroEtlWriter {
         if (changes == null || changes.isEmpty()) {
             return;
         }
-        try (Connection connection = connectionFactory.open(target(accountId, targetArn))) {
+        try (Connection connection = open(target(accountId, targetArn))) {
             connection.setAutoCommit(false);
             try (PreparedStatement upsert = connection.prepareStatement(state.upsertSql());
                  PreparedStatement delete = connection.prepareStatement(state.deleteSql())) {
@@ -240,7 +241,7 @@ public class RedshiftZeroEtlWriter {
             return;
         }
         String safeTableName = validateTableName(tableName);
-        try (Connection connection = connectionFactory.open(target(accountId, targetArn));
+        try (Connection connection = open(target(accountId, targetArn));
              PreparedStatement statement = connection.prepareStatement(INSERT_RECORD.formatted(safeTableName))) {
             for (JsonNode record : records) {
                 bind(statement, record);
@@ -510,7 +511,7 @@ public class RedshiftZeroEtlWriter {
                     + ": " + e.getMessage(), e);
         }
         try {
-            return connectionFactory.open(resolved);
+            return open(resolved);
         } catch (SQLException e) {
             throw new TargetUnavailableException("Could not connect to Redshift database " + database
                     + ": " + e.getMessage(), e);
@@ -613,6 +614,11 @@ public class RedshiftZeroEtlWriter {
     private static boolean isConnectionFailure(SQLException e) {
         String state = e.getSQLState();
         return state != null && (state.startsWith("08") || state.startsWith("57P"));
+    }
+
+    /** A session on {@code target} that looks into {@code pg_catalog} alone, so every other name has its schema. */
+    private Connection open(RedshiftDataResourceResolver.DatabaseTarget target) throws SQLException {
+        return PostgresSuperuserSession.catalogOnly(connectionFactory.open(target));
     }
 
     private RedshiftDataResourceResolver.DatabaseTarget target(String accountId, String targetArn) {

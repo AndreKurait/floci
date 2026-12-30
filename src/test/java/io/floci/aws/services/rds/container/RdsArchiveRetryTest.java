@@ -179,9 +179,9 @@ class RdsArchiveRetryTest {
     void postgresRestoreRetriesBothEntriesBeforeRunningSql(int consumedBytes) throws Exception {
         DockerArchiveUploadFixture uploads = failingUploads(consumedBytes, 1);
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, CONTAINER, 0, "", "");
-        String dump = "-- snapshot é\n".repeat(2048);
+        byte[] dump = "-- a snapshot in Latin-1: é\n".repeat(2048).getBytes(StandardCharsets.ISO_8859_1);
 
-        manager.restorePostgresSnapshot(CONTAINER, "admin", dump);
+        manager.restorePostgresSnapshot(CONTAINER, "admin", PostgresDumpText.of(dump));
 
         assertEquals(2, uploads.commands.size());
         assertEquals(1, uploads.completed.size());
@@ -491,10 +491,14 @@ class RdsArchiveRetryTest {
     }
 
     private static void assertTarEntry(TarArchiveInputStream tar, String name, String content) throws IOException {
+        assertTarEntry(tar, name, content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void assertTarEntry(TarArchiveInputStream tar, String name, byte[] content) throws IOException {
         TarArchiveEntry entry = tar.getNextEntry();
         assertEquals(name, entry.getName());
         assertEquals(name.endsWith(".sql") ? 0600 : 0755, entry.getMode());
-        assertArrayEquals(content.getBytes(StandardCharsets.UTF_8), tar.readAllBytes());
+        assertArrayEquals(content, tar.readAllBytes());
     }
 
     private DockerArchiveUploadFixture failingUploads(int consumedBytes, int failures) {

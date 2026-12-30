@@ -307,7 +307,8 @@ class PostgresSnapshotExporterTest {
         exporter.export(task(), source, progress);
 
         verify(containerManager).queryPostgres(eq("restore-container"), eq("master"), eq("appdb"),
-                argThat(sql -> sql.startsWith("SELECT row_to_json(r) FROM (SELECT \"label\"::text AS \"label\" ")),
+                argThat(sql -> sql.startsWith("SELECT row_to_json(r) FROM (SELECT "
+                        + new ExportColumn("label", "int4", false).extractExpression() + " AS \"label\" ")),
                 any(OutputStream.class), eq(PostgresSnapshotExporter.TABLE_READ_TIMEOUT_SECONDS));
     }
 

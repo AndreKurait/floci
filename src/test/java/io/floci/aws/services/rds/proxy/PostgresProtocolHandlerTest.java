@@ -2,6 +2,7 @@ package io.floci.aws.services.rds.proxy;
 
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.BackendAuthenticator;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.auth.IamAuthTokenAuthorizer;
 import io.floci.aws.services.acm.CertificateGenerator;
@@ -50,6 +51,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.LogRecord;
@@ -968,8 +970,11 @@ class PostgresProtocolHandlerTest {
 
         assertEquals(rdsadmin ? "rdsadmin" : "dbadmin", record.superuserStartup.get().get("user"),
                 "the role is checked on a session of the instance's superuser");
-        assertEquals(List.of("user", "database", "client_encoding"),
-                List.copyOf(record.superuserStartup.get().keySet()));
+        assertEquals(Set.of("user", "database", "options", "client_encoding"),
+                record.superuserStartup.get().keySet());
+        assertEquals("UTF8", record.superuserStartup.get().get("client_encoding"));
+        assertEquals(PostgresSuperuserSession.OPTIONS, record.superuserStartup.get().get("options"),
+                "a setting of the database reaches the superuser session");
         assertEquals("approle", record.roleStartup.get().get("user"), "the backend logs in as the role itself");
         assertEquals("lent-secret", record.rolePassword.get());
         assertEquals(List.of("lend approle#100 lent", "release approle"), roleLogins.events);
@@ -1016,7 +1021,7 @@ class PostgresProtocolHandlerTest {
         assertEquals(List.of("user", "database", "application_name", "options"),
                 List.copyOf(record.roleStartup.get().keySet()), "PostgreSQL applies them as the role, as at any login");
         assertEquals("-c role=dbadmin", record.roleStartup.get().get("options"));
-        assertFalse(record.superuserStartup.get().containsKey("options"),
+        assertEquals(PostgresSuperuserSession.OPTIONS, record.superuserStartup.get().get("options"),
                 "nothing the client chose reaches the superuser session");
         assertFalse(record.superuserStartup.get().containsKey("application_name"));
     }
