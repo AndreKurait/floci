@@ -59,6 +59,8 @@ import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageJson;
+import io.floci.core.storage.StorageSettings;
+import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -105,6 +107,7 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, Resettable {
     private static final Logger LOG = Logger.getLogger(RedshiftService.class);
+    private static final String DUMPS = "redshift-dumps";
 
     // The group every cluster starts on until one is named.
     static final String DEFAULT_PARAMETER_GROUP_NAME = "default.redshift-1.0";
@@ -428,7 +431,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     /** Deletes the dumps, which no record names any more, and lets an account that was closed have clusters again. */
     @Override
     public void clear() {
-        SnapshotDumpDirectories.deleteAllForReset(dumpRoot());
+        SnapshotDumpDirectories.deleteAllForReset(dumpRoot(inMemory()));
         purgedAccounts.clear();
     }
 
@@ -452,7 +455,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         }
         List<Runnable> owned = new ArrayList<>(clusterPurges(accountId::equals, containerManager::stop));
         owned.add(() -> purgeUnrecordedBackends(accountId));
-        owned.add(() -> SnapshotDumpDirectories.deleteOfAccount(dumpRoot(), accountId));
+        owned.add(() -> SnapshotDumpDirectories.deleteOfAccount(dumpRoot(inMemory()), accountId));
         AccountPurgeable.purgeEach(owned, Runnable::run);
     }
 
@@ -499,8 +502,14 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         proxyManager.forgetSpectrumRuntime(relayKey(accountId, identifier));
     }
 
+    /** Nobody knows the snapshots of a memory run after its stop, so their dumps go with it. */
+    void onStop(@Observes ShutdownEvent event) {
+        SnapshotDumpDirectories.deleteOfMemoryRun(config, DUMPS, inMemory());
+    }
+
     // Recreate Docker containers for persisted clusters on app restart (across every account, not just default)
     void onStart(@Observes StartupEvent event) {
+        SnapshotDumpDirectories.deleteOfMemoryRun(config, DUMPS, inMemory());
         List<AccountAwareStorageBackend.AccountEntry<Cluster>> persistedClusters =
                 clusters.scanAllAccountEntries(k -> true);
         for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : persistedClusters) {
@@ -2352,22 +2361,33 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         }
     }
 
-    /** Absolute, normalised {@code <persistentPath>/redshift-dumps/<accountId>} for this request's account. */
-    private Path accountDumpDir() {
-        return accountDumpDir(clusters.accountId());
-    }
-
+    /** Absolute, normalised directory of the account for the dumps this run writes and deletes. */
     private Path accountDumpDir(String accountId) {
-        return dumpRoot().resolve(accountId).normalize();
+        return dumpRoot(inMemory()).resolve(accountId).normalize();
     }
 
-    private Path dumpRoot() {
-        return Paths.get(config.storage().persistentPath()).resolve("redshift-dumps").toAbsolutePath().normalize();
+    /**
+     * The account's directory to read {@code storedPath} from. In memory mode a seeded record names a dump that another
+     * run keeps in {@code <persistentPath>/redshift-dumps/<accountId>}.
+     */
+    private Path readDumpDir(String accountId, String storedPath) {
+        Path own = accountDumpDir(accountId);
+        return Paths.get(storedPath).toAbsolutePath().normalize().startsWith(own) ? own
+                : dumpRoot(false).resolve(accountId).normalize();
+    }
+
+    private Path dumpRoot(boolean inMemory) {
+        return SnapshotDumpDirectories.root(config, DUMPS, inMemory);
+    }
+
+    private boolean inMemory() {
+        return StorageSettings.MEMORY.equals(config.storage().services().redshift().mode()
+                .orElseGet(() -> config.storage().mode()));
     }
 
     /**
      * A stored {@code sqlDump} path is trusted only if it still resolves inside this account's
-     * dump directory. Guards restore/delete against a path persisted by an older, unvalidated
+     * dump directory. Guards restore against a path persisted by an older, unvalidated
      * createSnapshot (or by a different account).
      */
     private boolean isTrustedDumpPath(String storedPath) {
@@ -2378,8 +2398,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         if (storedPath == null || storedPath.isBlank()) {
             return false;
         }
-        Path dir = accountDumpDir(ownerAccount);
-        return Paths.get(storedPath).toAbsolutePath().normalize().startsWith(dir);
+        return Paths.get(storedPath).toAbsolutePath().normalize().startsWith(readDumpDir(ownerAccount, storedPath));
     }
 
     public Snapshot createSnapshot(String snapshotIdentifier, String clusterIdentifier) {
@@ -2934,9 +2953,9 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
 
             Path copiedDump = null;
             if (source.getSqlDump() != null && !source.getSqlDump().isBlank()) {
-                Path dumpDir = accountDumpDir(accountId);
                 try {
-                    copiedDump = SnapshotDumpCopier.copy(Paths.get(source.getSqlDump()), dumpDir, dumpDir);
+                    copiedDump = SnapshotDumpCopier.copy(Paths.get(source.getSqlDump()),
+                            readDumpDir(accountId, source.getSqlDump()), accountDumpDir(accountId));
                 } catch (IOException e) {
                     LOG.warnv(e, "Could not copy the dump of snapshot {0}", sourceSnapshotIdentifier);
                     throw new AwsException("InternalFailure", "Failed to copy snapshot dump", 500);
@@ -3000,13 +3019,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             snapshots.delete(snapshotIdentifier);
             snapshots.flush();
         }
-        if (isTrustedDumpPath(snapshot.getSqlDump())) {
-            try {
-                Files.deleteIfExists(Paths.get(snapshot.getSqlDump()));
-            } catch (IOException e) {
-                LOG.warnv(e, "Could not delete the dump file of snapshot {0}", snapshotIdentifier);
-            }
-        }
+        deleteSnapshotDump(clusters.accountId(), snapshot.getSqlDump());
         snapshot.setStatus("deleted");
         emitEvent(RedshiftEventCatalog.SNAPSHOT_DELETED, snapshotIdentifier, "The cluster snapshot '"
                 + snapshotIdentifier + "' for Amazon Redshift cluster '" + snapshot.getClusterIdentifier()
@@ -4268,7 +4281,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         if (!destinationDir.startsWith(accountDir)) {
             throw new IOException("Invalid destination Region: " + destination);
         }
-        return SnapshotDumpCopier.copy(Paths.get(stored), accountDir, destinationDir);
+        return SnapshotDumpCopier.copy(Paths.get(stored), readDumpDir(accountId, stored), destinationDir);
     }
 
     /** Records that the snapshot has been carried to the Region, so a deleted or expired copy stays gone. */

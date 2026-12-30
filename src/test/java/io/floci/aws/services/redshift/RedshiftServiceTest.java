@@ -94,6 +94,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 
 class RedshiftServiceTest {
 
@@ -683,7 +684,8 @@ class RedshiftServiceTest {
         cluster.setClusterStatus("available");
         when(clusterBackend.get("warehouse")).thenReturn(Optional.of(cluster));
         ObjectMapper mapper = JacksonConfig.jsonMapper();
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.storage().persistentPath()).thenReturn("target/test-data");
         RedshiftService original = new RedshiftService(sf, cm, config,
                 new RegionResolver("us-west-2", "111111111111"), proxyManager, dockerHostResolver,
                 credentialBroker, secretsManagerService, mapper, null, null,
@@ -1408,6 +1410,9 @@ class RedshiftServiceTest {
         EmulatorConfig.StorageConfig storageConfig = mock(EmulatorConfig.StorageConfig.class);
         when(config.storage()).thenReturn(storageConfig);
         when(storageConfig.persistentPath()).thenReturn("target/test-data");
+        EmulatorConfig.ServiceStorageOverrides overrides =
+                mock(EmulatorConfig.ServiceStorageOverrides.class, RETURNS_DEEP_STUBS);
+        when(storageConfig.services()).thenReturn(overrides);
 
         EmulatorConfig.ServicesConfig servicesConfig =
                 mock(EmulatorConfig.ServicesConfig.class);

@@ -74,7 +74,7 @@ public class MemoryRunDirectory {
             throw new IOException("the first " + MOST + " are locked");
         } catch (IOException e) {
             LOG.warnv("Floci cannot lock a directory in {0} for itself: {1}. Another Floci in memory mode that uses the"
-                    + " same path can overwrite its files.", all, e.getMessage());
+                    + " same path can overwrite or delete its files.", all, e.getMessage());
             return new Claim("1", null);
         }
     }

@@ -1,5 +1,7 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.storage.MemoryRunDirectory;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
@@ -14,6 +16,23 @@ public final class SnapshotDumpDirectories {
     private static final Logger LOG = Logger.getLogger(SnapshotDumpDirectories.class);
 
     private SnapshotDumpDirectories() {
+    }
+
+    /** Where a run puts the dumps of a service, under {@code name}: in memory mode in a directory of the run. */
+    public static Path root(EmulatorConfig config, String name, boolean inMemory) {
+        return MemoryRunDirectory.of(Path.of(config.storage().persistentPath()), inMemory).resolve(name)
+                .toAbsolutePath().normalize();
+    }
+
+    /**
+     * Deletes the dumps in the directory of a run in memory mode: at its stop its own, which no record names later, and
+     * at its start what an earlier one could not delete.
+     */
+    public static void deleteOfMemoryRun(EmulatorConfig config, String name, boolean inMemory) {
+        if (inMemory) {
+            MemoryRunDirectory.existing(Path.of(config.storage().persistentPath()), true)
+                    .ifPresent(own -> deleteAllForReset(own.resolve(name)));
+        }
     }
 
     /**

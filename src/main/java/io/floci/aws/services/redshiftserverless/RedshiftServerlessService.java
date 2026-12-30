@@ -29,6 +29,7 @@ import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import io.floci.aws.services.secretsmanager.ManagedSecretRotator;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.lifecycle.Resettable;
+import io.floci.core.storage.StorageSettings;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -69,6 +70,7 @@ import java.util.stream.Collectors;
 public class RedshiftServerlessService implements Resettable, AccountPurgeable, StoredResourceArns,
         ManagedSecretRotator {
     private static final Logger LOG = Logger.getLogger(RedshiftServerlessService.class);
+    private static final String DUMPS = "redshift-serverless-dumps";
 
     public static final String DEFAULT_DB_NAME = "dev";
     public static final String AWS_OWNED_KMS_KEY = "AWS_OWNED_KMS_KEY";
@@ -182,6 +184,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
      * which would otherwise start and store a workgroup again that the purge has just removed.
      */
     synchronized void onStart(@Observes @Priority(Interceptor.Priority.APPLICATION + 600) StartupEvent event) {
+        SnapshotDumpDirectories.deleteOfMemoryRun(config, DUMPS, inMemory());
         for (AccountAwareStorageBackend.AccountEntry<Workgroup> entry : workgroups.scanAllAccountEntries(key -> true)) {
             Workgroup workgroup = new Workgroup(entry.value());
             workgroup.setEndpoint(endpoints.restore(workgroup.getEndpoint()));
@@ -190,15 +193,9 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         }
     }
 
-    /**
-     * Nobody knows the namespaces of a memory run after its stop, so their data goes with it. Another Floci may use the
-     * same directory, so what no record here names stays.
-     */
+    /** Nobody knows the namespaces and snapshots of a memory run after its stop, so their data goes with it. */
     void onStop(@Observes ShutdownEvent event) {
-        if (namespaces.isInMemory()) {
-            namespaces.scanAllAccountEntries(key -> true).forEach(entry ->
-                    deleteDumpQuietly(dataFile(entry.accountId(), regionOf(entry.key()), entry.value())));
-        }
+        SnapshotDumpDirectories.deleteOfMemoryRun(config, DUMPS, inMemory());
     }
 
     /**
@@ -215,7 +212,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
             LOG.warnv("Workgroup {0} has no namespace admin credentials to restore its runtime with", workgroup.getWorkgroupName());
             return;
         }
-        Path data = dataFile(accountId, region, namespace.get());
+        Path data = savedData(accountId, region, namespace.get());
         try {
             if (Files.exists(data) && !runtime.hasContainer(accountId, region, workgroup.getWorkgroupName())) {
                 clearRuntime(workgroup);
@@ -226,7 +223,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
             }
             startRuntime(accountId, region, workgroup, namespace.get(), true);
             // The container has been in use since the data was saved.
-            deleteDumpQuietly(data);
+            deleteDumpQuietly(dataFile(accountId, region, namespace.get()));
         } catch (RuntimeException e) {
             clearRuntime(workgroup);
             LOG.warnv(e, "Failed to recover the runtime of workgroup {0}", workgroup.getWorkgroupName());
@@ -256,7 +253,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
                 ? workgroup.getMasterUsername() : adminUserOf(namespace);
         Supplier<Optional<RedshiftServerlessRuntime.AdminCredentials>> admin =
                 adminSupplier(accountId, region, namespace.getNamespaceName());
-        Path data = dataFile(accountId, region, namespace);
+        Path data = savedData(accountId, region, namespace);
         RedshiftServerlessRuntime.Backend backend = adopt || !Files.exists(data)
                 ? runtime.start(accountId, region, workgroup.getWorkgroupName(), masterUsername,
                         namespace.getAdminUserPassword(), namespace.getDbName(), workgroup.getEndpoint(), adopt, admin,
@@ -819,12 +816,12 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
     }
 
     private void copyData(RedshiftServerlessSnapshot snapshot, Namespace namespace, String region) {
-        Path data = dataFile(workgroups.accountId(), region, namespace);
+        Path data = savedData(workgroups.accountId(), region, namespace);
         if (!Files.exists(data)) {
             return;
         }
         try {
-            snapshot.setSqlDump(SnapshotDumpCopier.copy(data, dumpDir(region), dumpDir(region)).toString());
+            snapshot.setSqlDump(SnapshotDumpCopier.copy(data, data.getParent(), dumpDir(region)).toString());
         } catch (IOException e) {
             throw new AwsException("InternalServerException",
                     "Failed to take snapshot " + snapshot.getSnapshotName() + ": " + e.getMessage(), 500);
@@ -836,7 +833,17 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
      * Under the namespace's ID, which no later namespace of its name has.
      */
     private Path dataFile(String accountId, String region, Namespace namespace) {
-        return dumpDir(accountId, region).resolve("namespaces").resolve(namespace.getNamespaceId() + ".sql");
+        return dataFile(dumpDir(accountId, region), namespace);
+    }
+
+    private static Path dataFile(Path dumpDir, Namespace namespace) {
+        return dumpDir.resolve("namespaces").resolve(namespace.getNamespaceId() + ".sql");
+    }
+
+    /** {@link #dataFile} to read: in memory mode a seeded namespace can have it where another run keeps it. */
+    private Path savedData(String accountId, String region, Namespace namespace) {
+        Path own = dataFile(accountId, region, namespace);
+        return Files.exists(own) ? own : dataFile(dumpDir(false, accountId, region), namespace);
     }
 
     /**
@@ -862,18 +869,34 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         return workgroup.getRuntimeHost() != null && workgroup.getRuntimePort() > 0;
     }
 
-    /** Absolute, normalised {@code <persistentPath>/redshift-serverless-dumps/<accountId>/<region>} directory. */
+    /** Absolute, normalised directory for the dumps this run writes and deletes in the Region. */
     private Path dumpDir(String region) {
         return dumpDir(workgroups.accountId(), region);
     }
 
     private Path dumpDir(String accountId, String region) {
-        return dumpRoot().resolve(accountId).resolve(region).normalize();
+        return dumpDir(inMemory(), accountId, region);
     }
 
-    private Path dumpRoot() {
-        return Paths.get(config.storage().persistentPath()).resolve("redshift-serverless-dumps")
-                .toAbsolutePath().normalize();
+    private Path dumpDir(boolean inMemory, String accountId, String region) {
+        return dumpRoot(inMemory).resolve(accountId).resolve(region).normalize();
+    }
+
+    /**
+     * The account's directory in the Region to read {@code stored} from. In memory mode a seeded record names a dump
+     * that another run keeps in {@code <persistentPath>/redshift-serverless-dumps/<accountId>/<region>}.
+     */
+    private Path readDumpDir(String accountId, String region, String stored) {
+        Path own = dumpDir(accountId, region);
+        return Paths.get(stored).toAbsolutePath().normalize().startsWith(own) ? own : dumpDir(false, accountId, region);
+    }
+
+    private Path dumpRoot(boolean inMemory) {
+        return SnapshotDumpDirectories.root(config, DUMPS, inMemory);
+    }
+
+    private boolean inMemory() {
+        return StorageSettings.MEMORY.equals(config.storage().mode());
     }
 
     private Path dumpFileOf(String snapshotName, String region) {
@@ -897,7 +920,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
             return Optional.empty();
         }
         Path file = Paths.get(stored).toAbsolutePath().normalize();
-        return file.startsWith(dumpDir(accountId, region)) ? Optional.of(file) : Optional.empty();
+        return file.startsWith(readDumpDir(accountId, region, stored)) ? Optional.of(file) : Optional.empty();
     }
 
     private static void deleteDumpQuietly(Path dumpFile) {
@@ -981,7 +1004,8 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         RedshiftServerlessSnapshot deleted = getSnapshot(snapshotName, region);
         requireAvailableSnapshot(deleted);
         snapshots.delete(storageKey(region, snapshotName));
-        trustedDump(deleted, region).ifPresent(RedshiftServerlessService::deleteDumpQuietly);
+        trustedDump(deleted, region).filter(dump -> dump.startsWith(dumpDir(region)))
+                .ifPresent(RedshiftServerlessService::deleteDumpQuietly);
         return deleted;
     }
 
@@ -1121,7 +1145,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         if (stored == null || stored.isBlank()) {
             return null;
         }
-        return SnapshotDumpCopier.copy(Paths.get(stored), dumpDir(rule.accountId(), rule.sourceRegion()),
+        return SnapshotDumpCopier.copy(Paths.get(stored), readDumpDir(rule.accountId(), rule.sourceRegion(), stored),
                 dumpDir(rule.accountId(), rule.destinationRegion()));
     }
 
@@ -1154,11 +1178,14 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
             return;
         }
         Path dump = Paths.get(stored).toAbsolutePath().normalize();
-        Path directory = dumpDir(accountId, region);
+        Path directory = readDumpDir(accountId, region, stored);
         if (!dump.startsWith(directory) || dump.equals(directory)) {
             throw new IOException("Snapshot dump is outside its account and Region directory: " + dump);
         }
-        Files.deleteIfExists(dump);
+        // What another run keeps goes with that one's record.
+        if (directory.equals(dumpDir(accountId, region))) {
+            Files.deleteIfExists(dump);
+        }
     }
 
     private static void requireAvailableSnapshot(RedshiftServerlessSnapshot snapshot) {
@@ -2050,7 +2077,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         namespaces.clear();
         workgroups.clear();
         snapshots.clear();
-        SnapshotDumpDirectories.deleteAllForReset(dumpRoot());
+        SnapshotDumpDirectories.deleteAllForReset(dumpRoot(inMemory()));
         purgedAccounts.clear();
     }
 
@@ -2069,7 +2096,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         purgedAccounts.add(accountId);
         List<Runnable> owned = new ArrayList<>(workgroupPurges(accountId::equals));
         owned.add(() -> runtime.stopAll(accountId));
-        owned.add(() -> SnapshotDumpDirectories.deleteOfAccount(dumpRoot(), accountId));
+        owned.add(() -> SnapshotDumpDirectories.deleteOfAccount(dumpRoot(inMemory()), accountId));
         AccountPurgeable.purgeEach(owned, Runnable::run);
     }
 
