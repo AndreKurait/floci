@@ -155,16 +155,27 @@ jobs:
           path: ~/.m2/wrapper
           key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
+      - name: Grow swap for the native build
+        # Room for native-image's off-heap memory on a 16 GB runner; see the script.
+        run: .github/ci/native-build-swap.sh
+
       - name: Build native executable
         # Quarkus 3.39 switches on -H:+AOTSingleCallsiteInline for Mandrel 25.0.4+. The generated
         # REST invokers for AwsQueryController.dispatch and AwsJson11Controller.handle are each the
         # single call site of a very large method; inlined, the method outgrows the aarch64
         # conditional-branch range and the build dies with BranchTargetOutOfBoundsException.
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
-        # Left to itself native-image takes 75% of the runner's 16 GB as heap, and the build has
-        # filled it and taken the runner down. With 10 GB it collects earlier, and a build that
-        # needs more fails with an OutOfMemoryError in the log.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=10g -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline"
+        # Too small a heap and the build is all GC until the build watchdog aborts it; no cap, and the
+        # builder's memory outside the heap takes the 16 GB runner down. Compact object headers make
+        # the builder's objects smaller. With them the quick build of the compatibility tests just
+        # fits in 13 GB (2026-12-30, arm64), so this one, which optimizes fully, gets 14 GB. The swap
+        # step above holds the rest, and the report step below warns before it stops fitting.
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=14g -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders"
+
+      - name: Record native build memory
+        # GC share, peak RSS and image size in the job summary, with a warning near the limit.
+        if: ${{ !cancelled() }}
+        run: python3 .github/ci/native-build-report.py "amd64"
 
       - name: Check the x86-64 ISA level of the binary
         # The image and the release asset must run on x86-64-v2 CPUs. The runner's CPU has v3, so
@@ -230,13 +241,27 @@ jobs:
           path: ~/.m2/wrapper
           key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
+      - name: Grow swap for the native build
+        # Room for native-image's off-heap memory on a 16 GB runner; see the script.
+        run: .github/ci/native-build-swap.sh
+
       - name: Build native executable
         # Quarkus 3.39 switches on -H:+AOTSingleCallsiteInline for Mandrel 25.0.4+. The generated
         # REST invokers for AwsQueryController.dispatch and AwsJson11Controller.handle are each the
         # single call site of a very large method; inlined, the method outgrows the aarch64
         # conditional-branch range and the build dies with BranchTargetOutOfBoundsException.
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.additional-build-args-append="-H:-AOTSingleCallsiteInline"
+        # Too small a heap and the build is all GC until the build watchdog aborts it; no cap, and the
+        # builder's memory outside the heap takes the 16 GB runner down. Compact object headers make
+        # the builder's objects smaller. With them the quick build of the compatibility tests just
+        # fits in 13 GB (2026-12-30, arm64), so this one, which optimizes fully, gets 14 GB. The swap
+        # step above holds the rest, and the report step below warns before it stops fitting.
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=14g -Dquarkus.native.additional-build-args-append="-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders"
+
+      - name: Record native build memory
+        # GC share, peak RSS and image size in the job summary, with a warning near the limit.
+        if: ${{ !cancelled() }}
+        run: python3 .github/ci/native-build-report.py "arm64"
 
       - name: Smoke-test the standalone binary
         # The same binary is published as a release asset (publish-binaries), so it is checked
@@ -293,11 +318,25 @@ jobs:
           path: ~/.m2/wrapper
           key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
+      - name: Grow swap for the native build
+        # Room for native-image's off-heap memory on a 16 GB runner; see the script.
+        run: .github/ci/native-build-swap.sh
+
       - name: Build ARMv8.0 baseline native executable
         # Keep the normal arm64 artifact optimized as before. This additional release-only build
         # targets ARMv8.0 explicitly so older cores such as Raspberry Pi 4's Cortex-A72 do not
         # inherit optional AArch64 features (notably LSE) from the GitHub-hosted build runner.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.additional-build-args-append="-march=armv8-a,-H:-AOTSingleCallsiteInline"
+        # Too small a heap and the build is all GC until the build watchdog aborts it; no cap, and the
+        # builder's memory outside the heap takes the 16 GB runner down. Compact object headers make
+        # the builder's objects smaller. With them the quick build of the compatibility tests just
+        # fits in 13 GB (2026-12-30, arm64), so this one, which optimizes fully, gets 14 GB. The swap
+        # step above holds the rest, and the report step below warns before it stops fitting.
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=14g -Dquarkus.native.additional-build-args-append="-march=armv8-a,-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders"
+
+      - name: Record native build memory
+        # GC share, peak RSS and image size in the job summary, with a warning near the limit.
+        if: ${{ !cancelled() }}
+        run: python3 .github/ci/native-build-report.py "arm64, ARMv8.0 baseline"
 
       - name: Smoke-test the standalone binary
         # The same binary is published as a release asset (publish-binaries), so it is checked
