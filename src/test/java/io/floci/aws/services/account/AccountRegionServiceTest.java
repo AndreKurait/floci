@@ -82,7 +82,7 @@ class AccountRegionServiceTest {
                 .thenReturn((AccountAwareStorageBackend) AccountAwareStorageBackend.inMemory(OWNER));
         accountRegions = new AccountRegions(factory, clock);
         service = new AccountRegionService(accountRegions, new AccountService(factory, organizations,
-                mock(SnsService.class), mock(SesService.class), clock), regions,
+                mock(SnsService.class), mock(SesService.class), mock(MpaConfigurationService.class), clock), regions,
                 new AccountEventPublisher(eventBridge, mapper), clock, (task, delayMillis) -> {
                     assertEquals(500, delayMillis);
                     completions.add(task);

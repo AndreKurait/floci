@@ -1138,13 +1138,33 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public void deleteQueue(String queueUrl, String region) {
         try (Operation operation = resetAdmission.enter()) {
-            deleteQueueAdmitted(queueUrl, region);
+            deleteQueueAdmitted(queueUrl, null, region);
         }
     }
 
-    private void deleteQueueAdmitted(String queueUrl, String region) {
+    /**
+     * Deletes a queue that whoever created it can't finish, unless it has gone by now. It goes by the time of its
+     * create: someone may have deleted it meanwhile and made another one of its name.
+     */
+    public void deleteCreated(Queue created, String region) {
+        try (Operation operation = resetAdmission.enter()) {
+            deleteQueueAdmitted(created.getQueueUrl(), created, region);
+        }
+    }
+
+    /** Whether {@code created} has gone since its create, whether or not another one has its name. */
+    public boolean hasGone(Queue created, String region) {
+        return queueStore.get(regionKey(region, created.getQueueUrl()))
+                .filter(stored -> created.getCreatedTimestamp().equals(stored.getCreatedTimestamp())).isEmpty();
+    }
+
+    /** Deletes the queue of that URL, or, where {@code created} is given, that one alone. */
+    private void deleteQueueAdmitted(String queueUrl, Queue created, String region) {
         String storageKey = regionKey(region, queueUrl);
         try (Lease lease = queueLifecycle.enter(storageKey)) {
+            if (created != null && hasGone(created, region)) {
+                return;
+            }
             if (queueStore.get(storageKey).isEmpty()) {
                 throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                         "The specified queue does not exist.", 400);

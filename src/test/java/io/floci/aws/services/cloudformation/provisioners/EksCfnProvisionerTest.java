@@ -909,7 +909,7 @@ class EksCfnProvisionerTest {
         assertEquals("Resource of type 'AWS::EKS::Cluster' with identifier 'prod' did not stabilize: it is FAILED. "
                 + "[Issue(Code=InternalFailure, Message=The control plane never became ready: its node exited with "
                 + "code 1, ResourceIds=[prod])]", failure.getMessage());
-        verify(eks).deleteCluster("prod");
+        verify(eks).deleteCreated(failed);
     }
 
     @Test

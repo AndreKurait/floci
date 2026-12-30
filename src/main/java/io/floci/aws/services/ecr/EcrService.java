@@ -864,6 +864,31 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
         }
     }
 
+    /**
+     * Deletes a repository that whoever created it can't finish, with what it holds, unless it has gone by now. It goes
+     * by the generation of its create: someone may have deleted it meanwhile and made another one of its name.
+     */
+    public void deleteCreated(Repository created, String region, Caller caller) {
+        String name = created.getRepositoryName();
+        String account = created.getRegistryId();
+        String lifecycleKey = key(region, account, name);
+        // Every delete takes this lock, so the repository compared is the one that goes.
+        lockLifecycle(lifecycleKey);
+        try {
+            if (!hasGone(created, region)) {
+                deleteRepositoryUnderLifecycleLock(name, account, true, region, caller);
+            }
+        } finally {
+            unlockLifecycle(lifecycleKey);
+        }
+    }
+
+    /** Whether {@code created} has gone since its create, whether or not another one has its name. */
+    public boolean hasGone(Repository created, String region) {
+        return registryRepository(created.getRepositoryName(), created.getRegistryId(), region)
+                .filter(stored -> sameLifetime(created, stored)).isEmpty();
+    }
+
     private Repository deleteRepositoryUnderLifecycleLock(String repositoryName, String registryId, boolean force,
                                                           String region, Caller caller) {
         String account = effectiveAccount(registryId);

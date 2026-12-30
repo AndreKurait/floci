@@ -310,7 +310,8 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                 ctx.requireCall(r, "logs:PutBearerTokenAuthentication", MAPPER.createObjectNode()
                         .put("logGroupIdentifier", name).put("bearerTokenAuthenticationEnabled", true));
             }
-            logsService.createLogGroup(name, retentionInDays, tags, Boolean.TRUE.equals(deletionProtection),
+            LogGroup made = logsService.createLogGroup(name, retentionInDays, tags,
+                    Boolean.TRUE.equals(deletionProtection),
                     hasKey ? keys.requireDeclared(kmsKeyId, null, logsService.buildArn(name, ctx.region())) : null,
                     logGroupClass, ctx.region());
             try {
@@ -322,11 +323,10 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                     logsService.putBearerTokenAuthentication(name, true, ctx.region());
                 }
                 reconcileFieldIndexPolicy(name, fieldIndexPolicy, false, ctx.region());
+                CfnRollback.requireThere(r.getResourceType(), name, () -> logsService.hasGone(made, ctx.region()));
             } catch (RuntimeException e) {
-                CfnRollback.removeCreated(r, ctx, name, e, () -> {
-                    logsService.putLogGroupDeletionProtection(name, false, ctx.region());
-                    logsService.deleteLogGroup(name, ctx.region());
-                });
+                CfnRollback.removeCreated(r, ctx, name, e, () -> logsService.hasGone(made, ctx.region()),
+                        () -> logsService.deleteCreated(made, ctx.region()));
                 throw e;
             }
             createdByUpdate = ctx.isUpdate() && priorPhysicalId != null && priorPhysicalId.equals(name);

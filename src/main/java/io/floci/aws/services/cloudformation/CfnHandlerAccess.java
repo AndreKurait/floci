@@ -138,7 +138,7 @@ public final class CfnHandlerAccess {
         if (needs.isEmpty() || !enforces() || asksItself.test(resourceType)) {
             return;
         }
-        Function<String, JsonNode> given = CfnPropertyValues.given(properties, resolve);
+        Function<String, JsonNode> given = template(resourceType, properties, resolve);
         needs = making(needs, given);
         if (name == null) {
             requireMaking(resourceType, needs, given, stackTagKeys, region);
@@ -404,7 +404,7 @@ public final class CfnHandlerAccess {
             boolean tagging = (work == Work.TAG || work == Work.UNTAG)
                     && !CfnHandlerRequests.needs(resourceType, work).isEmpty();
             refuse(resourceType, null, refusal(resourceType, needs(resourceType, work), physicalId, attributes,
-                    template(properties, resolve),
+                    template(resourceType, properties, resolve),
                     tagging ? CfnUpdatedValues.of(tags, work) : CfnUpdatedValues.NONE, region));
         }
     }
@@ -423,7 +423,7 @@ public final class CfnHandlerAccess {
                         .map(grant -> Written.of(property.getKey(),
                                 CfnHandlerRequests.writing(resourceType, property.getKey(), grant)))).distinct()
                 .forEach(each -> refuse(resourceType, null, refusal(resourceType, new ArrayList<>(each.needs()), physicalId, attributes,
-                        template(properties, resolve), updated.of(each.property()), region)));
+                        template(resourceType, properties, resolve), updated.of(each.property()), region)));
     }
 
     /**
@@ -458,7 +458,8 @@ public final class CfnHandlerAccess {
                 needs.addAll(CfnHandlerRequests.needs(resourceType, property, Grant.GIVE));
             }
             CfnUpdatedValues changed = updated.of(property);
-            refuse(resourceType, null, refusal(resourceType, needs, physicalId, attributes, template(properties, resolve),
+            refuse(resourceType, null, refusal(resourceType, needs, physicalId, attributes,
+                    template(resourceType, properties, resolve),
                     needs.removeIf(changed::givesFirst) ? changed.ofFirst() : changed, region));
         }));
     }
@@ -471,7 +472,7 @@ public final class CfnHandlerAccess {
                                     String region) {
         List<Need> needs = needs(resourceType, work);
         if (work == Work.DELETE) {
-            JsonNode kept = kept(attributes);
+            JsonNode kept = kept(resourceType, attributes);
             Predicate<Need> told = need -> need.members().values().stream().allMatch(kept::has);
             // An attachment has one kind of gateway, so what detaches the other kind does nothing to it.
             if (needs.stream().anyMatch(need -> !need.members().isEmpty() && told.test(need))) {
@@ -481,13 +482,16 @@ public final class CfnHandlerAccess {
         return refusal(resourceType, needs, physicalId, attributes, UNTOLD, CfnUpdatedValues.NONE, region);
     }
 
-    private static Function<String, JsonNode> template(JsonNode properties, UnaryOperator<JsonNode> resolve) {
-        return properties == null ? UNTOLD : CfnPropertyValues.given(properties, resolve);
+    private static Function<String, JsonNode> template(String resourceType, JsonNode properties,
+                                                       UnaryOperator<JsonNode> resolve) {
+        return properties == null ? UNTOLD
+                : CfnPropertyValues.given(CfnHandlerRequests.settable(resourceType, properties), resolve);
     }
 
-    private static JsonNode kept(Map<String, String> attributes) {
+    private static JsonNode kept(String resourceType, Map<String, String> attributes) {
         String kept = attributes.get(IDENTIFIER_ATTR);
-        return kept == null ? MissingNode.getInstance() : JacksonConfig.jsonMapper().readTree(kept);
+        return kept == null ? MissingNode.getInstance()
+                : CfnHandlerRequests.settable(resourceType, JacksonConfig.jsonMapper().readTree(kept));
     }
 
     private static List<Need> needs(String resourceType, Work work) {
@@ -505,7 +509,7 @@ public final class CfnHandlerAccess {
         if (needs.isEmpty() || !enforces() || asksItself.test(resourceType)) {
             return Optional.empty();
         }
-        JsonNode kept = kept(attributes);
+        JsonNode kept = kept(resourceType, attributes);
         ObjectNode model = JacksonConfig.jsonMapper().createObjectNode();
         attributes.forEach((name, value) -> {
             if (!name.startsWith(HIDDEN_PREFIX)) {
@@ -652,7 +656,7 @@ public final class CfnHandlerAccess {
         }
         ObjectNode told = JacksonConfig.jsonMapper().createObjectNode();
         for (String property : named) {
-            JsonNode value = CfnPropertyValues.given(properties, resolve).apply(property);
+            JsonNode value = template(resourceType, properties, resolve).apply(property);
             if (value != null && value.isString()) {
                 told.set(property, value);
             }
@@ -696,8 +700,8 @@ public final class CfnHandlerAccess {
      * can name what a name does, so one beside a name tells nothing.
      */
     public static boolean mayNameOneEntity(StackResource one, StackResource other) {
-        JsonNode second = kept(other.getAttributes());
-        return kept(one.getAttributes()).properties().stream().allMatch(property -> {
+        JsonNode second = kept(other.getResourceType(), other.getAttributes());
+        return kept(one.getResourceType(), one.getAttributes()).properties().stream().allMatch(property -> {
             String value = property.getValue().asString("");
             String others = second.path(property.getKey()).asString(value);
             return value.equals(others) || AwsArnUtils.isArn(value) != AwsArnUtils.isArn(others);

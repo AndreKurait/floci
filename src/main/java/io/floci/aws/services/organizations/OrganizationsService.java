@@ -73,6 +73,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
     private static final Logger LOG = Logger.getLogger(OrganizationsService.class);
 
+    private static final String EMAIL_KEY = "email";
     private static final String ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
     private static final FullAwsAccessPolicy FULL_AWS_ACCESS = FullAwsAccessPolicy.get();
@@ -179,6 +180,8 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     private final AccountAwareStorageBackend<OrganizationPolicy> policies;
     private final AccountAwareStorageBackend<CreateAccountStatus> createAccountStatuses;
     private final AccountAwareStorageBackend<Handshake> handshakes;
+    // The email an account was given in place of its first one, which it keeps when it leaves its organization.
+    private final AccountAwareStorageBackend<String> changedEmails;
     private final Consumer<String> accountPurge;
     // A permanently closed account is one the storage purge has recorded: its record outlives the organization.
     private final Predicate<String> purgedAccounts;
@@ -217,6 +220,8 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 new TypeReference<Map<String, CreateAccountStatus>>() {});
         this.handshakes = storageFactory.create("organizations", "organizations-handshakes.json",
                 new TypeReference<Map<String, Handshake>>() {});
+        this.changedEmails = storageFactory.create("organizations", "organizations-changed-emails.json",
+                new TypeReference<Map<String, String>>() {});
         this.accountPurge = accountPurge::purge;
         this.purgedAccounts = storageFactory::isPurged;
         this.postClosurePeriod = requireValidPostClosurePeriod(
@@ -301,6 +306,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         this.policies = policies;
         this.createAccountStatuses = createAccountStatuses;
         this.handshakes = handshakes;
+        this.changedEmails = AccountAwareStorageBackend.inMemory(regionResolver.getAccountId());
         this.scpEnforcementEnabled = scpEnforcementEnabled;
         this.managementAccountEmail = managementAccountEmail == null
                 ? null
@@ -356,9 +362,9 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         organization.setFeatureSet(resolvedFeatureSet);
         organization.setMasterAccountId(callerAccountId);
         organization.setMasterAccountArn(arn(callerAccountId, OrganizationsResourceType.ACCOUNT.prefix() + organizationId + "/" + callerAccountId));
-        organization.setMasterAccountEmail(managementAccountEmail != null
+        organization.setMasterAccountEmail(changedEmail(callerAccountId).orElse(managementAccountEmail != null
                 ? managementAccountEmail
-                : "master@" + callerAccountId + ".example.com");
+                : "master@" + callerAccountId + ".example.com"));
         organization.setCreatedTimestamp(Instant.now());
 
         Root root = new Root();
@@ -772,13 +778,23 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         return findOrganizationForAccount(accountId).flatMap(organization -> accountIn(organization, accountId)
                 .map(account -> {
                     account.setEmail(email);
+                    changedEmails.putForAccount(accountId, EMAIL_KEY, email);
                     accounts.putForAccount(organization.getMasterAccountId(), accountId, account);
+                    if (accountId.equals(organization.getMasterAccountId())) {
+                        organization.setMasterAccountEmail(email);
+                        organizations.putForAccount(accountId, organization.getId(), organization);
+                    }
                     return true;
                 })).orElse(false);
     }
 
     public boolean isAccountEmailInUse(String email) {
-        return accounts.scanAllAccounts().stream().anyMatch(account -> email.equalsIgnoreCase(account.getEmail()));
+        return accounts.scanAllAccounts().stream().anyMatch(account -> email.equalsIgnoreCase(account.getEmail()))
+                || changedEmails.scanAllAccounts().stream().anyMatch(email::equalsIgnoreCase);
+    }
+
+    private Optional<String> changedEmail(String accountId) {
+        return changedEmails.getForAccount(accountId, EMAIL_KEY);
     }
 
     /** The GovCloud account created with a standard account; empty for one {@code CreateGovCloudAccount} did not make. */
@@ -1916,9 +1932,9 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 throw new AwsException("HandshakeConstraintViolationException",
                         "The account " + callerAccountId + " is already a member of another organization.", 400);
             });
-            String email = handshake.getTargetEmail() != null
+            String email = changedEmail(callerAccountId).orElse(handshake.getTargetEmail() != null
                     ? handshake.getTargetEmail()
-                    : "account-" + callerAccountId + "@example.com";
+                    : "account-" + callerAccountId + "@example.com");
             OrganizationAccount account = newMemberAccount(
                     organization, callerAccountId, email, "invited-" + callerAccountId, "INVITED");
             account.getTags().putAll(handshake.getTags());

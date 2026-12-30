@@ -50,6 +50,8 @@ import static org.mockito.Mockito.when;
 class CfnResourceDispatcherTest {
 
     private static final String TYPE = "AWS::Test::Thing";
+    /** A type whose failed update is undone by writing the previous properties. */
+    private static final String REPLAYED = "AWS::SNS::Topic";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CloudFormationResourceRegistry registry = mock(CloudFormationResourceRegistry.class);
@@ -239,6 +241,150 @@ class CfnResourceDispatcherTest {
         assertEquals("resolved", seen.get());
         assertEquals("thing-1", resource.getPhysicalId());
         assertEquals("CREATE_COMPLETE", resource.getStatus());
+    }
+
+    @Test
+    void updateStandaloneProvisionsOverThePriorIdentityAndProperties() {
+        AtomicReference<ProvisionContext> seen = new AtomicReference<>();
+        when(registry.forType(TYPE)).thenReturn(Optional.of(provisioner((resource, ctx) -> {
+            seen.set(ctx);
+            resource.getAttributes().put("Size", "2");
+        })));
+
+        StackResource updated = dispatcher.updateStandalone(TYPE, mapper.createObjectNode().put("Size", 2),
+                mapper.createObjectNode().put("Size", 1), "us-east-1", "000000000000", "thing-1",
+                Map.of("Arn", "arn-1"));
+
+        assertEquals("thing-1", seen.get().priorPhysicalId());
+        assertEquals("thing-1", updated.getPhysicalId());
+        assertEquals("CREATE_COMPLETE", updated.getStatus());
+        assertEquals(Map.of("Arn", "arn-1", "Size", "2"), updated.getAttributes());
+    }
+
+    @Test
+    void aFailedStandaloneUpdateKeepsThePriorIdentityAndAttributes() {
+        when(registry.forType(TYPE)).thenReturn(Optional.of(provisioner((resource, ctx) -> {
+            resource.setPhysicalId("thing-2");
+            resource.getAttributes().put("Arn", "arn-2");
+            throw new IllegalStateException("refused");
+        })));
+
+        StackResource updated = dispatcher.updateStandalone(TYPE, mapper.createObjectNode().put("Size", 2),
+                mapper.createObjectNode().put("Size", 1), "us-east-1", "000000000000", "thing-1",
+                Map.of("Arn", "arn-1"));
+
+        assertEquals("CREATE_FAILED", updated.getStatus());
+        assertEquals("refused", updated.getStatusReason());
+        assertEquals("thing-1", updated.getPhysicalId());
+        assertEquals(Map.of("Arn", "arn-1"), updated.getAttributes());
+    }
+
+    @Test
+    void aStandaloneUpdateThatWouldReplaceTheResourceIsRefused() {
+        when(registry.forType(TYPE)).thenReturn(Optional.of(provisioner((resource, ctx) -> {
+            ctx.requireReplacement(resource, true);
+            resource.setPhysicalId("thing-2");
+        })));
+
+        StackResource updated = dispatcher.updateStandalone(TYPE, mapper.createObjectNode().put("Size", 2),
+                mapper.createObjectNode().put("Size", 1), "us-east-1", "000000000000", "thing-1",
+                Map.of("Arn", "arn-1"));
+
+        assertEquals("CREATE_FAILED", updated.getStatus());
+        assertEquals("The change needs a new resource, which UpdateResource does not make.",
+                updated.getStatusReason());
+        assertEquals("thing-1", updated.getPhysicalId());
+        assertEquals(Map.of("Arn", "arn-1"), updated.getAttributes());
+    }
+
+    /** What the first of two updates left half done is not what its properties say, so the second trusts neither. */
+    @Test
+    void theStandaloneUpdateAfterAFailedOneWritesEveryProperty() {
+        List<Set<String>> written = new ArrayList<>();
+        when(registry.forType(REPLAYED)).thenReturn(Optional.of(provisioner((resource, ctx) -> {
+            written.add(ctx.changes(REPLAYED, mapper.createObjectNode()).written());
+            if (written.size() == 1) {
+                throw new IllegalStateException("failed half way");
+            }
+        })));
+        JsonNode before = mapper.createObjectNode().put("DisplayName", "a").put("KmsMasterKeyId", "key");
+        JsonNode after = mapper.createObjectNode().put("DisplayName", "b").put("KmsMasterKeyId", "key");
+
+        StackResource failed = dispatcher.updateStandalone(REPLAYED, after, before, "us-east-1", "000000000000",
+                "topic", Map.of());
+        StackResource updated = dispatcher.updateStandalone(REPLAYED, after, before, "us-east-1", "000000000000",
+                "topic", failed.getAttributes());
+        dispatcher.updateStandalone(REPLAYED, before, after, "us-east-1", "000000000000", "topic",
+                updated.getAttributes());
+
+        assertEquals("CREATE_FAILED", failed.getStatus());
+        assertEquals("CREATE_COMPLETE", updated.getStatus(), updated.getStatusReason());
+        assertEquals(List.of(Set.of("DisplayName"), Set.of("DisplayName", "KmsMasterKeyId"), Set.of("DisplayName")),
+                written);
+    }
+
+    /** As for a stack, the role that an update newly passes is asked for, and before anything is written. */
+    @Test
+    void aStandaloneUpdatePassesARoleOnlyForWhoMayPassIt() {
+        String pipe = "AWS::Pipes::Pipe";
+        AtomicReference<String> given = new AtomicReference<>();
+        when(registry.forType(pipe)).thenReturn(Optional.of(provisioner((resource, ctx) ->
+                given.set(resource.getPhysicalId()))));
+        CfnResourceDispatcher enforcing = new CfnResourceDispatcher(mapper, registry, dynamicReferences, null,
+                CfnResourceAccesses.enforcing("""
+                        {"Statement":[{"Effect":"Allow","Action":"pipes:*","Resource":"*"},
+                         {"Effect":"Allow","Action":"iam:PassRole",
+                          "Resource":"arn:aws:iam::000000000000:role/allowed"}]}"""));
+        JsonNode before = mapper.createObjectNode().put("Name", "pipe")
+                .put("RoleArn", "arn:aws:iam::000000000000:role/before");
+
+        StackResource refused = enforcing.updateStandalone(pipe, mapper.createObjectNode().put("Name", "pipe")
+                .put("RoleArn", "arn:aws:iam::000000000000:role/other"), before, "us-east-1", "000000000000", "pipe",
+                Map.of());
+
+        assertEquals("CREATE_FAILED", refused.getStatus());
+        assertTrue(refused.getStatusReason().contains("iam:PassRole on resource: arn:aws:iam::000000000000:role/other"),
+                refused.getStatusReason());
+        assertNull(given.get());
+        StackResource updated = enforcing.updateStandalone(pipe, mapper.createObjectNode().put("Name", "pipe")
+                .put("RoleArn", "arn:aws:iam::000000000000:role/allowed"), before, "us-east-1", "000000000000", "pipe",
+                Map.of());
+        assertEquals("CREATE_COMPLETE", updated.getStatus(), updated.getStatusReason());
+        assertEquals("pipe", given.get());
+    }
+
+    @Test
+    void aStandaloneUpdateOfTheTagsNeedsTheTaggingCall() {
+        AtomicReference<String> given = new AtomicReference<>();
+        when(registry.forType(REPLAYED)).thenReturn(Optional.of(provisioner((resource, ctx) ->
+                given.set(resource.getPhysicalId()))));
+        String topic = "arn:aws:sns:us-east-1:000000000000:topic";
+        JsonNode tagged = mapper.readTree("{\"Tags\":[{\"Key\":\"team\",\"Value\":\"a\"}]}");
+
+        List<String> answers = new ArrayList<>();
+        for (String action : List.of("sns:SetTopicAttributes", "sns:TagResource")) {
+            CfnResourceDispatcher enforcing = new CfnResourceDispatcher(mapper, registry, dynamicReferences, null,
+                    CfnResourceAccesses.enforcing("""
+                            {"Statement":{"Effect":"Allow","Action":"%s","Resource":"*"}}""".formatted(action)));
+            StackResource updated = enforcing.updateStandalone(REPLAYED, tagged, mapper.createObjectNode(),
+                    "us-east-1", "000000000000", topic, Map.of());
+            answers.add(updated.getStatus() + " " + given.get());
+        }
+
+        assertEquals(List.of("CREATE_FAILED null", "CREATE_COMPLETE " + topic), answers);
+    }
+
+    @Test
+    void aStandaloneUpdateGivesNoNewReservedTagKey() {
+        when(registry.forType(REPLAYED)).thenReturn(Optional.of(provisioner((resource, ctx) -> { })));
+        JsonNode none = mapper.createObjectNode();
+        JsonNode reserved = mapper.readTree("{\"Tags\":[{\"Key\":\"aws:x\",\"Value\":\"v\"}]}");
+
+        assertThrows(AwsException.class, () -> dispatcher.updateStandalone(REPLAYED, reserved, none, "us-east-1",
+                "000000000000", "topic", Map.of()));
+
+        assertEquals("CREATE_COMPLETE", dispatcher.updateStandalone(REPLAYED, reserved, reserved, "us-east-1",
+                "000000000000", "topic", Map.of()).getStatus());
     }
 
     @Test

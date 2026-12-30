@@ -167,3 +167,30 @@ def test_a_schemaless_type_is_skipped_even_when_the_archive_publishes_a_schema_f
     assert r.main(["--source-dir", str(source), "--output", str(output)]) == 0
     assert json.loads(output.read_text(encoding="utf-8")) == without == {
         "AWS::Test::Widget": ["Name", "Network/Subnet/Id", "Zone"]}
+
+
+def test_update_rules_hold_what_the_schema_says_of_a_types_properties(tmp_path, monkeypatch):
+    widget = dict(WIDGET, readOnlyProperties=["/properties/Zone"], writeOnlyProperties=["/properties/Secret/Text"],
+                  required=["Name"], definitions={"Secret": {"type": "object"}},
+                  properties={"Name": {"type": "string"}, "Zone": {"type": ["string", "object"]},
+                              "Secret": {"$ref": "#/definitions/Secret"}, "Lost": {"$ref": "#/definitions/None"}})
+    source, output = _setup(tmp_path, monkeypatch, ["AWS::Test::Widget", "AWS::Test::Gadget"],
+                            {"AWS::Test::Widget": widget, "AWS::Test::Gadget": GADGET}, {})
+    args = ["--source-dir", str(source), "--output", str(output)]
+
+    assert r.main(args) == 0
+
+    rules = output.with_name("update-rules.json")
+    assert json.loads(rules.read_text(encoding="utf-8")) == {
+        "AWS::Test::Gadget": {"primaryIdentifier": ["Label"], "types": {"Label": "string"}},
+        "AWS::Test::Widget": {
+            "primaryIdentifier": ["Zone", "Name"],
+            "readOnly": ["Zone"],
+            "writeOnly": ["Secret/Text"],
+            "required": ["Name"],
+            "types": {"Name": "string", "Secret": "object"},
+        },
+    }
+    assert r.main(["--verify", *args]) == 0
+    rules.write_text("{}\n", encoding="utf-8")
+    assert r.main(["--verify", *args]) == 1

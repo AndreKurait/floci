@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -170,7 +171,7 @@ public final class IamAuthorizedActions {
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
                  Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry,
                  Map<String, List<Precondition>> preconditions, Map<String, List<ReturnedOnlyIf>> returnedOnlyIf,
-                 WebIdentityClaims webIdentityClaims, WebIdentitySession webIdentitySession,
+                 SamlClaims samlClaims, WebIdentityClaims webIdentityClaims, WebIdentitySession webIdentitySession,
                  Map<String, String> scopeNamespaces,
                  List<UrlInvocationAction> functionUrlInvocation, ExecuteApiInvocation executeApiInvocation,
                  Map<String, Map<String, List<String>>> eventSourceMappingRoleActions,
@@ -1228,12 +1229,27 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * How a SAML assertion is read as the {@code saml:} condition keys of a role's trust policy, as the IAM User Guide
+     * gives them: the key of each attribute by the attribute's name ({@code attributes}), those an attribute's object
+     * identifier stands for, without its {@code urn:oid:} ({@code identifiers}), the keys holding another part
+     * of the assertion or its provider ({@code claims}), those of an attribute it names no attribute for
+     * ({@code unmapped}), those of an attribute it lists as holding one value ({@code single}), the ones a session
+     * keeps for its later requests ({@code session}), and the prefix the AWS STS API reference has a subject type
+     * written without ({@code subjectTypePrefix}).
+     */
+    public record SamlClaims(Map<String, String> attributes, Map<String, List<String>> identifiers,
+                             List<String> claims, List<String> unmapped, List<String> single, List<String> session,
+                             String subjectTypePrefix) {
+    }
+
+    /**
      * How a web identity token's claims are read as the condition keys of a role's trust policy, as the IAM User
      * Guide's Default mapping gives them for an identity provider it gives no mapping of its own: each key
      * ({@code keys}), and the claims the token's audience is read from, the one AWS STS uses in place of the other
-     * first ({@code audience}): "AWS STS will use the value in the azp claim as the aud claim".
+     * first ({@code audience}): "AWS STS will use the value in the azp claim as the aud claim". {@code session} names
+     * the keys the guide marks "Available in session", which the session's own requests carry.
      */
-    public record WebIdentityClaims(List<ClaimKey> keys, List<String> audience) {
+    public record WebIdentityClaims(List<ClaimKey> keys, List<String> audience, List<String> session) {
     }
 
     /**
@@ -3183,6 +3199,11 @@ public final class IamAuthorizedActions {
         return namespace == null ? Optional.empty() : Optional.ofNullable(Holder.TABLE.bearerTokens().get(namespace));
     }
 
+    /** How a SAML assertion is read as condition keys; no keys where the file gives none. */
+    public static SamlClaims samlClaims() {
+        return Holder.TABLE.samlClaims();
+    }
+
     /** How a web identity token's claims are read as condition keys; no keys where the file gives none. */
     public static WebIdentityClaims webIdentityClaims() {
         return Holder.TABLE.webIdentityClaims();
@@ -3284,7 +3305,7 @@ public final class IamAuthorizedActions {
                 versioned(document.path("versioned")), spellings(document.path("spellings")),
                 companions(document.path("companions")), perEntry(document.path("perEntry")),
                 preconditions(document.path("preconditions")), returnedOnlyIf(document.path("returnedOnlyIf")),
-                webIdentityClaims(document.path("webIdentityClaims")),
+                samlClaims(document.path("samlClaims")), webIdentityClaims(document.path("webIdentityClaims")),
                 webIdentitySession(document.path("webIdentitySession")),
                 scopeNamespaces(document.path("scopeNamespaces")),
                 functionUrlInvocation(document.path("functionUrlInvocation")),
@@ -5191,10 +5212,42 @@ public final class IamAuthorizedActions {
         return new WebIdentitySession(naming, limiting, authorizing);
     }
 
+    /** The {@code saml:} keys of an assertion, each held one way alone, in any case. */
+    private static SamlClaims samlClaims(JsonNode claims) {
+        if (claims.isMissingNode()) {
+            return new SamlClaims(Map.of(), Map.of(), List.of(), List.of(), List.of(), List.of(), "");
+        }
+        Map<String, String> attributes = new LinkedHashMap<>();
+        claims.path("attributes").properties().forEach(row ->
+                attributes.put(row.getKey(), JsonNodes.asText(row.getValue(), "")));
+        Map<String, List<String>> identifiers = new LinkedHashMap<>();
+        claims.path("identifiers").properties().forEach(row ->
+                identifiers.put(row.getKey(), claimNames(claims.path("identifiers"), row.getKey())));
+        SamlClaims read = new SamlClaims(Collections.unmodifiableMap(attributes),
+                Collections.unmodifiableMap(identifiers), claimNames(claims, "claims"),
+                claimNames(claims, "unmapped"), claimNames(claims, "single"), claimNames(claims, "session"),
+                JsonNodes.asText(claims.path("subjectTypePrefix"), ""));
+        List<String> keys = Stream.of(Set.copyOf(attributes.values()), read.claims(), read.unmapped())
+                .flatMap(Collection::stream).toList();
+        if (attributes.isEmpty() || read.claims().isEmpty() || read.subjectTypePrefix().isBlank()
+                || !read.claims().containsAll(read.session()) || !attributes.values().containsAll(read.single())
+                || keys.stream().anyMatch(String::isBlank)
+                || keys.stream().map(key -> key.toLowerCase(Locale.ROOT)).distinct().count() != keys.size()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives samlClaims " + claims
+                    + ", which are not keys each held one way, those of one value an attribute's and those a session "
+                    + "keeps none's");
+        }
+        return read;
+    }
+
+    private static List<String> claimNames(JsonNode claims, String member) {
+        return claims.path(member).valueStream().map(key -> JsonNodes.asText(key, "")).toList();
+    }
+
     /** The condition keys a web identity token's claims are read as, and the claims its audience is read from. */
     private static WebIdentityClaims webIdentityClaims(JsonNode claims) {
         if (claims.isMissingNode()) {
-            return new WebIdentityClaims(List.of(), List.of());
+            return new WebIdentityClaims(List.of(), List.of(), List.of());
         }
         List<ClaimKey> keys = new ArrayList<>();
         Set<String> seen = new HashSet<>();
@@ -5209,15 +5262,17 @@ public final class IamAuthorizedActions {
             }
             keys.add(new ClaimKey(key, claim, otherwise));
         }
-        List<String> audience = claims.path("audience").valueStream().map(claim -> JsonNodes.asText(claim, ""))
-                .toList();
-        if (keys.isEmpty() || audience.size() != 2 || audience.stream().anyMatch(claim -> !CLAIM.matcher(claim)
-                .matches()) || audience.get(0).equals(audience.get(1))
+        List<String> audience = claimNames(claims, "audience");
+        List<String> session = claimNames(claims, "session");
+        if (keys.isEmpty() || session.isEmpty() || !seen.containsAll(session) || audience.size() != 2
+                || audience.stream().anyMatch(claim -> !CLAIM.matcher(claim).matches())
+                || audience.get(0).equals(audience.get(1))
                 || keys.stream().filter(key -> key.readsAudience(audience)).count() != 1) {
             throw new IllegalStateException(RESOURCE_NAME + " gives webIdentityClaims " + claims
-                    + ", which are not keys, one of them reading the two claims a token's audience is read from");
+                    + ", which are not keys, one of them reading the two claims a token's audience is read from, and "
+                    + "those of them a session keeps");
         }
-        return new WebIdentityClaims(List.copyOf(keys), audience);
+        return new WebIdentityClaims(List.copyOf(keys), audience, session);
     }
 
     /** Each namespace's operations' members returned only with an action, keyed {@code <namespace>:<Operation>}. */

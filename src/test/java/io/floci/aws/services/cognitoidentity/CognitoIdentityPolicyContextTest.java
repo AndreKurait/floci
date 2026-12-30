@@ -106,6 +106,16 @@ class CognitoIdentityPolicyContextTest {
                 .withMultiFactorAuthAge(2L).verifiedIdentityContext());
     }
 
+    /** Another issuer's claim has the name of its key, and what a request says under that name gives way to it. */
+    @Test
+    void aClaimOfAnotherIssuerIsReadByTheKeyItIsNamedAfter() {
+        String key = "oidc.example.com/id:sub";
+        VerifiedIdentityContext facts = new VerifiedIdentityContext(Map.of(key, List.of("alice")));
+        assertEquals(Map.of(key, List.of("alice"), "aws:SecureTransport", List.of("true")),
+                facts.mergeInto(Map.of(key.toUpperCase(Locale.ROOT), List.of("mallory"), PREFIX + "sub",
+                        List.of("mallory"), "aws:SecureTransport", List.of("true"))));
+    }
+
     @Test
     void verifiedAndOrdinaryCallersPreserveNullNormalizationAndCaseVariantConstraints() throws Exception {
         Map<String, List<String>> supplied = new LinkedHashMap<>();

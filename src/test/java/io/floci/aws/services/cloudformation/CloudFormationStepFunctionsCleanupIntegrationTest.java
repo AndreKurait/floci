@@ -35,6 +35,9 @@ class CloudFormationStepFunctionsCleanupIntegrationTest {
     StepFunctionsService stepFunctionsService;
 
     @Inject
+    CloudFormationService cloudFormation;
+
+    @Inject
     KmsService kmsService;
 
     @RegisterExtension
@@ -271,6 +274,7 @@ class CloudFormationStepFunctionsCleanupIntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString("<PhysicalResourceId>" + logicalId + "-"));
+        CloudFormationServiceFixture.stubAs(cloudFormation, stackName, logicalId, "AWS::Serverless::StateMachine");
 
         String upgradedTemplate = """
                 {

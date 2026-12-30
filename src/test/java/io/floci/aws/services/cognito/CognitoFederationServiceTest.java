@@ -24,6 +24,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -480,6 +482,71 @@ class CognitoFederationServiceTest {
         assertEquals("google-subject", identity.path("userId").asString());
     }
 
+    /**
+     * "If your IdP sends a value for a mapped non-writable attribute, Amazon Cognito doesn't set the attribute value
+     * and proceeds with authentication" (Cognito Developer Guide). No write list can name email_verified, which goes
+     * with the address.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aMappedAttributeTheClientMayNotWriteIsNotSet(boolean known) {
+        IdentityProvider provider = createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
+        UserPoolClient client = clientWriting("email");
+        if (known) {
+            cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
+                    Map.of("custom:note", "stored"));
+        }
+
+        Map<String, String> attributes = cognitoService.provisionFederatedUser(pool.getId(), client.getClientId(),
+                provider, "google-subject", null, Map.of("email", "eve@example.test", "email_verified", "true",
+                        "custom:note", "sent")).getAttributes();
+
+        assertEquals("eve@example.test", attributes.get("email"));
+        assertEquals("true", attributes.get("email_verified"));
+        assertEquals(known ? "stored" : null, attributes.get("custom:note"));
+    }
+
+    /** The address the user has is not the one the provider verified. */
+    @Test
+    void anAddressTheClientMayNotWriteIsNotVerifiedByTheProvider() {
+        IdentityProvider provider = createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
+        cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
+                Map.of("email", "old@example.test", "email_verified", "false"));
+        UserPoolClient client = clientWriting("custom:note");
+
+        Map<String, String> attributes = cognitoService.provisionFederatedUser(pool.getId(), client.getClientId(),
+                provider, "google-subject", null, Map.of("email", "new@example.test", "email_verified", "true",
+                        "custom:note", "sent")).getAttributes();
+
+        assertEquals("old@example.test", attributes.get("email"));
+        assertEquals("false", attributes.get("email_verified"));
+        assertEquals("sent", attributes.get("custom:note"));
+    }
+
+    /** Developer-only attributes "are read-only to all app clients" (SchemaAttributeType), with or without a list. */
+    @Test
+    void aMappedDeveloperOnlyAttributeIsNotSet() {
+        pool = cognitoService.createUserPool(Map.of("PoolName", "DeveloperPool", "Schema", List.of(
+                Map.of("Name", "tier", "AttributeDataType", "String", "DeveloperOnlyAttribute", true))), "us-east-1");
+        String tier = (String) pool.getSchemaAttributes().getFirst().get("Name");
+        IdentityProvider provider = createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
+        UserPoolClient open = cognitoService.createUserPoolClient(pool.getId(), "open", false, false, List.of(),
+                List.of());
+
+        Map<String, String> attributes = cognitoService.provisionFederatedUser(pool.getId(), open.getClientId(),
+                provider, "google-subject", null, Map.of("email", "eve@example.test", tier, "gold")).getAttributes();
+
+        assertEquals("eve@example.test", attributes.get("email"));
+        assertNull(attributes.get(tier));
+    }
+
+    private UserPoolClient clientWriting(String attribute) {
+        UserPoolClient client = cognitoService.createUserPoolClient(pool.getId(), "writer", false, false, List.of(),
+                List.of());
+        client.setWriteAttributes(List.of(attribute));
+        return client;
+    }
+
     @Test
     void googleProvisioningDoesNotReplaceAnUnlinkedUserWithTheSameUsername() {
         IdentityProvider provider = createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
@@ -581,12 +648,11 @@ class CognitoFederationServiceTest {
         IdentityProvider provider = createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
         String username = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                 Map.of()).getUsername();
-        CognitoUser stored = cognitoService.adminGetUser(pool.getId(), username);
-        stored.getAttributes().put("identities", """
+        CognitoUserFixtures.changeStoredUser(cognitoService, userStore, pool.getId(), username,
+                user -> user.getAttributes().put("identities", """
                 [{"userId":"google-subject","providerName":"Google","providerType":"Google","issuer":null,
                   "primary":false,"dateCreated":1642699117273}]
-                """);
-        userStore.put(pool.getId() + "::" + username, stored);
+                """));
 
         CognitoUser signedIn = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                 Map.of());

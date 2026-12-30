@@ -1684,21 +1684,77 @@ class IamAuthorizedActionsTest {
                 new IamAuthorizedActions.ClaimKey("oaud", "aud", null),
                 new IamAuthorizedActions.ClaimKey("sub", "sub", null)), claims.keys());
         assertEquals(List.of("azp", "aud"), claims.audience());
+        assertEquals(List.of("amr", "aud", "sub"), claims.session());
+    }
+
+    /**
+     * The file reads a SAML assertion as the IAM User Guide's keys of a role's trust policy, each attribute as the key
+     * its table maps the attribute's name to, and lists the one key it names no attribute for.
+     */
+    @Test
+    void theFileGivesTheKeysOfASamlAssertion() {
+        IamAuthorizedActions.SamlClaims claims = IamAuthorizedActions.samlClaims();
+        assertEquals(List.of("aud", "doc", "iss", "namequalifier", "sub", "sub_type"), claims.claims());
+        assertEquals(List.of("primaryGroupSID"), claims.unmapped());
+        assertEquals(List.of("edupersonorgdn", "edupersonprimaryaffiliation", "edupersonprimaryorgunitdn",
+                "edupersonprincipalname"), claims.single());
+        assertEquals(List.of("namequalifier", "sub", "sub_type"), claims.session());
+        assertEquals("urn:oasis:names:tc:SAML:2.0:nameid-format", claims.subjectTypePrefix());
+        assertEquals("edupersonaffiliation", claims.attributes().get("urn:oid:1.3.6.1.4.1.5923.1.1.1.1"));
+        assertEquals("cn", claims.attributes().get("urn:oid:2.5.4.3"));
+        assertEquals("commonName", claims.attributes().get("2.5.4.3"));
+        assertEquals(List.of("cn", "commonName"), claims.identifiers().get("2.5.4.3"));
+        assertEquals(List.of("mail"), claims.identifiers().get("0.9.2342.19200300.100.1.3"));
+    }
+
+    /** "To add a policy to an existing stack, you must have permission to the CloudFormation SetStackPolicy action." */
+    @Test
+    void anUpdateGivingAStackPolicyNeedsTheActionThatSetsOne() {
+        List<IamAuthorizedActions.Companion> needed = IamAuthorizedActions.companions("cloudformation:UpdateStack");
+        assertEquals(Set.of("StackPolicyBody", "StackPolicyURL", "StackPolicyDuringUpdateBody",
+                "StackPolicyDuringUpdateURL"), needed.stream().map(IamAuthorizedActions.Companion::member)
+                .collect(Collectors.toSet()));
+        assertEquals(Set.of("cloudformation:SetStackPolicy"), needed.stream()
+                .map(IamAuthorizedActions.Companion::action).collect(Collectors.toSet()));
+        assertEquals(List.of(), IamAuthorizedActions.companions("cloudformation:CreateStack"));
+    }
+
+    @Test
+    void aMalformedSamlClaimMappingIsRefused() throws IOException {
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"samlClaims\": ";
+        String held = "{\"attributes\": {\"2.5.4.3\": \"cn\"}, \"identifiers\": {\"2.5.4.3\": [\"cn\"]}, "
+                + "\"claims\": [\"sub\"], \"unmapped\": [\"uid\"], "
+                + "\"single\": [\"cn\"], \"session\": [\"sub\"], \"subjectTypePrefix\": \"urn:x\"}";
+        assertEquals(new IamAuthorizedActions.SamlClaims(Map.of("2.5.4.3", "cn"), Map.of("2.5.4.3", List.of("cn")),
+                List.of("sub"), List.of("uid"), List.of("cn"), List.of("sub"), "urn:x"),
+                IamAuthorizedActions.parse(json("{" + base + held + "}")).samlClaims());
+        for (String[] broken : new String[][] {
+                {"{\"2.5.4.3\": \"cn\"}", "{}"}, {"{\"2.5.4.3\": \"cn\"}", "{\"2.5.4.3\": \"\"}"},
+                {"\"claims\": [\"sub\"]", "\"claims\": []"}, {"\"claims\": [\"sub\"]", "\"claims\": [\"sub\", \"CN\"]"},
+                {"[\"uid\"]", "[\"cn\"]"}, {"\"single\": [\"cn\"]", "\"single\": [\"sub\"]"},
+                {"\"session\": [\"sub\"]", "\"session\": [\"cn\"]"},
+                {"\"urn:x\"", "\"\""}}) {
+            String claims = held.replace(broken[0], broken[1]);
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json("{" + base + claims + "}")), claims);
+        }
     }
 
     @Test
     void aMalformedWebIdentityClaimMappingIsRefused() throws IOException {
         String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
                 + "\"authorizedByMethod\": {}, ";
-        assertEquals(new IamAuthorizedActions.WebIdentityClaims(List.of(), List.of()),
+        assertEquals(new IamAuthorizedActions.WebIdentityClaims(List.of(), List.of(), List.of()),
                 IamAuthorizedActions.parse(json("{" + base.substring(0, base.length() - 2) + "}")).webIdentityClaims());
-        for (String claims : List.of("{\"default\": [], \"audience\": [\"azp\", \"aud\"]}",
-                "{\"default\": [{\"key\": \"sub\", \"claim\": \"sub\"}], \"audience\": [\"aud\"]}",
-                "{\"default\": [{\"key\": \"sub\", \"claim\": \"sub\"}], \"audience\": [\"aud\", \"aud\"]}",
-                "{\"default\": [{\"key\": \"sub\"}], \"audience\": [\"azp\", \"aud\"]}",
-                "{\"default\": [{\"key\": \"Sub\", \"claim\": \"sub\"}], \"audience\": [\"azp\", \"aud\"]}",
+        String session = ", \"session\": [\"sub\"]}";
+        for (String claims : List.of("{\"default\": [], \"audience\": [\"azp\", \"aud\"]" + session,
+                "{\"default\": [{\"key\": \"sub\", \"claim\": \"sub\"}], \"audience\": [\"aud\"]" + session,
+                "{\"default\": [{\"key\": \"sub\", \"claim\": \"sub\"}], \"audience\": [\"aud\", \"aud\"]" + session,
+                "{\"default\": [{\"key\": \"sub\"}], \"audience\": [\"azp\", \"aud\"]" + session,
+                "{\"default\": [{\"key\": \"Sub\", \"claim\": \"sub\"}], \"audience\": [\"azp\", \"aud\"]" + session,
                 "{\"default\": [{\"key\": \"sub\", \"claim\": \"sub\"}, {\"key\": \"sub\", \"claim\": \"aud\"}], "
-                        + "\"audience\": [\"azp\", \"aud\"]}")) {
+                        + "\"audience\": [\"azp\", \"aud\"]" + session)) {
             assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
                     + "\"webIdentityClaims\": " + claims + "}")), claims);
         }
@@ -1706,12 +1762,19 @@ class IamAuthorizedActionsTest {
         String reader = "{\"key\": \"aud\", \"claim\": \"azp\", \"otherwise\": \"aud\"}";
         String sub = "{\"key\": \"sub\", \"claim\": \"sub\"}, ";
         assertEquals(2, IamAuthorizedActions.parse(json("{" + base + "\"webIdentityClaims\": {\"default\": [" + sub
-                + reader + "], \"audience\": [\"azp\", \"aud\"]}}")).webIdentityClaims().keys().size());
+                + reader + "], \"audience\": [\"azp\", \"aud\"]" + session + "}")).webIdentityClaims().keys().size());
         for (String rows : List.of(sub + "{\"key\": \"aud\", \"claim\": \"aud\"}",
                 sub + "{\"key\": \"aud\", \"claim\": \"aud\", \"otherwise\": \"azp\"}",
                 reader + ", " + reader.replace("\"key\": \"aud\"", "\"key\": \"oaud\""))) {
             assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
-                    + "\"webIdentityClaims\": {\"default\": [" + rows + "], \"audience\": [\"azp\", \"aud\"]}}")), rows);
+                    + "\"webIdentityClaims\": {\"default\": [" + rows + "], \"audience\": [\"azp\", \"aud\"], "
+                    + "\"session\": [\"aud\"]}}")), rows);
+        }
+        // A session keeps some of the keys, and at least one.
+        for (String kept : List.of("}", ", \"session\": []}", ", \"session\": [\"email\"]}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
+                    + "\"webIdentityClaims\": {\"default\": [" + sub + reader + "], \"audience\": [\"azp\", \"aud\"]"
+                    + kept + "}")), kept);
         }
     }
 

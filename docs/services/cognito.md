@@ -75,7 +75,7 @@ and a federated sign-in add to `identities`. `AdminCreateUser` and a migration t
 that no user of the pool has, but not one that a user of the pool already has.
 
 `CreateUserPool` supports overriding several values using user-pool tags **only** at creation time:
-* `floci:override-id`, to pin the resulting `UserPool.Id`. Because a pinned id is caller-chosen it can be reused, which AWS never does. `DeleteUserPool` therefore deletes everything the pool owns (users, groups, app clients, resource servers, revoked token records and outstanding verification codes) so a pool recreated on the same id starts empty rather than inheriting the deleted pool's password hashes and client secrets.
+* `floci:override-id`, to pin the resulting `UserPool.Id`. It must not contain `::` or end with `:`, since Floci stores a pool's users under its id and `::`. Because a pinned id is caller-chosen it can be reused, which AWS never does. `DeleteUserPool` therefore deletes everything the pool owns (users, groups, app clients, resource servers, revoked token records and outstanding verification codes) so a pool recreated on the same id starts empty rather than inheriting the deleted pool's password hashes and client secrets.
 * `floci:override-cognito-client-id`
   * set to `use-name` to use the client name as client ID.
   * set to `append-to-name:-somestring` to append a string to the client name to be used as client ID.
@@ -351,7 +351,10 @@ name in lower case in a case-insensitive pool), maps attributes by their SAML `N
 `AttributeMapping`, and redirects to the client's callback with a Cognito authorization code. An
 attribute with several values is mapped as AWS maps it: in square brackets, separated by `, `,
 each value percent-encoded except for letters, digits, spaces and `. - * _`, as in
-`[admins, read only]`. The `identities` attribute records `providerType` `SAML` and the
+`[admins, read only]`. A mapped attribute that the app client's `WriteAttributes` leaves out is
+not set and the sign-in goes on, as on AWS; a value for one the pool requires is always set, one
+for a developer-only attribute never, and `email_verified` and `phone_number_verified` follow
+`email` and `phone_number`. The `identities` attribute records `providerType` `SAML` and the
 provider's entity ID as `issuer`. An identity added by `AdminLinkProviderForUser` keeps a null
 `issuer` after a sign-in, as on AWS.
 
@@ -377,8 +380,9 @@ plain HTTP redirect URIs only for `localhost`.
 
 Google users receive usernames of the form `Google_<sub>`. Repeated sign-ins reconcile the same
 user. `AttributeMapping` maps userinfo claims such as `email`, `email_verified`, `name`,
-`given_name`, `family_name`, `picture`, and `sub` to user pool attributes. The `identities`
-attribute records `providerName` and `providerType` as `Google`.
+`given_name`, `family_name`, `picture`, and `sub` to user pool attributes; as in a SAML sign-in,
+only those the app client may write are set. The `identities` attribute records `providerName`
+and `providerType` as `Google`.
 
 For an offline test provider, set `floci.services.cognito.google-issuer` or
 `FLOCI_SERVICES_COGNITO_GOOGLE_ISSUER` to its issuer URL. The default is
@@ -798,6 +802,8 @@ For an app client with a secret, `AuthParameters` needs a `SECRET_HASH` over the
 names. A token refresh names no user, so its hash is over the username in the user's tokens. Where
 users sign in with an email address or phone number instead of a username, that is their `sub`, as
 [AWS documents](https://docs.aws.amazon.com/cognito/latest/developerguide/signing-up-users-in-your-app.html#cognito-user-pools-computing-secret-hash).
+For a client without a secret, a sign-in, a token refresh or a challenge answer with a `SECRET_HASH`
+fails with `InvalidParameterException`.
 
 `USER_AUTH` is the choice-based flow: with no `PREFERRED_CHALLENGE` it returns
 `ChallengeName=SELECT_CHALLENGE` and an `AvailableChallenges` list drawn from what the user has
