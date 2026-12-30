@@ -5,11 +5,13 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ec2.model.NatGateway;
+import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.model.VpcEndpointExtras;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
@@ -665,7 +667,75 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         return service(routing, new InMemoryStorageFactory(ACCOUNT));
     }
 
-    @SuppressWarnings("unchecked")
+    /** Catches: a caller that ends many instances waits for a pass over every namespace for each of them. */
+    @Test
+    void instancesThatEndInOneCallShareOnePass() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = Ec2ServiceFixtures.mockModeService();
+        routeThrough(service, routing);
+        List<String> told = new ArrayList<>();
+        service.addRouteTableListener(targetListener(told));
+        List<String> ids = launched(service, 3);
+        List<Long> endedAtPass = new ArrayList<>();
+        doAnswer(call -> {
+            endedAtPass.add(ids.stream().filter(id -> "terminated".equals(state(service, id))).count());
+            return null;
+        }).when(routing).reconcile();
+        told.clear();
+
+        service.terminateInstances(REGION, ids);
+
+        // Without Docker each teardown is part of the call, and has a pass once it gave the interface back.
+        assertEquals(List.of(1L, 2L, 3L, 3L), endedAtPass, "One more pass, once none of them is a target");
+        assertEquals(6, told.size(), "The listeners hear of each instance from its teardown and from the call");
+        for (String id : ids) {
+            assertEquals("terminated", state(service, id));
+        }
+    }
+
+    @Test
+    void aFailedPassFailsTheCallThatEndedTheInstances() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = Ec2ServiceFixtures.mockModeService();
+        routeThrough(service, routing);
+        service.addRouteTableListener(targetListener(new ArrayList<>()));
+        List<String> ids = launched(service, 2);
+        clearInvocations(routing);
+        // The passes of the two teardowns, then the call's own.
+        doNothing().doNothing().doThrow(new IllegalStateException("Docker is busy")).when(routing).reconcile();
+
+        assertThrows(IllegalStateException.class, () -> service.terminateInstances(REGION, ids));
+
+        verify(routing, times(3)).reconcile();
+        ids.forEach(id -> assertEquals("terminated", state(service, id)));
+    }
+
+    private static List<String> launched(Ec2Service service, int count) {
+        String vpc = service.createVpc(REGION, "10.196.0.0/16", false).getVpcId();
+        String subnet = service.createSubnet(REGION, vpc, "10.196.1.0/24", null).getSubnetId();
+        return service.runInstances(REGION, "ami-test", "t3.micro", count, count, null, List.of(), subnet, null,
+                List.of(), null, null).getInstances().stream()
+                .map(io.floci.aws.services.ec2.model.Instance::getInstanceId).toList();
+    }
+
+    private static String state(Ec2Service service, String id) {
+        return service.describeInstances(REGION, List.of(id), Map.of()).getFirst().getInstances().getFirst()
+                .getState().getName();
+    }
+
+    private static VpcRouteTableListener targetListener(List<String> told) {
+        return new VpcRouteTableListener() {
+            @Override
+            public void onRouteTableUpdated(String region, RouteTable table) {
+            }
+
+            @Override
+            public void onVpcTargetsChanged(String account, String region, String vpc) {
+                told.add(vpc);
+            }
+        };
+    }
+
     private static Ec2Service service(VpcRoutingManager routing, InMemoryStorageFactory storage) throws Exception {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
@@ -678,13 +748,18 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         Ec2Service service = new Ec2Service(config, mock(Ec2ContainerManager.class),
                 mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), new Ec2ImageCatalog(),
                 new Ec2InstanceTypeCatalog(), storage);
+        routeThrough(service, routing);
+        return service;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void routeThrough(Ec2Service service, VpcRoutingManager routing) throws Exception {
         when(routing.enabled()).thenReturn(true);
         Instance<VpcRoutingManager> managers = mock(Instance.class);
         when(managers.get()).thenReturn(routing);
         Field field = Ec2Service.class.getDeclaredField("vpcRoutingManagers");
         field.setAccessible(true);
         field.set(service, managers);
-        return service;
     }
 
     /**
