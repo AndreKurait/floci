@@ -2,6 +2,10 @@ package io.floci.aws.services.aps;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.command.InspectVolumeResponse;
+import com.github.dockerjava.api.exception.ConflictException;
+import com.github.dockerjava.api.model.Container;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
@@ -10,13 +14,16 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager.VolumeRemoval;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.FlociLabels;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.AfterEach;
@@ -36,6 +43,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -57,12 +65,14 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
-import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -71,7 +81,8 @@ import static org.mockito.Mockito.when;
 @ResourceLock(ParallelLocks.PORTS)
 class CortexSidecarManagerTest {
 
-    /** Cortex's volume, under no resource namespace. */
+    /** Cortex's container and volume, under no resource namespace. */
+    private static final String NAME = "floci-aws-cortex";
     private static final String VOLUME = "floci-aws-aps-cortex-data";
 
     private final ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
@@ -86,6 +97,7 @@ class CortexSidecarManagerTest {
     private final ContainerReachableEndpoint reachable = mock(ContainerReachableEndpoint.class);
     private String apiHost = "0.0.0.0";
     private final CortexLogShipper logShipper = mock(CortexLogShipper.class);
+    private final DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
     private final AtomicInteger readyProbes = new AtomicInteger();
     private final AtomicInteger unreadyAnswers = new AtomicInteger();
     private HttpServer fakeCortex;
@@ -215,7 +227,7 @@ class CortexSidecarManagerTest {
         verify(builder, never()).withExposedPort(anyInt());
         verify(builder, never()).withDynamicPort(anyInt());
         verify(builder, never()).withPortBinding(anyInt(), anyInt());
-        verify(lifecycleManager).removeIfExistsStrict(anyString());
+        verify(lifecycleManager).flociCreatedContainerId(eq(NAME), any());
         assertTrue(CortexSidecarManager.command().contains("-target=all"));
         assertTrue(CortexSidecarManager.command().contains("-auth.enabled=true"));
         assertTrue(CortexSidecarManager.command().contains("-ruler.enable-api=true"));
@@ -393,7 +405,7 @@ class CortexSidecarManagerTest {
 
         manager().ensureReady();
 
-        verify(builder).withLabels(ContainerStorageHelper.resourceIdentityLabels("aps", null, null, null));
+        verify(builder).withLabels(ContainerStorageHelper.ownedIdentityLabels(config, "aps", null, null, null));
         verify(builder).withLabels(Map.of(ContainerStorageHelper.COMPONENT_LABEL, "cortex"));
     }
 
@@ -526,10 +538,11 @@ class CortexSidecarManagerTest {
         unreadyAnswers.set(1);
         when(lifecycleManager.probeContainer("cortex-1")).thenReturn(ContainerLiveness.NOT_RUNNING);
         doThrow(new IllegalStateException("Docker is busy")).when(lifecycleManager).stopAndRemoveStrict("cortex-1", null);
+        when(lifecycleManager.flociCreatedContainerId(eq(NAME), any())).thenReturn(Optional.of("cortex-1"));
 
         assertEquals("http://127.0.0.1:" + port, manager.ensureReady());
 
-        verify(lifecycleManager, times(2)).removeIfExistsStrict(anyString());
+        verify(lifecycleManager).removeIfExistsStrict("cortex-1");
         verify(lifecycleManager, times(2)).createAndStart(any(), beforeStart());
     }
 
@@ -538,7 +551,8 @@ class CortexSidecarManagerTest {
         when(aps.cortexUrl()).thenReturn(Optional.empty());
         when(aps.cortexImage()).thenReturn("cortex:test");
         IllegalStateException inUse = new IllegalStateException("The container is still in use");
-        doThrow(inUse).when(lifecycleManager).removeIfExistsStrict(anyString());
+        when(lifecycleManager.flociCreatedContainerId(eq(NAME), any())).thenReturn(Optional.of("left-1"));
+        doThrow(inUse).when(lifecycleManager).removeIfExistsStrict("left-1");
 
         assertSame(inUse, assertThrows(IllegalStateException.class, manager()::ensureReady));
         verify(lifecycleManager, never()).createAndStart(any(), beforeStart());
@@ -557,9 +571,10 @@ class CortexSidecarManagerTest {
         doThrow(new IllegalStateException("Docker is busy")).when(lifecycleManager).stopAndRemoveStrict("cortex-1", null);
 
         assertThrows(IllegalStateException.class, manager::stopManagedContainers);
+        when(lifecycleManager.flociCreatedContainerId(eq(NAME), any())).thenReturn(Optional.of("cortex-1"));
         manager.ensureReady();
 
-        verify(lifecycleManager, times(2)).removeIfExistsStrict(anyString());
+        verify(lifecycleManager).removeIfExistsStrict("cortex-1");
         verify(lifecycleManager, times(2)).createAndStart(any(), beforeStart());
     }
 
@@ -654,6 +669,10 @@ class CortexSidecarManagerTest {
     }
 
     private CortexSidecarManager manager() {
+        return manager(lifecycleManager);
+    }
+
+    private CortexSidecarManager manager(ContainerLifecycleManager lifecycleManager) {
         return new CortexSidecarManager(containerBuilder, lifecycleManager, containerDetector, config, networks,
                 reachable, () -> apiHost, logShipper);
     }
@@ -695,7 +714,7 @@ class CortexSidecarManagerTest {
 
         manager().ensureReady();
 
-        verify(lifecycleManager).ensureVolume(eq(VOLUME), anyMap());
+        verify(lifecycleManager).ensureOwnedVolume(eq(VOLUME), anyMap());
         verify(builder).withNamedVolume(VOLUME, "/data");
         verify(builder, never()).withBind(anyString(), anyString());
     }
@@ -728,7 +747,7 @@ class CortexSidecarManagerTest {
         manager.ensureReady();
 
         assertFalse(manager.keepsData());
-        verify(lifecycleManager, never()).ensureVolume(anyString(), anyMap());
+        verify(lifecycleManager, never()).ensureOwnedVolume(anyString(), anyMap());
         verify(builder, never()).withNamedVolume(anyString(), anyString());
         verify(builder, never()).withBind(anyString(), anyString());
     }
@@ -782,13 +801,13 @@ class CortexSidecarManagerTest {
 
         reset.stopManagedContainers();
 
-        verify(lifecycleManager).removeVolumeStrict(VOLUME);
+        verify(lifecycleManager).removeOwnedVolumeOutcome(VOLUME);
         CortexSidecarManager shutdown = manager();
         shutdown.ensureReady();
         shutdown.beginShutdown();
         shutdown.stopManagedContainers();
         verify(lifecycleManager, times(2)).stopAndRemoveStrict(eq("cortex-1"), any());
-        verify(lifecycleManager, times(1)).removeVolumeStrict(anyString());
+        verify(lifecycleManager, times(1)).removeOwnedVolumeOutcome(anyString());
     }
 
     @Test
@@ -796,15 +815,15 @@ class CortexSidecarManagerTest {
         when(apsStorage.mode()).thenReturn(Optional.of("persistent"));
         managedContainerStarts();
         CortexSidecarManager manager = manager();
-        doThrow(new IllegalStateException("in use")).when(lifecycleManager).removeVolumeStrict(VOLUME);
+        when(lifecycleManager.removeOwnedVolumeOutcome(VOLUME)).thenReturn(VolumeRemoval.FAILED);
         assertThrows(IllegalStateException.class, manager::stopManagedContainers);
-        doNothing().when(lifecycleManager).removeVolumeStrict(VOLUME);
 
         manager.ensureReady();
 
         InOrder order = inOrder(lifecycleManager);
-        order.verify(lifecycleManager, times(2)).removeVolumeStrict(VOLUME);
-        order.verify(lifecycleManager).ensureVolume(eq(VOLUME), anyMap());
+        order.verify(lifecycleManager).removeOwnedVolumeOutcome(VOLUME);
+        order.verify(lifecycleManager).removeOwnedVolumeStrict(VOLUME);
+        order.verify(lifecycleManager).ensureOwnedVolume(eq(VOLUME), anyMap());
     }
 
     @Test
@@ -816,12 +835,12 @@ class CortexSidecarManagerTest {
         doThrow(new IllegalStateException("stuck")).when(lifecycleManager).stopAndRemoveStrict(eq("cortex-1"), any());
 
         assertThrows(IllegalStateException.class, manager::stopManagedContainers);
-        verify(lifecycleManager, never()).removeVolumeStrict(anyString());
+        verify(lifecycleManager, never()).removeOwnedVolumeOutcome(anyString());
         manager.ensureReady();
 
         InOrder order = inOrder(lifecycleManager);
-        order.verify(lifecycleManager).removeVolumeStrict(VOLUME);
-        order.verify(lifecycleManager).ensureVolume(eq(VOLUME), anyMap());
+        order.verify(lifecycleManager).removeOwnedVolumeStrict(VOLUME);
+        order.verify(lifecycleManager).ensureOwnedVolume(eq(VOLUME), anyMap());
     }
 
     @Test
@@ -829,34 +848,37 @@ class CortexSidecarManagerTest {
         when(apsStorage.mode()).thenReturn(Optional.of("persistent"));
         managedContainerStarts();
         CortexSidecarManager manager = manager();
-        doThrow(new IllegalStateException("in use")).when(lifecycleManager).removeVolumeStrict(VOLUME);
+        when(lifecycleManager.removeOwnedVolumeOutcome(VOLUME)).thenReturn(VolumeRemoval.FAILED);
         assertThrows(IllegalStateException.class, manager::stopManagedContainers);
+        doThrow(new IllegalStateException("in use")).when(lifecycleManager).removeOwnedVolumeStrict(VOLUME);
 
         String url = manager.ensureReady();
 
         // Nothing stored names what it holds: samples no workspace reaches, and rules the handover deletes.
         assertTrue(url.startsWith("http://127.0.0.1:"), url);
-        verify(lifecycleManager, times(2)).removeVolumeStrict(VOLUME);
+        verify(lifecycleManager).removeOwnedVolumeStrict(VOLUME);
         verify(builder).withNamedVolume(VOLUME, "/data");
         // Its replacement keeps what the samples written to it since.
         fakeCortex.stop(0);
         when(lifecycleManager.probeContainer("cortex-1")).thenReturn(ContainerLiveness.NOT_RUNNING);
         managedContainerStarts();
         manager.ensureReady();
-        verify(lifecycleManager, times(2)).ensureVolume(eq(VOLUME), anyMap());
-        verify(lifecycleManager, times(2)).removeVolumeStrict(VOLUME);
+        verify(lifecycleManager, times(2)).ensureOwnedVolume(eq(VOLUME), anyMap());
+        verify(lifecycleManager).removeOwnedVolumeStrict(VOLUME);
     }
 
     @Test
     void aResetRemovesTheVolumeAnEarlierRunLeftWithoutStartingCortex() {
         when(aps.cortexUrl()).thenReturn(Optional.empty());
         when(apsStorage.mode()).thenReturn(Optional.of("wal"));
+        when(lifecycleManager.ownContainerId(eq(NAME), any())).thenReturn(Optional.of("left-1"));
 
         manager().stopManagedContainers();
 
         // The container a crash left holds the volume, so it goes first.
-        verify(lifecycleManager).removeIfExistsStrict("floci-aws-cortex");
-        verify(lifecycleManager).removeVolumeStrict(VOLUME);
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).removeIfExistsStrict("left-1");
+        order.verify(lifecycleManager).removeOwnedVolumeOutcome(VOLUME);
         verifyNoInteractions(containerBuilder);
     }
 
@@ -873,8 +895,107 @@ class CortexSidecarManagerTest {
         hostPath.ensureReady();
         hostPath.stopManagedContainers();
 
-        verify(lifecycleManager, never()).removeVolumeStrict(anyString());
+        verify(lifecycleManager, never()).removeOwnedVolumeOutcome(anyString());
         assertTrue(Files.isDirectory(host.resolve("aps").resolve("cortex")));
+    }
+
+    /** Two Flocis with no resource namespace give their Cortex the same names on one Docker. */
+    @Test
+    void aResetKeepsAnotherFlocisCortexAndItsVolume() {
+        when(aps.cortexUrl()).thenReturn(Optional.empty());
+        when(apsStorage.mode()).thenReturn(Optional.of("persistent"));
+        dockerHas(Map.of(FlociLabels.OWNER, "4567"), Map.of(FlociLabels.OWNER, "4567"));
+
+        managerOnDocker().stopManagedContainers();
+
+        verify(docker, never()).removeContainerCmd(anyString());
+        verify(docker, never()).removeVolumeCmd(anyString());
+    }
+
+    @Test
+    void aResetGoesOnWhenAnotherFlocisCortexUsesAVolumeFromBeforeOwnerLabels() {
+        when(aps.cortexUrl()).thenReturn(Optional.empty());
+        when(apsStorage.mode()).thenReturn(Optional.of("persistent"));
+        dockerHas(Map.of(FlociLabels.OWNER, "4567"), Map.of());
+        when(docker.removeVolumeCmd(VOLUME).exec()).thenThrow(new ConflictException("volume is in use"));
+        Container anothers = mock(Container.class);
+        when(anothers.getNames()).thenReturn(new String[] {"/" + NAME});
+        when(docker.listContainersCmd().withShowAll(true).exec()).thenReturn(List.of(anothers));
+
+        managerOnDocker().stopManagedContainers();
+
+        verify(docker, never()).removeContainerCmd(anyString());
+        when(docker.listContainersCmd().withShowAll(true).exec()).thenReturn(List.of());
+        assertThrows(IllegalStateException.class, managerOnDocker()::stopManagedContainers);
+    }
+
+    @Test
+    void aResetRemovesWhatAFlociFromBeforeOwnerLabelsLeft() {
+        when(aps.cortexUrl()).thenReturn(Optional.empty());
+        when(apsStorage.mode()).thenReturn(Optional.of("persistent"));
+        dockerHas(Map.of(), Map.of());
+
+        managerOnDocker().stopManagedContainers();
+
+        verify(docker).removeContainerCmd("container-id");
+        verify(docker).removeVolumeCmd(VOLUME);
+    }
+
+    @Test
+    void cortexStartsOnTheVolumeAFlociFromBeforeOwnerLabelsLeft() throws IOException {
+        when(apsStorage.mode()).thenReturn(Optional.of("persistent"));
+        managedContainerStarts();
+        dockerHas(Map.of(), Map.of());
+        ContainerLifecycleManager onDocker = spy(lifecycleManagerOnDocker());
+        ContainerInfo started = lifecycleManager.createAndStart(null, ignored -> { });
+        doReturn(started).when(onDocker).createAndStart(any(), beforeStart());
+
+        manager(onDocker).ensureReady();
+
+        verify(docker).removeContainerCmd("container-id");
+        verify(builder).withNamedVolume(VOLUME, "/data");
+        verify(docker, never()).createVolumeCmd();
+        verify(docker, never()).removeVolumeCmd(anyString());
+    }
+
+    @Test
+    void cortexDoesNotStartWhileAnotherFlocisHasItsName() {
+        when(aps.cortexUrl()).thenReturn(Optional.empty());
+        when(aps.cortexImage()).thenReturn("cortex:test");
+        dockerHas(Map.of(FlociLabels.OWNER, "4567"), Map.of(FlociLabels.OWNER, "4567"));
+
+        IllegalStateException held = assertThrows(IllegalStateException.class, managerOnDocker()::ensureReady);
+
+        assertTrue(held.getMessage().contains("floci.docker.resource-namespace"), held::getMessage);
+        verify(docker, never()).removeContainerCmd(anyString());
+        verifyNoInteractions(containerBuilder);
+    }
+
+    /** Docker holds a container and a volume under Cortex's names, with Floci's own labels and those given. */
+    private void dockerHas(Map<String, String> containerLabels, Map<String, String> volumeLabels) {
+        InspectContainerResponse container = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(container.getId()).thenReturn("container-id");
+        when(container.getConfig().getLabels()).thenReturn(flociLabels(containerLabels));
+        when(docker.inspectContainerCmd(NAME).exec()).thenReturn(container);
+        InspectVolumeResponse volume = mock(InspectVolumeResponse.class);
+        when(volume.getName()).thenReturn(VOLUME);
+        when(volume.getLabels()).thenReturn(flociLabels(volumeLabels));
+        when(docker.inspectVolumeCmd(VOLUME).exec()).thenReturn(volume);
+    }
+
+    private static Map<String, String> flociLabels(Map<String, String> more) {
+        Map<String, String> labels = new HashMap<>(ContainerStorageHelper.resourceIdentityLabels("aps", null, null, null));
+        labels.putAll(FlociLabels.defaultLabels("aws", ""));
+        labels.putAll(more);
+        return labels;
+    }
+
+    private CortexSidecarManager managerOnDocker() {
+        return manager(lifecycleManagerOnDocker());
+    }
+
+    private ContainerLifecycleManager lifecycleManagerOnDocker() {
+        return new ContainerLifecycleManager(docker, docker, mock(ImageCacheService.class), containerDetector, config);
     }
 
     private int startFakeCortex() throws IOException {
