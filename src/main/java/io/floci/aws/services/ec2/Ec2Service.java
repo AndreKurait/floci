@@ -3678,6 +3678,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (description != null) {
                 gateway.setDescription(description);
             }
+            unmarkDisplacedDefaultRouteTables(region, gateway.getOptions(), changes);
             applyTransitGatewayOptionChanges(gateway.getOptions(), changes);
             applyDefaultRouteTableChanges(region, gateway, changes);
             if (removeCidrBlocks != null && !removeCidrBlocks.isEmpty()) {
@@ -3731,6 +3732,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         } else if (changes.getPropagationDefaultRouteTableId() != null) {
             markDefaultRouteTable(region, changes.getPropagationDefaultRouteTableId(), false, true);
+        }
+    }
+
+    /** A gateway has one default route table of each kind, so the table that another one replaces is none any more. */
+    private void unmarkDisplacedDefaultRouteTables(String region, TransitGatewayOptions held,
+                                                   TransitGatewayOptions changes) {
+        if (changes == null) {
+            return;
+        }
+        if (changes.getAssociationDefaultRouteTableId() != null) {
+            markDefaultRouteTable(region, held.getAssociationDefaultRouteTableId(), true, false);
+        }
+        if (changes.getPropagationDefaultRouteTableId() != null) {
+            markDefaultRouteTable(region, held.getPropagationDefaultRouteTableId(), false, false);
         }
     }
 
@@ -9490,6 +9505,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    /** Associates {@code dhcpOptionsId} only while the VPC still has {@code expectedOptionsId}. */
+    public boolean associateDhcpOptionsIfCurrent(String region, String dhcpOptionsId, String vpcId,
+                                                 String expectedOptionsId) {
+        synchronized (attachmentTopologyLock(region)) {
+            if (!expectedOptionsId.equals(getRequiredVpc(region, vpcId).getDhcpOptionsId())) {
+                return false;
+            }
+            associateDhcpOptions(region, dhcpOptionsId, vpcId);
+            return true;
+        }
+    }
+
     private DhcpOptions getRequiredDhcpOptions(String region, String dhcpOptionsId) {
         return dhcpOptions.get(key(region, dhcpOptionsId))
                 .orElseThrow(() -> new AwsException("InvalidDhcpOptionsID.NotFound",
@@ -10091,21 +10118,64 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .anyMatch(assoc -> "associated".equalsIgnoreCase(assoc.getIpv6CidrBlockState()));
     }
 
-    public void disassociateVpcCidrBlock(String region, String associationId) {
+    /** The block that a VPC lost, {@code ipv4} or {@code ipv6}: the other is null. */
+    public record DisassociatedVpcBlock(String vpcId, VpcCidrBlockAssociation ipv4, VpcIpv6CidrBlockAssociation ipv6) {
+    }
+
+    /**
+     * Takes the block of {@code associationId} away from its VPC. The same operation disassociates either family; AWS
+     * takes one association id and does not ask which set it belongs to. Null when no VPC of the Region has it.
+     */
+    public DisassociatedVpcBlock disassociateVpcCidrBlock(String region, String associationId) {
         ensureDefaultResources(region);
         synchronized (attachmentTopologyLock(region)) {
-            for (Vpc vpc : vpcs.scan(k -> true)) {
-                if (vpc.getRegion().equals(region)) {
-                    synchronized (lockFor(key(region, vpc.getVpcId()))) {
-                        vpc.getCidrBlockAssociationSet().removeIf(a -> a.getAssociationId().equals(associationId));
-                        // The same operation disassociates either family; AWS takes one association id and
-                        // does not ask which set it belongs to.
-                        synchronized (amazonProvidedIpv6AllocationLock) {
-                            vpc.getIpv6CidrBlockAssociationSet().removeIf(a -> a.getAssociationId().equals(associationId));
-                            vpcs.put(key(region, vpc.getVpcId()), vpc);
-                        }
+            for (Vpc vpc : vpcs.scan(k -> k.startsWith(region + "::"))) {
+                synchronized (lockFor(key(region, vpc.getVpcId()))) {
+                    VpcCidrBlockAssociation ipv4 = vpc.getCidrBlockAssociationSet().stream()
+                            .filter(held -> held.getAssociationId().equals(associationId)).findFirst().orElse(null);
+                    VpcIpv6CidrBlockAssociation ipv6 = vpc.getIpv6CidrBlockAssociationSet().stream()
+                            .filter(held -> held.getAssociationId().equals(associationId)).findFirst().orElse(null);
+                    if (ipv4 == null && ipv6 == null) {
+                        continue;
                     }
+                    rejectNeededVpcBlock(vpc, associationId, ipv4 == null ? ipv6.getIpv6CidrBlock() : ipv4.getCidrBlock());
+                    synchronized (amazonProvidedIpv6AllocationLock) {
+                        if (ipv4 == null) {
+                            vpc.getIpv6CidrBlockAssociationSet().remove(ipv6);
+                            ipv6.setIpv6CidrBlockState("disassociating");
+                        } else {
+                            vpc.getCidrBlockAssociationSet().remove(ipv4);
+                            ipv4.setCidrBlockState("disassociating");
+                        }
+                        vpcs.put(key(region, vpc.getVpcId()), vpc);
+                    }
+                    return new DisassociatedVpcBlock(vpc.getVpcId(), ipv4, ipv6);
                 }
+            }
+        }
+        return null;
+    }
+
+    /** A VPC keeps the block it was created with, and any other one for as long as a subnet lies in it. */
+    private void rejectNeededVpcBlock(Vpc vpc, String associationId, String block) {
+        // AssociateVpcCidrBlock takes a block the VPC has already: only the first association of it is needed.
+        boolean repeated = vpc.getCidrBlockAssociationSet().stream()
+                .takeWhile(held -> !held.getAssociationId().equals(associationId))
+                .anyMatch(held -> block.equals(held.getCidrBlock()));
+        if (repeated) {
+            return;
+        }
+        if (CidrCanonicalizer.sameBlock(block, vpc.getCidrBlock())) {
+            throw new AwsException("OperationNotPermitted", "The vpc CIDR block with association ID " + associationId
+                    + " may not be disassociated. It is the primary IPv4 CIDR block of the VPC", 400);
+        }
+        for (Subnet subnet : subnets.scan(k -> k.startsWith(vpc.getRegion() + "::"))) {
+            Stream<String> held = Stream.concat(Stream.ofNullable(subnet.getCidrBlock()),
+                    associatedIpv6Blocks(subnet).stream());
+            if (vpc.getVpcId().equals(subnet.getVpcId())
+                    && held.anyMatch(cidr -> CidrCanonicalizer.contains(block, cidr.split("/")[0]))) {
+                throw new AwsException("InvalidCidrBlock.InUse", "The vpc " + vpc.getVpcId()
+                        + " currently has a subnet within CIDR block " + block, 400);
             }
         }
     }
@@ -22709,7 +22779,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return allocateIpv6(region, subnet, wanted);
     }
 
-    static void requireIpv6Source(String namedParameter, Integer count) {
+    /** Refuses a count of IPv6 addresses that is negative or stands beside {@code namedParameter}, null for none. */
+    public static void requireIpv6Source(String namedParameter, Integer count) {
         if (count != null && count < 0) {
             throw new AwsException("InvalidParameterValue", "Ipv6AddressCount must not be negative", 400);
         }
@@ -23060,27 +23131,50 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     public NetworkInterfaceAttachment attachNetworkInterface(String region, String networkInterfaceId,
                                                               String instanceId, int deviceIndex) {
+        return attachNetworkInterface(region, networkInterfaceId, instanceId, deviceIndex, false, null);
+    }
+
+    /**
+     * The same with a DeleteOnTermination of its own, in the place of the attachment {@code replacedId} when that is
+     * not null: it ends only once this one can be made, and neither its interface nor its device index is in the way.
+     */
+    public NetworkInterfaceAttachment attachNetworkInterface(String region, String networkInterfaceId,
+                                                              String instanceId, int deviceIndex,
+                                                              boolean deleteOnTermination, String replacedId) {
         // Under the topology lock, so the standalone record and the instance's copy change together for anything
         // that reads both, ModifyNetworkInterfaceAttribute among them.
         synchronized (attachmentTopologyLock(region)) {
-            return attachNetworkInterfaceLocked(region, networkInterfaceId, instanceId, deviceIndex);
+            return attachNetworkInterfaceLocked(region, networkInterfaceId, instanceId, deviceIndex,
+                    deleteOnTermination, replacedId);
         }
     }
 
     private NetworkInterfaceAttachment attachNetworkInterfaceLocked(String region, String networkInterfaceId,
-                                                                    String instanceId, int deviceIndex) {
+                                                                    String instanceId, int deviceIndex,
+                                                                    boolean deleteOnTermination, String replacedId) {
+        NetworkInterface replaced = interfaceAttachedAs(region, replacedId);
         NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
-        requireNotTaken(ni);
+        boolean again = replaced != null && networkInterfaceId.equals(replaced.getNetworkInterfaceId());
+        if (!again) {
+            requireNotTaken(ni);
+        }
         Instance inst = getRequiredInstance(region, instanceId);
         if (!List.of("running", "stopped").contains(inst.getState().getName())) {
             throw new AwsException("IncorrectInstanceState",
                     "The instance '" + instanceId + "' is not in a state from which an interface can be attached", 400);
         }
         boolean indexTaken = inst.getNetworkInterfaces().stream()
-                .anyMatch(eni -> eni.getDeviceIndex() == deviceIndex);
+                .anyMatch(eni -> eni.getDeviceIndex() == deviceIndex && (replaced == null
+                        || !eni.getNetworkInterfaceId().equals(replaced.getNetworkInterfaceId())));
         if (indexTaken) {
             throw new AwsException("InvalidParameterValue",
                     "Device index " + deviceIndex + " is already in use on instance '" + instanceId + "'", 400);
+        }
+        if (replaced != null) {
+            detachNetworkInterfaceLocked(region, replacedId);
+            // The detach stored the interface and the instance again.
+            ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
+            inst = getRequiredInstance(region, instanceId);
         }
 
         NetworkInterfaceAttachment attachment = new NetworkInterfaceAttachment();
@@ -23090,7 +23184,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         attachment.setInstanceId(instanceId);
         attachment.setInstanceOwnerId(callerAccountId());
         attachment.setAttachTime(ISO_FMT.format(clock.instant()));
-        attachment.setDeleteOnTermination(false);
+        attachment.setDeleteOnTermination(deleteOnTermination);
 
         ni.setAttachment(attachment);
         ni.setStatus("in-use");
@@ -23115,6 +23209,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         attached.setAttachmentId(attachment.getAttachmentId());
         attached.setDeviceIndex(deviceIndex);
         attached.setAttachTime(attachment.getAttachTime());
+        attached.setDeleteOnTermination(deleteOnTermination);
         inst.getNetworkInterfaces().add(attached);
         storeInstance(region, inst);
         // A route to this interface now goes through the instance.
@@ -23158,12 +23253,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    /** The standalone interface that the attachment {@code attachmentId} holds, or null. */
+    public NetworkInterface interfaceAttachedAs(String region, String attachmentId) {
+        return attachmentId == null ? null : networkInterfaces.scan(k -> k.startsWith(region + "::")).stream()
+                .filter(ni -> ni.getAttachment() != null && attachmentId.equals(ni.getAttachment().getAttachmentId()))
+                .findFirst().orElse(null);
+    }
+
     private NetworkInterfaceAttachment detachNetworkInterfaceLocked(String region, String attachmentId) {
-        NetworkInterface ni = networkInterfaces.scan(k -> k.startsWith(region + "::")).stream()
-                .filter(n -> n.getAttachment() != null && attachmentId.equals(n.getAttachment().getAttachmentId()))
-                .findFirst()
-                .orElseThrow(() -> new AwsException("InvalidAttachmentID.NotFound",
-                        "The attachment ID '" + attachmentId + "' does not exist", 400));
+        NetworkInterface ni = interfaceAttachedAs(region, attachmentId);
+        if (ni == null) {
+            throw new AwsException("InvalidAttachmentID.NotFound",
+                    "The attachment ID '" + attachmentId + "' does not exist", 400);
+        }
         NetworkInterfaceAttachment detached = ni.getAttachment();
         ni.setAttachment(null);
         ni.setStatus("available");

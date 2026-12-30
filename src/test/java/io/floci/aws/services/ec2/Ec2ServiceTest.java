@@ -66,6 +66,7 @@ import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.model.VpcEndpointSubnetConfiguration;
+import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
@@ -138,6 +139,7 @@ import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.ED25519_KEY;
 import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.RSA_FINGERPRINT;
 import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.RSA_KEY;
 import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.TRUNCATED_RSA_KEY;
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.Ec2ServiceFixtures.requestContexts;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
@@ -4410,11 +4412,52 @@ class Ec2ServiceTest {
         String associationId = service.associateVpcCidrBlock("us-east-1", vpcId, "10.1.0.0/16").getAssociationId();
         assertEquals("10.0.255.0/24",
                 service.createSubnet("us-east-1", vpcId, "10.0.255.9/24", "us-east-1a").getCidrBlock());
-        assertEquals("10.1.1.0/24",
-                service.createSubnet("us-east-1", vpcId, "10.1.1.9/24", "us-east-1a").getCidrBlock());
+        Subnet secondary = service.createSubnet("us-east-1", vpcId, "10.1.1.9/24", "us-east-1a");
+        assertEquals("10.1.1.0/24", secondary.getCidrBlock());
+        service.deleteSubnet("us-east-1", secondary.getSubnetId());
         service.disassociateVpcCidrBlock("us-east-1", associationId);
         assertEquals("InvalidSubnet.Range", assertThrows(AwsException.class,
                 () -> service.createSubnet("us-east-1", vpcId, "10.1.2.0/24", "us-east-1a")).getErrorCode());
+    }
+
+    /** The EC2 API reference: neither the primary block nor one with resources in it can be disassociated. */
+    @Test
+    void aVpcKeepsItsPrimaryBlockAndEachBlockWithASubnet() {
+        Ec2Service service = mockModeService();
+        String other = service.createVpc("us-east-1", "10.1.0.0/16", false).getVpcId();
+        service.createSubnet("us-east-1", other, "10.1.1.0/24", "us-east-1a");
+        Vpc vpc = service.createVpc("us-east-1", "10.0.0.0/16", false);
+        String vpcId = vpc.getVpcId();
+        String primary = vpc.getCidrBlockAssociationSet().getFirst().getAssociationId();
+        String ipv4 = service.associateVpcCidrBlock("us-east-1", vpcId, "10.1.0.0/16").getAssociationId();
+        VpcIpv6CidrBlockAssociation ipv6 = service.associateAmazonProvidedIpv6CidrBlock("us-east-1", vpcId);
+        String block = ipv6.getIpv6CidrBlock();
+        String subnetId = service.createSubnet("us-east-1", vpcId, "10.1.1.0/24", "us-east-1a", null,
+                block.replace("/56", "/64")).getSubnetId();
+
+        assertRefused("OperationNotPermitted", "The vpc CIDR block with association ID " + primary
+                        + " may not be disassociated. It is the primary IPv4 CIDR block of the VPC",
+                () -> service.disassociateVpcCidrBlock("us-east-1", primary));
+        assertRefused("InvalidCidrBlock.InUse",
+                "The vpc " + vpcId + " currently has a subnet within CIDR block 10.1.0.0/16",
+                () -> service.disassociateVpcCidrBlock("us-east-1", ipv4));
+        assertRefused("InvalidCidrBlock.InUse",
+                "The vpc " + vpcId + " currently has a subnet within CIDR block " + block,
+                () -> service.disassociateVpcCidrBlock("us-east-1", ipv6.getAssociationId()));
+
+        service.deleteSubnet("us-east-1", subnetId);
+        service.disassociateVpcCidrBlock("us-east-1", ipv4);
+        service.disassociateVpcCidrBlock("us-east-1", ipv6.getAssociationId());
+        Vpc left = service.describeVpcs("us-east-1", List.of(vpcId), Map.of()).getFirst();
+        assertEquals(List.of(primary), left.getCidrBlockAssociationSet().stream()
+                .map(VpcCidrBlockAssociation::getAssociationId).toList());
+        assertEquals(List.of(), left.getIpv6CidrBlockAssociationSet());
+
+        // The VPC has the block without this second association of it.
+        service.disassociateVpcCidrBlock("us-east-1",
+                service.associateVpcCidrBlock("us-east-1", other, "10.1.0.0/16").getAssociationId());
+        assertEquals(1, service.describeVpcs("us-east-1", List.of(other), Map.of()).getFirst()
+                .getCidrBlockAssociationSet().size());
     }
 
     @Test
@@ -4558,7 +4601,8 @@ class Ec2ServiceTest {
         for (boolean remove : List.of(false, true)) {
             Ec2Service service = mockModeService();
             Vpc vpc = service.createVpc("us-east-1", "10.0.0.0/16", false);
-            String associationId = service.associateVpcCidrBlock("us-east-1", vpc.getVpcId(), "10.1.0.0/16")
+            service.associateVpcCidrBlock("us-east-1", vpc.getVpcId(), "10.1.0.0/16");
+            String associationId = service.associateVpcCidrBlock("us-east-1", vpc.getVpcId(), "10.2.0.0/16")
                     .getAssociationId();
             CountDownLatch scanning = new CountDownLatch(1);
             CountDownLatch resume = new CountDownLatch(1);

@@ -104,9 +104,14 @@ AWS::Config::ConfigRule	ConfigCfnProvisioner
 AWS::DSQL::Cluster	DsqlCfnProvisioner
 AWS::DynamoDB::GlobalTable	DynamoDbCfnProvisioner
 AWS::DynamoDB::Table	DynamoDbCfnProvisioner
+AWS::EC2::CapacityReservation	Ec2TaggedResourceCfnProvisioner
+AWS::EC2::CustomerGateway	Ec2TaggedResourceCfnProvisioner
+AWS::EC2::DHCPOptions	Ec2DhcpCfnProvisioner
 AWS::EC2::EIP	Ec2NetworkCfnProvisioner
+AWS::EC2::EIPAssociation	Ec2EipAssociationCfnProvisioner
 AWS::EC2::EgressOnlyInternetGateway	Ec2NetworkCfnProvisioner
 AWS::EC2::FlowLog	Ec2FlowLogCfnProvisioner
+AWS::EC2::Host	Ec2TaggedResourceCfnProvisioner
 AWS::EC2::Instance	Ec2InstanceCfnProvisioner
 AWS::EC2::InternetGateway	Ec2NetworkCfnProvisioner
 AWS::EC2::KeyPair	Ec2KeyPairCfnProvisioner
@@ -114,6 +119,8 @@ AWS::EC2::LaunchTemplate	Ec2LaunchTemplateCfnProvisioner
 AWS::EC2::NatGateway	Ec2NetworkCfnProvisioner
 AWS::EC2::NetworkAcl	Ec2NetworkAclCfnProvisioner
 AWS::EC2::NetworkAclEntry	Ec2NetworkAclCfnProvisioner
+AWS::EC2::NetworkInterface	Ec2NetworkInterfaceCfnProvisioner
+AWS::EC2::NetworkInterfaceAttachment	Ec2NetworkInterfaceCfnProvisioner
 AWS::EC2::PrefixList	Ec2NetworkCfnProvisioner
 AWS::EC2::Route	Ec2NetworkCfnProvisioner
 AWS::EC2::RouteTable	Ec2NetworkCfnProvisioner
@@ -123,7 +130,11 @@ AWS::EC2::SecurityGroupIngress	Ec2SecurityGroupRuleCfnProvisioner
 AWS::EC2::Subnet	Ec2NetworkCfnProvisioner
 AWS::EC2::SubnetNetworkAclAssociation	Ec2NetworkAclCfnProvisioner
 AWS::EC2::SubnetRouteTableAssociation	Ec2NetworkCfnProvisioner
+AWS::EC2::TransitGateway	Ec2TransitGatewayCfnProvisioner
+AWS::EC2::TransitGatewayRouteTable	Ec2TransitGatewayCfnProvisioner
 AWS::EC2::VPC	Ec2VpcCfnProvisioner
+AWS::EC2::VPCCidrBlock	Ec2VpcCidrBlockCfnProvisioner
+AWS::EC2::VPCDHCPOptionsAssociation	Ec2DhcpCfnProvisioner
 AWS::EC2::VPCEndpoint	Ec2VpcEndpointCfnProvisioner
 AWS::EC2::VPCGatewayAttachment	Ec2VpcGatewayAttachmentCfnProvisioner
 AWS::ECR::PullTimeUpdateExclusion	EcrRegistryCfnProvisioner
