@@ -9405,6 +9405,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    /** Associates {@code dhcpOptionsId} only while the VPC still has {@code expectedOptionsId}. */
+    public boolean associateDhcpOptionsIfCurrent(String region, String dhcpOptionsId, String vpcId,
+                                                 String expectedOptionsId) {
+        synchronized (attachmentTopologyLock(region)) {
+            if (!expectedOptionsId.equals(getRequiredVpc(region, vpcId).getDhcpOptionsId())) {
+                return false;
+            }
+            associateDhcpOptions(region, dhcpOptionsId, vpcId);
+            return true;
+        }
+    }
+
     private DhcpOptions getRequiredDhcpOptions(String region, String dhcpOptionsId) {
         return dhcpOptions.get(key(region, dhcpOptionsId))
                 .orElseThrow(() -> new AwsException("InvalidDhcpOptionsID.NotFound",

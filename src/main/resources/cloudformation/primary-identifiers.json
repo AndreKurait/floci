@@ -124,6 +124,10 @@
   "AWS::EC2::KeyPair": [
     "KeyName"
   ],
+  "AWS::EC2::VPCDHCPOptionsAssociation": [
+    "DhcpOptionsId",
+    "VpcId"
+  ],
   "AWS::ECR::PullTimeUpdateExclusion": [
     "PrincipalArn"
   ],

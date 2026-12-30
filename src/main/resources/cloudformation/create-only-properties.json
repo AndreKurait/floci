@@ -391,6 +391,14 @@
     "TableName",
     "ImportSourceSpecification"
   ],
+  "AWS::EC2::DHCPOptions": [
+    "NetbiosNameServers",
+    "NetbiosNodeType",
+    "NtpServers",
+    "DomainName",
+    "DomainNameServers",
+    "Ipv6AddressPreferredLeaseTime"
+  ],
   "AWS::EC2::EIP": [
     "NetworkBorderGroup",
     "TransferAddress",
@@ -525,6 +533,10 @@
     "Ipv4IpamPoolId",
     "Ipv4NetmaskLength",
     "VpcEncryptionControl"
+  ],
+  "AWS::EC2::VPCDHCPOptionsAssociation": [
+    "DhcpOptionsId",
+    "VpcId"
   ],
   "AWS::EC2::VPCEndpoint": [
     "ServiceName",

@@ -637,6 +637,11 @@
     "required": ["KeySchema"],
     "types": {"Arn": "string", "AttributeDefinitions": "array", "BillingMode": "string", "ContributorInsightsSpecification": "object", "DeletionProtectionEnabled": "boolean", "GlobalSecondaryIndexes": "array", "ImportSourceSpecification": "object", "KinesisStreamSpecification": "object", "LocalSecondaryIndexes": "array", "OnDemandThroughput": "object", "PointInTimeRecoverySpecification": "object", "ProvisionedThroughput": "object", "ResourcePolicy": "object", "SSESpecification": "object", "StreamArn": "string", "StreamSpecification": "object", "TableClass": "string", "TableName": "string", "Tags": "array", "TimeToLiveSpecification": "object", "VectorIndexes": "array", "WarmThroughput": "object"}
   },
+  "AWS::EC2::DHCPOptions": {
+    "primaryIdentifier": ["DhcpOptionsId"],
+    "readOnly": ["DhcpOptionsId"],
+    "types": {"DhcpOptionsId": "string", "DomainName": "string", "DomainNameServers": "array", "Ipv6AddressPreferredLeaseTime": "integer", "NetbiosNameServers": "array", "NetbiosNodeType": "integer", "NtpServers": "array", "Tags": "array"}
+  },
   "AWS::EC2::EIP": {
     "primaryIdentifier": ["PublicIp", "AllocationId"],
     "readOnly": ["PublicIp", "AllocationId"],
@@ -759,6 +764,11 @@
     "readOnly": ["CidrBlockAssociations", "DefaultNetworkAcl", "DefaultSecurityGroup", "Ipv6CidrBlocks", "VpcId", "VpcEncryptionControl/VpcId", "VpcEncryptionControl/VpcEncryptionControlId", "VpcEncryptionControl/State", "VpcEncryptionControl/StateMessage", "VpcEncryptionControl/ResourceExclusions", "VpcEncryptionControl/ResourceExclusions/InternetGateway", "VpcEncryptionControl/ResourceExclusions/InternetGateway/State", "VpcEncryptionControl/ResourceExclusions/InternetGateway/StateMessage", "VpcEncryptionControl/ResourceExclusions/EgressOnlyInternetGateway", "VpcEncryptionControl/ResourceExclusions/EgressOnlyInternetGateway/State", "VpcEncryptionControl/ResourceExclusions/EgressOnlyInternetGateway/StateMessage", "VpcEncryptionControl/ResourceExclusions/NatGateway", "VpcEncryptionControl/ResourceExclusions/NatGateway/State", "VpcEncryptionControl/ResourceExclusions/NatGateway/StateMessage", "VpcEncryptionControl/ResourceExclusions/VirtualPrivateGateway", "VpcEncryptionControl/ResourceExclusions/VirtualPrivateGateway/State", "VpcEncryptionControl/ResourceExclusions/VirtualPrivateGateway/StateMessage", "VpcEncryptionControl/ResourceExclusions/VpcPeering", "VpcEncryptionControl/ResourceExclusions/VpcPeering/State", "VpcEncryptionControl/ResourceExclusions/VpcPeering/StateMessage", "VpcEncryptionControl/ResourceExclusions/Lambda", "VpcEncryptionControl/ResourceExclusions/Lambda/State", "VpcEncryptionControl/ResourceExclusions/Lambda/StateMessage", "VpcEncryptionControl/ResourceExclusions/VpcLattice", "VpcEncryptionControl/ResourceExclusions/VpcLattice/State", "VpcEncryptionControl/ResourceExclusions/VpcLattice/StateMessage", "VpcEncryptionControl/ResourceExclusions/ElasticFileSystem", "VpcEncryptionControl/ResourceExclusions/ElasticFileSystem/State", "VpcEncryptionControl/ResourceExclusions/ElasticFileSystem/StateMessage"],
     "writeOnly": ["Ipv4IpamPoolId", "Ipv4NetmaskLength", "VpcEncryptionControl/InternetGatewayExclusion", "VpcEncryptionControl/EgressOnlyInternetGatewayExclusion", "VpcEncryptionControl/NatGatewayExclusion", "VpcEncryptionControl/VirtualPrivateGatewayExclusion", "VpcEncryptionControl/VpcPeeringExclusion", "VpcEncryptionControl/LambdaExclusion", "VpcEncryptionControl/VpcLatticeExclusion", "VpcEncryptionControl/ElasticFileSystemExclusion"],
     "types": {"CidrBlock": "string", "CidrBlockAssociations": "array", "DefaultNetworkAcl": "string", "DefaultSecurityGroup": "string", "EnableDnsHostnames": "boolean", "EnableDnsSupport": "boolean", "InstanceTenancy": "string", "Ipv4IpamPoolId": "string", "Ipv4NetmaskLength": "integer", "Ipv6CidrBlocks": "array", "Tags": "array", "VpcEncryptionControl": "object", "VpcId": "string"}
+  },
+  "AWS::EC2::VPCDHCPOptionsAssociation": {
+    "primaryIdentifier": ["DhcpOptionsId", "VpcId"],
+    "required": ["VpcId", "DhcpOptionsId"],
+    "types": {"DhcpOptionsId": "string", "VpcId": "string"}
   },
   "AWS::EC2::VPCEndpoint": {
     "primaryIdentifier": ["Id"],

@@ -104,6 +104,7 @@ AWS::Config::ConfigRule	replay
 AWS::DSQL::Cluster	none:the update cannot clear every property
 AWS::DynamoDB::GlobalTable	own
 AWS::DynamoDB::Table	own
+AWS::EC2::DHCPOptions	own
 AWS::EC2::EIP	own
 AWS::EC2::EgressOnlyInternetGateway	own
 AWS::EC2::FlowLog	own
@@ -124,6 +125,7 @@ AWS::EC2::Subnet	own
 AWS::EC2::SubnetNetworkAclAssociation	unchecked:replaying the previous properties is not checked yet
 AWS::EC2::SubnetRouteTableAssociation	own
 AWS::EC2::VPC	own
+AWS::EC2::VPCDHCPOptionsAssociation	own
 AWS::EC2::VPCEndpoint	none:no property is updated in place
 AWS::EC2::VPCGatewayAttachment	none:no property is updated in place
 AWS::ECR::PullTimeUpdateExclusion	none:no property is updated in place
