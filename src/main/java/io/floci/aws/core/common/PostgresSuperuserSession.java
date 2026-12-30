@@ -34,13 +34,34 @@ public final class PostgresSuperuserSession {
     /** The environment entry that has psql, pg_dump and pg_dumpall start their sessions with {@link #OPTIONS}. */
     public static final String ENVIRONMENT = "PGOPTIONS=" + OPTIONS;
 
+    /**
+     * {@link #OPTIONS} for a session of a PostgreSQL superuser in which no trigger fires, and no event trigger, but one
+     * enabled for replicas or for every session: the function of an event trigger may be anybody's, and it runs with
+     * the rights of the session. Foreign keys are not looked after either, so a session that writes rows of a user must
+     * not ask for it. PostgreSQL takes it from a superuser alone.
+     *
+     * @see <a href="https://www.postgresql.org/docs/current/runtime-config-client.html">session_replication_role</a>
+     */
+    public static final String OPTIONS_WITHOUT_TRIGGERS = OPTIONS + " -c session_replication_role=replica";
+
+    /** {@link #ENVIRONMENT} with {@link #OPTIONS_WITHOUT_TRIGGERS}. */
+    public static final String ENVIRONMENT_WITHOUT_TRIGGERS = "PGOPTIONS=" + OPTIONS_WITHOUT_TRIGGERS;
+
     private PostgresSuperuserSession() {
     }
 
-    /** {@code opened}, looking into {@code pg_catalog} alone, or closed where it cannot be told to. */
-    public static Connection catalogOnly(Connection opened) throws SQLException {
+    /**
+     * {@code opened}, looking into {@code pg_catalog} alone and with the further {@code settings}, or closed where
+     * it cannot be told to.
+     */
+    public static Connection catalogOnly(Connection opened, String... settings) throws SQLException {
         try {
             useCatalogOnly(opened);
+            for (String setting : settings) {
+                try (Statement statement = opened.createStatement()) {
+                    statement.execute(setting);
+                }
+            }
             return opened;
         } catch (SQLException e) {
             try {

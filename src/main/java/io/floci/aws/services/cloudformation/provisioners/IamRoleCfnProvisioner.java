@@ -189,7 +189,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             String writtenTrust;
             try {
                 writtenTrust = left.test("AssumeRolePolicyDocument") ? priorTrust
-                        : iam.updateAssumeRolePolicy(resolvedRoleName, assumeDoc);
+                        : iam.updateAssumeRolePolicy(resolvedRoleName, assumeDoc, ctx.takesFormerValues());
             } catch (AwsException refused) {
                 // The first write is refused before it changes the role, so what an earlier update left stays owed.
                 if (earlier != null) {

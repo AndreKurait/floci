@@ -599,7 +599,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                     }
                     if (!leavesSubscriptions) {
                         reconcileInlineSubscriptions(r, topic.getTopicArn(), ctx.region(),
-                                desiredSubscriptions, existing, peers, inline, ctx.engine().goesBack());
+                                desiredSubscriptions, existing, peers, inline, ctx.takesFormerValues());
                     }
                 });
         if (!leavesSubscriptions) {
@@ -925,7 +925,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 writes.remove("ReplayPolicy");
             }
             writes.forEach((name, value) -> {
-                if (ctx.engine().goesBack()) {
+                if (ctx.takesFormerValues()) {
                     snsService.restoreSubscriptionAttribute(subscriptionArn, name, value, region);
                 } else {
                     snsService.setSubscriptionAttribute(subscriptionArn, name, value, region);
@@ -934,7 +934,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             requireSubscribe(topicArn, protocol, endpoint, attributes, region);
             SnsService.SubscriptionCreation creation =
-                    subscribe(topicArn, protocol, endpoint, region, attributes, ctx.engine().goesBack());
+                    subscribe(topicArn, protocol, endpoint, region, attributes, ctx.takesFormerValues());
             subscriptionArn = creation.subscription().getSubscriptionArn();
             created = creation.created();
         }

@@ -6463,6 +6463,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public void putBucketWebsite(String bucketName, WebsiteConfiguration config) {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
+        S3WebsiteRoutingRules.validate(config.getRoutingRules());
         bucket.setWebsiteConfiguration(config);
         bucketStore.put(bucketName, bucket);
         LOG.infov("Set website configuration for bucket: {0}", bucketName);
@@ -6521,6 +6522,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
         /** The object carries {@code x-amz-website-redirect-location}: answer 301 with {@code location}. */
         record RedirectToObjectLocation(String location) implements WebsiteResolution {}
+
+        /**
+         * The request meets one of the {@code RoutingRules}: answer {@code status} with a {@code Location} of
+         * {@code path}, which is escaped for it. A null {@code protocol} or {@code hostName} keeps the request's own.
+         */
+        record RedirectByRule(String protocol, String hostName, String path, int status)
+                implements WebsiteResolution {}
     }
 
     /**
@@ -6553,6 +6561,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (redirectAll != null) {
             return new WebsiteResolution.RedirectToHost(redirectAll.getHostName(), redirectAll.getProtocol());
         }
+        String requestedKey = directoryRequest && !key.isEmpty() && !key.endsWith("/") ? key + "/" : key;
+        WebsiteResolution byRule = S3WebsiteRoutingRules.match(cfg.getRoutingRules(), requestedKey, null);
+        if (byRule != null) {
+            return byRule;
+        }
         String index = cfg.getIndexDocument();
         if (index == null) {
             return new WebsiteResolution.NotAWebsite();
@@ -6575,7 +6588,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 if (!isWebsiteErrorDocumentTrigger(e)) {
                     throw e;
                 }
-                return resolveErrorDocument(bucket, cfg, authorization, e.getHttpStatus());
+                return resolveWebsiteFailure(bucket, requestedKey, cfg, authorization, e.getHttpStatus());
             }
         }
         String objectRedirect = websiteRedirectLocationOf(bucket, prefix, authorization);
@@ -6610,15 +6623,17 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     /**
      * Resolve the error response for a website request that already failed, so a website endpoint
-     * answers with the bucket's error document rather than S3's REST XML.
+     * answers with the redirect of a routing rule for the error, or else the bucket's error document,
+     * rather than S3's REST XML.
      * <p>
      * Returns {@link WebsiteResolution.NotAWebsite} when the bucket has no website configuration.
      * Any other failure propagates, so the caller renders the real error instead of hiding it
      * behind an error document.
      */
-    public WebsiteResolution resolveWebsiteError(String bucket, RequestAuthorization authorization, int status) {
+    public WebsiteResolution resolveWebsiteError(String bucket, String key, RequestAuthorization authorization,
+                                                 int status) {
         try {
-            return resolveErrorDocument(bucket, getBucketWebsite(bucket), authorization, status);
+            return resolveWebsiteFailure(bucket, key, getBucketWebsite(bucket), authorization, status);
         } catch (AwsException e) {
             if (!"NoSuchWebsiteConfiguration".equals(e.getErrorCode())) {
                 throw e;
@@ -6627,9 +6642,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
     }
 
-    private WebsiteResolution resolveErrorDocument(String bucket, WebsiteConfiguration cfg,
-                                                   RequestAuthorization authorization, int status) {
+    private WebsiteResolution resolveWebsiteFailure(String bucket, String key, WebsiteConfiguration cfg,
+                                                    RequestAuthorization authorization, int status) {
         int responseStatus = status == 403 ? 403 : 404;
+        WebsiteResolution byRule = S3WebsiteRoutingRules.match(cfg.getRoutingRules(), key, responseStatus);
+        if (byRule != null) {
+            return byRule;
+        }
         if (cfg.getErrorDocument() == null) {
             return new WebsiteResolution.DefaultError(responseStatus);
         }

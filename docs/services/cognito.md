@@ -65,12 +65,14 @@ any attributes, so a rejected request does not save partial changes.
 validate custom attributes before changing the password or consuming the challenge session. An
 undeclared attribute leaves both unchanged, so the client can correct the attributes and retry.
 
-`sub` cannot be written or deleted: `UpdateUserAttributes`, `DeleteUserAttributes`, `AdminUpdateUserAttributes`,
-`AdminDeleteUserAttributes` and `SignUp` refuse it with `InvalidParameterException` and
-`Cannot modify the non-mutable attribute sub`. A `NEW_PASSWORD_REQUIRED` response that names `sub` is refused
-the same way, before the password is changed or the challenge session is consumed. AWS records that answer for
-`DeleteUserAttributes`; Floci gives the same answer to the other operations. `AdminCreateUser` and a migration
-trigger may give a new user a `sub` that no user of the pool has, but not one that a user of the pool already has.
+`sub` and `identities` cannot be written or deleted: `UpdateUserAttributes`, `DeleteUserAttributes`,
+`AdminUpdateUserAttributes`, `AdminDeleteUserAttributes` and `SignUp` refuse them with `InvalidParameterException`
+and `Cannot modify the non-mutable attribute sub` (or `identities`). A `NEW_PASSWORD_REQUIRED` response that names
+one of them is refused the same way, before the password is changed or the challenge session is consumed. AWS
+records that answer for `DeleteUserAttributes` and `sub`; Floci gives the same answer to the other operations and
+for `identities`, which AWS documents as not directly changeable without naming an error. `AdminLinkProviderForUser`
+and a federated sign-in add to `identities`. `AdminCreateUser` and a migration trigger may give a new user a `sub`
+that no user of the pool has, but not one that a user of the pool already has.
 
 `CreateUserPool` supports overriding several values using user-pool tags **only** at creation time:
 * `floci:override-id`, to pin the resulting `UserPool.Id`. Because a pinned id is caller-chosen it can be reused, which AWS never does. `DeleteUserPool` therefore deletes everything the pool owns (users, groups, app clients, resource servers, revoked token records and outstanding verification codes) so a pool recreated on the same id starts empty rather than inheriting the deleted pool's password hashes and client secrets.
@@ -1523,7 +1525,15 @@ POOL_ID=$(aws cognito-idp create-user-pool \
   --query UserPool.Id --output text \
   --endpoint-url $AWS_ENDPOINT_URL)
 
-# Create an app client
+# Register a resource server and scopes
+aws cognito-idp create-resource-server \
+  --user-pool-id $POOL_ID \
+  --identifier notes \
+  --name "Notes API" \
+  --scopes ScopeName=read,ScopeDescription="Read notes" ScopeName=write,ScopeDescription="Write notes" \
+  --endpoint-url $AWS_ENDPOINT_URL
+
+# Create an app client for machines, which names scopes the resource server has
 CLIENT_ID=$(aws cognito-idp create-user-pool-client \
   --user-pool-id $POOL_ID \
   --client-name my-client \
@@ -1541,13 +1551,13 @@ CLIENT_SECRET=$(aws cognito-idp describe-user-pool-client \
   --query UserPoolClient.ClientSecret --output text \
   --endpoint-url $AWS_ENDPOINT_URL)
 
-# Register a resource server and scopes
-aws cognito-idp create-resource-server \
+# Create an app client for users who sign in with a password
+USER_CLIENT_ID=$(aws cognito-idp create-user-pool-client \
   --user-pool-id $POOL_ID \
-  --identifier notes \
-  --name "Notes API" \
-  --scopes ScopeName=read,ScopeDescription="Read notes" ScopeName=write,ScopeDescription="Write notes" \
-  --endpoint-url $AWS_ENDPOINT_URL
+  --client-name my-user-client \
+  --explicit-auth-flows ALLOW_USER_PASSWORD_AUTH ALLOW_REFRESH_TOKEN_AUTH \
+  --query UserPoolClient.ClientId --output text \
+  --endpoint-url $AWS_ENDPOINT_URL)
 
 # Create a user
 aws cognito-idp admin-create-user \
@@ -1567,7 +1577,7 @@ aws cognito-idp admin-set-user-password \
 # Authenticate
 aws cognito-idp initiate-auth \
   --auth-flow USER_PASSWORD_AUTH \
-  --client-id $CLIENT_ID \
+  --client-id $USER_CLIENT_ID \
   --auth-parameters USERNAME=alice@example.com,PASSWORD=Perm1234! \
   --endpoint-url $AWS_ENDPOINT_URL
 

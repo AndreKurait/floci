@@ -280,8 +280,7 @@ class CloudFormationLambdaAddressingIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-alias-desc-drop-" + suffix;
         String fnName = "alias-desc-drop-fn-" + suffix;
-        deploy("CreateStack", stackName, aliasTemplate(fnName, ", \"Description\": \"orig\"", "0.1"),
-                "CREATE_COMPLETE");
+        createWeighted(stackName, fnName, ", \"Description\": \"orig\"");
         assertEquals("orig", lambdaService.getAlias("us-east-1", fnName, "live").getDescription());
 
         deploy("UpdateStack", stackName, aliasTemplate(fnName, "", "0.1"), "UPDATE_COMPLETE");
@@ -298,8 +297,7 @@ class CloudFormationLambdaAddressingIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-alias-desc-novalue-" + suffix;
         String fnName = "alias-desc-novalue-fn-" + suffix;
-        deploy("CreateStack", stackName, aliasTemplate(fnName, ", \"Description\": \"orig\"", "0.1"),
-                "CREATE_COMPLETE");
+        createWeighted(stackName, fnName, ", \"Description\": \"orig\"");
 
         deploy("UpdateStack", stackName, aliasTemplate(fnName,
                 ", \"Description\": {\"Fn::If\": [\"Off\", {\"Ref\": \"AWS::NoValue\"}, \"orig\"]}", "0.1"),
@@ -314,8 +312,7 @@ class CloudFormationLambdaAddressingIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-alias-desc-empty-" + suffix;
         String fnName = "alias-desc-empty-fn-" + suffix;
-        deploy("CreateStack", stackName, aliasTemplate(fnName, ", \"Description\": \"orig\"", "0.1"),
-                "CREATE_COMPLETE");
+        createWeighted(stackName, fnName, ", \"Description\": \"orig\"");
 
         deploy("UpdateStack", stackName, aliasTemplate(fnName, ", \"Description\": \"changed\"", "0.1"),
                 "UPDATE_COMPLETE");
@@ -335,7 +332,7 @@ class CloudFormationLambdaAddressingIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-alias-desc-outside-" + suffix;
         String fnName = "alias-desc-outside-fn-" + suffix;
-        deploy("CreateStack", stackName, aliasTemplate(fnName, "", "0.1"), "CREATE_COMPLETE");
+        createWeighted(stackName, fnName, "");
         lambdaService.updateAlias("us-east-1", fnName, "live", null, "outside", null);
 
         deploy("UpdateStack", stackName, aliasTemplate(fnName, "", "0.2"), "UPDATE_COMPLETE");
@@ -351,8 +348,7 @@ class CloudFormationLambdaAddressingIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-alias-desc-others-" + suffix;
         String fnName = "alias-desc-others-fn-" + suffix;
-        deploy("CreateStack", stackName, aliasTemplate(fnName, ", \"Description\": \"orig\"", "0.1"),
-                "CREATE_COMPLETE");
+        createWeighted(stackName, fnName, ", \"Description\": \"orig\"");
         String version = lambdaService.getAlias("us-east-1", fnName, "live").getFunctionVersion();
 
         deploy("UpdateStack", stackName, aliasTemplate(fnName, "", "0.1"), "UPDATE_COMPLETE");
@@ -368,14 +364,13 @@ class CloudFormationLambdaAddressingIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-alias-rename-" + suffix;
         String fnName = "alias-rename-fn-" + suffix;
-        String template = aliasTemplate(fnName, "", "0.1");
-        deploy("CreateStack", stackName, template, "CREATE_COMPLETE");
+        createWeighted(stackName, fnName, "");
         LambdaAlias live = lambdaService.getAlias("us-east-1", fnName, "live");
 
         // Name requires replacement: CloudFormation creates the new alias, then deletes the old one
         // during UPDATE_COMPLETE_CLEANUP_IN_PROGRESS.
-        deploy("UpdateStack", stackName, template.replace("\"Name\": \"live\"", "\"Name\": \"next\""),
-                "UPDATE_COMPLETE");
+        deploy("UpdateStack", stackName, aliasTemplate(fnName, "", "0.1")
+                .replace("\"Name\": \"live\"", "\"Name\": \"next\""), "UPDATE_COMPLETE");
 
         LambdaAlias next = lambdaService.getAlias("us-east-1", fnName, "next");
         assertEquals(live.getFunctionVersion(), next.getFunctionVersion());
@@ -456,7 +451,17 @@ class CloudFormationLambdaAddressingIntegrationTest {
         CfnRequests.deploy(action, stackName, template, CFN_AUTH, expectedStatus, "CAPABILITY_IAM");
     }
 
-    /** A function, a published version and the alias {@code live}; {@code aliasExtras} is appended to the alias properties. */
+    /** Creates the stack and, once a second version stands beside the stack's own, has the alias weigh it. */
+    private void createWeighted(String stackName, String fnName, String aliasExtras) {
+        deploy("CreateStack", stackName, aliasTemplate(fnName, aliasExtras, null), "CREATE_COMPLETE");
+        assertEquals("2", lambdaService.publishVersion("us-east-1", fnName, "second").getVersion());
+        deploy("UpdateStack", stackName, aliasTemplate(fnName, aliasExtras, "0.1"), "UPDATE_COMPLETE");
+    }
+
+    /**
+     * A function, a published version and the alias {@code live}, which weighs version 2 when {@code routingWeight}
+     * is given; {@code aliasExtras} is appended to the alias properties.
+     */
     private static String aliasTemplate(String fnName, String aliasExtras, String routingWeight) {
         return """
                 {
@@ -488,13 +493,13 @@ class CloudFormationLambdaAddressingIntegrationTest {
                       "Properties": {
                         "FunctionName": {"Ref": "Fn"},
                         "Name": "live",
-                        "FunctionVersion": {"Fn::GetAtt": ["Ver", "Version"]},
-                        "RoutingConfig": {"AdditionalVersionWeights": [
-                          {"FunctionVersion": "2", "FunctionWeight": %s}]}%s
+                        "FunctionVersion": {"Fn::GetAtt": ["Ver", "Version"]}%s%s
                       }
                     }
                   }
                 }
-                """.formatted(fnName, routingWeight, aliasExtras);
+                """.formatted(fnName, routingWeight == null ? "" : """
+                , "RoutingConfig": {"AdditionalVersionWeights": [
+                    {"FunctionVersion": "2", "FunctionWeight": %s}]}""".formatted(routingWeight), aliasExtras);
     }
 }

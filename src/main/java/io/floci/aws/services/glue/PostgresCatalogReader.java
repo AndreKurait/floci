@@ -1,5 +1,6 @@
 package io.floci.aws.services.glue;
 
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 
 import java.sql.Connection;
@@ -46,7 +47,7 @@ final class PostgresCatalogReader implements JdbcCatalogReader {
         properties.setProperty("password", password);
         properties.setProperty("connectTimeout", String.valueOf(CONNECT_TIMEOUT_SECONDS));
         properties.setProperty("socketTimeout", String.valueOf(SOCKET_TIMEOUT_SECONDS));
-        try (Connection connection = JdbcConnections.open(jdbcUrl, properties);
+        try (Connection connection = PostgresSuperuserSession.catalogOnly(JdbcConnections.open(jdbcUrl, properties));
              Statement statement = connection.createStatement();
              ResultSet rows = statement.executeQuery(CATALOG_SQL)) {
             List<CatalogRow> catalog = new ArrayList<>();

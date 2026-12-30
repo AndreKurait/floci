@@ -108,7 +108,7 @@ class CloudFormationIpv6VpcIntegrationTest {
                   },
                   "Outputs":{
                     "VpcId":{"Value":{"Ref":"Vpc"}},
-                    "VpcIpv6":{"Value":{"Fn::GetAtt":["Vpc","Ipv6CidrBlocks"]}},
+                    "VpcIpv6":{"Value":{"Fn::Join":[",",{"Fn::GetAtt":["Vpc","Ipv6CidrBlocks"]}]}},
                     "SubnetId":{"Value":{"Ref":"Subnet"}},
                     "SecondaryRef":{"Value":{"Ref":"Secondary"}},
                     "Ipv6Source":{"Value":{"Fn::GetAtt":["Ipv6","IpSource"]}},

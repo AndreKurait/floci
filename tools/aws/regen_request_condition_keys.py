@@ -1203,6 +1203,9 @@ AUTHORIZED_ACTIONS = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.
 # The EC2 user guide's section on `ec2:Attribute` (tools/aws/fetch_ec2_attribute_key.py): what the key, and the key with
 # a property's name after it, hold of a request (`attribute_keys`).
 ATTRIBUTE_KEY_SOURCE = fetch_ec2_attribute_key.OUTPUT
+# The AWS managed policies' documents (`regen_managed_policies.py`): what AWS compares the attribute key to on an
+# action, beside the EC2 user guide's example policies (`names_properties`).
+MANAGED_POLICY_DOCUMENTS = REPO_ROOT / "src/main/resources/iam/managed-policy-documents.json"
 # A member botocore documents as checking a request "without actually making the request" (EC2's `DryRun`): the
 # request's own, no attribute of the resource it acts on (`attribute_member`).
 UNMADE_REQUEST_RE = re.compile(r"\bwithout actually making the request\b")
@@ -1571,9 +1574,80 @@ def attribute_keys(namespace: str, reference: dict, models: dict[str, dict]) -> 
                            in model["shapes"][model["operations"][operation]["input"]["shape"]]
                            .get("members", {}).items()]
         keys = sorted(key for key in candidates if attribute_member(model, operation, key, identifiers) is not None)
+        named = source["key"] + "/"
+        if source["key"] in listed and source["key"] not in keys \
+                and names_properties(f"{namespace}:{operation}", [key[len(named):] for key in keys]):
+            keys = sorted([*keys, source["key"]])
         if keys:
             found[f"{namespace}:{operation}"] = keys
     return found
+
+
+@functools.cache
+def compared_values(key: str) -> tuple[tuple[tuple[str, ...], frozenset[str]], ...]:
+    """Each statement comparing `key` under any operator, of the EC2 user guide's example policies on the attribute
+    key (`attribute_source`) and of the AWS managed policies (`MANAGED_POLICY_DOCUMENTS`), as the actions it lists,
+    wildcards kept, and the values it compares the key to, the key's name matched letter case aside, as IAM matches
+    keys. A statement listing no actions (`NotAction`) compares the key on no one action."""
+    documents = [example["policy"] for example in attribute_source()["examples"]] \
+        + list(json.loads(MANAGED_POLICY_DOCUMENTS.read_text(encoding="utf-8")).values())
+    found = []
+    for document in documents:
+        for statement in fetch_ec2_attribute_key.statements(document):
+            if "Action" not in statement:
+                continue
+            actions = [statement["Action"]] if isinstance(statement["Action"], str) else statement["Action"]
+            values = {value for name, given in fetch_ec2_attribute_key.compared(statement).items()
+                      if name.lower() == key.lower() for value in given}
+            if values:
+                found.append((tuple(actions), frozenset(values)))
+    return tuple(found)
+
+
+def names_properties(action: str, properties: Iterable[str]) -> bool:
+    """Whether a policy AWS gives compares the attribute key, on `action`, to names of `properties` alone
+    (`compared_properties`)."""
+    return bool(compared_properties(action, properties))
+
+
+def compared_properties(action: str, properties: Iterable[str]) -> frozenset[str]:
+    """The names a policy AWS gives (`compared_values`) compares the attribute key (`attribute_source`) to, on `action`,
+    where it compares it to names of the properties its request carries the key with a name of (`properties`,
+    `EnableDnsSupport` for `ec2:Attribute/EnableDnsSupport`) alone: the EC2 user guide's example denies
+    `ec2:ModifyImageAttribute` where `ec2:Attribute` is `Description` ("The condition key denies all requests that
+    attempt to modify an image's description"), `AWS-SSM-RemediationAutomation-ExecutionRolePolicy` allows
+    `ec2:ModifyVpcAttribute` where it is `EnableDnsSupport` or `EnableDnsHostnames`, and
+    `AmazonRDSCustomServiceRolePolicy` `ec2:ModifyInstanceAttribute` where it is `InstanceType`, so on such an action
+    the key holds the name of each such property the request sets (`property_names`). The reference lists the key on
+    actions whose request has no property the EC2 user guide says it holds, and no page says what it holds there; an
+    action no such policy names stays unread."""
+    held = set(properties)
+    return frozenset(name for actions, values in compared_values(attribute_source()["key"]) if values <= held
+                     and any(fnmatch.fnmatchcase(action.lower(), listed.lower()) for listed in actions)
+                     for name in values)
+
+
+def property_names(action: str, keys: Iterable[str], model: dict) -> dict[str, tuple[str, str]]:
+    """For `action`, whose request carries `keys`, the property each member is whose name the attribute key holds where
+    a policy AWS gives names the action's properties so (`compared_properties`), by the path the member is sent under,
+    with the shape of its value: each property the request carries the key with a name of (`attribute_member`), as
+    `EnableDnsSupport.Value` for `EnableDnsSupport`, of the kind of those the policies compare it to. The EC2 user
+    guide sets the kinds apart: "properties that are of a primitive data type (such as strings or integers), or complex
+    AttributeValue objects that contain only a Value property", the second read from that property. Each name the
+    policies give is an object's, so a primitive property (ModifyInstanceAttribute's `Value`, which sets the attribute
+    its `Attribute` names) is not one the key holds the name of. Empty where no such policy names them, or `model` does
+    not give the action's operation."""
+    source = attribute_source()
+    named = source["key"] + "/"
+    operation = action.split(":", 1)[1]
+    properties = {key[len(named):]: read for key in keys if key.startswith(named)
+                  and (read := attribute_member(model, operation, key)) is not None}
+    compared = compared_properties(action, properties)
+    if source["key"] not in keys or not compared:
+        return {}
+    # An object's property is read from the one property it holds, under the object's name; a primitive from itself.
+    objects = {properties[name][0] != name for name in compared}
+    return {path: (name, shape) for name, (path, shape) in sorted(properties.items()) if (path != name) in objects}
 
 
 def named_namespaces() -> dict[str, list[str]]:
@@ -2718,6 +2792,15 @@ def validate(document: dict) -> list[str]:
              "value": "true"}]:
         problems.append("elasticache:ModifyReplicationGroup does not give elasticache:TransitEncryptionEnabled as true "
                         "for a TransitEncryptionMode of required")
+    property_names = document.get("propertyNames", {})
+    if not isinstance(property_names, dict) or any(
+            not isinstance(keys, dict) or any(
+                not isinstance(named, dict) or not named
+                or not all(isinstance(name, str) and member in members.get(action, {}).get(key, [])
+                           for member, name in named.items())
+                for key, named in keys.items())
+            for action, keys in property_names.items()):
+        problems.append("propertyNames is not the name of the property each member a key reads is")
     qualifiers = document.get("qualifiers", {})
     if not isinstance(qualifiers, dict) or any(
             not isinstance(qualifier, dict) or not isinstance(qualifier.get("type"), str)
@@ -4175,19 +4258,21 @@ def member_cases(members: dict[str, dict[str, list[str]]],
 def _members(actions: dict[str, list[str]], botocore_data: Path | None,
              key_types: dict[str, list[str]] | None = None) -> tuple[dict, str]:
     """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `memberApis`, `protocols`, `callerAccountKeys`,
-    `equatedKeys`, `memberDefaults`, `defaultExceptions`, `memberValues`, `memberCases`, `apiValues`, `memberNames`,
-    `namePrefixes`, `qualifiers`, `sameResourceKeys`, `presentMembers`, `associatedKeys`, `recordKeys`, `namedRecordKeys`,
-    `callerUserKeys`, `storedMembers`, `elapsedKeys`, `uploadKeys` and `sourceMembers` sections botocore and the vendored
-    pages give, and botocore's provenance. `equatedKeys` gives the global key each key an action takes holds the value of
-    (`equated_keys`). `memberApis` gives the APIs a member is read for where
-    another API serves the operation too (`available_keys`) or has a member another has not (`apis_carrying`), each its
-    protocol and API version.
+    `equatedKeys`, `memberDefaults`, `defaultExceptions`, `memberValues`, `memberCases`, `apiValues`, `propertyNames`,
+    `memberNames`, `namePrefixes`, `qualifiers`, `sameResourceKeys`, `presentMembers`, `associatedKeys`, `recordKeys`,
+    `namedRecordKeys`, `callerUserKeys`, `storedMembers`, `elapsedKeys`, `uploadKeys` and `sourceMembers` sections
+    botocore and the vendored pages give, and botocore's provenance. `equatedKeys` gives the global key each key an
+    action takes holds the value of (`equated_keys`). `memberApis` gives the APIs a member is read for where another API
+    serves the operation too (`available_keys`) or has a member another has not (`apis_carrying`), each its protocol and
+    API version.
     `protocols` gives the protocol each action's request is read in: the one of the client whose model gives its
     members. `memberDefaults` gives the value an action's key takes where its request has none for it,
     `defaultExceptions` the member and its value with which a request gives the key none even then, `memberValues`
     the value it takes where its member holds the one given, as the reader reads the member (`member_value`),
     `memberCases` the value it takes by what several members hold together (`member_cases`),
     `apiValues` the value it takes on a request of one API, its protocol and API version, whatever its members hold,
+    `propertyNames` the name of the property each of a key's members is, which the key holds in place of the member's
+    value where the request carries it (`property_names`),
     `memberNames` the names a key takes of the members of its structure, `namePrefixes` the start of the name a key
     takes, `qualifiers` the type each key holds the qualifier of an ARN of, with the members of each action giving a
     name rather than an ARN (`qualifier_members`), `sameResourceKeys` the keys each part of an operation takes whether
@@ -4204,6 +4289,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
     data, provenance = resolve_botocore_data(botocore_data)
     members, shapes, types, omitted, protocols, inputs, member_apis, read_apis = {}, {}, {}, {}, {}, {}, {}, {}
     associated: dict[str, dict[str, dict]] = {}
+    properties: dict[str, dict[str, dict[str, str]]] = {}
     # Each member a key is named by, at the path botocore gives it, and the actions one is read in place of another in.
     named_at: dict[str, dict[str, str]] = {}
     alternated: set[str] = set()
@@ -4270,13 +4356,22 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             models = _models(data, namespace)
             attribute = next(((client, read) for client, model in sorted(models.items())
                               if (read := attribute_member(model, operation, key)) is not None), None)
-            if attribute is not None:
-                model = models[attribute[0]]
-                path, shape = attribute[1]
-                members.setdefault(action, {})[key] = [path]
-                shapes.setdefault(action, {})[path] = shape
-                types.setdefault(action, {})[path] = model["shapes"][shape]["type"]
-                _read_in(protocols, read_apis, action, model, [path])
+            # The attribute key holds, where a policy AWS gives names the properties so, the name of each property the
+            # request sets, as well as the Attribute property's value where the request has one.
+            named = next(((client, read) for client, model in sorted(models.items())
+                          if (read := property_names(action, keys, model))), None) \
+                if key == attribute_source()["key"] else None
+            if attribute is not None or named is not None:
+                model = models[(attribute or named)[0]]
+                read = ([attribute[1]] if attribute is not None else []) \
+                    + ([(path, shape) for path, (_, shape) in named[1].items()] if named is not None else [])
+                members.setdefault(action, {})[key] = [path for path, _ in read]
+                for path, shape in read:
+                    shapes.setdefault(action, {})[path] = shape
+                    types.setdefault(action, {})[path] = model["shapes"][shape]["type"]
+                if named is not None:
+                    properties.setdefault(action, {})[key] = {path: name for path, (name, _) in named[1].items()}
+                _read_in(protocols, read_apis, action, model, [path for path, _ in read])
                 continue
             member = named_member(action, key, models, listed((key_types or {}).get(key)))
             found = (member[0], [member[1]]) if member is not None else shaped_members(action, key, models) \
@@ -4444,6 +4539,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             "memberValues": {action: dict(sorted(read.items())) for action, read in sorted(taken.items())},
             "memberCases": member_cases(members, inputs),
             "apiValues": {action: dict(sorted(read.items())) for action, read in sorted(api_values.items())},
+            "propertyNames": {action: dict(sorted(read.items())) for action, read in sorted(properties.items())},
             "memberNames": {key: names for namespace in sorted(SERVICES)
                             for key, names in sorted(SERVICES[namespace]["names"].items())
                             if any(key in keys for keys in actions.values())},

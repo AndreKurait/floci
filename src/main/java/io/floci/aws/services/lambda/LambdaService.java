@@ -151,6 +151,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      */
     private static final String QUALIFIER_PATTERN = "\\$(LATEST(\\.PUBLISHED)?)|[a-zA-Z0-9-_$]+";
     private static final Pattern QUALIFIER = Pattern.compile(QUALIFIER_PATTERN);
+    private static final List<String> INVOKE_LOG_TYPES = List.of("Tail", "None");
+    private static final List<String> INVOKE_INVOCATION_TYPES = List.of("DryRun", "RequestResponse", "Event");
     private static final Pattern EFS_ACCESS_POINT_ARN = Pattern.compile(
             "^arn:" + AwsArnUtils.PARTITION_REGEX + ":elasticfilesystem:(?:eusc-)?[a-z]{2}"
                     + "(?:(?:-gov)|(?:-iso[a-z]?))?-[a-z]+-\\d:"
@@ -179,6 +181,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final Pattern S3_BUCKET_PATTERN = Pattern.compile("[0-9A-Za-z\\.\\-_]*(?<!\\.)");
     // Create/UpdateAlias FunctionVersion (VersionWithLatestPublished: 1-1024, pattern below) and Description (max 256).
     private static final Pattern ALIAS_FUNCTION_VERSION_PATTERN = Pattern.compile("(\\$LATEST(\\.PUBLISHED)?|[0-9]+)");
+    // Create/UpdateAlias RoutingConfig: AdditionalVersion, the key of AdditionalVersionWeights.
+    private static final Pattern ADDITIONAL_VERSION = Pattern.compile("[0-9]+");
     private static final int DEFAULT_SQS_BATCH_SIZE = 10;
     private static final int DEFAULT_STREAM_BATCH_SIZE = 100;
     private static final int MAX_BATCH_SIZE = 10_000;
@@ -4988,6 +4992,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             }
             if (!former) {
                 requireVersionOfAlias(region, fn, functionVersion);
+                validateWeightedVersions(region, fn, functionVersion, routingConfig);
             }
             alias.setName(aliasName);
             alias.setFunctionName(functionName);
@@ -5043,7 +5048,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if (functionVersion != null && !functionVersion.equals(alias.getFunctionVersion())) {
                 requireVersionOfAlias(region, fn, functionVersion);
             }
-            setAliasMembers(fn, alias, functionVersion, description, routingConfig);
+            warmPool.validateProvisionedAliasUpdate(fn, aliasName, functionVersion);
+            String version = functionVersion != null ? functionVersion : alias.getFunctionVersion();
+            Map<String, Double> weights = routingConfig == null ? alias.getRoutingConfig()
+                    : routingConfig.isEmpty() ? null : routingConfig;
+            // An alias stored before this check keeps taking updates that leave its versions as they are.
+            if (!Objects.equals(version, alias.getFunctionVersion())
+                    || !Objects.equals(weights, alias.getRoutingConfig())) {
+                validateWeightedVersions(region, fn, version, weights);
+            }
+            setAliasMembers(alias, functionVersion, description, routingConfig);
         });
     }
 
@@ -5052,12 +5066,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                                     String functionVersion, String description,
                                     Map<String, Double> routingConfig) {
         return rewriteAlias(region, functionName, aliasName, functionVersion, description,
-                (fn, alias) -> setAliasMembers(fn, alias, functionVersion, description, routingConfig));
+                (fn, alias) -> {
+                    warmPool.validateProvisionedAliasUpdate(fn, aliasName, functionVersion);
+                    setAliasMembers(alias, functionVersion, description, routingConfig);
+                });
     }
 
-    private void setAliasMembers(LambdaFunction fn, LambdaAlias alias, String functionVersion, String description,
-                                 Map<String, Double> routingConfig) {
-        warmPool.validateProvisionedAliasUpdate(fn, alias.getName(), functionVersion);
+    private static void setAliasMembers(LambdaAlias alias, String functionVersion, String description,
+                                        Map<String, Double> routingConfig) {
         if (functionVersion != null) alias.setFunctionVersion(functionVersion);
         if (description != null) alias.setDescription(description);
         if (routingConfig != null) alias.setRoutingConfig(routingConfig.isEmpty() ? null : routingConfig);
@@ -5070,6 +5086,50 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             throw new AwsException("ResourceNotFoundException",
                     "Function not found: " + fn.getFunctionArn() + ":" + version, 404);
         }
+    }
+
+    /**
+     * Refuses the versions of a weighted alias that Lambda does not let it join: "Both versions must have the same
+     * execution role", "the same dead-letter queue configuration, or no dead-letter queue configuration", and "Both
+     * versions must be published. The alias cannot point to $LATEST." An alias without weights points where it likes.
+     */
+    private void validateWeightedVersions(String region, LambdaFunction fn, String functionVersion,
+                                          Map<String, Double> weights) {
+        if (weights == null || weights.isEmpty()) {
+            return;
+        }
+        if (!weights.keySet().stream().allMatch(version -> ADDITIONAL_VERSION.matcher(version).matches())) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.Violations.QUOTED.mapKeys(
+                    "routingConfig.additionalVersionWeights", weights.toString(),
+                    SmithyValidationErrors.constraintSet(1, 1024, ADDITIONAL_VERSION.pattern(), null)));
+        }
+        if (functionVersion == null || "$LATEST".equals(functionVersion)) {
+            throw new AwsException("InvalidParameterValueException",
+                    "$LATEST is not supported for an alias pointing to more than 1 version", 400);
+        }
+        LambdaFunction primary = publishedVersion(region, fn, functionVersion);
+        for (String additional : weights.keySet()) {
+            LambdaFunction weighted = publishedVersion(region, fn, additional);
+            if (!Objects.equals(primary.getRole(), weighted.getRole())) {
+                throw new AwsException("InvalidParameterValueException",
+                        "Specified versions must be associated with the same execution role", 400);
+            }
+            if (!deadLetterTarget(primary).equals(deadLetterTarget(weighted))) {
+                throw new AwsException("InvalidParameterValueException",
+                        "Specified versions must be configured with the same DLQ target", 400);
+            }
+        }
+    }
+
+    private LambdaFunction publishedVersion(String region, LambdaFunction fn, String version) {
+        String arn = LambdaArnUtils.unqualifiedArn(fn.getFunctionArn()) + ":" + version;
+        return functionStore.get(region, fn.getFunctionName(), version)
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Function not found: " + arn, 404));
+    }
+
+    /** An update clears the queue with an empty ARN, which is no queue as much as one never set. */
+    private static String deadLetterTarget(LambdaFunction version) {
+        return Objects.requireNonNullElse(version.getDeadLetterTargetArn(), "");
     }
 
     /**
@@ -5124,8 +5184,26 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
     }
 
+    /** Refuses what Invoke or InvokeWithResponseStream got outside AWS's model, every violation in one answer. */
+    static void validateInvokeArguments(String logType, String invocationType, String qualifier, String tenantId) {
+        List<String> violations = new ArrayList<>();
+        addEnumViolation(violations, logType, "logType", INVOKE_LOG_TYPES);
+        addEnumViolation(violations, invocationType, "invocationType", INVOKE_INVOCATION_TYPES);
+        violations.addAll(invokeQualifierViolations(qualifier));
+        violations.addAll(LambdaTenancy.violations(tenantId));
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
+    }
+
+    private static void addEnumViolation(List<String> violations, String value, String field, List<String> allowed) {
+        if (value != null && !allowed.contains(value)) {
+            violations.add(SmithyValidationErrors.notInEnum(value, field, allowed));
+        }
+    }
+
     /** The violations of Invoke's Qualifier as AWS lists them, the pattern before the length. */
-    static List<String> invokeQualifierViolations(String qualifier) {
+    private static List<String> invokeQualifierViolations(String qualifier) {
         List<String> violations = new ArrayList<>();
         if (qualifier == null) {
             return violations;

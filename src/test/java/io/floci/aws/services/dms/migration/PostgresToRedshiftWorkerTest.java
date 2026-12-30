@@ -1,5 +1,6 @@
 package io.floci.aws.services.dms.migration;
 
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.services.dms.migration.DmsDataType.Name;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceDatabase;
@@ -43,10 +44,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -60,6 +63,7 @@ class PostgresToRedshiftWorkerTest {
     private ServiceRoleAuthorizer roleAuthorizer;
     private IamService iamService;
     private List<String> executedSql;
+    private List<Connection> sources;
     private List<TableName> catalogTables;
 
     @BeforeEach
@@ -76,8 +80,11 @@ class PostgresToRedshiftWorkerTest {
         when(endpointResolver.resolveRedshiftTarget(any())).thenReturn(
                 new RedshiftTarget(new Backend("cluster dw", "127.0.0.1", 5439, "dev", "admin"),
                         "dev", "admin", "secret"));
-        when(endpointResolver.openSource(any())).thenAnswer(invocation ->
-                new BackendConnection(mock(Connection.class), () -> { }));
+        sources = Collections.synchronizedList(new ArrayList<>());
+        when(endpointResolver.openSource(any())).thenAnswer(invocation -> {
+            sources.add(mock(Connection.class, RETURNS_DEEP_STUBS));
+            return new BackendConnection(sources.getLast(), () -> { });
+        });
         when(roleAuthorizer.refusal(anyString(), anyString(), anyString(), anyString(), any()))
                 .thenReturn(Optional.empty());
         when(s3Service.putObject(anyString(), anyString(), any(byte[].class), anyString(), anyMap(),
@@ -113,6 +120,7 @@ class PostgresToRedshiftWorkerTest {
             assertEquals(List.of(ORDERS), run.completed);
             assertEquals(List.of(1L), run.completedRows);
             assertTrue(run.failed.isEmpty());
+            assertEquals(PostgresSuperuserSession.CATALOG_ONLY_SQL, executedSql.removeFirst());
             assertTrue(executedSql.get(0).equals("CREATE SCHEMA IF NOT EXISTS \"analytics\""));
             if (TaskSettings.DROP_AND_CREATE.equals(prepMode)) {
                 assertEquals("DROP TABLE IF EXISTS \"analytics\".\"orders\"", executedSql.get(1));
@@ -249,7 +257,8 @@ class PostgresToRedshiftWorkerTest {
         PostgresToRedshiftWorker duplicateWorker = new PostgresToRedshiftWorker(
                 endpointResolver,
                 new RedshiftCsvStager(s3Service, roleAuthorizer),
-                new RedshiftTableLoader(roleAuthorizer, iamService, (url, props) -> mock(Connection.class)),
+                new RedshiftTableLoader(roleAuthorizer, iamService,
+                        (url, props) -> mock(Connection.class, RETURNS_DEEP_STUBS)),
                 (conn, mappings, options) -> List.of(
                         new SourceTable(new TableName("sales", "orders"), false, 0, List.of(
                                 new SourceColumn("id", "int4", DmsDataType.of(Name.INT4), false, 1))),
@@ -404,6 +413,19 @@ class PostgresToRedshiftWorkerTest {
 
         assertTrue(refused.getMessage().contains("total"));
         assertTrue(executedSql.isEmpty());
+    }
+
+    /** A function a view calls may look names up by the search path of the source's user. */
+    @Test
+    void theCatalogIsReadByPostgresqlsNamesAndTheRowsByTheUsersPath() throws Exception {
+        worker((table, out) -> 0L, sql -> { }).fullLoad(new FakeMigrationRun(
+                TaskSettings.parse("{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":1}}"), Set.of()));
+
+        assertEquals(3, sources.size());
+        verify(sources.getFirst().createStatement()).execute(PostgresSuperuserSession.CATALOG_ONLY_SQL);
+        for (Connection rows : sources.subList(1, 3)) {
+            verify(rows.createStatement(), never()).execute(anyString());
+        }
     }
 
     private static String gunzip(byte[] bytes) throws IOException {

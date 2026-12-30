@@ -2,9 +2,11 @@ package io.floci.aws.services.cognitoidentity;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.IamTestPolicies;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -66,8 +68,11 @@ class CognitoIdentityUnknownIssuerIntegrationTest {
                 StsClient sts = StsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
                         .credentialsProvider(AnonymousCredentialsProvider.create())
                         .httpClientBuilder(UrlConnectionHttpClient.builder()).build()) {
-            String roleArn = admin.createRole(r -> r.roleName(name).assumeRolePolicyDocument(trust)).role().arn();
+            String roleArn = admin.createRole(r -> r.roleName(name).assumeRolePolicyDocument(
+                    IamTestPolicies.trustService(ServicePrincipals.of("lambda")))).role().arn();
             try {
+                // A new role has to compare the aud of an identity pool; one from before may trust every pool.
+                RequestScopes.runAs(ACCOUNT, () -> iam.restoreAssumeRolePolicy(name, trust));
                 StsException denied = assertThrows(StsException.class, () -> {
                     AssumeRoleWithWebIdentityResponse response = sts.assumeRoleWithWebIdentity(r -> r.roleArn(roleArn)
                             .roleSessionName("unknown-issuer").webIdentityToken(token));

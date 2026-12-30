@@ -127,6 +127,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -177,6 +178,13 @@ public class Ec2QueryHandler {
      * the snapshots it takes. RegisterImage creates no snapshots, so it allows only the image.
      */
     private static final Set<String> IMAGE_TAG_RESOURCE_TYPES = Set.of(Ec2ResourceType.IMAGE.typeName(), Ec2ResourceType.SNAPSHOT.typeName());
+    /**
+     * The ModifyInstanceAttribute members each holding the new value of the attribute it names, as botocore models the
+     * request ({@code InstanceType.Value}, {@code EnclaveOptions.Enabled}).
+     */
+    private static final List<String> INSTANCE_ATTRIBUTE_MEMBERS = List.of("DisableApiStop", "DisableApiTermination",
+            "EbsOptimized", "EnaSupport", "EnclaveOptions", "InstanceInitiatedShutdownBehavior", "InstanceType",
+            "Kernel", "Ramdisk", "SourceDestCheck", "SriovNetSupport", "UserData");
 
     private final Ec2Service service;
     private final EmulatorConfig config;
@@ -2162,15 +2170,14 @@ public class Ec2QueryHandler {
             blockDeviceMappings.add(new Ec2Service.InstanceBlockDeviceMappingChange(
                     deviceName, volumeId, value == null || value));
         }
-        int changes = given.size() + (userDataEncoded != null ? 1 : 0) + (groupIds.isEmpty() ? 0 : 1)
-                + (blockDeviceMappings.isEmpty() ? 0 : 1);
-        if (changes > 1) {
+        if (namedInstanceAttributes(p, !groupIds.isEmpty(), !blockDeviceMappings.isEmpty()).size() > 1) {
             throw new AwsException("InvalidParameterCombination", "You can specify only one attribute at a time.",
                     400);
         }
         boolean dryRun = dryRun(p);
         // Its value has no condition key of its own, so a policy on the attribute's value could not decide on it.
-        if (changes == 0 && !dryRun && p.getFirst("Value") != null) {
+        if (attrName == null && userDataEncoded == null && groupIds.isEmpty() && blockDeviceMappings.isEmpty()
+                && !dryRun && p.getFirst("Value") != null) {
             throw new AwsException("UnsupportedOperation", "Attribute with Value is not supported. Give the value in"
                     + " the attribute's own parameter, such as DisableApiTermination.Value.", 400);
         }
@@ -2213,6 +2220,34 @@ public class Ec2QueryHandler {
         Ec2InstanceLaunchSettings.requireNoHostResourceGroup(p.getFirst("HostResourceGroupArn"));
         service.modifyInstancePlacement(region, instanceId, InstancePlacementRequest.ofChange(p), dryRun(p));
         return booleanResponse("ModifyInstancePlacement");
+    }
+
+    /**
+     * The attributes a ModifyInstanceAttribute request names, by the names its {@code Attribute} takes: the one its
+     * {@code Attribute} names, the one each member holding an attribute's new value sets
+     * ({@link #INSTANCE_ATTRIBUTE_MEMBERS}), the groups ({@code groupSet}) and the block device mappings
+     * ({@code blockDeviceMapping}). AWS takes "only one attribute at a time", so a request naming two is refused before
+     * either changes: a condition on the attribute a request sets then cannot let one through to change another.
+     */
+    private static Set<String> namedInstanceAttributes(MultivaluedMap<String, String> p, boolean groups,
+                                                       boolean blockDeviceMappings) {
+        Set<String> named = new HashSet<>();
+        String attribute = p.getFirst("Attribute");
+        if (attribute != null) {
+            named.add(attribute);
+        }
+        for (String member : INSTANCE_ATTRIBUTE_MEMBERS) {
+            if (p.keySet().stream().anyMatch(key -> key.startsWith(member + "."))) {
+                named.add(Character.toLowerCase(member.charAt(0)) + member.substring(1));
+            }
+        }
+        if (groups) {
+            named.add("groupSet");
+        }
+        if (blockDeviceMappings) {
+            named.add("blockDeviceMapping");
+        }
+        return named;
     }
 
     private Response handleModifyInstanceMetadataOptions(MultivaluedMap<String, String> p, String region) {

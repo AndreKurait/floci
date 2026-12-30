@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SqlParameterParser.ParsedSql;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -673,7 +674,9 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
                             target.spectrum(), execution, true));
                     successfulUserChange(stored, target, sql, session);
                 } else {
-                    runOnConnection(stored, connection, sql, parameters, target.spectrum(), execution, false);
+                    // A run of another user's job commits in a session of its owner, so it opens no transaction here.
+                    runOnConnection(stored, connection, sql, parameters, target.spectrum(), execution,
+                            connection.getAutoCommit() && CopyJobSql.runName(sql) != null);
                     execution.commit(() -> {
                         if ((session == null || !session.inTransaction()) && !connection.getAutoCommit()) {
                             connection.commit();
@@ -1401,7 +1404,7 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
     public ObjectNode listDatabases(JsonNode request, String region, Caller caller) {
         RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region, role(caller), caller);
         List<String> names = new ArrayList<>();
-        try (Connection c = connectionFactory.open(target);
+        try (Connection c = openForCatalog(target);
              PreparedStatement ps = c.prepareStatement(
                      "SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname");
              ResultSet rs = ps.executeQuery()) {
@@ -1418,7 +1421,7 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
         RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, region, role(caller), caller);
         String pattern = orLike(textOrNull(request, "SchemaPattern"));
         List<String> names = new ArrayList<>();
-        try (Connection c = connectionFactory.open(target);
+        try (Connection c = openForCatalog(target);
              PreparedStatement ps = c.prepareStatement(
                      "SELECT schema_name FROM information_schema.schemata "
                              + "WHERE schema_name LIKE ? ORDER BY schema_name")) {
@@ -1439,7 +1442,7 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
         String schemaPattern = orLike(textOrNull(request, "SchemaPattern"));
         String tablePattern = orLike(textOrNull(request, "TablePattern"));
         List<ObjectNode> tables = new ArrayList<>();
-        try (Connection c = connectionFactory.open(target);
+        try (Connection c = openForCatalog(target);
              PreparedStatement ps = c.prepareStatement(
                      "SELECT table_schema, table_name, table_type FROM information_schema.tables "
                              + "WHERE table_schema LIKE ? AND table_name LIKE ? "
@@ -1475,7 +1478,7 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
                 + "ORDER BY ordinal_position";
 
         List<ObjectNode> columns = new ArrayList<>();
-        try (Connection c = connectionFactory.open(target);
+        try (Connection c = openForCatalog(target);
              PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, table);
             if (withSchema) {
@@ -1526,6 +1529,11 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
             response.put("NextToken", encodeToken(end));
         }
         return response;
+    }
+
+    /** A session of the request's database user for Floci's own SQL, whose names are PostgreSQL's alone. */
+    private Connection openForCatalog(RedshiftDataResourceResolver.DatabaseTarget target) throws SQLException {
+        return PostgresSuperuserSession.catalogOnly(connectionFactory.open(target));
     }
 
     private ObjectNode pageStrings(JsonNode request, String key, List<String> values) {

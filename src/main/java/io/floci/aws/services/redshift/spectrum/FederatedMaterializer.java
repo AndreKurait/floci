@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection;
 import io.floci.aws.services.redshift.spectrum.ExternalMetadataWriter.FederatedColumnMetadata;
@@ -167,13 +168,20 @@ public class FederatedMaterializer {
             Connection connection = handle.connection();
             connection.setAutoCommit(false);
             try {
+                Map<String, TableSpec> catalog;
                 try (Statement tx = connection.createStatement()) {
                     tx.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-                    tx.execute(isMysql(binding) ? MYSQL_BEGIN_SQL : POSTGRES_BEGIN_SQL);
+                    if (isMysql(binding)) {
+                        tx.execute(MYSQL_BEGIN_SQL);
+                        catalog = readMysqlCatalog(connection, binding.federatedDatabase());
+                    } else {
+                        tx.execute(POSTGRES_BEGIN_SQL);
+                        tx.execute(PostgresSuperuserSession.CATALOG_ONLY_SQL);
+                        catalog = readCatalog(connection, binding.federatedSchema());
+                        // A function a view calls may look names up by the search path of the source's user.
+                        tx.execute("RESET search_path");
+                    }
                 }
-                Map<String, TableSpec> catalog = isMysql(binding)
-                        ? readMysqlCatalog(connection, binding.federatedDatabase())
-                        : readCatalog(connection, binding.federatedSchema());
                 for (String tableName : orderedTables) {
                     if (!catalog.containsKey(tableName)) {
                         throw new SpectrumSqlException("42P01",

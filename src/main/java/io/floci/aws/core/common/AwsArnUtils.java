@@ -262,6 +262,26 @@ public final class AwsArnUtils {
     }
 
     /**
+     * {@code value} with a {@code *} for each of an ARN's six fields it leaves out at its end, so that
+     * {@code arn:aws:sqs} is {@code arn:aws:sqs:*:*:*}. An ARN with all of them, and a value that is not meant as an
+     * ARN, come back as they are.
+     */
+    public static String withEveryField(String value) {
+        if (!looksLikeArn(value)) {
+            return value;
+        }
+        int start = 0;
+        for (int fields = 1; fields < 6; fields++) {
+            int colon = value.indexOf(':', start);
+            if (colon < 0) {
+                return value + ":*".repeat(6 - fields);
+            }
+            start = colon + 1;
+        }
+        return value;
+    }
+
+    /**
      * True when {@code value} is an ARN naming {@code service}, in any partition. The common use
      * is telling an identifier that may be either a bare name or a full ARN apart, e.g. a
      * DynamoDB {@code TableName} that clients are allowed to give either way.

@@ -75,7 +75,7 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
             ObjectNode state = state(target, Ownership.UNOWNED);
             setIdentity(resource, target, explicitName == null ? "generated" : "explicit");
             resource.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
-            mutate(state, Operation.CREATE, definition, ctx.region(), () -> {
+            mutate(state, Operation.CREATE, definition, ctx.takesFormerValues(), ctx.region(), () -> {
                 saveCurrent(resource, state);
                 if (ownership(state) == Ownership.UNOWNED) {
                     resource.setPhysicalId(null);
@@ -119,7 +119,8 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
         }
         ObjectNode targetState = targetState(snapshot);
         try {
-            mutate(targetState, replacement ? Operation.CREATE : Operation.UPDATE, definition, ctx.region(), persist);
+            mutate(targetState, replacement ? Operation.CREATE : Operation.UPDATE, definition,
+                    ctx.takesFormerValues(), ctx.region(), persist);
         } catch (RuntimeException failure) {
             if (replacement) {
                 if (ownership(targetState) == Ownership.UNOWNED) {
@@ -167,6 +168,11 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
 
     private void mutate(ObjectNode state, Operation requested, SubscriptionFilter definition,
                         String region, Runnable persist) {
+        mutate(state, requested, definition, false, region, persist);
+    }
+
+    private void mutate(ObjectNode state, Operation requested, SubscriptionFilter definition, boolean former,
+                        String region, Runnable persist) {
         resolveUnknown(state, region, persist);
         Ownership before = ownership(state);
         if (requested == Operation.DELETE && before == Ownership.UNOWNED) {
@@ -191,8 +197,8 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
             persist.run();
         };
         switch (operation) {
-            case CREATE -> filters.createSubscriptionFilter(definition, region, outcome);
-            case UPDATE -> filters.updateSubscriptionFilter(definition, region, outcome);
+            case CREATE -> filters.createSubscriptionFilter(definition, region, former, outcome);
+            case UPDATE -> filters.updateSubscriptionFilter(definition, region, former, outcome);
             case RESTORE -> filters.restoreSubscriptionFilter(definition, region, before == Ownership.UNOWNED, outcome);
             case DELETE -> filters.deleteSubscriptionFilter(identity.group(), identity.name(), region, outcome);
         }

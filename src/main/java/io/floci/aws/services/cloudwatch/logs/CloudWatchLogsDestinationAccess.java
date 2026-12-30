@@ -36,6 +36,21 @@ public class CloudWatchLogsDestinationAccess {
         this.mapper = mapper;
     }
 
+    /**
+     * What a subscription filter needs when it is put. A destination without an access policy takes none from its own
+     * account either, and one with a policy takes those of its own account whatever the policy says.
+     */
+    public void requireSubscription(LogDestination destination, String sourceAccount, String sourceRegion) {
+        String policy = destination.getAccessPolicy();
+        if ((policy == null || policy.isBlank())
+                && AwsArnUtils.parse(destination.getArn()).accountId().equals(sourceAccount)) {
+            throw denied("User with accountId: " + sourceAccount + " is not authorized to perform: "
+                    + "logs:PutSubscriptionFilter on resource: " + destination.getArn());
+        }
+        requireAccountAccess(destination, sourceAccount, sourceRegion);
+    }
+
+    /** What each delivery needs, which a destination's own account always has. */
     public void requireAccountAccess(LogDestination destination, String sourceAccount, String sourceRegion) {
         AwsArnUtils.Arn logical = AwsArnUtils.parse(destination.getArn());
         if (logical.accountId().equals(sourceAccount)) {

@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.netty.handler.codec.http.QueryStringDecoder;
 import io.vertx.core.MultiMap;
 import io.vertx.core.http.QueryParamDecoderConfig;
@@ -15,7 +16,6 @@ import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
-import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import jakarta.ws.rs.ext.Provider;
 import org.jboss.resteasy.reactive.common.util.UnmodifiableMultivaluedMap;
@@ -42,26 +42,27 @@ import java.util.concurrent.ConcurrentHashMap;
  * with more parameters than the server decodes is refused where access is checked and gets them all where it isn't.
  */
 @Provider
-@Priority(1) // ahead of every other filter that reads the query of a matched request
+@Priority(2) // after RequestLogBodyFilter (1), ahead of every filter that reads the query of a matched request
 public class QueryNameFilter implements ContainerRequestFilter {
 
     /** The server decodes no more parameters of a request and leaves out the others. */
     private static final int DECODED_PARAMETERS = QueryParamDecoderConfig.DEFAULT_MAX_SIZE;
-
-    /** The parameters of a presigned URL, which every operation takes and {@link RequestSigning} reads. */
-    private static final Set<String> SIGNING_NAMES = Set.of("X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Date",
-            "X-Amz-Expires", "X-Amz-SignedHeaders", "X-Amz-Signature", "X-Amz-Security-Token", "X-Amz-Region-Set");
 
     @Context
     ResourceInfo resourceInfo;
 
     // Looked up per request: the filter is built before the configuration mapping exists.
     private final jakarta.inject.Provider<EmulatorConfig> config;
+    private final CallerErrorResponses errors;
+    private final ProtocolClaimer claimer;
     private final Map<Method, Set<String>> declaredNames = new ConcurrentHashMap<>();
 
     @Inject
-    public QueryNameFilter(jakarta.inject.Provider<EmulatorConfig> config) {
+    public QueryNameFilter(jakarta.inject.Provider<EmulatorConfig> config, CallerErrorResponses errors,
+                           ProtocolClaimer claimer) {
         this.config = config;
+        this.errors = errors;
+        this.claimer = claimer;
     }
 
     @Override
@@ -71,18 +72,7 @@ public class QueryNameFilter implements ContainerRequestFilter {
         if (routing == null || routing.queryParams().isEmpty()) {
             return;
         }
-        boolean cut = routing.queryParams().entries().size() >= DECODED_PARAMETERS;
-        if (cut) {
-            EmulatorConfig.ServicesConfig services = config.get().services();
-            if (services.iam().enforcementEnabled() || services.s3().enforceAuth()) {
-                // The filters ahead of the matching have told the caller without the parameters left out.
-                ctx.abortWith(Response.status(Response.Status.REQUEST_URI_TOO_LONG).build());
-                return;
-            }
-            String query = request.getUriInfo().getRequestUri().getRawQuery();
-            decodeAll(query, routing.queryParams());
-            decodeAll(query, routing.request().params());
-        }
+        boolean cut = readAll(request, routing);
         // The map keeps every name as it was sent, since a signature covers those no operation knows too.
         MultivaluedMap<String, String> sent = sentNames(routing.queryParams());
         if (cut || sent.size() != ignoringCase(sent.keySet()).size()) {
@@ -90,17 +80,48 @@ public class QueryNameFilter implements ContainerRequestFilter {
         } else {
             request.getUriInfo().getQueryParameters();
         }
+        if (cut && accessIsChecked()) {
+            AwsRouteClaimFilter.claim(ctx, resourceInfo, claimer);
+            ctx.abortWith(errors.of(ctx, 414, CallerErrorResponses.INVALID_REQUEST,
+                    "The request has more than " + DECODED_PARAMETERS + " query parameters."));
+            return;
+        }
         Method operation = resourceInfo.getResourceMethod();
-        Set<String> declared = operation == null ? SIGNING_NAMES
+        Set<String> declared = operation == null ? SigV4SignedRequest.SIGNING_PARAMETERS
                 : declaredNames.computeIfAbsent(operation, QueryNameFilter::declaredBy);
         dropOtherSpellings(routing.queryParams(), declared);
         dropOtherSpellings(routing.request().params(), declared);
     }
 
-    private static void decodeAll(String query, MultiMap parameters) {
-        parameters.clear();
-        new QueryStringDecoder(query, StandardCharsets.UTF_8, false, Integer.MAX_VALUE).parameters()
-                .forEach(parameters::add);
+    private boolean accessIsChecked() {
+        EmulatorConfig.ServicesConfig services = config.get().services();
+        return services.iam().enforcementEnabled() || services.s3().enforceAuth();
+    }
+
+    /**
+     * Gives the request the parameters the server left out, and returns whether there are any. A filter that rewrites
+     * the request's URI has it decoded anew, so they are left out again after it.
+     */
+    static boolean readAll(ResteasyReactiveRequestContext request, RoutingContext routing) {
+        int read = routing.queryParams().entries().size();
+        if (read != DECODED_PARAMETERS) {
+            // More than the server decodes are there only when an earlier call has read them all.
+            return read > DECODED_PARAMETERS;
+        }
+        Map<String, List<String>> all = decodeAll(request.getUriInfo().getRequestUri().getRawQuery());
+        if (all.values().stream().mapToInt(List::size).sum() <= DECODED_PARAMETERS) {
+            return false;
+        }
+        routing.queryParams().clear();
+        all.forEach(routing.queryParams()::add);
+        routing.request().params().clear();
+        all.forEach(routing.request().params()::add);
+        return true;
+    }
+
+    /** Splits at {@code ;} too, as {@code application.yml} has the server do and as a rewritten URI is decoded. */
+    private static Map<String, List<String>> decodeAll(String query) {
+        return new QueryStringDecoder(query, StandardCharsets.UTF_8, false, Integer.MAX_VALUE).parameters();
     }
 
     private static MultivaluedMap<String, String> sentNames(MultiMap query) {
@@ -136,8 +157,9 @@ public class QueryNameFilter implements ContainerRequestFilter {
         }
     }
 
+    /** The query parameters an operation takes, with those of a presigned URL, which {@link RequestSigning} reads. */
     private static Set<String> declaredBy(Method operation) {
-        Set<String> names = new HashSet<>(SIGNING_NAMES);
+        Set<String> names = new HashSet<>(SigV4SignedRequest.SIGNING_PARAMETERS);
         for (Parameter parameter : operation.getParameters()) {
             QueryParam query = parameter.getAnnotation(QueryParam.class);
             if (query != null) {

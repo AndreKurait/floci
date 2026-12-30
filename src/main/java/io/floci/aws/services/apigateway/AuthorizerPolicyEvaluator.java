@@ -11,6 +11,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -149,14 +150,22 @@ public class AuthorizerPolicyEvaluator {
      */
     public boolean permits(String policyDocument, String methodArn, Map<String, List<String>> conditions) {
         return iamPolicyEvaluator.evaluate(CallerContext.of(List.of(policyDocument)), null,
-                IamAuthorizedActions.executeApiAuthorizerPolicy(), methodArn, conditions)
+                IamAuthorizedActions.executeApiAuthorizerPolicy(), methodArn, asWritten(conditions))
                 == IamPolicyEvaluator.Decision.ALLOW;
     }
+
     /** Combines a validated authorizer policy with the independently evaluated API policy. */
     public boolean permits(String policyDocument, String methodArn, Map<String, List<String>> conditions,
                            ResourcePolicyDecision resourceDecision) {
         return iamPolicyEvaluator.evaluateResolvedResourcePolicy(CallerContext.of(List.of(policyDocument)),
-                resourceDecision, "execute-api:Invoke", methodArn, conditions) == IamPolicyEvaluator.Decision.ALLOW;
+                resourceDecision, "execute-api:Invoke", methodArn, asWritten(conditions))
+                == IamPolicyEvaluator.Decision.ALLOW;
     }
 
+    /** The context for what an authorizer returns, which is no identity-based policy of IAM's. */
+    private static Map<String, List<String>> asWritten(Map<String, List<String>> conditions) {
+        Map<String, List<String>> context = new HashMap<>(conditions);
+        context.put(IamPolicyEvaluator.RESOURCES_AS_WRITTEN, List.of());
+        return context;
+    }
 }

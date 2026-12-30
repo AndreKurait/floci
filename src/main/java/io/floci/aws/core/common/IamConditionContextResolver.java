@@ -2715,6 +2715,15 @@ public class IamConditionContextResolver {
                     continue;
                 }
                 String shape = RequestConditionKeys.shape(action, member);
+                String property = RequestConditionKeys.propertyName(action, key, member);
+                if (property != null) {
+                    // The key holds the name of the property the request sets, not its value: ec2:Attribute on a
+                    // ModifyVpcAttribute setting EnableDnsSupport.Value is EnableDnsSupport.
+                    if (carried.test(member)) {
+                        addConditions(conditions, key, List.of(property), false, null, null, false);
+                    }
+                    continue;
+                }
                 if (!member.contains(FILLING_STEP)) {
                     Map<String, String> taken = RequestConditionKeys.memberValues(action, key);
                     if (!taken.isEmpty()) {

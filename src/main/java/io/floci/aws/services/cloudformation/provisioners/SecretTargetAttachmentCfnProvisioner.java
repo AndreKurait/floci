@@ -178,7 +178,7 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
                     secretArn, attachmentOwner, region);
 
             SecretTargetValue current = readSecretJsonObject(secretArn, null, region);
-            if (!secretArn.equals(previousSecretArn) && !ctx.engine().goesBack()) {
+            if (!secretArn.equals(previousSecretArn) && !ctx.takesFormerValues()) {
                 requireCredentials(current.json());
             }
             ObjectNode desiredSecretJson = current.json().deepCopy();

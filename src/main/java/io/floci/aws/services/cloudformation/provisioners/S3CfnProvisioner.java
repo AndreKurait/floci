@@ -21,6 +21,7 @@ import io.floci.aws.services.s3.model.QueueNotification;
 import io.floci.aws.services.s3.model.RedirectAllRequestsTo;
 import io.floci.aws.services.s3.model.TopicNotification;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
+import io.floci.aws.services.s3.model.WebsiteRoutingRule;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
@@ -63,7 +64,7 @@ import java.util.regex.Pattern;
  * builds that model instead.
  *
  * <p>{@code WebsiteConfiguration} takes an index document, an error document or a redirect of every request;
- * {@code RoutingRules} are stored as the template gives them, and no request is redirected by them.
+ * {@code RoutingRules} redirect the requests they name on the website endpoint, as those of the S3 API do.
  * {@code AccelerateConfiguration} sets the acceleration status, and a removed one suspends it. Both go back to AWS's default when an update removes them.
  *
  * <p>{@code AccessControl} is the canned ACL. {@code BucketOwnerRead} and {@code BucketOwnerFullControl} are for
@@ -588,17 +589,33 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             }
             return;
         }
+        JsonNode rules = declared(website, "RoutingRules");
+        try {
+            s3Service.putBucketWebsite(bucketName, websiteConfiguration(website, rules, ctx));
+        } catch (AwsException refused) {
+            // An earlier version took rules for a stack that S3 does not, and redirected nothing by them. A stack that
+            // goes back to them gets the website as it was served then.
+            if (rules == null || !ctx.takesFormerValues()) {
+                throw refused;
+            }
+            LOG.warnv("The website of bucket {0} goes back without the RoutingRules of stack {1}, which S3 does not "
+                    + "take: {2}", bucketName, ctx.stackName(), refused.getMessage());
+            s3Service.putBucketWebsite(bucketName, websiteConfiguration(website, null, ctx));
+        }
+    }
+
+    private static WebsiteConfiguration websiteConfiguration(JsonNode website, JsonNode declaredRules,
+                                                             ProvisionContext ctx) {
         JsonNode redirect = website.get("RedirectAllRequestsTo");
-        JsonNode rules = website.get("RoutingRules");
-        boolean routed = rules != null && rules.isArray() && !rules.isEmpty();
+        List<WebsiteRoutingRule> rules = declaredRules == null
+                ? null : routingRules(ctx.engine().resolveNodeOmittingNoValue(declaredRules));
         if (redirect != null && !redirect.isNull()) {
-            if (routed) {
+            if (rules != null) {
                 throw new AwsException("ValidationError",
                         "WebsiteConfiguration RedirectAllRequestsTo cannot be combined with RoutingRules.", 400);
             }
-            s3Service.putBucketWebsite(bucketName, new WebsiteConfiguration(new RedirectAllRequestsTo(
-                    ctx.resolveOptional(redirect, "HostName"), ctx.resolveOptional(redirect, "Protocol"))));
-            return;
+            return new WebsiteConfiguration(new RedirectAllRequestsTo(
+                    ctx.resolveOptional(redirect, "HostName"), ctx.resolveOptional(redirect, "Protocol")));
         }
         // CloudFormation gives both documents by name alone, unlike the S3 API's Suffix and Key.
         String suffix = ctx.resolveOptional(website, "IndexDocument");
@@ -608,42 +625,59 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         }
         String errorKey = ctx.resolveOptional(website, "ErrorDocument");
         WebsiteConfiguration config = new WebsiteConfiguration(suffix, errorKey);
-        // Stored and returned by GetBucketWebsite, as the template gave them; no request is routed by them.
-        config.setRoutingRulesXml(routed ? routingRulesXml(rules, ctx) : null);
-        s3Service.putBucketWebsite(bucketName, config);
+        config.setRoutingRules(rules);
+        return config;
     }
 
-    private static String routingRulesXml(JsonNode rules, ProvisionContext ctx) {
-        XmlBuilder xml = new XmlBuilder().start("RoutingRules");
-        for (JsonNode rule : rules) {
-            xml.start("RoutingRule");
-            JsonNode condition = rule.get("Condition");
-            if (condition != null && !condition.isNull()) {
-                xml.start("Condition");
-                appendIfPresent(xml, "HttpErrorCodeReturnedEquals",
-                        ctx.resolveOptional(condition, "HttpErrorCodeReturnedEquals"));
-                appendIfPresent(xml, "KeyPrefixEquals", ctx.resolveOptional(condition, "KeyPrefixEquals"));
-                xml.end("Condition");
-            }
-            JsonNode redirect = rule.get("RedirectRule");
-            if (redirect != null && !redirect.isNull()) {
-                xml.start("Redirect");
-                appendIfPresent(xml, "HostName", ctx.resolveOptional(redirect, "HostName"));
-                appendIfPresent(xml, "HttpRedirectCode", ctx.resolveOptional(redirect, "HttpRedirectCode"));
-                appendIfPresent(xml, "Protocol", ctx.resolveOptional(redirect, "Protocol"));
-                appendIfPresent(xml, "ReplaceKeyPrefixWith",
-                        ctx.resolveOptional(redirect, "ReplaceKeyPrefixWith"));
-                appendIfPresent(xml, "ReplaceKeyWith", ctx.resolveOptional(redirect, "ReplaceKeyWith"));
-                xml.end("Redirect");
-            }
-            xml.end("RoutingRule");
+    /** The rules of a template, which names their members otherwise than the S3 API. Null when it lists none. */
+    private static List<WebsiteRoutingRule> routingRules(JsonNode rules) {
+        String path = "#/WebsiteConfiguration/RoutingRules";
+        if (rules == null || rules.isMissingNode() || rules.isNull()) {
+            return null;
         }
-        return xml.end("RoutingRules").build();
+        if (!rules.isArray()) {
+            throw typeMismatch(path, "JSONArray", rules);
+        }
+        List<WebsiteRoutingRule> read = new ArrayList<>();
+        for (JsonNode rule : rules) {
+            read.add(routingRule(rule, path + "/" + read.size()));
+        }
+        return read.isEmpty() ? null : read;
     }
 
-    private static void appendIfPresent(XmlBuilder xml, String name, String value) {
-        if (value != null && !value.isBlank()) {
-            xml.elem(name, value);
+    private static WebsiteRoutingRule routingRule(JsonNode rule, String path) {
+        requireOnly(requireObject(rule, path), path, "RedirectRule", "RoutingRuleCondition");
+        String redirectPath = path + "/RedirectRule";
+        JsonNode redirect = requireOnly(requireObject(requiredNode(rule, "RedirectRule", path), redirectPath),
+                redirectPath, "HostName", "HttpRedirectCode", "Protocol", "ReplaceKeyPrefixWith", "ReplaceKeyWith");
+        JsonNode condition = declared(rule, "RoutingRuleCondition");
+        String conditionPath = path + "/RoutingRuleCondition";
+        if (condition != null) {
+            requireOnly(requireObject(condition, conditionPath), conditionPath,
+                    "HttpErrorCodeReturnedEquals", "KeyPrefixEquals");
+        }
+        return new WebsiteRoutingRule(
+                condition == null ? null : new WebsiteRoutingRule.Condition(
+                        optionalText(condition, "KeyPrefixEquals", conditionPath),
+                        statusCode(optionalText(condition, "HttpErrorCodeReturnedEquals", conditionPath))),
+                new WebsiteRoutingRule.Redirect(optionalText(redirect, "Protocol", redirectPath),
+                        optionalText(redirect, "HostName", redirectPath),
+                        optionalText(redirect, "ReplaceKeyPrefixWith", redirectPath),
+                        optionalText(redirect, "ReplaceKeyWith", redirectPath),
+                        statusCode(optionalText(redirect, "HttpRedirectCode", redirectPath))));
+    }
+
+    private static String optionalText(JsonNode props, String name, String path) {
+        return declared(props, name) == null ? null : required(props, name, path);
+    }
+
+    /** A status code, which the schema has as text. S3 reads an empty one as 0 and refuses what is no number. */
+    private static Integer statusCode(String code) {
+        try {
+            return code == null ? null : code.isEmpty() ? Integer.valueOf(0) : Integer.valueOf(code);
+        } catch (NumberFormatException expected) {
+            throw new AwsException("MalformedXML", "The XML you provided was not well-formed or did not validate "
+                    + "against our published schema", 400);
         }
     }
 

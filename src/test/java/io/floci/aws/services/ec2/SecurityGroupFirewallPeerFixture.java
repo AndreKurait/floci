@@ -14,6 +14,7 @@ import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.InspectImageCmd;
 import com.github.dockerjava.api.command.InspectImageResponse;
 import com.github.dockerjava.api.command.ListContainersCmd;
+import com.github.dockerjava.api.command.StartContainerCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
@@ -292,6 +293,14 @@ class SecurityGroupFirewallPeerFixture {
             ListContainersCmd some = mock(ListContainersCmd.class);
             when(some.exec()).thenAnswer(ignored -> running(helpers));
             return some;
+        });
+        when(docker.startContainerCmd(anyString())).thenAnswer(invocation -> {
+            StartContainerCmd start = mock(StartContainerCmd.class);
+            when(start.exec()).thenAnswer(call -> {
+                stoppedHelpers.remove(invocation.<String>getArgument(0));
+                return null;
+            });
+            return start;
         });
         when(docker.stopContainerCmd(anyString())).thenAnswer(invocation -> {
             String helper = invocation.getArgument(0);

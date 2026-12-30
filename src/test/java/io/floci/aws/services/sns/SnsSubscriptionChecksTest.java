@@ -152,6 +152,7 @@ class SnsSubscriptionChecksTest {
         service.setSubscriptionAttribute(arn, "RawMessageDelivery", "sideways", REGION);
         service.setSubscriptionAttribute(arn, "FilterPolicy", "{}", REGION);
         service.restoreSubscriptionAttribute(arn, "FilterPolicy", "not-json", REGION);
+        service.setSubscriptionAttribute(arn, "FilterPolicy", "not-json", REGION);
 
         assertEquals("not-json", service.getSubscriptionAttributes(arn, REGION).get("FilterPolicy"));
         assertTrue(service.restoreSubscription(TOPIC, "carrierpigeon", "nest-42", REGION, Map.of()).created());

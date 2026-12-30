@@ -2,6 +2,9 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsCrossAccountService;
+import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.EcrRegistryMocks;
@@ -12,6 +15,7 @@ import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.arc.Arc;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -972,8 +976,16 @@ class ResourcePolicyPrincipalIdsIntegrationTest {
                 return caller.signed("dsql").contentType("application/json");
             }
         },
-        /** Its records go to the stream {@code name} as the role {@code name-logs}. */
+        /**
+         * Its records go to the stream {@code name} as the role {@code name-logs}. Its policy is one that Floci took
+         * before it asked for the ID of an account there.
+         */
         LOG_DESTINATION {
+            @Override
+            boolean takesARole() {
+                return false;
+            }
+
             @Override
             void prepare(Caller owner, String name, PartitionCleanup cleanup) {
                 String stream = STREAM.create(owner, name, cleanup);
@@ -996,8 +1008,13 @@ class ResourcePolicyPrincipalIdsIntegrationTest {
             @Override
             void grant(Caller owner, String arn, String principal) {
                 String policy = EnforcementFixtures.policyOf(granting(principal, "logs:ListTagsForResource", arn));
-                done(logs(owner, "PutDestinationPolicy",
-                        "{'destinationName':'%s','accessPolicy':%s}".formatted(name(arn), quoted(policy))));
+                CloudWatchLogsCrossAccountService destinations =
+                        Arc.container().instance(CloudWatchLogsCrossAccountService.class).get();
+                RequestScopes.runAs(ACCOUNT, () -> {
+                    LogDestination held = destinations.resolveDestination(arn, "us-east-1");
+                    destinations.putDestinationWithPolicy(held.getDestinationName(), held.getTargetArn(),
+                            held.getRoleArn(), policy, null, "us-east-1");
+                });
             }
 
             @Override
@@ -1281,6 +1298,11 @@ class ResourcePolicyPrincipalIdsIntegrationTest {
             return attribute;
         }
 
+        /** Whether a request can give the resource a policy that names a role. */
+        boolean takesARole() {
+            return true;
+        }
+
         /** Gives the resource a policy whose one statement allows {@code principal} the request {@link #use} makes. */
         abstract void grant(Caller owner, String arn, String principal);
 
@@ -1421,12 +1443,16 @@ class ResourcePolicyPrincipalIdsIntegrationTest {
         roleSession(name);
         String id = roleId(name);
         String authorization = auth(ACCOUNT, "cloudformation");
-        CfnRequests.deploy("CreateStack", name, stack(held.apply(ROLE.formatted(name)), outputs), authorization,
-                "CREATE_COMPLETE");
+        String role = ROLE.formatted(name);
+        CfnRequests.deploy("CreateStack", name, stack(held.apply(guarded.takesARole() ? role : "111122223333"),
+                outputs), authorization, "CREATE_COMPLETE");
         cleanup.register(() -> EnforcementFixtures.query(baseUri.getPort(), authorization, "DeleteStack",
                 "StackName", name).statusCode(200));
         String arn = existing != null ? existing
                 : guarded.madeArn(name, CfnRequests.output(CfnRequests.describe(name, authorization), "Arn"));
+        if (!guarded.takesARole()) {
+            guarded.grant(owner, arn, role);
+        }
         EnforcementFixtures.removeRole(baseUri.getPort(), auth(ACCOUNT, "iam"), name);
         Caller again = roleSession(name);
 

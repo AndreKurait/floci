@@ -192,30 +192,18 @@ jobs:
       env:
         MAVEN_RETRY_BUDGET_SECONDS: '300'
       run: python3 .github/ci/maven_compile.py -f compatibility-tests/clock/pom.xml clean install -B -ntp
+    # Room for native-image's memory outside its heap on a 16 GB runner; see the script.
+    - name: Grow swap for the native build
+      run: bash .github/ci/native-build-swap.sh
+    # The heap, its small young generation and the compact object headers fit the builder into a
+    # 16 GB runner: native-build-swap.sh says why and what was measured.
     - name: Build native executable (quick build)
       env:
         MAVEN_RETRY_BUDGET_SECONDS: '300'
-      run: python3 .github/ci/maven_compile.py clean package -Pcompat-clock -Dnative -Dmaven.test.skip=true -B -Dquarkus.native.additional-build-args-append="-Ob,-H:-AOTSingleCallsiteInline"
+      run: python3 .github/ci/maven_compile.py clean package -Pcompat-clock -Dnative -Dmaven.test.skip=true -B -Dquarkus.native.native-image-xmx=13g -Dquarkus.native.additional-build-args-append="-Ob,-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=20,-H:-UnlockExperimentalVMOptions"
     - name: Record native build size
-      run: |
-        python3 - "$GITHUB_STEP_SUMMARY" "${{ matrix.arch }}" <<'PY'
-        import glob, json, subprocess, sys
-        summary, arch = sys.argv[1], sys.argv[2]
-        stats = json.load(open(glob.glob("target/*-native-image-source-jar/*-build-output-stats.json")[0]))
-        d, a = stats["image_details"], stats["analysis_results"]
-        runner = glob.glob("target/*-runner")[0]
-        gz = int(subprocess.run(f"gzip -c '{runner}' | wc -c", shell=True, capture_output=True, text=True).stdout)
-        mib = lambda b: f"{b / 2**20:.1f} MiB"
-        rows = [("total image", mib(d["total_bytes"])), ("code area", mib(d["code_area"]["bytes"])),
-                ("image heap", mib(d["image_heap"]["bytes"])),
-                ("resources in heap", f"{mib(d['image_heap']['resources']['bytes'])} ({d['image_heap']['resources']['count']} files)"),
-                ("binary gzip (Hub layer estimate)", f"{gz / 1e6:.2f} MB"),
-                ("reachable types / methods", f"{a['types']['reachable']} / {a['methods']['reachable']}")]
-        with open(summary, "a") as f:
-            f.write(f"### Native build size ({arch}, quick build)\n\n| metric | value |\n|---|---|\n")
-            f.writelines(f"| {k} | {v} |\n" for k, v in rows)
-        print("\n".join(f"{k}: {v}" for k, v in rows))
-        PY
+      if: ${{ !cancelled() }}
+      run: python3 .github/ci/native-build-report.py "${{ matrix.arch }}, quick build"
     - name: Upload native build stats
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:

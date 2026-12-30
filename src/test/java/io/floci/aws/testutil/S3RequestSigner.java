@@ -1,6 +1,7 @@
 package io.floci.aws.testutil;
 
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.restassured.filter.Filter;
 import io.restassured.filter.FilterContext;
 import io.restassured.http.Header;
@@ -22,7 +23,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 
@@ -44,9 +44,6 @@ public final class S3RequestSigner implements Filter {
     private static final String SERVICE = "s3";
     private static final DateTimeFormatter AMZ_DATE =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
-    /** The query parameters a presigned URL carries: a URI holding one is already signed. */
-    private static final Set<String> PRESIGN_PARAMETERS = Set.of("X-Amz-Algorithm", "X-Amz-Credential",
-            "X-Amz-Date", "X-Amz-Expires", "X-Amz-Security-Token", "X-Amz-SignedHeaders", "X-Amz-Signature");
 
     private final String accessKeyId;
     private final String secretKey;
@@ -220,7 +217,7 @@ public final class S3RequestSigner implements Filter {
         String uriQuery = uri.getRawQuery() == null ? "" : uri.getRawQuery();
         for (String pair : uriQuery.split("&")) {
             String name = URLDecoder.decode(pair.split("=", 2)[0], StandardCharsets.UTF_8);
-            if (PRESIGN_PARAMETERS.contains(name)) {
+            if (SigV4SignedRequest.PRESIGN_PARAMETERS.contains(name)) {
                 throw new IllegalArgumentException("already presigned, it carries " + name + ": " + uri);
             }
         }

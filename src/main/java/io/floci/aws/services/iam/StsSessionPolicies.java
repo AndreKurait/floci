@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -23,6 +24,11 @@ final class StsSessionPolicies {
             .build();
 
     private static final List<String> EFFECTS = List.of("Allow", "Deny");
+
+    /** What a policy whose resources are not all {@code *} or whole ARNs is refused with, before it names them. */
+    private static final String INVALID_RESOURCES =
+            "The following resources are invalid. They must be either '*' or an arn pattern: ";
+    private static final String INVALID_FEDERATED_RESOURCES = "The following resources are invalid : ";
 
     /** What an error's text gives in place of the policy, which it never repeats. */
     private static final String SOURCE_LEFT_OUT =
@@ -58,24 +64,38 @@ final class StsSessionPolicies {
 
     /**
      * Refuses an inline session policy that is no policy, as AWS records it on the three operations assuming a role: a
-     * text that is no JSON with its reader's own message, a document without a statement, and an effect that is none of
-     * the two. A request without a policy passes.
+     * text that is no JSON with its reader's own message, a document without a statement, an effect that is none of
+     * the two, and a resource that is neither {@code *} nor an ARN with all its fields: session policies "do not
+     * support incomplete ARNs" (IAM User Guide, "Identify AWS resources with Amazon Resource Names (ARNs)"), where an
+     * identity-based policy's are completed. A request without a policy passes.
      */
     static void checkInline(String document) {
+        checkInline(document, INVALID_RESOURCES);
+    }
+
+    private static void checkInline(String document, String invalidResources) {
         if (document == null) {
             return;
         }
-        for (JsonNode statement : statements(read(document))) {
+        List<JsonNode> statements = statements(read(document));
+        for (JsonNode statement : statements) {
             JsonNode effect = statement.get("Effect");
             if (effect != null && !(effect.isString() && EFFECTS.contains(JsonNodes.asText(effect)))) {
                 throw malformed("Invalid effect: " + JsonNodes.asText(effect));
             }
         }
+        List<String> invalid = statements.stream()
+                .flatMap(statement -> IamPolicyDocuments.elementValues(statement, "Resource", "NotResource").stream())
+                .filter(resource -> !"*".equals(resource) && !AwsArnUtils.isArn(resource)).distinct().toList();
+        if (!invalid.isEmpty()) {
+            throw malformed(invalidResources + String.join(", ", invalid));
+        }
     }
 
     /**
-     * The same for GetFederationToken, which AWS records answering a policy that ends too early with a sentence of its
-     * own, and any other text that is no JSON as the operations assuming a role do.
+     * The same for GetFederationToken, which AWS records answering a policy that ends too early, and one with an
+     * incomplete ARN, with sentences of its own, and any other text that is no JSON as the operations assuming a role
+     * do.
      */
     static void checkFederatedInline(String document) {
         if (document == null) {
@@ -88,7 +108,7 @@ final class StsSessionPolicies {
         } catch (JacksonException unreadable) {
             throw notJson(unreadable);
         }
-        checkInline(document);
+        checkInline(document, INVALID_FEDERATED_RESOURCES);
     }
 
     private static JsonNode read(String document) {

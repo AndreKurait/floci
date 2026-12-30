@@ -12,6 +12,8 @@ import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.TaskSet;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Optional;
@@ -25,8 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * The four ways a request names a task definition, as the ECS API reference gives them: a full ARN with its
  * revision and {@code family:revision} name that revision, and a family alone or an ARN without a revision
  * name the family's latest {@code ACTIVE} revision. An ARN without a revision names a definition only in its
- * own partition, Region and account. A reference a service already holds, and DeregisterTaskDefinition, keep
- * reading a family alone as its latest revision of any status.
+ * own partition, Region and account. A reference a service already holds keeps reading a family alone as its
+ * latest revision of any status. DeregisterTaskDefinition and DeleteTaskDefinitions take a revision alone.
  */
 class EcsTaskDefinitionReferenceTest {
 
@@ -209,26 +211,16 @@ class EcsTaskDefinitionReferenceTest {
         assertEquals(second.getTaskDefinitionArn(), svc.getTaskDefinition());
     }
 
-    @Test
-    void deregisterTaskDefinition_familyAloneRepeated_staysOnTheLatestRevision() {
-        for (int call = 1; call <= 3; call++) {
-            TaskDefinition deregistered = service.deregisterTaskDefinition(FAMILY, REGION);
-
-            assertEquals(second.getTaskDefinitionArn(), deregistered.getTaskDefinitionArn(), "call " + call);
-            assertEquals("INACTIVE", deregistered.getStatus(), "call " + call);
-        }
-        assertEquals("ACTIVE", service.describeTaskDefinition(FAMILY + ":1", REGION).getStatus());
-    }
-
-    @Test
-    void deregisterAndDelete_revisionlessArn_areRefused() {
+    @ParameterizedTest
+    @ValueSource(strings = {FAMILY, REVISIONLESS_ARN})
+    void deregisterAndDelete_withoutARevision_areRefused(String reference) {
         AwsException deregister = assertThrows(AwsException.class,
-                () -> service.deregisterTaskDefinition(REVISIONLESS_ARN, REGION));
+                () -> service.deregisterTaskDefinition(reference, REGION));
         AwsException delete = assertThrows(AwsException.class,
-                () -> service.deleteTaskDefinitions(List.of(REVISIONLESS_ARN), REGION));
+                () -> service.deleteTaskDefinitions(List.of(reference), REGION));
 
-        assertEquals("ClientException", deregister.getErrorCode());
-        assertEquals("Unable to describe task definition: " + REVISIONLESS_ARN, deregister.getMessage());
+        assertEquals("InvalidParameterException", deregister.getErrorCode());
+        assertEquals("Revision is missing", deregister.getMessage());
         assertEquals(400, deregister.getHttpStatus());
         assertEquals("InvalidParameterException", delete.getErrorCode());
         assertEquals("ACTIVE", service.describeTaskDefinition(FAMILY + ":1", REGION).getStatus());

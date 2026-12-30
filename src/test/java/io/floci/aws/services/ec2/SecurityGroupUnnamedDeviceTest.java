@@ -34,6 +34,7 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -130,6 +131,27 @@ class SecurityGroupUnnamedDeviceTest extends SecurityGroupFirewallPeerFixture {
         // Docker gives the next device the free name.
         assertOpen("eth3");
         routes.verify(routing).closeDevices(HELPER, ClosedDevices.NONE);
+    }
+
+    /** Catches: a device that gets the routes of a gone interface, as Docker gives it the same name. */
+    @Test
+    void aDetachedDeviceLosesItsRoutesAlsoWhenThePolicyWithoutItIsRefused() {
+        manager.register(primary(), HELPER, Map.of());
+        attach("eni-0attached", "vpc-0customer", "eth3", "0a:00:00:00:00:09");
+        beforeInstall = (helper, script) -> {
+            // The policy that closes the namespace has none.
+            if (script.contains("add rule")) {
+                throw new IllegalStateException("refused");
+            }
+        };
+
+        assertThrows(IllegalStateException.class, () -> manager.detachDevice(PRIMARY, "eni-0attached"));
+
+        verify(routing).detachInterface(any(), eq("eni-0attached"),
+                eq(new ClosedDevices(Set.of("eth3"), Set.of())));
+        beforeInstall = (helper, script) -> { };
+        manager.reconcileAll();
+        assertClosed("eth3");
     }
 
     @Test

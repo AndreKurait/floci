@@ -32,7 +32,9 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
@@ -62,6 +64,8 @@ class VpcAttachedInterfacePolicyTest {
             mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class), JacksonConfig.jsonMapper());
     private final List<String> scripts = new ArrayList<>();
     private RouteTable customer;
+    /** Whether the last command writes routes. */
+    private boolean routes;
 
     @BeforeEach
     void anInstanceOfHome() {
@@ -79,7 +83,11 @@ class VpcAttachedInterfacePolicyTest {
         when(create.exec()).thenReturn(created);
         when(docker.execCreateCmd(HELPER)).thenReturn(create);
         doAnswer(call -> {
-            scripts.add(((String[]) call.getRawArguments()[0])[2]);
+            String[] command = (String[]) call.getRawArguments()[0];
+            routes = command.length > 2 && command[2].contains("ip -4 route show");
+            if (command.length > 2) {
+                scripts.add(command[2]);
+            }
             return create;
         }).when(create).withCmd(any(String[].class));
         when(docker.inspectExecCmd("exec").exec().getExitCodeLong()).thenReturn(0L);
@@ -138,6 +146,22 @@ class VpcAttachedInterfacePolicyTest {
         assertEquals("drop", leaving("eth3", "10.87.2.20"));
         assertEquals("drop", leaving("eth3", "172.30.2.20"));
         assertEquals("accept", leaving("eth1", "172.30.2.20"));
+    }
+
+    // Catches: a device that stays in the instance because its closed namespace does not take the routes without it.
+    @Test
+    void anInterfaceLeavesANamespaceThatRefusesItsRoutes() {
+        manager.others = repeat -> { }; // the test looks at what the failed pass leaves
+        attach("172.30.0.0/16", "10.87.0.0/16");
+        when(docker.inspectExecCmd("exec").exec().getExitCodeLong())
+                .thenAnswer(call -> routes ? 1L : 0L);
+
+        assertDoesNotThrow(() -> manager.detachInterface(primary(), "eni-attached",
+                new ClosedDevices(Set.of("eth3"), Set.of())));
+
+        assertEquals(VpcRoutingCommands.endpointGuard(), scripts.getLast());
+        assertThrows(IllegalStateException.class, () -> manager.attachInterface(primary(),
+                endpoint("customer", "eni-attached", ATTACHED), "eth3", ClosedDevices.NONE));
     }
 
     // Catches: a device that nothing has restored let out by the primary interface's rules, which name no device.

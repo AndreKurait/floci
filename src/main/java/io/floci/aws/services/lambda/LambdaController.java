@@ -9,7 +9,6 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.lambda.LambdaEnvironmentKeyAuthorizer.EnvironmentKeyAccess;
@@ -323,6 +322,10 @@ public class LambdaController {
         String qualifier = uriInfo.getQueryParameters().getFirst("Qualifier");
         String region = regionResolver.resolveRegion(headers);
         String invocationTypeHeader = headers.getHeaderString("X-Amz-Invocation-Type");
+        String logType = headers.getHeaderString("X-Amz-Log-Type");
+        String tenantId = headers.getHeaderString(LambdaTenancy.TENANT_HEADER);
+        LambdaService.validateInvokeArguments(emptyAsAbsent(logType), emptyAsAbsent(invocationTypeHeader), qualifier,
+                tenantId);
         InvocationType type = InvocationType.parse(invocationTypeHeader);
 
         int payloadSize = payload != null ? payload.length : 0;
@@ -338,12 +341,6 @@ public class LambdaController {
                     .entity("{\"__type\":\"RequestTooLargeException\",\"message\":\"The request payload exceeded the Invoke request body JSON input quota.\"}")
                     .build();
         }
-        String tenantId = headers.getHeaderString(LambdaTenancy.TENANT_HEADER);
-        List<String> violations = LambdaService.invokeQualifierViolations(qualifier);
-        violations.addAll(LambdaTenancy.violations(tenantId));
-        if (!violations.isEmpty()) {
-            throw SmithyValidationErrors.validationException(violations);
-        }
         LambdaPayloads.requireJson(payload);
 
         String clientContext = type == InvocationType.RequestResponse
@@ -351,7 +348,7 @@ public class LambdaController {
         String durableExecutionName = headers.getHeaderString("X-Amz-Durable-Execution-Name");
 
         boolean logTail = type == InvocationType.RequestResponse
-                && "Tail".equals(headers.getHeaderString("X-Amz-Log-Type"));
+                && "Tail".equals(logType);
         InvokeResult result = tenantId != null
                 ? lambdaService.invoke(region, functionName, qualifier, payload, type, clientContext,
                         durableExecutionName, headers.getHeaderString("X-Amzn-Trace-Id"), logTail, tenantId)
@@ -390,6 +387,11 @@ public class LambdaController {
         }
 
         return builder.build();
+    }
+
+    /** An empty header selects the default, like one the request leaves out. */
+    private static String emptyAsAbsent(String header) {
+        return header == null || header.isBlank() ? null : header;
     }
 
     static String decodeClientContext(ObjectMapper objectMapper, String encoded) {

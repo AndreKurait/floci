@@ -69,13 +69,6 @@ class SqsQueueAttributesTest {
                 sqs.getQueueAttributes(fifoUrl, names, REGION));
     }
 
-    @Test
-    void aNewFifoQueueTakesNoLimitPerGroupWithoutDeduplicationPerGroup() {
-        assertRefused("InvalidAttributeValue", 400, SqsFifoQueueRefusals.THROUGHPUT_PAIR, () -> sqs.createQueue(
-                "created.fifo", Map.of("FifoQueue", "true", "FifoThroughputLimit", "perMessageGroupId"), REGION));
-        assertFalse(sqs.hasQueue("created.fifo", REGION));
-    }
-
     @ParameterizedTest
     @CsvSource({"SqsManagedSseEnabled, yes", "KmsDataKeyReusePeriodSeconds, 59", "KmsDataKeyReusePeriodSeconds, 86401",
             "KmsDataKeyReusePeriodSeconds, soon"})

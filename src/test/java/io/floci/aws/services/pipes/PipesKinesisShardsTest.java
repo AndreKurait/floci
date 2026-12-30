@@ -75,7 +75,7 @@ class PipesKinesisShardsTest {
 
         target = mock(PipesTargetInvoker.class);
         doAnswer(inv -> {
-            for (JsonNode record : mapper.readTree(inv.<String>getArgument(1)).get("Records")) {
+            for (JsonNode record : mapper.readTree(inv.<String>getArgument(1))) {
                 deliveredEventIds.add(record.get("eventID").asString());
             }
             return null;
