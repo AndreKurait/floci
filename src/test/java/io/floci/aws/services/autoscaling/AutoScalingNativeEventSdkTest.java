@@ -20,12 +20,14 @@ import software.amazon.awssdk.regions.Region;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.floci.aws.services.autoscaling.AutoScalingEventSdkFixture.TERMINATE;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
@@ -70,9 +72,10 @@ class AutoScalingNativeEventSdkTest {
             };
             String instance = owned.launchOne();
             assertEquals("running", owned.state(instance));
-            List<Container> running = containers(image);
+            // An instance is in service before its guest has started.
+            List<Container> running = await().atMost(Duration.ofSeconds(30)).until(() -> containers(image),
+                    all -> !all.isEmpty() && "running".equals(all.getFirst().getState()));
             assertEquals(1, running.size());
-            assertEquals("running", running.getFirst().getState());
             InspectContainerResponse inspected = docker.inspectContainerCmd(running.getFirst().getId()).exec();
             assertEquals(image, inspected.getImageId());
             assertEquals(false, inspected.getHostConfig().getPrivileged());
