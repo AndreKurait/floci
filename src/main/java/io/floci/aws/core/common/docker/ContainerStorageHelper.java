@@ -470,6 +470,30 @@ public final class ContainerStorageHelper {
     }
 
     /**
+     * {@link #removeStaleExactNameStrict} for an engine whose data is in its container alone, before something new
+     * starts under the name: a container that {@link FlociOwnership#keptByAnotherState another state directory} keeps
+     * fails the start too. Its anonymous volumes go with one that is removed.
+     */
+    public static void removeStaleDataContainerStrict(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String name) {
+        lifecycleManager.removeIfFlociCreatedExistsStrict(name, true, leftByThisState(config));
+    }
+
+    /** As {@link #ownExactNameContainerId}, by the rule of {@link #removeStaleDataContainerStrict}. */
+    public static Optional<String> staleDataContainerId(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String name) {
+        return lifecycleManager.ownContainerId(name, leftByThisState(config));
+    }
+
+    private static Predicate<Map<String, String>> leftByThisState(EmulatorConfig config) {
+        return createdUnderExactName(config).and(labels -> !FlociOwnership.keptByAnotherState(config, labels));
+    }
+
+    /**
      * {@link #removeStaleExactNameStrict} for an engine that must flush its data on a clean stop: the container
      * Floci created under the name is stopped, waiting {@code stopTimeoutSeconds}, then removed by its ID, with its
      * anonymous volumes when {@code removeAnonymousVolumes}.

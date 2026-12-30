@@ -706,7 +706,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             cluster.setClusterStatus("available");
         } catch (AwsException e) {
             boolean proxyStopped = stopProxyAndReleasePortSafely(identifier, proxyPort);
-            try { containerManager.stop(clusters.accountId(), identifier); } catch (Exception ex) { LOG.warnv(ex, "Failed to stop container during rollback of cluster {0}", identifier); }
+            try { containerManager.rollbackStartup(clusters.accountId(), identifier); } catch (Exception ex) { LOG.warnv(ex, "Failed to stop container during rollback of cluster {0}", identifier); }
             if (proxyStopped) {
                 clusters.delete(identifier);
                 credentialBroker.revokeCluster(clusters.accountId(), identifier);
@@ -719,7 +719,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             throw e;
         } catch (Exception e) {
             boolean proxyStopped = stopProxyAndReleasePortSafely(identifier, proxyPort);
-            try { containerManager.stop(clusters.accountId(), identifier); } catch (Exception ex) { LOG.warnv(ex, "Failed to stop container during rollback of cluster {0}", identifier); }
+            try { containerManager.rollbackStartup(clusters.accountId(), identifier); } catch (Exception ex) { LOG.warnv(ex, "Failed to stop container during rollback of cluster {0}", identifier); }
             if (proxyStopped) {
                 clusters.delete(identifier);
                 credentialBroker.revokeCluster(clusters.accountId(), identifier);
@@ -3151,7 +3151,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         String identifier = cluster.getClusterIdentifier();
         boolean proxyStopped = stopProxyAndReleasePortSafely(identifier, proxyPort);
         try {
-            containerManager.stop(clusters.accountId(), identifier);
+            containerManager.rollbackStartup(clusters.accountId(), identifier);
         } catch (Exception cleanupFailure) {
             LOG.warnv(cleanupFailure, "Failed to stop container during rollback of cluster {0}", identifier);
         }

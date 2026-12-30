@@ -1,11 +1,16 @@
 package io.floci.aws.services.redshiftserverless;
 
+import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerLogStreamer;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.redshift.RedshiftCredentialBroker;
+import io.floci.aws.services.redshift.RedshiftDbIdentityProvisioner;
 import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.model.Endpoint;
@@ -14,6 +19,8 @@ import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.redshiftserverless.model.RedshiftServerlessSnapshot;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import io.floci.aws.testing.AwsRefusals;
+import io.floci.aws.testutil.SharedDaemon;
+import io.floci.core.docker.ContainerDetector;
 import io.quarkus.runtime.ShutdownEvent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -47,7 +54,9 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** The database belongs to the namespace: it outlives the workgroup, whose container it is in, and goes with it. */
@@ -64,6 +73,7 @@ class RedshiftServerlessNamespaceDataTest {
     private final AccountAwareStorageBackend<Workgroup> workgroups = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
     private final AccountAwareStorageBackend<RedshiftServerlessSnapshot> snapshots =
             AccountAwareStorageBackend.inMemory(ACCOUNT);
+    private final EmulatorConfig config = mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
     private RedshiftServerlessService service;
 
     @TempDir
@@ -140,8 +150,13 @@ class RedshiftServerlessNamespaceDataTest {
     }
 
     /** One run of Floci on the same records and files. */
-    @SuppressWarnings({"unchecked", "rawtypes"})
     private RedshiftServerlessService start() {
+        containers.held.clear();
+        return start(mock(RedshiftContainerManager.class, containers));
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private RedshiftServerlessService start(RedshiftContainerManager manager) {
         StorageFactory storage = mock(StorageFactory.class);
         when(storage.create(any(), eq("redshiftserverless-namespaces.json"), any(TypeReference.class)))
                 .thenReturn((AccountAwareStorageBackend) namespaces);
@@ -152,13 +167,11 @@ class RedshiftServerlessNamespaceDataTest {
         RedshiftServerlessEndpoints endpoints = mock(RedshiftServerlessEndpoints.class);
         when(endpoints.allocate()).thenReturn(new Endpoint("localhost", 7100));
         when(endpoints.restore(any())).thenAnswer(call -> call.getArgument(0));
-        EmulatorConfig config = mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(persistent.toString());
-        containers.held.clear();
         RedshiftServerlessService started = new RedshiftServerlessService(storage,
                 new RegionResolver(REGION, ACCOUNT), endpoints,
-                new RedshiftServerlessRuntime(mock(RedshiftContainerManager.class, containers),
-                        mock(RedshiftProxyManager.class), new RedshiftCredentialBroker()), config);
+                new RedshiftServerlessRuntime(manager, mock(RedshiftProxyManager.class),
+                        new RedshiftCredentialBroker()), config);
         started.registerWorkgroupVpcs();
         return started;
     }
@@ -408,6 +421,24 @@ class RedshiftServerlessNamespaceDataTest {
         doReturn(true).when(namespaces).isInMemory();
         service.onStop(new ShutdownEvent());
         assertEquals(List.of(ofAnotherFloci), files());
+    }
+
+    @Test
+    void aNewWorkgroupTakesNoDatabaseThatAnotherStateDirectoryKeeps() {
+        String name = "floci-aws-redshift-" + ACCOUNT + "-" + RedshiftServerlessRuntime.backendId(REGION, WORKGROUP);
+        DockerClient docker = SharedDaemon.holding(name, Map.of(ContainerStorageHelper.SERVICE_LABEL, "redshift",
+                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config),
+                ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
+        service = start(new RedshiftContainerManager(mock(ContainerBuilder.class), SharedDaemon.lifecycleOn(docker),
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class),
+                mock(RedshiftDbIdentityProvisioner.class), config));
+        createNamespace("admin");
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> createWorkgroup(WORKGROUP));
+
+        assertTrue(refused.getMessage().contains("uses it again"), refused.getMessage());
+        verify(docker, never()).removeContainerCmd(any());
+        assertTrue(service.findWorkgroup(WORKGROUP, REGION).isEmpty());
     }
 
     private void namespaceWithATable() {

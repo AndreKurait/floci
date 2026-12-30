@@ -112,10 +112,12 @@ public class RedshiftContainerManager {
         requirePositiveLimit(cpuUnits, "container-cpu-units");
         String image = config.services().redshift().imageVersion();
         String containerName = containerName(accountId, clusterIdentifier);
-        // Only the current name: adoptOrStart does not look for legacy-named survivors. A name still held after the
-        // stop is another's: that fails the start, and the container is kept.
-        stop(accountId, clusterIdentifier);
-        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, containerName, true);
+        if (isHeld(accountId, clusterIdentifier)) {
+            stop(accountId, clusterIdentifier);
+        }
+        // Only the current name: adoptOrStart does not look for legacy-named survivors. A name that another Floci's
+        // container holds, or that of another state directory, fails the start, and the container is kept.
+        ContainerStorageHelper.removeStaleDataContainerStrict(config, lifecycleManager, containerName);
 
         String effectiveDb = (databaseName != null && !databaseName.isBlank()) ? databaseName : DEFAULT_DATABASE;
         List<String> envVars = List.of(
@@ -341,15 +343,28 @@ public class RedshiftContainerManager {
      * says. A later cluster of the same name removes such a container before it starts its own.
      */
     public void stopForReset(String accountId, String clusterIdentifier) {
-        String key = containerKey(accountId, clusterIdentifier);
-        boolean held = containers.containsKey(key) || adoptedContainers.containsKey(key);
-        if (!lifecycleManager.givesUpForReset(containerName(accountId, clusterIdentifier), held)) {
+        if (!lifecycleManager.givesUpForReset(containerName(accountId, clusterIdentifier),
+                isHeld(accountId, clusterIdentifier))) {
             stop(accountId, clusterIdentifier);
         }
     }
 
-    /** Rolls back startup without destroying a container that survived an earlier process. */
+    private boolean isHeld(String accountId, String clusterIdentifier) {
+        String key = containerKey(accountId, clusterIdentifier);
+        return containers.containsKey(key) || adoptedContainers.containsKey(key);
+    }
+
+    /**
+     * Rolls back startup without destroying a container that survived an earlier process, or one whose name has failed
+     * the start.
+     */
     public void rollbackStartup(String accountId, String clusterIdentifier) {
+        if (!isHeld(accountId, clusterIdentifier)) {
+            ContainerStorageHelper.staleDataContainerId(config, lifecycleManager,
+                            containerName(accountId, clusterIdentifier))
+                    .ifPresent(id -> lifecycleManager.removeIfExistsStrict(id, true));
+            return;
+        }
         String key = containerKey(accountId, clusterIdentifier);
         String adoptedId = adoptedContainers.get(key);
         if (adoptedId == null) {

@@ -496,6 +496,7 @@ docker images --filter label=io.floci.state=<ID>
 - The ID is in the file `docker-state-id` of the other directory. The next Floci started on that directory uses what its records name and removes the rest. If the directory is gone, remove what stays yourself.
 - A state directory that was moved, renamed, copied or restored counts as another one than before. On the same port, a Floci on it still uses and removes what its records name. What no record names, such as an instance whose launch a crash interrupted, stays until you remove it.
 - A VPC network that stays keeps its address range, so a VPC of the same range gets another one, as next to every other Docker network of that range.
+- A Redshift cluster and a Redshift Serverless workgroup have their data in their container, whose name has the account and the name you chose. `CreateCluster`, `RestoreFromClusterSnapshot` and `CreateWorkgroup` fail with the reason while the container of that name belongs to another state directory. Choose another name, or remove the container to give up its data.
 - What carries a name you choose is the same for every Floci on the port: an EKS cluster's data, the savepoints of a Managed Service for Apache Flink application, an MWAA environment and the ECR registry. Give such Flocis different ports or [resource namespaces](environment-variables.md).
 
 ## Docker Network

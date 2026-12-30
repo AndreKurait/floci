@@ -52,6 +52,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -448,14 +449,34 @@ class RedshiftContainerManagerTest {
 
         SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.stop(ACCOUNT_ID, "test-cluster"));
         SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.stopForReset(ACCOUNT_ID, "test-cluster"));
-        SharedDaemon.assertLeavesAlone(docker, name, () -> {
-            IllegalStateException refused = assertThrows(IllegalStateException.class,
-                    () -> onSharedDaemon.start(ACCOUNT_ID, "test-cluster", "admin", "pass"));
-            assertTrue(refused.getMessage().contains(name + ": name held by a container Floci did not create"),
-                    refused.getMessage());
-        });
+        SharedDaemon.assertRefusesToStart(docker, name,
+                () -> onSharedDaemon.start(ACCOUNT_ID, "test-cluster", "admin", "pass"));
         SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.rollbackStartup(ACCOUNT_ID, "test-cluster"));
-        verify(docker, never()).createContainerCmd(anyString());
+    }
+
+    // Catches: a refused start, or its rollback, that takes the database another state directory keeps; and a delete
+    // that leaves the container of a cluster on record, whose directory may have been copied since.
+    @Test
+    void whatAnotherStateDirectoryKeepsStaysAtAStartAndGoesWithItsRecord() {
+        String name = "floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster";
+        Map<String, String> left = Map.of(ContainerStorageHelper.SERVICE_LABEL, "redshift",
+                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        Map<String, String> kept = new HashMap<>(left);
+        kept.put(ContainerStorageHelper.STATE_LABEL, "0".repeat(32));
+        DockerClient docker = SharedDaemon.holding(name, kept);
+        RedshiftContainerManager onSharedDaemon = new RedshiftContainerManager(containerBuilder,
+                SharedDaemon.lifecycleOn(docker), logStreamer, containerDetector, NOBODY_SIGNED_IN, config);
+
+        SharedDaemon.assertRefusesToStart(docker, name,
+                () -> onSharedDaemon.start(ACCOUNT_ID, "test-cluster", "admin", "pass"));
+        SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.rollbackStartup(ACCOUNT_ID, "test-cluster"));
+        onSharedDaemon.stop(ACCOUNT_ID, "test-cluster");
+        verify(docker).removeContainerCmd(SharedDaemon.HELD_ID);
+
+        DockerClient ownLeftover = SharedDaemon.holding(name, left);
+        new RedshiftContainerManager(containerBuilder, SharedDaemon.lifecycleOn(ownLeftover), logStreamer,
+                containerDetector, NOBODY_SIGNED_IN, config).rollbackStartup(ACCOUNT_ID, "test-cluster");
+        verify(ownLeftover).removeContainerCmd(SharedDaemon.HELD_ID);
     }
 
     @Test
