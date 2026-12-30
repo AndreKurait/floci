@@ -29,6 +29,7 @@ import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import io.floci.aws.services.secretsmanager.ManagedSecretRotator;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.lifecycle.Resettable;
+import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.PostConstruct;
@@ -190,6 +191,17 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
     }
 
     /**
+     * Nobody knows the namespaces of a memory run after its stop, so their data goes with it. Another Floci may use the
+     * same directory, so what no record here names stays.
+     */
+    void onStop(@Observes ShutdownEvent event) {
+        if (namespaces.isInMemory()) {
+            namespaces.scanAllAccountEntries(key -> true).forEach(entry ->
+                    deleteDumpQuietly(dataFile(entry.accountId(), regionOf(entry.key()), entry.value())));
+        }
+    }
+
+    /**
      * Re-attaches to the workgroup's container, or starts a fresh one when it did not survive, and
      * restarts the proxy on the persisted port. A failure is logged and the runtime coordinates are
      * cleared rather than the status changed: the status enum has no failed member, and a Data API
@@ -203,8 +215,18 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
             LOG.warnv("Workgroup {0} has no namespace admin credentials to restore its runtime with", workgroup.getWorkgroupName());
             return;
         }
+        Path data = dataFile(accountId, region, namespace.get());
         try {
+            if (Files.exists(data) && !runtime.hasContainer(accountId, region, workgroup.getWorkgroupName())) {
+                clearRuntime(workgroup);
+                LOG.warnv("Workgroup {0} is not started: Floci stopped while it was deleted. Delete it again. The data"
+                        + " of its namespace is in {1}, and the next workgroup gets it.",
+                        workgroup.getWorkgroupName(), data);
+                return;
+            }
             startRuntime(accountId, region, workgroup, namespace.get(), true);
+            // The container has been in use since the data was saved.
+            deleteDumpQuietly(data);
         } catch (RuntimeException e) {
             clearRuntime(workgroup);
             LOG.warnv(e, "Failed to recover the runtime of workgroup {0}", workgroup.getWorkgroupName());
@@ -232,9 +254,16 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         }
         String masterUsername = workgroup.getMasterUsername() != null
                 ? workgroup.getMasterUsername() : adminUserOf(namespace);
-        RedshiftServerlessRuntime.Backend backend = runtime.start(accountId, region, workgroup.getWorkgroupName(),
-                masterUsername, namespace.getAdminUserPassword(), namespace.getDbName(), workgroup.getEndpoint(),
-                adopt, adminSupplier(accountId, region, namespace.getNamespaceName()), workgroup.getWorkgroupArn());
+        Supplier<Optional<RedshiftServerlessRuntime.AdminCredentials>> admin =
+                adminSupplier(accountId, region, namespace.getNamespaceName());
+        Path data = dataFile(accountId, region, namespace);
+        RedshiftServerlessRuntime.Backend backend = adopt || !Files.exists(data)
+                ? runtime.start(accountId, region, workgroup.getWorkgroupName(), masterUsername,
+                        namespace.getAdminUserPassword(), namespace.getDbName(), workgroup.getEndpoint(), adopt, admin,
+                        workgroup.getWorkgroupArn())
+                : runtime.start(accountId, region, workgroup.getWorkgroupName(), masterUsername,
+                        namespace.getAdminUserPassword(), namespace.getDbName(), workgroup.getEndpoint(), false, admin,
+                        workgroup.getWorkgroupArn(), data);
         workgroup.setMasterUsername(masterUsername);
         workgroup.setRuntimeHost(backend.host());
         workgroup.setRuntimePort(backend.port());
@@ -679,7 +708,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
      * As above; a {@code finalSnapshotName} takes a snapshot of the namespace first and keeps it for
      * {@code finalSnapshotRetentionPeriod} days, so the snapshot outlives the namespace. The snapshot is
      * refused before anything is deleted, and removed again if the delete then fails. A workgroup has to
-     * be deleted first, so the snapshot holds no database contents, as with any namespace that has none.
+     * be deleted first, so the snapshot holds the database that the last one left to the namespace.
      */
     public synchronized Namespace deleteNamespace(String namespaceName, String region, Caller caller,
                                                   String finalSnapshotName, Integer finalSnapshotRetentionPeriod) {
@@ -707,11 +736,12 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         } catch (RuntimeException failure) {
             compensate(() -> namespaces.put(key, current), failure, "restore namespace after failed deletion");
             if (takesFinalSnapshot) {
-                compensate(() -> snapshots.delete(storageKey(region, finalSnapshotName)), failure,
+                compensate(() -> deleteSnapshot(finalSnapshotName, region), failure,
                         "remove the final snapshot after failed deletion");
             }
             throw failure;
         }
+        forgetData(dataFile(workgroups.accountId(), region, deleted), snapshots, namespaces);
         deleted.setStatus("DELETING");
         return deleted;
     }
@@ -721,7 +751,8 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
      * in the source namespace's own region; a snapshot that should appear as a cross-region copy
      * is created by calling this in the standby region, where it is immediately AVAILABLE. When
      * the namespace's workgroup has a live database its contents are dumped with pg_dump, the way
-     * provisioned Redshift snapshots work; with no live database the snapshot is metadata only.
+     * provisioned Redshift snapshots work, and a namespace without a workgroup gives what its last one
+     * left. With no live database and nothing left the snapshot is metadata only.
      */
     public synchronized RedshiftServerlessSnapshot createSnapshot(String snapshotName, String namespaceName,
                                                                   Integer retentionPeriod,
@@ -765,7 +796,11 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
 
     private void dumpDatabase(RedshiftServerlessSnapshot snapshot, Namespace namespace, String region) {
         Optional<Workgroup> attached = workgroupOf(namespace.getNamespaceName(), region);
-        if (attached.isEmpty() || !hasLiveRuntime(attached.get())) {
+        if (attached.isEmpty()) {
+            copyData(snapshot, namespace, region);
+            return;
+        }
+        if (!hasLiveRuntime(attached.get())) {
             return;
         }
         Path dumpFile = dumpFileOf(snapshot.getSnapshotName(), region);
@@ -781,6 +816,46 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
             deleteDumpQuietly(dumpFile);
             throw e;
         }
+    }
+
+    private void copyData(RedshiftServerlessSnapshot snapshot, Namespace namespace, String region) {
+        Path data = dataFile(workgroups.accountId(), region, namespace);
+        if (!Files.exists(data)) {
+            return;
+        }
+        try {
+            snapshot.setSqlDump(SnapshotDumpCopier.copy(data, dumpDir(region), dumpDir(region)).toString());
+        } catch (IOException e) {
+            throw new AwsException("InternalServerException",
+                    "Failed to take snapshot " + snapshot.getSnapshotName() + ": " + e.getMessage(), 500);
+        }
+    }
+
+    /**
+     * Where the namespace's database is while the namespace has no workgroup, whose container it is in otherwise.
+     * Under the namespace's ID, which no later namespace of its name has.
+     */
+    private Path dataFile(String accountId, String region, Namespace namespace) {
+        return dumpDir(accountId, region).resolve("namespaces").resolve(namespace.getNamespaceId() + ".sql");
+    }
+
+    /**
+     * Deletes a namespace's data that nobody needs there any more, once {@code changed} is on disk: a stop of Floci
+     * before that brings back the records that need the data.
+     */
+    private static void forgetData(Path data, AccountAwareStorageBackend<?>... changed) {
+        if (!Files.exists(data)) {
+            return;
+        }
+        try {
+            for (AccountAwareStorageBackend<?> store : changed) {
+                store.flushOrThrow();
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "The data of a namespace is left in {0}", data);
+            return;
+        }
+        deleteDumpQuietly(data);
     }
 
     private static boolean hasLiveRuntime(Workgroup workgroup) {
@@ -1532,18 +1607,21 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
             startRuntime(workgroups.accountId(), region, workgroup, ensureAdminPassword(namespace, region), false);
             workgroups.put(key, workgroup);
         } catch (RuntimeException e) {
-            // The runtime may have started before the failure (a failed put), so tear it down; a
-            // runtime that failed to start has already rolled itself back and this is then a no-op.
-            try {
-                stopRuntime(workgroups.accountId(), region, workgroupName);
-            } catch (RuntimeException stopFailure) {
-                LOG.warnv(stopFailure, "Could not stop the runtime of workgroup {0} after a failed create",
-                        workgroupName);
-                e.addSuppressed(stopFailure);
+            // The runtime may have started before the failure (a failed put), so tear it down. One that failed to
+            // start has rolled itself back, and the name may be that of a container which has failed the start.
+            if (hasLiveRuntime(workgroup)) {
+                try {
+                    stopRuntime(workgroups.accountId(), region, workgroupName);
+                } catch (RuntimeException stopFailure) {
+                    LOG.warnv(stopFailure, "Could not stop the runtime of workgroup {0} after a failed create",
+                            workgroupName);
+                    e.addSuppressed(stopFailure);
+                }
             }
             endpoints.release(workgroup.getEndpoint());
             throw e;
         }
+        forgetData(dataFile(workgroups.accountId(), region, namespace), workgroups);
         return workgroup;
     }
 
@@ -1638,8 +1716,13 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
                 .filter(stored -> created.getWorkgroupId().equals(stored.getWorkgroupId())).isEmpty();
     }
 
+    /**
+     * Deletes the workgroup with its container. The database in it is the namespace's: it is saved first, and a
+     * workgroup whose database cannot be saved is kept.
+     */
     public synchronized Workgroup deleteWorkgroup(String workgroupName, String region) {
         Workgroup deleted = new Workgroup(getWorkgroup(workgroupName, region));
+        saveData(deleted, region);
         // The proxy goes first and its failure aborts the delete: a listener that could not be closed
         // keeps its port, so the workgroup must stay on record and the call can be retried.
         try {
@@ -1654,6 +1737,23 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         endpoints.release(deleted.getEndpoint());
         deleted.setStatus("DELETING");
         return deleted;
+    }
+
+    private void saveData(Workgroup workgroup, String region) {
+        Namespace namespace = findNamespace(workgroup.getNamespaceName(), region).orElse(null);
+        if (namespace == null) {
+            return;
+        }
+        String accountId = workgroups.accountId();
+        try {
+            runtime.saveDatabase(accountId, region, workgroup.getWorkgroupName(), workgroup.getMasterUsername(),
+                    namespace.getDbName(), dataFile(accountId, region, namespace));
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Failed to save the data of namespace {0}", namespace.getNamespaceName());
+            throw new AwsException("InternalServerException", "Failed to save the data of namespace "
+                    + namespace.getNamespaceName() + ", so workgroup " + workgroup.getWorkgroupName()
+                    + " was not deleted: " + e.getMessage(), 500);
+        }
     }
 
     /**

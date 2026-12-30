@@ -283,8 +283,8 @@ class ReservedTagKeysTableTest {
             own("events:CreateEventBus", "eventsv2", null, "AccessDeniedException", 403, EVENTS_V2_MESSAGE),
             own("events:TagResource", "eventsv2", null, "AccessDeniedException", 403, EVENTS_V2_MESSAGE),
             own("events:UntagResource", "eventsv2", null, "AccessDeniedException", 403, EVENTS_V2_MESSAGE),
-            own("redshift:CreateEventSubscription", null, null, "InvalidTagFault", 400,
-                    "Invalid event subscription tag."));
+            own("redshift:CreateCluster", null, null, "InvalidTagFault", 400, "The tag is invalid."),
+            own("redshift:CreateEventSubscription", null, null, "InvalidTagFault", 400, "The tag is invalid."));
 
     static Stream<Arguments> rows() {
         return ROWS.stream().flatMap(row -> Stream.of("aws:x", "AWS:x").map(key -> Arguments.of(row, key)));

@@ -2189,6 +2189,9 @@ class AutoScalingServiceTest {
     void forceDeleteAutoScalingGroupCanRetryAfterPartialTermination() {
         Ec2Service ec2Service = mock(Ec2Service.class);
         service.ec2Service = ec2Service;
+        AutoScalingGroup group = service.describeAutoScalingGroups(REGION, List.of("test-asg")).getFirst();
+        group.setMinSize(2);
+        group.setDesiredCapacity(2);
         AutoScalingGroupFixture.addInstance(service, REGION, "test-asg", "i-first", "InService", "lt-original", "1");
         AutoScalingGroupFixture.addInstance(service, REGION, "test-asg", "i-second", "InService", "lt-original", "1");
         AwsException failure = new AwsException("InternalError", "Termination failed", 500);
@@ -2200,6 +2203,9 @@ class AutoScalingServiceTest {
                 () -> service.deleteAutoScalingGroup(REGION, "test-asg", true)));
         assertEquals(List.of("i-first", "i-second"), service.describeAutoScalingGroups(
                 REGION, List.of("test-asg")).getFirst().getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        assertEquals(0, group.getMinSize());
+        assertEquals(0, group.getMaxSize());
+        assertEquals(0, group.getDesiredCapacity());
 
         service.deleteAutoScalingGroup(REGION, "test-asg", true);
 

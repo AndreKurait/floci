@@ -91,7 +91,7 @@ class Ec2PublicPeerPacketIntegrationTest {
     @InjectMock AmiImageResolver images;
     @TestHTTPResource URI endpoint;
     @TempDir Path imageContext;
-    private final Deque<Executable> cleanup = new ArrayDeque<>();
+    final Deque<Executable> cleanup = new ArrayDeque<>();
 
     @BeforeEach
     void prepareOwnedNetworkAndGuestImage() throws Exception {
@@ -181,7 +181,7 @@ class Ec2PublicPeerPacketIntegrationTest {
         assertPublicSource(sdk, caller, targetIdentity.publicIpAddress());
     }
 
-    private String subnet(Ec2Client sdk, String vpc, String cidr) {
+    String subnet(Ec2Client sdk, String vpc, String cidr) {
         String id = sdk.createSubnet(request -> request.vpcId(vpc).cidrBlock(cidr)).subnet().subnetId();
         cleanup.addFirst(() -> sdk.deleteSubnet(request -> request.subnetId(id)));
         return id;
@@ -280,22 +280,11 @@ class Ec2PublicPeerPacketIntegrationTest {
                 assertEquals(0, fetch(target, "10.88.1.10").exitCode()));
 
         String callerVpc = routedVpc(sdk, "10.89.0.0/16");
-        String publicSubnet = subnet(sdk, callerVpc, "10.89.1.0/24");
         String privateSubnet = subnet(sdk, callerVpc, "10.89.2.0/24");
-        String allocation = sdk.allocateAddress(request -> request.domain("vpc")).allocationId();
-        cleanup.addFirst(() -> sdk.releaseAddress(request -> request.allocationId(allocation)));
-        NatGateway nat = sdk.createNatGateway(request -> request.subnetId(publicSubnet)
-                .allocationId(allocation)).natGateway();
-        cleanup.addFirst(() -> sdk.deleteNatGateway(request -> request.natGatewayId(nat.natGatewayId())));
-        assertEquals("available", nat.stateAsString());
+        NatGateway nat = natGatewayFor(sdk, callerVpc, subnet(sdk, callerVpc, "10.89.1.0/24"), privateSubnet);
         String publicSource = nat.natGatewayAddresses().getFirst().publicIp();
-        String table = sdk.createRouteTable(request -> request.vpcId(callerVpc)).routeTable().routeTableId();
-        cleanup.addFirst(() -> sdk.deleteRouteTable(request -> request.routeTableId(table)));
-        String association = sdk.associateRouteTable(request -> request.routeTableId(table)
-                .subnetId(privateSubnet)).associationId();
-        cleanup.addFirst(() -> sdk.disassociateRouteTable(request -> request.associationId(association)));
-        sdk.createRoute(request -> request.routeTableId(table).destinationCidrBlock("0.0.0.0/0")
-                .natGatewayId(nat.natGatewayId()));
+        String table = sdk.describeRouteTables(request -> request.filters(filter -> filter.name("association.subnet-id")
+                .values(privateSubnet))).routeTables().getFirst().routeTableId();
         String caller = launch(sdk, privateSubnet, packetGroup(sdk, callerVpc, "caller"),
                 "10.89.2.10", null, false);
         assertNull(instance(sdk, caller).publicIpAddress(), "The caller must use its subnet NAT route");
@@ -439,7 +428,7 @@ class Ec2PublicPeerPacketIntegrationTest {
                 "Routing must leave restarting the stopped namespace to its owner");
     }
 
-    private String routedVpc(Ec2Client sdk, String cidr) {
+    String routedVpc(Ec2Client sdk, String cidr) {
         String vpc = sdk.createVpc(request -> request.cidrBlock(cidr)).vpc().vpcId();
         cleanup.addFirst(() -> deleteVpc(sdk, vpc));
         String gateway = sdk.createInternetGateway().internetGateway().internetGatewayId();
@@ -453,6 +442,24 @@ class Ec2PublicPeerPacketIntegrationTest {
         return vpc;
     }
 
+    /** A gateway in {@code publicSubnet} that is the way out of {@code privateSubnet}. */
+    NatGateway natGatewayFor(Ec2Client sdk, String vpc, String publicSubnet, String privateSubnet) {
+        String allocation = sdk.allocateAddress(request -> request.domain("vpc")).allocationId();
+        cleanup.addFirst(() -> sdk.releaseAddress(request -> request.allocationId(allocation)));
+        NatGateway nat = sdk.createNatGateway(request -> request.subnetId(publicSubnet)
+                .allocationId(allocation)).natGateway();
+        cleanup.addFirst(() -> sdk.deleteNatGateway(request -> request.natGatewayId(nat.natGatewayId())));
+        assertEquals("available", nat.stateAsString());
+        String table = sdk.createRouteTable(request -> request.vpcId(vpc)).routeTable().routeTableId();
+        cleanup.addFirst(() -> sdk.deleteRouteTable(request -> request.routeTableId(table)));
+        String association = sdk.associateRouteTable(request -> request.routeTableId(table)
+                .subnetId(privateSubnet)).associationId();
+        cleanup.addFirst(() -> sdk.disassociateRouteTable(request -> request.associationId(association)));
+        sdk.createRoute(request -> request.routeTableId(table).destinationCidrBlock("0.0.0.0/0")
+                .natGatewayId(nat.natGatewayId()));
+        return nat;
+    }
+
     private void deleteVpc(Ec2Client sdk, String vpc) {
         sdk.deleteVpc(request -> request.vpcId(vpc));
         await("Packet VPC network removal").atMost(Duration.ofSeconds(30)).until(() ->
@@ -461,7 +468,7 @@ class Ec2PublicPeerPacketIntegrationTest {
                         ContainerStorageHelper.RESOURCE_ID_LABEL + "=" + vpc)).exec().isEmpty());
     }
 
-    private String packetGroup(Ec2Client sdk, String vpc, String name) {
+    String packetGroup(Ec2Client sdk, String vpc, String name) {
         String group = sdk.createSecurityGroup(request -> request.vpcId(vpc)
                 .groupName("nat-peer-" + name).description("NAT peer packet validation")).groupId();
         cleanup.addFirst(() -> sdk.deleteSecurityGroup(request -> request.groupId(group)));
@@ -477,8 +484,8 @@ class Ec2PublicPeerPacketIntegrationTest {
         return launch(sdk, subnet, group, address, userData, true);
     }
 
-    private String launch(Ec2Client sdk, String subnet, String group, String address, String userData,
-                          boolean publicAddress) {
+    String launch(Ec2Client sdk, String subnet, String group, String address, String userData,
+                  boolean publicAddress) {
         String id = sdk.runInstances(request -> request.imageId("ami-public-peers").instanceType("t3.micro")
                 .networkInterfaces(eni -> eni.deviceIndex(0).subnetId(subnet).groups(group)
                         .privateIpAddress(address).associatePublicIpAddress(publicAddress))

@@ -7588,7 +7588,8 @@ floci populates:
   documents those members as "Default: The same as source", "Default: The same DB instance class as the original DB
   instance" and "Default: Inherits the value from the source DB instance", and the request condition key table reads
   that as its `sourceMembers`. A `RestoreDBInstanceFromDBSnapshot` leaving its `Iops` out has the snapshot's for
-  `rds:Piops`, `0` where it has none: "If this parameter isn't specified, the IOPS value is taken from the backup." The
+  `rds:Piops`, `0` where it has none: "If this parameter isn't specified, the IOPS value is taken from the backup." One
+  on `io1` or `io2` whose IOPS were not kept gives no `rds:Piops`. The
   snapshot of a cluster has no class to give, and no IOPS here. A restore that gives an `Engine` is
   checked with its source's all the same, as the DB instance it makes is of that engine. Any other member left out gives no key,
   except on a `RestoreDBInstanceToPointInTime` naming its source by `SourceDBInstanceIdentifier`, which is checked on

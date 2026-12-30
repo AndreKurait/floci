@@ -407,7 +407,7 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown, A
     public void removeImages(Set<String> kept) {
         try {
             for (Image image : images(Map.of(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT))) {
-                if (!kept.contains(image.getId())) {
+                if (!kept.contains(image.getId()) && !FlociOwnership.keptByAnotherState(config, image.getLabels())) {
                     removeImage(image.getId());
                 }
             }

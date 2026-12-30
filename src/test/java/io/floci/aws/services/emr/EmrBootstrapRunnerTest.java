@@ -475,6 +475,19 @@ class EmrBootstrapRunnerTest {
         verify(lifecycle, never()).removeImage(IMAGE_ID);
     }
 
+    // Catches: a start on the same port that removes the images of the clusters another state directory keeps.
+    @Test
+    void theImagesAnotherStateDirectoryKeepsStay() {
+        Image other = mock(Image.class);
+        when(other.getId()).thenReturn(IMAGE_ID);
+        when(other.getLabels()).thenReturn(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
+        when(docker.listImagesCmd().withLabelFilter(anyMap()).exec()).thenReturn(List.of(other));
+
+        runner.removeImages(Set.of());
+
+        verify(lifecycle, never()).removeImage(anyString());
+    }
+
     // Catches: a closed account's bootstrap runs on, or is taken for over while it may still leave its image.
     @Test
     void aPurgeStopsTheAccountsBootstrapAndIsNotOverWhileThatEnds() {
