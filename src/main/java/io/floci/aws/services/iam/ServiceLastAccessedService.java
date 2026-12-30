@@ -10,7 +10,6 @@ import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -60,28 +59,30 @@ public class ServiceLastAccessedService {
 
     /**
      * Records a completed job for {@code arn} together with the report it produced, and returns
-     * it. The report is computed by the caller and stored here, because AWS fixes a report at
-     * generation time and the {@code Get*} operations only retrieve it. There is no work left to
-     * defer, so the creation and completion timestamps are the same instant.
+     * it. {@code generatedBy} is who asked for it and may read it. The report is computed by the
+     * caller and stored here, because AWS fixes a report at generation time and the {@code Get*}
+     * operations only retrieve it. There is no work left to defer, so the creation and completion
+     * timestamps are the same instant.
      */
-    public ServiceLastAccessedJob generate(String accountId, String arn, String granularity,
-                                           List<String> serviceNamespaces,
+    public ServiceLastAccessedJob generate(String accountId, String generatedBy, String arn,
+                                           String granularity, List<String> serviceNamespaces,
                                            List<ServiceLastAccessedEntity> entities) {
         validateGranularity(granularity);
         Instant now = Instant.now();
         // jobIDType is min 36 / max 36, which is exactly a UUID string.
         ServiceLastAccessedJob job = new ServiceLastAccessedJob(UUID.randomUUID().toString(), arn,
-                granularity == null ? DEFAULT_GRANULARITY : granularity, now, now,
+                granularity == null ? DEFAULT_GRANULARITY : granularity, generatedBy, now, now,
                 serviceNamespaces, entities);
         jobs.put(accountId, job);
         return job;
     }
 
-    public ServiceLastAccessedJob get(String accountId, String jobId) {
-        return jobs.get(accountId, jobId);
-    }
-
-    public Optional<ServiceLastAccessedJob> find(String accountId, String jobId) {
-        return jobs.find(accountId, jobId);
+    /**
+     * The job {@code reader} generated: "The JobId returned by GenerateServiceLastAccessedDetail must be used by the
+     * same role within a session, or by the same user". To anybody else of the account it does not exist, as AWS's
+     * evaluation suite records it. A job stored before Floci kept who generated it is read by its account.
+     */
+    public ServiceLastAccessedJob get(String accountId, String jobId, String reader) {
+        return jobs.get(accountId, jobId, job -> job.getGeneratedBy() == null || job.getGeneratedBy().equals(reader));
     }
 }
