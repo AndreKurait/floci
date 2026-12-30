@@ -202,19 +202,14 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
     /** Those the workgroup has stay as they are, and one whom it has not any more comes with his password. */
     @Test
     void aRestoreBringsBackTheUsersThatTheWorkgroupHasNotAnyMore() throws SQLException {
-        executeAndWait("CREATE USER rt_returns PASSWORD 'Returns123'");
-        executeAndWait("CREATE USER rt_stays PASSWORD 'Before123'");
-        executeAndWait("CREATE TABLE sl_owned (id int)");
-        executeAndWait("INSERT INTO sl_owned VALUES (1), (2)");
-        executeAndWait("ALTER TABLE sl_owned OWNER TO rt_returns");
-        executeAndWait("GRANT SELECT ON sl_owned TO rt_stays");
+        asAdmin("CREATE USER rt_returns PASSWORD 'Returns123'", "CREATE USER rt_stays PASSWORD 'Before123'",
+                "CREATE TABLE sl_owned (id int)", "INSERT INTO sl_owned VALUES (1), (2)",
+                "ALTER TABLE sl_owned OWNER TO rt_returns", "GRANT SELECT ON sl_owned TO rt_stays");
         RestAssuredJsonUtils.awsAction("RedshiftServerless", "CreateSnapshot", """
                 {"namespaceName":"%s","snapshotName":"rt-users"}
                 """.formatted(NAMESPACE)).then().statusCode(200);
         try {
-            executeAndWait("DROP TABLE sl_owned");
-            executeAndWait("DROP USER rt_returns");
-            executeAndWait("ALTER USER rt_stays PASSWORD 'After1234'");
+            asAdmin("DROP TABLE sl_owned", "DROP USER rt_returns", "ALTER USER rt_stays PASSWORD 'After1234'");
 
             RestAssuredJsonUtils.awsAction("RedshiftServerless", "RestoreFromSnapshot", """
                     {"namespaceName":"%s","workgroupName":"%s","snapshotName":"rt-users"}
@@ -225,22 +220,20 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
             assertThrows(SQLException.class, () -> JdbcConnections.open(jdbcUrl(), "rt_stays", "Before123"));
         } finally {
             service.deleteSnapshot("rt-users", REGION);
-            executeAndWait("DROP TABLE IF EXISTS sl_owned");
-            executeAndWait("DROP USER IF EXISTS rt_returns, rt_stays");
+            asAdmin("DROP TABLE IF EXISTS sl_owned", "DROP USER IF EXISTS rt_returns, rt_stays");
         }
     }
 
     /** Else what he wrote before he was one, or somebody else of his name, would run with all rights. */
     @Test
     void aUserOfTheSnapshotDoesNotBecomeASuperuserOfHisName() throws SQLException {
-        executeAndWait("CREATE USER rt_root PASSWORD 'Root12345'");
-        executeAndWait("CREATE TABLE sl_root (id int)");
-        executeAndWait("ALTER TABLE sl_root OWNER TO rt_root");
+        asAdmin("CREATE USER rt_root PASSWORD 'Root12345'", "CREATE TABLE sl_root (id int)",
+                "ALTER TABLE sl_root OWNER TO rt_root");
         RestAssuredJsonUtils.awsAction("RedshiftServerless", "CreateSnapshot", """
                 {"namespaceName":"%s","snapshotName":"rt-root"}
                 """.formatted(NAMESPACE)).then().statusCode(200);
         try {
-            executeAndWait("ALTER USER rt_root SUPERUSER");
+            asAdmin("ALTER USER rt_root SUPERUSER");
 
             RestAssuredJsonUtils.awsAction("RedshiftServerless", "RestoreFromSnapshot", """
                     {"namespaceName":"%s","workgroupName":"%s","snapshotName":"rt-root"}
@@ -256,8 +249,17 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
             }
         } finally {
             service.deleteSnapshot("rt-root", REGION);
-            executeAndWait("DROP TABLE IF EXISTS sl_root");
-            executeAndWait("DROP USER IF EXISTS rt_root, rt_root_of_dump");
+            asAdmin("DROP TABLE IF EXISTS sl_root", "DROP USER IF EXISTS rt_root, rt_root_of_dump");
+        }
+    }
+
+    /** On the endpoint: the Data API runs a statement as the caller's own user, who may not create others. */
+    private void asAdmin(String... statements) throws SQLException {
+        try (Connection connection = connect("admin", ADMIN_PASSWORD);
+             Statement statement = connection.createStatement()) {
+            for (String sql : statements) {
+                statement.execute(sql);
+            }
         }
     }
 
