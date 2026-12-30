@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -110,8 +111,10 @@ class S3PostEncryptionContextTest {
         fields.put("x-amz-security-token", "form-token");
         fields.put("x-amz-server-side-encryption", "aws:kms");
         fields.put("x-amz-server-side-encryption-aws-kms-key-id", keyArn);
-        fields.put("policy", Base64.getEncoder().encodeToString(
-                "{\"conditions\":[]}".getBytes(StandardCharsets.UTF_8)));
+        String conditions = fields.keySet().stream().map(name -> "[\"starts-with\",\"$" + name + "\",\"\"]")
+                .collect(Collectors.joining(","));
+        fields.put("policy", Base64.getEncoder().encodeToString(("{\"expiration\":\"2099-01-01T00:00:00Z\","
+                + "\"conditions\":[" + conditions + "]}").getBytes(StandardCharsets.UTF_8)));
         String boundary = "post-encryption-context";
         StringBuilder form = new StringBuilder();
         fields.forEach((name, value) -> form.append("--").append(boundary)

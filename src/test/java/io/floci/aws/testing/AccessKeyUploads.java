@@ -26,6 +26,14 @@ import static io.restassured.RestAssured.given;
  */
 public final class AccessKeyUploads {
 
+    /**
+     * The conditions a POST policy names the form's signing fields with, whatever their values: every field of a form
+     * but its signature "must appear in the list of conditions".
+     */
+    public static final String SIGNING_FIELD_CONDITIONS = """
+            ["starts-with","$x-amz-algorithm",""],["starts-with","$x-amz-credential",""],\
+            ["starts-with","$x-amz-date",""]""";
+
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC);
     private static final DateTimeFormatter AMZ_DATE =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
@@ -66,8 +74,9 @@ public final class AccessKeyUploads {
         Instant now = Instant.now();
         String date = DATE.format(now);
         String policy = Base64.getEncoder().encodeToString("""
-                {"expiration":"%s","conditions":[{"bucket":"%s"},{"key":"%s"}]}
-                """.formatted(now.plus(Duration.ofHours(1)), bucket, objectKey).getBytes(StandardCharsets.UTF_8));
+                {"expiration":"%s","conditions":[{"bucket":"%s"},{"key":"%s"},%s]}
+                """.formatted(now.plus(Duration.ofHours(1)), bucket, objectKey,
+                SIGNING_FIELD_CONDITIONS).getBytes(StandardCharsets.UTF_8));
         String signature;
         try {
             signature = HexFormat.of().formatHex(SigV4RequestValidator.hmacSha256(

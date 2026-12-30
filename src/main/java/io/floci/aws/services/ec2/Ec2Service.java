@@ -19299,20 +19299,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (accountId == null || region == null || vpcId == null || subnetId == null || serviceName == null) {
             return List.of();
         }
-        // Asked for every request of an instance, and most VPCs have no such endpoint: their route tables are not read.
-        Predicate<String> inRegion = key -> key.startsWith(region + "::");
-        List<VpcEndpoint> gateways = AccountAwareStorageBackend.scanInAccount(vpcEndpoints, accountId, inRegion).stream()
+        String regionPrefix = key(region, "");
+        List<VpcEndpoint> gateways = AccountAwareStorageBackend.scanInAccount(vpcEndpoints, accountId,
+                        k -> k.startsWith(regionPrefix)).stream()
                 .filter(endpoint -> region.equals(endpoint.getRegion()) && vpcId.equals(endpoint.getVpcId())
                         && serviceName.equals(endpoint.getServiceName())
                         && "Gateway".equalsIgnoreCase(endpoint.getVpcEndpointType())
                         && "available".equals(endpoint.getState())
-                        && endpoint.getRouteTableIds() != null)
+                        && endpoint.getRouteTableIds() != null && !endpoint.getRouteTableIds().isEmpty())
                 .toList();
         if (gateways.isEmpty()) {
             return gateways;
         }
-        List<RouteTable> vpcTables = AccountAwareStorageBackend.scanInAccount(routeTables, accountId, inRegion).stream()
-                .filter(table -> region.equals(table.getRegion()) && vpcId.equals(table.getVpcId()))
+        List<RouteTable> vpcTables = routeTablesInRegion(accountId, region)
+                .filter(table -> vpcId.equals(table.getVpcId()))
                 .toList();
         Set<String> tables = VpcRoutes.applicableTables(vpcId, List.of(subnetId), vpcTables).stream()
                 .map(RouteTable::getRouteTableId)
@@ -25097,17 +25097,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ensureDefaultResources(region);
         requireSupportedFilters(filterNames(filters), DESCRIBE_ROUTE_TABLES_FILTER_NAMES);
         String safeAccount = accountId != null ? accountId : callerAccountId();
-        List<RouteTable> accountRouteTables = routeTables instanceof AccountAwareStorageBackend<RouteTable> aware
-                ? aware.scanForAccount(safeAccount, k -> true)
-                : routeTables.scan(k -> true);
         Map<String, String> targetStates = new HashMap<>();
         Map<String, Set<String>> attachedByRegion = new HashMap<>();
-        return accountRouteTables.stream()
-                .filter(rt -> rt.getRegion().equals(region))
+        return routeTablesInRegion(safeAccount, region)
                 .filter(rt -> routeTableIds.isEmpty() || routeTableIds.contains(rt.getRouteTableId()))
                 .map(rt -> resolveRouteStates(safeAccount, rt, targetStates, attachedByRegion))
                 .filter(rt -> matchesFilters(rt, filters, region))
                 .collect(Collectors.toList());
+    }
+
+    private Stream<RouteTable> routeTablesInRegion(String accountId, String region) {
+        String regionPrefix = key(region, "");
+        return AccountAwareStorageBackend.scanInAccount(routeTables, accountId, k -> k.startsWith(regionPrefix)).stream()
+                .filter(table -> region.equals(table.getRegion()));
     }
 
     /**

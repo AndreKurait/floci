@@ -1054,7 +1054,9 @@ class CloudFormationServiceRollbackTest {
         stack.setRegion(REGION);
         stack.setStatus("UPDATE_COMPLETE");
         stack.setTemplateBody("""
-                {"Resources": {
+                {"Conditions": {"Enabled": {"Fn::Equals": ["yes", "no"]}}, "Resources": {
+                  "Reader": {"Type": "AWS::SQS::Queue",
+                             "Metadata": {"endpoint": {"Fn::If": ["Enabled", {"Ref": "Listener"}, "none"]}}},
                   "Listener": {"Type": "AWS::ElasticLoadBalancingV2::Listener",
                                "Properties": {"DefaultActions": [{"Type": "forward",
                                    "TargetGroupArn": {"Ref": "TargetGroup"}}]}},
@@ -1065,7 +1067,8 @@ class CloudFormationServiceRollbackTest {
                 "CREATE_COMPLETE");
         StackResource targetGroup = resource("TargetGroup", "target-group-arn",
                 "AWS::ElasticLoadBalancingV2::TargetGroup", "CREATE_COMPLETE");
-        for (StackResource resource : new StackResource[] {listener, targetGroup}) {
+        StackResource reader = resource("Reader", "queue-url", "AWS::SQS::Queue", "CREATE_COMPLETE");
+        for (StackResource resource : List.of(reader, listener, targetGroup)) {
             stack.getResources().put(resource.getLogicalId(), resource);
         }
         when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
@@ -1073,6 +1076,7 @@ class CloudFormationServiceRollbackTest {
         service.deleteStackResources(stack, REGION, ACCOUNT);
 
         InOrder deletes = inOrder(provisioner);
+        deletes.verify(provisioner).delete(reader, REGION);
         deletes.verify(provisioner).delete(listener, REGION);
         deletes.verify(provisioner).delete(targetGroup, REGION);
         assertEquals("DELETE_COMPLETE", stack.getStatus());
