@@ -412,6 +412,36 @@ class Ec2InstanceCfnProvisionerTest {
                 anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), any());
     }
 
+    /** An existing interface has groups of its own, whichever names it, so the instance's would be left out. */
+    @Test
+    void groupsBesideTheExistingInterfaceOfALaunchTemplateAreRefusedUnlessTheStackGoesBack() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+        LaunchTemplateData.NetworkInterface primary = new LaunchTemplateData.NetworkInterface();
+        primary.setDeviceIndex(0);
+        primary.setNetworkInterfaceId("eni-1");
+        templateVersion("lt-1", "1").setNetworkInterfaces(List.of(primary));
+        String template = """
+                {"ImageId":"ami-1",%s"LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"1"}}
+                """;
+        JsonNode withGroups = props(template.formatted("\"SecurityGroupIds\":[\"sg-1\"],"));
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("Server"), withGroups, ctx()));
+
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("Network interfaces and an instance-level security groups may not be specified on the same request",
+                error.getMessage());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+
+        provisioner.provision(resource("Server"), props(template.formatted("")), ctx());
+        provisioner.provision(resource("Server"), withGroups,
+                ProvisionContexts.goingBack("AWS::EC2::Instance", null, null, withGroups));
+
+        runInstancesWithAnyArguments(verify(ec2, times(2)));
+    }
+
     @Test
     void conflictingGroupsFailAnUpdateOnlyWhenItLaunchesAReplacement() throws Exception {
         Instance prior = stubLaunches("i-1").getFirst();

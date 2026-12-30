@@ -494,6 +494,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 privateIpAddress = LaunchAddresses.primary(placed);
                 associatePublicIp = placed.getAssociatePublicIpAddress();
                 existingInterface = placed.getNetworkInterfaceId();
+                // It has groups of its own, so the instance's would be left out of the launch.
+                Ec2LaunchTemplateInputs.validateInstanceGroups(!ctx.takesFormerValues()
+                        && (declaresGroups(props, "SecurityGroupIds", engine)
+                        || declaresGroups(props, "SecurityGroups", engine)), declaredText(existingInterface) != null);
                 deleteInterface = placed.getDeleteOnTermination();
             }
             addresses = addresses.from(ltData, placed);
