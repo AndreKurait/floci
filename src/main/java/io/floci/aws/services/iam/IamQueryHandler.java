@@ -2842,10 +2842,26 @@ public class IamQueryHandler {
         // Already sorted and expanded, including the wildcard and NotAction grants that name no
         // namespace of their own.
         List<String> granted = policyEvaluator.servicesGrantedBy(target.policyDocuments());
-        ServiceLastAccessedJob job = serviceLastAccessedService.generate(accountId, arn,
+        ServiceLastAccessedJob job = serviceLastAccessedService.generate(accountId, reportReader(accountId), arn,
                 params.getFirst("Granularity"), granted, target.entities());
         return Response.ok(AwsQueryResponse.envelope("GenerateServiceLastAccessedDetails", AwsNamespaces.IAM,
                 new XmlBuilder().elem("JobId", job.getJobId()).build())).build();
+    }
+
+    /**
+     * Who signs the request, as the one a report is generated for and read by: a user or, whatever its session, a role
+     * by its unique ID, and the account for its root user, whom a key IAM does not hold acts as.
+     */
+    private String reportReader(String accountId) {
+        IamService.CallerArns caller = iamService.resolveCallerArns(requestContext.getAccessKeyId()).orElse(null);
+        if (caller == null) {
+            return accountId;
+        }
+        if (caller.userId() == null) {
+            return caller.principalArn();
+        }
+        return IamService.CallerArns.TYPE_ASSUMED_ROLE.equals(caller.principalType())
+                ? caller.userId().split(":", 2)[0] : caller.userId();
     }
 
     /**
@@ -2858,8 +2874,8 @@ public class IamQueryHandler {
                                                          String authorization) {
         String jobId = validatedJobId(params);
         validatePagingInputs("GetServiceLastAccessedDetails", params);
-        ServiceLastAccessedJob job = serviceLastAccessedService.get(
-                accountResolver.resolve(authorization), jobId);
+        String accountId = accountResolver.resolve(authorization);
+        ServiceLastAccessedJob job = serviceLastAccessedService.get(accountId, jobId, reportReader(accountId));
         Page<String> page = paginate("GetServiceLastAccessedDetails", job.getServiceNamespaces(), Function.identity(), params);
         XmlBuilder xml = new XmlBuilder()
                 .elem("JobStatus", "COMPLETED")
@@ -3116,8 +3132,8 @@ public class IamQueryHandler {
         String jobId = validatedJobId(params);
         String namespace = requireParam(params, "ServiceNamespace");
         validatePagingInputs("GetServiceLastAccessedDetailsWithEntities", params);
-        ServiceLastAccessedJob job = serviceLastAccessedService.get(
-                accountResolver.resolve(authorization), jobId);
+        String accountId = accountResolver.resolve(authorization);
+        ServiceLastAccessedJob job = serviceLastAccessedService.get(accountId, jobId, reportReader(accountId));
         requireReadableNamespace(namespace, job);
         // The report named the services it covers, so an entity is only reported for one of those.
         List<ServiceLastAccessedEntity> reported = job.getServiceNamespaces().contains(namespace)
