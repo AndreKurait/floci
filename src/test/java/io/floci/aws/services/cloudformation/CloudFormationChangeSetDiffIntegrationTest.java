@@ -18,7 +18,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import static io.floci.aws.services.cloudformation.SsmParameterTestSupport.deleteParameter;
 import static io.floci.aws.services.cloudformation.SsmParameterTestSupport.putParameter;
 import static io.floci.aws.testing.CfnRequests.cfn;
 import static io.floci.aws.testing.CfnRequests.physicalIdUnauthenticated;
@@ -1315,22 +1314,31 @@ class CloudFormationChangeSetDiffIntegrationTest {
         assertEquals(kept, gateway.equals(physicalIdUnauthenticated(stackName, "R")));
     }
 
+    /** The stack keeps what a parameter in Parameter Store had, and nothing of a secret. */
     @Test
-    void aCreateOnlyValueReplacesAlsoWhereAnotherPropertyReadWhatIsGone() {
+    void aCreateOnlyValueReplacesAlsoWhereAnotherPropertyReadASecretThatIsGone() {
         String stackName = "cs-diff-gone-description";
         stacksToDelete.add(stackName);
         String type = "AWS::EC2::TransitGateway";
-        putParameter(stackName);
-        createStack(stackName, template(type, READS_ASN + ",\"Description\":\"{{resolve:ssm:" + stackName + "}}\"",
-                ASN.formatted("64512")));
+        secret("CreateSecret", "{\"Name\":\"" + stackName + "\",\"SecretString\":\"old\"}");
+        String description = ",\"Description\":\"{{resolve:secretsmanager:" + stackName + "}}\"";
+        createStack(stackName, template(type, READS_ASN + description, ASN.formatted("64512")));
         String gateway = physicalIdUnauthenticated(stackName, "R");
-        deleteParameter(stackName);
+        secret("DeleteSecret", "{\"SecretId\":\"" + stackName + "\",\"ForceDeleteWithoutRecovery\":true}");
 
         String next = template(type, READS_ASN + ",\"Description\":\"new\"", ASN.formatted("64514"));
         cfn("UpdateStack", stackName).formParam("TemplateBody", next).when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
         assertNotEquals(gateway, physicalIdUnauthenticated(stackName, "R"));
+    }
+
+    private static void secret(String action, String body) {
+        given().contentType("application/x-amz-json-1.1")
+                .header("Authorization",
+                        "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/secretsmanager/aws4_request")
+                .header("X-Amz-Target", "secretsmanager." + action).body(body)
+                .when().post("/").then().statusCode(200);
     }
 
     /** ResourceChange.Scope and Details are documented "for the Modify action" only. */

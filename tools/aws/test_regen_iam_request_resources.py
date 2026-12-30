@@ -5455,7 +5455,6 @@ NODE_FORMATS = {"document": "arn:${Partition}:ssm:${Region}:${Account}:document/
                 "instance": "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}",
                 "managed-instance": "arn:${Partition}:ssm:${Region}:${Account}:managed-instance/${InstanceId}"}
 NODE_ACTIONS = {"ssm:CreateAssociation": list(NODE_FORMATS), "ssm:DeregisterManagedInstance": ["managed-instance"]}
-NODE_PREFIXES = {"instance": "i-", "managed-instance": "mi-"}
 
 
 def node_model():
@@ -5494,6 +5493,20 @@ def test_mixed_json_targets_keep_the_named_document_and_derive_disjoint_prefixes
     ssm["shapes"]["AnyNode"]["pattern"] = r"(^i-\w{17}$)|(^other-\w{17}$)"
     with pytest.raises(ValueError, match="unambiguous"):
         r.patterned_id_prefixes({"ssm": ssm}, formats, NODE_ACTIONS)
+
+
+def test_an_association_of_one_node_names_it_by_the_instance_id_with_each_types_prefix():
+    models, prefixes = {"ssm": node_model()}, {"instance": "i-", "managed-instance": "mi-"}
+    node = {"types": ["instance", "managed-instance"], "through": "InstanceId", "prefixes": prefixes}
+    assert r.with_node_ids([], "ssm:CreateAssociation", list(NODE_FORMATS), prefixes, models) == [node]
+    # Not where the reference lets the action act on one of the two alone.
+    assert r.with_node_ids([], "ssm:CreateAssociation", ["document", "instance"], prefixes, models) == []
+    # Nor for a member whose id shape takes one type's ids alone.
+    assert r.with_node_ids([], "ssm:DeregisterManagedInstance", ["managed-instance"], prefixes, models) == []
+    table = json.loads(r.OUTPUT.read_text())["operations"]
+    for operation in ("CreateAssociation", "DescribeInstanceAssociationsStatus",
+                      "DescribeEffectiveInstanceAssociations", "DescribeInstancePatches", "UpdateAssociationStatus"):
+        assert {**node, "apis": ["json/2014-11-06"]} in table["ssm:" + operation]["resources"]
 
 
 def test_send_command_checks_the_instances_it_names_beside_its_document():
@@ -9705,6 +9718,8 @@ def test_the_vendored_ec2_examples_give_tag_calls_the_endpoint_prefix_and_leave_
         r.id_targets("ec2:DeleteVpcEndpoints", ["vpc-endpoint"], formats, models, known)
 
 
+SSM_NODE_PREFIXES = {"instance": "i-", "managed-instance": "mi-"}
+SSM_SESSION_TARGET = {"types": ["instance", "managed-instance"], "through": "Target", "prefixes": SSM_NODE_PREFIXES}
 SSM_SESSION_FORMATS = {
     "document": "arn:${Partition}:ssm:${Region}:${Account}:document/${DocumentName}",
     "instance": "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}",
@@ -9739,32 +9754,27 @@ def test_start_session_names_both_the_document_and_the_node_target(session_model
     # prefix the guide gives and the actions on a managed node alone give the managed-instance type.
     operation = "ssm:StartSession"
     upstream = {"action": operation, "types": list(SSM_SESSION_FORMATS)}
-    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, NODE_PREFIXES)["resources"] == [
+    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models,
+                       SSM_NODE_PREFIXES)["resources"] == [
         {"type": "document", "fill": {"DocumentName": "DocumentName"}, "defaults": {"DocumentName": "document"}},
-        {"types": ["instance", "managed-instance"], "through": "Target"},
+        SSM_SESSION_TARGET,
     ]
 
 
-def test_connection_status_names_the_node_target(session_models: dict[str, dict]) -> None:
+def test_connection_status_names_the_node_its_target_ids(session_models: dict[str, dict]) -> None:
     operation = "ssm:GetConnectionStatus"
     upstream = {"action": operation, "types": ["instance", "managed-instance", "task"]}
-    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, NODE_PREFIXES)["resources"] == [
-        {"types": ["instance", "managed-instance"], "through": "Target"},
-    ]
+    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models,
+                       SSM_NODE_PREFIXES)["resources"] == [SSM_SESSION_TARGET]
 
 
-def test_a_managed_node_target_needs_the_reference_and_the_model_prefix(session_models: dict[str, dict]) -> None:
+def test_a_session_target_needs_the_id_prefixes_the_guide_tells_nodes_apart_by(
+        session_models: dict[str, dict]) -> None:
     operation = "ssm:GetConnectionStatus"
-    # The reference does not let the action act on a managed node: only the EC2 instance is read.
-    upstream = {"action": operation, "types": ["instance", "task"]}
-    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, NODE_PREFIXES)["resources"] == [
-        {"types": ["instance"], "through": "Target"},
-    ]
-    # No prefix ties the guide's to the managed-instance type: only the EC2 instance is read.
     upstream = {"action": operation, "types": ["instance", "managed-instance", "task"]}
-    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, {})["resources"] == [
-        {"types": ["instance"], "through": "Target"},
-    ]
+    for prefixes in ({"instance": "i-"}, {"instance": "i-", "managed-instance": "hy-"}, {}):
+        with pytest.raises(ValueError, match="not the guide's"):
+            r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, prefixes)
 
 
 def test_session_evidence_does_not_apply_to_another_ssm_target(session_models: dict[str, dict]) -> None:
@@ -9815,39 +9825,33 @@ def node_models(with_targets_example: bool = True) -> dict[str, dict]:
     }}
 
 
+NODE_ID = {"types": ["instance", "managed-instance"], "through": "InstanceId", "prefixes": SSM_NODE_PREFIXES}
+NODE_TARGETS = {**NODE_ID, "through": "Targets[].Values[]", "when": {"Targets[].Key": ["InstanceIds", "instanceids"]}}
+
+
 def test_an_associations_instance_id_and_instance_id_targets_name_its_node() -> None:
-    # The guide's hybrid prefix, the types' prefixes and the reference's two types agree: the InstanceId and each
-    # value of a Targets entry keyed InstanceIds name the node, as either type by its prefix.
-    source = r.load_permission_source("ssm")
-    resources = r.node_id_members([], "ssm:CreateAssociation", source,
-                                  ["association", "document", "instance", "managed-instance"], node_models(), None,
-                                  NODE_PREFIXES)
-    assert resources == [
-        {"types": ["instance", "managed-instance"], "through": "InstanceId"},
-        {"types": ["instance", "managed-instance"], "through": "Targets[].Values[]",
-         "when": {"Targets[].Key": ["InstanceIds", "instanceids"]}},
-    ]
+    # The InstanceId and each value of a Targets entry keyed InstanceIds name the node, of the type its prefix gives.
+    types = ["association", "document", "instance", "managed-instance"]
+    assert r.with_node_ids([], "ssm:CreateAssociation", types, SSM_NODE_PREFIXES, node_models()) == [
+        NODE_ID, NODE_TARGETS]
+    # No example gives the key node ids are targeted by: a tag key names no node, so Targets stays unread.
+    assert r.with_node_ids([], "ssm:CreateAssociation", types, SSM_NODE_PREFIXES,
+                           node_models(with_targets_example=False)) == [NODE_ID]
 
 
-def test_node_id_members_need_both_types_a_targets_example_and_leave_other_rules_theirs() -> None:
-    source = r.load_permission_source("ssm")
-    # The reference lets the action act on no managed node: nothing is added.
-    assert r.node_id_members([], "ssm:CreateAssociation", source, ["association", "document", "instance"],
-                             node_models(), None, NODE_PREFIXES) == []
-    # The actions give the managed node no prefix, or another than the guide's: nothing is added.
-    for prefixes in {}, {"instance": "i-", "managed-instance": "other-"}:
-        assert r.node_id_members([], "ssm:CreateAssociation", source, ["instance", "managed-instance"],
-                                 node_models(), None, prefixes) == []
-    # No example gives the key node IDs are targeted by: a tag key names no node, so Targets stays unread.
-    assert r.node_id_members([], "ssm:CreateAssociation", source, ["instance", "managed-instance"],
-                             node_models(with_targets_example=False), None, NODE_PREFIXES) == [
-        {"types": ["instance", "managed-instance"], "through": "InstanceId"}]
-    # SendCommand's InstanceIds are read as targets already; only its Targets entries are added.
-    targets = {"member": "InstanceIds[]", "query": "InstanceIds", "prefixes": NODE_PREFIXES}
-    assert r.node_id_members([], "ssm:SendCommand", source, ["document", "instance", "managed-instance"],
-                             node_models(), targets, NODE_PREFIXES) == [
-        {"types": ["instance", "managed-instance"], "through": "Targets[].Values[]",
-         "when": {"Targets[].Key": ["InstanceIds", "instanceids"]}}]
+def test_node_ids_need_both_types_and_leave_the_operations_targets_theirs() -> None:
+    # The reference lets the action act on no managed node, or the actions give it no prefix, or one the id's shape
+    # does not take: nothing is added.
+    for types, prefixes in ((["association", "document", "instance"], SSM_NODE_PREFIXES),
+                            (["instance", "managed-instance"], {}),
+                            (["instance", "managed-instance"], {"instance": "i-", "managed-instance": "other-"})):
+        assert r.with_node_ids([], "ssm:CreateAssociation", types, prefixes, node_models()) == []
+    # A list of node ids is read as one of them is, unless the operation's targets read it.
+    types = ["document", "instance", "managed-instance"]
+    targets = {"member": "InstanceIds[]", "query": "InstanceIds", "prefixes": SSM_NODE_PREFIXES}
+    assert r.with_node_ids([], "ssm:SendCommand", types, SSM_NODE_PREFIXES, node_models(), targets) == [NODE_TARGETS]
+    assert r.with_node_ids([], "ssm:SendCommand", types, SSM_NODE_PREFIXES, node_models()) == [
+        {**NODE_ID, "through": "InstanceIds[]"}, NODE_TARGETS]
 
 
 def test_start_session_requires_an_account_owned_default_in_the_policy(session_models: dict[str, dict]) -> None:
@@ -9857,7 +9861,7 @@ def test_start_session_requires_an_account_owned_default_in_the_policy(session_m
     with pytest.raises(ValueError, match="no account-owned default document"):
         r.session_permissions([{"type": "document", "fill": {"DocumentName": "DocumentName"}}],
                               operation, source, list(SSM_SESSION_FORMATS),
-                              SSM_SESSION_FORMATS, session_models, NODE_PREFIXES)
+                              SSM_SESSION_FORMATS, session_models, SSM_NODE_PREFIXES)
 
 
 def created_model(operation: str, request: dict[str, str], output: str, answered: dict[str, str]) -> dict:

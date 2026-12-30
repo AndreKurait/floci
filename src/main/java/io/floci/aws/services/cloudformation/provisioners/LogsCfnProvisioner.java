@@ -55,7 +55,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
 
     private static final int LOG_GROUP_NAME_MAX_LENGTH = 512;
     private static final String DEFAULT_LOG_GROUP_CLASS = "STANDARD";
-    private static final String SNAPSHOT = CfnRollback.LOG_GROUP_UPDATE_SNAPSHOT_ATTR;
+    private static final String SNAPSHOT_ATTR = CfnRollback.LOG_GROUP_UPDATE_SNAPSHOT_ATTR;
     private static final String RESOURCE_POLICY = "resourcePolicy";
     private static final String KMS_KEY = "kmsKeyId";
     private static final String DELETION_PROTECTION = "deletionProtection";
@@ -96,13 +96,13 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT);
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT);
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
@@ -112,7 +112,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
      */
     @Override
     public boolean retainsFailedUpdateState(StackResource resource) {
-        return resource.getAttributes().containsKey(SNAPSHOT);
+        return resource.getAttributes().containsKey(SNAPSHOT_ATTR);
     }
 
     /**
@@ -128,11 +128,11 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
         }
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
         if (snapshot == null) {
             return true;
         }
-        if (CfnRollback.undoCreatedByUpdate(resource, snapshot, SNAPSHOT, null, this::deleteCreatedByUpdate)) {
+        if (CfnRollback.undoCreatedByUpdate(resource, snapshot, SNAPSHOT_ATTR, null, this::deleteCreatedByUpdate)) {
             return true;
         }
         String name = CfnRollback.snapshotText(snapshot, "logGroupName");
@@ -169,13 +169,13 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             reconcileRetention(name, retention.isNumber() ? retention.intValue() : null, region);
         }
         MovedTags.restore(resource, this::tagCalls);
-        resource.getAttributes().remove(SNAPSHOT);
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
         return true;
     }
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        r.getAttributes().remove(SNAPSHOT);
+        r.getAttributes().remove(SNAPSHOT_ATTR);
         if (ctx.isUpdate()) {
             // Rolling this update back undoes it alone; only ContinueUpdateRollback retries the
             // delete the last rollback could not make.
@@ -267,7 +267,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             String heldKey = setsKey || keyDropped ? logsService.logGroupKey(name, ctx.region()) : null;
             String key = setsKey
                     ? keys.requireDeclared(kmsKeyId, heldKey, logsService.buildArn(name, ctx.region())) : null;
-            r.getAttributes().put(SNAPSHOT, snapshot(name, held, heldKey,
+            r.getAttributes().put(SNAPSHOT_ATTR, snapshot(name, held, heldKey,
                     new Writes(retains, setsKey || keyDropped, protects || protectionDropped,
                             setsBearerTokens || bearerTokensDropped, writtenPolicy != null || policyDropped,
                             indexes && fieldIndexPolicy != null || indexDropped, protectsData),
@@ -336,7 +336,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(name);
         if (createdByUpdate) {
             // The group the update started from is gone, so this one is the update's to undo.
-            CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT);
+            CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT_ATTR);
         }
         // Written by earlier versions to tell a rename from a no-op; the engine decides that now.
         r.getAttributes().remove("FlociLogGroupNameMode");

@@ -5157,9 +5157,12 @@ public class CloudFormationService implements ResourceProvider {
         RollbackDeployment rollbackDeployment = null;
         boolean updateCommitted = false;
         Set<String> attemptedResourceIds = new LinkedHashSet<>(skips.resourceIds());
+        Map<String, StackResource> unknown = new HashMap<>();
         try {
             if (!isCreate) {
-                leaveUnknown(stack, recoverTypes(stack, region, logicalId -> true), templateBody, params, region);
+                recoverTypes(stack, region, logicalId -> true)
+                        .forEach(resource -> unknown.put(resource.getLogicalId(), resource));
+                leaveUnknown(stack, unknown.values(), templateBody, params, region);
                 recoverResourceOwnership(stack, region, accountId, false, Set.of());
                 deleteFailedCreates(stack, region);
                 previousState = snapshotForUpdate(stack);
@@ -5583,15 +5586,16 @@ public class CloudFormationService implements ResourceProvider {
                         resource.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
                     }
 
+                    String formerId;
                     synchronized (physicalIds) {
-                        physicalIds.put(logicalId, resource.getPhysicalId());
+                        formerId = physicalIds.put(logicalId, resource.getPhysicalId());
                         resourceAttrs.put(logicalId, resource.getAttributes());
                     }
 
                     if (!isCreate) {
                         // Before this resource counts as done, so whatever depends on it sees that it has changed, too.
                         synchronized (physicalIds) {
-                            addChangedDependents(resource, priorId, priorAttrs, sortedLogicalIds, resources,
+                            addChangedDependents(resource, formerId, priorAttrs, sortedLogicalIds, resources,
                                     templateIds, conditions, engine, changedResourceIds);
                         }
                     }
@@ -5647,6 +5651,7 @@ public class CloudFormationService implements ResourceProvider {
                     }
                     return null;
                 };
+                Map<String, StackResource> before = previousState.resources();
                 Object oneChange = new Object();
                 AtomicBoolean changeFailed = new AtomicBoolean();
                 Function<String, StackResource> provisionChanged = logicalId -> {
@@ -5654,6 +5659,12 @@ public class CloudFormationService implements ResourceProvider {
                     synchronized (physicalIds) {
                         if (!changedResourceIds.contains(logicalId) || skips.resourceIds().contains(logicalId)) {
                             return null;
+                        }
+                        StackResource skipped = unknown.remove(logicalId);
+                        if (skipped != null) {
+                            // It reads what this update moved, which the preview could not tell.
+                            before.remove(logicalId);
+                            leaveUnknown(stack, skipped);
                         }
                         held = stack.getResources().containsKey(logicalId);
                     }
@@ -6231,16 +6242,21 @@ public class CloudFormationService implements ResourceProvider {
         return unknown;
     }
 
-    /** Has an update make those of the {@code unknown} resources anew that it would change or delete. */
-    private void leaveUnknown(Stack stack, List<StackResource> unknown, String templateBody, Map<String, String> params,
-                              String region) {
+    /** Has an update make anew those that it would change or delete. The others stay {@code unknown}. */
+    private void leaveUnknown(Stack stack, Collection<StackResource> unknown, String templateBody,
+                              Map<String, String> params, String region) {
         if (unknown.isEmpty()) {
             return;
         }
         Set<String> changed = computeChangeSetChanges(updateTo(stack, templateBody, params), region, new HashMap<>())
                 .stream().map(ResourceChange::logicalResourceId).collect(Collectors.toSet());
-        unknown.stream().filter(resource -> changed.contains(resource.getLogicalId())
-                || dispatcher.requiresUpdateRecovery(resource)).forEach(resource -> leaveUnknown(stack, resource));
+        unknown.removeIf(resource -> {
+            boolean leaves = changed.contains(resource.getLogicalId()) || dispatcher.requiresUpdateRecovery(resource);
+            if (leaves) {
+                leaveUnknown(stack, resource);
+            }
+            return leaves;
+        });
     }
 
     private void leaveUnknown(Stack stack, StackResource resource) {

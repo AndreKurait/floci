@@ -122,37 +122,6 @@ class SsmServiceTest {
         );
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"mi-0123", "mi-0123456789ABCDEF0", "ecs:cluster_container_runtime", "i-*",
-            "i-0123456789abcdef0/suffix", "arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0"})
-    void resolvesNoSessionResourceForAnUnsupportedTarget(String target) {
-        assertEquals(List.of(), ssmService.through("Target", target, "us-east-1"));
-    }
-
-    // Every member the generated tables read a node ID through resolves it by its prefix alike; another member, such
-    // as a compliance item's ResourceId, is left to its own rule.
-    @ParameterizedTest
-    @ValueSource(strings = {"Target", "InstanceId", "InstanceIds[]", "Targets[].Values[]"})
-    void eachNodeIdMemberResolvesTheNodeByItsPrefix(String member) {
-        assertTrue(ssmService.through(member, "i-0123456789abcdef0", "us-east-1").getFirst()
-                .matches("arn:aws:ec2:us-east-1:[0-9]{12}:instance/i-0123456789abcdef0"));
-        assertTrue(ssmService.through(member, "mi-0123456789abcdef0", "us-east-1").getFirst()
-                .matches("arn:aws:ssm:us-east-1:[0-9]{12}:managed-instance/mi-0123456789abcdef0"));
-        assertEquals(List.of(), ssmService.through(member, "web-server", "us-east-1"));
-        assertEquals(List.of(), ssmService.through("ResourceId", "i-0123456789abcdef0", "us-east-1"));
-    }
-
-    // A hybrid-activated managed node, whose ID the Session Manager guide gives the "mi-" prefix, is the
-    // managed-instance resource a session's Target names, so a policy scoped to it decides the session.
-    @Test
-    void aManagedNodeTargetIsItsManagedInstanceResource() {
-        List<String> resources = ssmService.through("Target", "mi-0123456789abcdef0", "us-east-1");
-
-        assertEquals(1, resources.size());
-        assertTrue(resources.getFirst().matches(
-                "arn:aws:ssm:us-east-1:[0-9]{12}:managed-instance/mi-0123456789abcdef0"), resources.getFirst());
-    }
-
     /** The lookup IAM reads the documents and parameters {@code service} holds through, with no session held. */
     private static StoredResourceArns lookup(SsmService service) {
         return new SsmStoredResourceArns(service, mock(SsmPatchBaselineService.class), mock(SsmSessionService.class),

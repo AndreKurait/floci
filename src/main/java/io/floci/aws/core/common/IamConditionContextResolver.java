@@ -261,7 +261,7 @@ public class IamConditionContextResolver {
     private final Instance<IamService> iamService;
     private final Instance<LambdaWebService> lambdaWebService;
     private final Instance<RequestConditionSpelling> requestConditionSpellings;
-    private final StoredResourceArnsByNamespace storedResourceArns;
+    private final StoredResourceArnsByNamespace arnProviders;
     private final Instance<TaggingStoreTags> taggingStore;
     private final RequestContext requestContext;
     private final RegionResolver regionResolver;
@@ -313,7 +313,7 @@ public class IamConditionContextResolver {
         this.iamService = iamService;
         this.lambdaWebService = lambdaWebService;
         this.requestConditionSpellings = requestConditionSpellings;
-        this.storedResourceArns = new StoredResourceArnsByNamespace(storedResourceArns);
+        this.arnProviders = new StoredResourceArnsByNamespace(storedResourceArns);
         this.taggingStore = taggingStore;
         this.requestContext = requestContext;
         this.regionResolver = regionResolver;
@@ -1209,7 +1209,7 @@ public class IamConditionContextResolver {
 
     /** All registered readers for the namespace's resource types. */
     private List<StoredResourceArns> storedResourceArns(String namespace) {
-        return storedResourceArns.of(namespace);
+        return arnProviders.of(namespace);
     }
 
     /**

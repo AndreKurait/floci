@@ -154,13 +154,15 @@ class StepFunctionsServiceExecutionEventsTest {
         StepFunctionsService service = buildService();
         Execution exec = service.startExecution(STANDARD_SM_ARN, "run-1", "{}", REGION);
         BiConsumer<Execution, List<HistoryEvent>> callback = completionCallback();
-        MapRun mapRun = new MapRun();
-        mapRun.setMapRunArn("arn:aws:states:us-east-1:000000000000:mapRun:standard-sm/Map:1");
+        ActiveMapRun opened = mapRun("1", exec);
+        service.openMapRun(opened);
 
         service.purgeAccount("000000000000");
         executions.delete(exec.getExecutionArn());
+        mapRuns.delete(opened.mapRunArn());
         callback.accept(exec, List.of());
-        service.recordMapRun(mapRun);
+        service.closeMapRun(opened.mapRunArn(), ActiveMapRun.FAILED);
+        service.openMapRun(mapRun("2", exec));
         AwsException nested = assertThrows(AwsException.class,
                 () -> service.startExecution(STANDARD_SM_ARN, "nested", "{}", REGION));
 
@@ -178,13 +180,18 @@ class StepFunctionsServiceExecutionEventsTest {
         StateMachine machine = stateMachine(STANDARD_SM_ARN, "standard-sm", "STANDARD");
 
         service.purgeAccount("000000000000");
-        service.openMapRun(purged);
-        service.openMapRun(other);
+        service.openMapRunChildren(purged);
+        service.openMapRunChildren(other);
 
         assertNull(service.startMapRunChild(purged,
                 child("arn:aws:states:us-east-1:000000000000:execution:standard-sm/Map:c1"), machine, false));
         assertNotNull(service.startMapRunChild(other,
                 child("arn:aws:states:us-east-1:222222222222:execution:standard-sm/Map:c1"), machine, false));
+    }
+
+    private static ActiveMapRun mapRun(String name, Execution execution) {
+        return new ActiveMapRun("arn:aws:states:us-east-1:000000000000:mapRun:standard-sm/Map:" + name,
+                execution.getExecutionArn(), 1.0, new MapProgress(1, 1, 1, ToleratedFailures.UNDECLARED));
     }
 
     private static Execution child(String executionArn) {

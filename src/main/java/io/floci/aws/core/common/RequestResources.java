@@ -1728,11 +1728,9 @@ public final class RequestResources {
         if (targets == null || id == null || id.isBlank()) {
             return null;
         }
-        for (Map.Entry<String, String> prefix : targets.prefixes().entrySet()) {
-            // A longer, uncovered resource prefix must not borrow a shorter covered type's ARN.
-            if (id.startsWith(prefix.getValue()) && id.indexOf('-', prefix.getValue().length()) < 0) {
-                return new StoredResourceArns.Identified(prefix.getKey(), id);
-            }
+        Optional<String> prefixed = prefixedType(targets.prefixes(), id);
+        if (prefixed.isPresent()) {
+            return new StoredResourceArns.Identified(prefixed.get(), id);
         }
         return stored == null ? null : stored.identified(id, region)
                 .filter(found -> targetTypes(operation).contains(found.type())).orElse(null);
@@ -1758,6 +1756,14 @@ public final class RequestResources {
             arns.add(format == null ? "*" : idArn(format.format(), target.name(), partition, region, accountId));
         }
         return List.copyOf(arns);
+    }
+
+    /** The type whose id prefix an id begins with ({@code prefixes}); empty for an id beginning with none. */
+    private static Optional<String> prefixedType(Map<String, String> prefixes, String id) {
+        // A longer, uncovered resource prefix must not borrow a shorter covered type's ARN.
+        return prefixes.entrySet().stream()
+                .filter(prefix -> id.startsWith(prefix.getValue()) && id.indexOf('-', prefix.getValue().length()) < 0)
+                .map(Map.Entry::getKey).findFirst();
     }
 
     /**
@@ -1923,6 +1929,12 @@ public final class RequestResources {
                 }
             } else if (resource.path() != null) {
                 pathed(arns, resource, formats, form, body, partition, region, accountId, stored);
+            } else if (resource.through() != null && !resource.prefixes().isEmpty()) {
+                // A member giving a resource's id names it by the type whose prefix the id begins with.
+                for (String id : throughValues(resource, form, body)) {
+                    prefixedType(resource.prefixes(), id).ifPresent(type -> arns.add(
+                            idArn(formats.get(type).format(), id, partition, region, accountId)));
+                }
             } else if (resource.through() != null) {
                 through(arns, resource, formats, form, body, region, stored);
             } else if (!resource.find().isEmpty()) {
@@ -3591,23 +3603,10 @@ public final class RequestResources {
     private static void through(Set<String> arns, RequestResourceMembers.Resource resource,
                                 Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
                                 JsonNode body, String region, StoredResourceArns stored) {
-        if (stored == null || isNull(body, resource.through())) {
+        if (stored == null) {
             return;
         }
-        List<String> values;
-        if (RequestResourceMembers.elementWiseMembers(resource.when(), resource.unless()).isEmpty()) {
-            values = values(form, body, resource.through());
-        } else {
-            // Each structure of the list its own: only those whose fields the resource is named when by.
-            RequestResourceMembers.Member field = RequestResourceMembers.listed(resource.through()).list().field();
-            values = new ArrayList<>();
-            for (Element element : elements(form, body, resource.through())) {
-                if (appliesTo(resource, form, element)) {
-                    values.addAll(element.all(form, field));
-                }
-            }
-        }
-        for (String value : values) {
+        for (String value : throughValues(resource, form, body)) {
             List<String> found = resource.described() == null ? stored.through(resource.through().path(), value, region)
                     : stored.described(resource.through().path(), value, resource.described(), body, region)
                             .stream().toList();
@@ -3616,6 +3615,26 @@ public final class RequestResources {
                             .anyMatch(format -> format.pattern().matcher(arn).matches()))
                     .forEach(arns::add);
         }
+    }
+
+    /** The values the request gives a {@code through} member, a list's each. */
+    private static List<String> throughValues(RequestResourceMembers.Resource resource, Map<String, String> form,
+                                              JsonNode body) {
+        if (isNull(body, resource.through())) {
+            return List.of();
+        }
+        if (RequestResourceMembers.elementWiseMembers(resource.when(), resource.unless()).isEmpty()) {
+            return values(form, body, resource.through());
+        }
+        // Each structure of the list its own: only those whose fields the resource is named when by.
+        RequestResourceMembers.Member field = RequestResourceMembers.listed(resource.through()).list().field();
+        List<String> values = new ArrayList<>();
+        for (Element element : elements(form, body, resource.through())) {
+            if (appliesTo(resource, form, element)) {
+                values.addAll(element.all(form, field));
+            }
+        }
+        return values;
     }
 
     /** Whether a member that may give an ARN of a type instead of its name gives one. */

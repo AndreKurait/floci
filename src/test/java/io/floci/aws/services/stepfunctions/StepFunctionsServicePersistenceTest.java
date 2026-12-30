@@ -11,6 +11,7 @@ import io.floci.aws.services.stepfunctions.model.ActivityTask;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.ExecutionConfiguration;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
+import io.floci.aws.services.stepfunctions.model.MapRun;
 import io.floci.aws.services.stepfunctions.model.MockedTestCase;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.floci.aws.testutil.LogCapture;
@@ -19,8 +20,11 @@ import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
@@ -40,7 +44,6 @@ import java.util.logging.LogRecord;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -287,6 +290,120 @@ class StepFunctionsServicePersistenceTest {
         assertEquals(Map.of(), aborted.getDetails());
 
         verifyNoInteractions(aslExecutor, mockLoader, regionResolver);
+    }
+
+    @Test
+    void abandonedMapRunIsAbortedOnRestartInItsOwnAccount() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        AccountAwareStorageBackend<MapRun> mapRuns = mapRunStore(storage);
+        MapProgress progress = new MapProgress(3, 3, 1, ToleratedFailures.UNDECLARED);
+        progress.started(1);
+        MapRun running = new ActiveMapRun("map-run", EXECUTION_ARN, EPOCH_SECONDS_2023_11_14, progress).running();
+        mapRuns.putForAccount(OTHER_ACCOUNT, "map-run", running);
+
+        serviceWithStorage(storage).abortAbandonedExecutions();
+
+        MapRun aborted = mapRuns.getForAccount(OTHER_ACCOUNT, "map-run").orElseThrow();
+        assertEquals("ABORTED", aborted.getStatus());
+        assertStopDateInEpochSeconds(aborted.getStopDate());
+        assertTrue(mapRuns.getForAccount(DEFAULT_ACCOUNT, "map-run").isEmpty());
+    }
+
+    @Test
+    void aMapRunInProgressAtAResetLeavesNoRecord() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        StepFunctionsService service = serviceRunningTheExecution(storage);
+        service.openMapRun(mapRunOfThree(ToleratedFailures.UNDECLARED));
+
+        service.clear();
+        mapRunStore(storage).clear();
+        service.closeMapRun("map-run", ActiveMapRun.FAILED);
+
+        assertTrue(mapRunStore(storage).scanAllAccounts().isEmpty());
+    }
+
+    @Test
+    void anExecutionThatAResetTookAwayRecordsNoMapRun() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        StepFunctionsService service = serviceRunningTheExecution(storage);
+        service.clear();
+
+        service.openMapRun(mapRunOfThree(ToleratedFailures.UNDECLARED));
+        service.closeMapRun("map-run", ActiveMapRun.FAILED);
+
+        assertTrue(mapRunStore(storage).scanAllAccounts().isEmpty());
+    }
+
+    @Test
+    void aMapRunThatOpensAsItsExecutionIsStoppedIsAborted() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        StepFunctionsService service = serviceRunningTheExecution(storage);
+        service.stopExecution(EXECUTION_ARN, null, null);
+
+        service.openMapRun(mapRunOfThree(ToleratedFailures.UNDECLARED));
+
+        assertEquals("ABORTED", service.describeMapRun("map-run").getStatus());
+        assertEquals("ABORTED", mapRunStore(storage).getForAccount(DEFAULT_ACCOUNT, "map-run").orElseThrow()
+                .getStatus());
+    }
+
+    @Test
+    void aMapRunWithMoreFailedItemsThanItToleratesNowDoesNotSucceed() {
+        StepFunctionsService service = serviceRunningTheExecution(new SharedStorageFactory());
+        ActiveMapRun run = mapRunOfThree(ToleratedFailures.UNDECLARED.with(1L, null));
+        service.openMapRun(run);
+        run.progress().started(1);
+        run.progress().failed(1);
+        run.progress().update(null, 0L, null);
+
+        assertEquals("The map run failed because a tolerated failure threshold was exceeded. 1 of 3 items failed.",
+                service.completeMapRun("map-run"));
+        assertEquals("RUNNING", service.describeMapRun("map-run").getStatus());
+
+        run.progress().update(null, 1L, null);
+        assertNull(service.completeMapRun("map-run"));
+        assertEquals("SUCCEEDED", service.describeMapRun("map-run").getStatus());
+    }
+
+    // Catches: a stored count beyond an int, on which an earlier Floci, whose record has an int there, does not start.
+    @ParameterizedTest
+    @CsvSource({"3000000000, 2147483647", "2147483647, 2147483647", "5, 5"})
+    void aToleratedFailureCountIsStoredAsAnIntAndToldWhole(long count, int stored) {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        StepFunctionsService service = serviceRunningTheExecution(storage);
+        ActiveMapRun run = mapRunOfThree(ToleratedFailures.UNDECLARED);
+        service.openMapRun(run);
+        run.progress().update(null, count, null);
+        assertEquals(count, service.describeMapRun("map-run").toleratedFailures());
+
+        assertNull(service.completeMapRun("map-run"));
+
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        String record = mapper.writeValueAsString(
+                mapRunStore(storage).getForAccount(DEFAULT_ACCOUNT, "map-run").orElseThrow());
+        assertEquals(stored, mapper.readTree(record).path("toleratedFailureCount").intValue());
+        assertEquals(count > stored, mapper.readTree(record).has("largeToleratedFailureCount"));
+        assertEquals(count, mapper.readValue(record, MapRun.class).toleratedFailures());
+    }
+
+    private static ActiveMapRun mapRunOfThree(ToleratedFailures tolerated) {
+        return new ActiveMapRun("map-run", EXECUTION_ARN, EPOCH_SECONDS_2023_11_14,
+                new MapProgress(3, 3, 1, tolerated));
+    }
+
+    /** A service whose {@link #EXECUTION_ARN} has started and stays in progress. */
+    private StepFunctionsService serviceRunningTheExecution(StorageFactory storage) {
+        storage.create("stepfunctions", "sfn-state-machines.json", new TypeReference<Map<String, StateMachine>>() {})
+                .putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, stateMachine());
+        Mockito.when(regionResolver.buildArn("states", "us-east-1", "execution:TestStateMachine:HelloWorld"))
+                .thenReturn(EXECUTION_ARN);
+        StepFunctionsService service = serviceWithStorage(storage);
+        service.startExecution(STATE_MACHINE_ARN, "HelloWorld", "{}", "us-east-1");
+        return service;
+    }
+
+    private static AccountAwareStorageBackend<MapRun> mapRunStore(StorageFactory storage) {
+        return storage.create("stepfunctions", "sfn-map-runs.json", new TypeReference<Map<String, MapRun>>() {});
     }
 
     @Test

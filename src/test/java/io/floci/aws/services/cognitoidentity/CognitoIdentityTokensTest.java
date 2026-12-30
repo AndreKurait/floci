@@ -191,6 +191,6 @@ class CognitoIdentityTokensTest {
         Instant now = Instant.now();
         return new CognitoIdentity(IDENTITY, POOL, ACCOUNT, "us-east-1", now, now, authenticated, true,
                 authenticated ? List.of("alice") : List.of(),
-                authenticated ? List.of("login.example.test") : List.of());
+                authenticated ? List.of("login.example.test") : List.of(), null);
     }
 }

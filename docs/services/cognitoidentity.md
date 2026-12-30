@@ -5,8 +5,8 @@
 
 Cognito Identity is the federated identity pool API, distinct from the Cognito user pool
 API (`cognito-idp`, documented in [Cognito](cognito.md)). Floci emulates the identity pool management plane, its
-identities (`GetId`, `ListIdentities`), developer identity links, and the enhanced and classic credential flows
-backed by real IAM role sessions.
+identities (`GetId`, `ListIdentities`) with the logins linked to them, developer identity links, and the
+enhanced and classic credential flows backed by real IAM role sessions.
 
 ## Supported Actions
 
@@ -30,10 +30,12 @@ backed by real IAM role sessions.
 | `ListIdentities` | Page through the identities of a pool, newest first, optionally without the disabled ones |
 | `DeleteIdentities` | Delete up to 60 identities and their logins |
 | `GetOpenIdToken` | Issue a signed guest token for an enabled classic flow |
+| `LookupDeveloperIdentity` | Page through the developer users of an identity, or find the identity of one |
+| `MergeDeveloperIdentities` | Move the logins of one developer user's identity to another's and disable it |
+| `UnlinkDeveloperIdentity` | Unlink a developer user from its identity |
+| `UnlinkIdentity` | Unlink the logins of public providers from an identity |
 | `GetOpenIdTokenForDeveloperIdentity` | Link developer users and issue a signed identity token |
 | `GetCredentialsForIdentity` | Exchange a guest identity or signed developer token for a scoped role session |
-| `LookupDeveloperIdentity` | Resolve an identity or page its developer user identifiers |
-| `UnlinkDeveloperIdentity` | Remove a developer user link; an identity without any login left is disabled |
 <!-- floci:actions:end -->
 
 Pool ids use the AWS `<region>:<uuid>` format (`us-east-1:0f4a...`), and pool ARNs the
@@ -152,21 +154,40 @@ refused as not verified.
 
 `ListIdentities` returns the pool's identities, guests included, newest first. `Logins` names
 the providers an identity has a login of and is left out for a guest. Reading an identity
-changes nothing, and linking a login to it moves `LastModifiedDate`. `HideDisabled` leaves out
-the identities `UnlinkDeveloperIdentity` disabled. An identity an earlier Floci linked to a login
-without storing it is listed with its pool's creation date, because its own was not kept.
+changes nothing, and linking a login to it or unlinking one moves `LastModifiedDate`. An
+identity that has lost its last login is disabled: it is still described, with `DISABLED` in
+its `Logins`, and `HideDisabled` leaves it out. An identity an earlier Floci linked to a login
+is listed with its pool's creation date, because its own was not kept.
 
 `DeleteIdentities` also forgets the identities' logins, so the next `GetId` with one of them
 mints a new identity. Ids no identity has are passed over and `UnprocessedIdentityIds` is
 empty, as on AWS. An id given twice fails with `InvalidParameterException`.
 
+`LookupDeveloperIdentity` returns the developer users of an identity, or the identity of a
+developer user. As on AWS, a call without `MaxResults` fails with `ValidationException`, and an
+identity with no developer user, or a user no identity has, with `NotAuthorizedException`.
+
+`MergeDeveloperIdentities` moves the logins of the destination user's identity to the source
+user's, which is the one AWS keeps, and disables the other. It refuses two identities with users
+of one public provider (`ResourceConflictException`) and more than 20 logins together
+(`InvalidParameterException`).
+
+`UnlinkDeveloperIdentity` unlinks one developer user, and `UnlinkIdentity` the logins of the
+providers in `LoginsToRemove`, for a caller who presents a login of the identity, with the same
+token checks as `GetId`. That login must be one of a public provider, and a developer provider in
+`LoginsToRemove` is passed over: only `UnlinkDeveloperIdentity`, which takes AWS credentials,
+unlinks a developer user. The next sign-in with an unlinked login makes a new identity. A user or
+a provider that is not linked is passed over. `GetOpenIdTokenForDeveloperIdentity` with the
+`IdentityId` of a disabled identity answers for the identity its user has now, or fails with
+`NotAuthorizedException` when it has none.
+
 Developer token signing finishes before the identity or its new login links are published.
 Both retained developer APIs resolve the same identity. Deleting an identity removes its login
-links; unlinking its last login leaves an authenticated, disabled identity rather than
-turning it into a guest or letting the old link recreate it. An identity that loses its last
-developer user and still has a login of another provider stays in use with that login. A developer
-token names its user in `amr`. `GetCredentialsForIdentity` takes it only while the identity has that
-user, `AssumeRoleWithWebIdentity` until the token ends.
+links; unlinking its last login, or merging it into another, leaves an authenticated, disabled
+identity rather than turning it into a guest or letting the old link recreate it. An identity that
+loses its last developer user and still has a login of another provider stays in use with that login.
+A developer token names its user in `amr`. `GetCredentialsForIdentity` takes it only while the
+identity has that user, `AssumeRoleWithWebIdentity` until the token ends.
 
 The discovery endpoint publishes public signing keys for both guest and developer token
 formats. Developer `PrincipalTags` remain signed claims and become session tags only after
@@ -175,9 +196,8 @@ Tag conditions are evaluated before a session is registered.
 
 ## Limitations
 
-`UnlinkIdentity` and `MergeDeveloperIdentities` are not implemented. `GetOpenIdToken` supports
-guests without `Logins`. The enhanced flow, `GetCredentialsForIdentity`, accepts the logins of user
-pools and locally signed developer identity tokens. An identity returned for another external
+`GetOpenIdToken` supports guests without `Logins`. The enhanced flow, `GetCredentialsForIdentity`,
+accepts the logins of user pools and locally signed developer identity tokens. An identity returned for another external
 provider by `GetId` does not by itself authorize credential issuance: the credentials of these
 providers are not accepted by the enhanced flow. The external-provider signature and opaque-token
 limitations described above still apply to `GetId` resolution.

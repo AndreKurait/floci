@@ -9,22 +9,26 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.DocumentType;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 
+import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Creating an association is checked against the document it runs and the nodes its InstanceIds target names: the
- * Service Authorization Reference lists document, instance and managed-instance for ssm:CreateAssociation.
+ * Creating an association is checked against the document it runs and the nodes its {@code InstanceId} and its
+ * {@code InstanceIds} target name, each an EC2 instance or a managed node by the id's prefix.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -70,32 +74,50 @@ class SsmCreateAssociationIamEnforcementIntegrationTest {
         }
     }
 
-    /** A policy naming the document alone does not reach the instance the association targets. */
-    @Test
-    void aPolicyNamingOnlyTheDocumentDoesNotReachTheTargetedInstance() {
+    @ParameterizedTest
+    @CsvSource({
+            "i-0123456789abcdef0,  i-0fedcba9876543210,  arn:aws:ec2:us-east-1:000000000000:instance/",
+            "mi-0123456789abcdef0, mi-0fedcba9876543210, arn:aws:ssm:us-east-1:000000000000:managed-instance/"})
+    void anAssociationOfOneNodeNeedsThatNode(String node, String other, String arn) {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
-        String document = "iam-assoc-document-only-" + suffix;
+        String document = "iam-assoc-node-" + suffix;
         try (SsmClient root = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1)) {
-            try {
-                createDocument(root, document);
-                String userName = "ssm-assoc-doc-" + suffix;
-                EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(
-                        cleanup, RestAssured.port, auth(ACCOUNT, "iam"), userName);
-                EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), userName, "p", """
-                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ssm:CreateAssociation",
-                          "Resource":["arn:aws:ssm:*:*:association/*","arn:aws:ssm:*:*:document/%s"]}]}"""
-                        .formatted(document));
-                try (SsmClient user = AwsTestClients.create(SsmClient.builder(), credentials.accessKeyId(),
-                        Region.US_EAST_1)) {
-                    SsmException denied = assertThrows(SsmException.class, () -> associate(user, document));
-                    assertEquals("AccessDeniedException", denied.awsErrorDetails().errorCode());
-                    assertTrue(denied.awsErrorDetails().errorMessage()
-                                    .contains(":instance/" + INSTANCE),
-                            denied.awsErrorDetails().errorMessage());
+            createDocument(root, document);
+            cleanup.register(() -> deleteDocument(document));
+            String userName = "ssm-assoc-node-" + suffix;
+            EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(
+                    cleanup, RestAssured.port, auth(ACCOUNT, "iam"), userName);
+            EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), userName, "p", """
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                      "Action":["ssm:CreateAssociation","ssm:DescribeInstanceAssociationsStatus"],
+                      "Resource":["arn:aws:ssm:*:*:association/*","arn:aws:ssm:*:*:document/%s","%s"]}]}"""
+                    .formatted(document, arn + node));
+            try (SsmClient user = AwsTestClients.create(SsmClient.builder(), credentials.accessKeyId(),
+                    Region.US_EAST_1)) {
+                String association = assertDoesNotThrow(() -> user.createAssociation(
+                        r -> r.name(document).instanceId(node))).associationDescription().associationId();
+                cleanup.register(() -> deleteAssociation(association));
+                assertDoesNotThrow(() -> user.describeInstanceAssociationsStatus(r -> r.instanceId(node)));
+                for (Executable refused : List.<Executable>of(
+                        () -> user.createAssociation(r -> r.name(document).instanceId(other)),
+                        () -> user.createAssociation(r -> r.name(document)
+                                .targets(t -> t.key("InstanceIds").values(other))),
+                        () -> user.describeInstanceAssociationsStatus(r -> r.instanceId(other)))) {
+                    assertAwsError("AccessDeniedException", 400, refused);
                 }
-            } finally {
-                root.deleteDocument(r -> r.name(document).force(true));
             }
+        }
+    }
+
+    private static void deleteDocument(String name) {
+        try (SsmClient root = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            root.deleteDocument(r -> r.name(name).force(true));
+        }
+    }
+
+    private static void deleteAssociation(String id) {
+        try (SsmClient root = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            root.deleteAssociation(r -> r.associationId(id));
         }
     }
 
