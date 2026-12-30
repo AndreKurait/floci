@@ -2054,8 +2054,11 @@ Like any role that is not a superuser, it also cannot set a parameter PostgreSQL
 `log_min_duration_statement`, nor store a custom placeholder parameter as a role default.
 
 A data volume first initialized by an earlier Floci keeps the master user it was initialized with, as its
-bootstrap superuser. A snapshot of such an instance restores with the master user as described above. A master
-user named `rdsadmin` stays the bootstrap superuser.
+bootstrap superuser. A snapshot of such an instance restores with the master user as described above.
+
+A request for a new instance or cluster of any engine that names its master user `rdsadmin` returns
+`InvalidParameterValue`, as on RDS. A PostgreSQL database that has such a master user already keeps it as its bootstrap
+superuser, and a copy of it, such as a restored snapshot, has it too.
 
 On RDS the master creates and alters event triggers (RDS User Guide,
 [Event triggers for RDS for PostgreSQL](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/PostgreSQL.Concepts.General.FeatureSupport.EventTriggers.html)).
