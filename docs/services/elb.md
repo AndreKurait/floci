@@ -92,6 +92,12 @@ below. The security groups on both sides decide as usual, and the load balancer'
 instance's own IPv6 address. Network ACLs are not enforced. When Floci cannot set up
 the path, it logs a warning and the instance is treated like the clients below.
 
+The node of an `ipv4` load balancer starts without IPv6, also when Docker's network has it.
+When a running one becomes `dualstack` and is internet-facing, Floci replaces its nodes'
+network processes, which ends their open connections; the private addresses stay. After a
+change back to `ipv4` the nodes run on, and the name no longer has the IPv6 address. Such a
+node keeps its address on Docker's network, which security groups go on to refuse.
+
 A process with raw network rights on an instance in the load balancer's own VPC can
 send single packets with a false IPv6 sender to the node. The answer goes to the real
 owner of that address, so it gets no connection. The source/destination check of AWS
