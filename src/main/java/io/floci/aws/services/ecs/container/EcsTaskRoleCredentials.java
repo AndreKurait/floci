@@ -89,6 +89,15 @@ public class EcsTaskRoleCredentials {
     }
 
     /**
+     * As {@link #issue(String, String, String, String, Instant)}, with each session limited to what
+     * {@code sessionPolicy} allows too, or only by the role when it is null.
+     */
+    public synchronized Optional<String> issueLimited(String workloadArn, String roleArn, String accountId,
+                                                      String sessionName, String sessionPolicy, Instant now) {
+        return issue(workloadArn, roleArn, accountId, sessionName, sessionPolicy, null, now);
+    }
+
+    /**
      * As {@link #issue(String, String, String, String, Instant)}, minting each session after the workload's first only
      * while {@code renewable} holds, where it is asked each time the workload's session enters its rotation window, the
      * credentials endpoint's lookups included. While it does not, the session the workload has is still its current
@@ -120,7 +129,8 @@ public class EcsTaskRoleCredentials {
         return issue(workloadArn, roleArn, accountId, sessionName, null, true, null, now);
     }
 
-    // renewable null keeps the workload's check, or none for a workload issued its first session.
+    // renewable null keeps the workload's check, or none for a workload issued its first session, and so does
+    // sessionPolicy its policy.
     private Optional<String> issue(String workloadArn, String roleArn, String accountId, String sessionName,
                                    String sessionPolicy, boolean outlivesFloci, BooleanSupplier renewable,
                                    Instant now) {

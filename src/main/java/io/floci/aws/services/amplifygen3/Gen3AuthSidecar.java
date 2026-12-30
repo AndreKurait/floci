@@ -1,6 +1,7 @@
 package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AppUiHost;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -15,6 +16,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.List;
 import java.util.Optional;
 
@@ -37,6 +39,7 @@ public class Gen3AuthSidecar extends FlociSidecarManager {
     private final BackendNetworks backendNetworks;
     private final EmbeddedDnsServer dns;
     private final ContainerReachableEndpoint floci;
+    private final String key = AppUiHost.newSecret(new SecureRandom());
 
     @Inject
     public Gen3AuthSidecar(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
@@ -99,11 +102,20 @@ public class Gen3AuthSidecar extends FlociSidecarManager {
                 : container.withLoopbackPortBinding(port, 0);
     }
 
+    /**
+     * What a request to the container has to carry, so that it takes those of Floci alone, whoever else is on its
+     * networks.
+     */
+    String key() {
+        return key;
+    }
+
     @Override
     protected ContainerBuilder.Builder customize(ContainerBuilder.Builder container) {
         // It asks Floci's user pools for the tokens of the users who sign in with one.
         return container.withHostDockerInternalOnLinux()
                 .withWorkingDir("/auth")
+                .withEnv("FLOCI_KEY", key)
                 .withEntrypoint(List.of("node"))
                 .withCmd(List.of("--input-type=module", "-e", script()))
                 .withInit();
