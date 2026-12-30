@@ -1,7 +1,6 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,27 +25,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** The primary IPv6 address of a network interface. */
 @QuarkusTest
 class Ec2PrimaryIpv6IntegrationTest {
-    private static final String ACCOUNT = "555566668179";
     private static final Region REGION = Region.US_WEST_2;
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
-    private Ec2Client ec2;
+    private final Ec2Client ec2 = account.client(Ec2Client.builder(), REGION);
     private String subnet;
 
     @BeforeEach
     void network() {
-        ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, REGION);
-        cleanup.register(ec2::close);
         String vpc = ec2.createVpc(request -> request.cidrBlock("10.179.0.0/16").amazonProvidedIpv6CidrBlock(true))
                 .vpc().vpcId();
-        cleanup.register(() -> ec2.deleteVpc(request -> request.vpcId(vpc)));
         String block = IpamCidrs.firstBlock(ec2.describeVpcs(request -> request.vpcIds(vpc)).vpcs().getFirst()
                 .ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock(), 64);
         subnet = ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock("10.179.0.0/24").ipv6CidrBlock(block))
                 .subnet().subnetId();
-        cleanup.register(() -> ec2.deleteSubnet(request -> request.subnetId(subnet)));
     }
 
     @Test
@@ -92,7 +86,6 @@ class Ec2PrimaryIpv6IntegrationTest {
                         first -> first.deviceIndex(0).subnetId(subnet).ipv6AddressCount(1).primaryIpv6(true),
                         second -> second.deviceIndex(1).subnetId(subnet).ipv6AddressCount(1).primaryIpv6(false))))
                 .launchTemplate().launchTemplateId();
-        cleanup.register(() -> ec2.deleteLaunchTemplate(request -> request.launchTemplateId(template)));
         assertEquals(List.of(true, false), ec2.describeLaunchTemplateVersions(request -> request
                 .launchTemplateId(template)).launchTemplateVersions().getFirst().launchTemplateData()
                 .networkInterfaces().stream().map(each -> each.primaryIpv6()).toList());
@@ -120,10 +113,8 @@ class Ec2PrimaryIpv6IntegrationTest {
     }
 
     private Instance launch(Consumer<RunInstancesRequest.Builder> extra) {
-        Instance launched = ec2.runInstances(request -> extra.accept(request.imageId("ami-amazonlinux2023")
+        return ec2.runInstances(request -> extra.accept(request.imageId("ami-amazonlinux2023")
                 .instanceType(InstanceType.T3_MICRO).minCount(1).maxCount(1))).instances().getFirst();
-        cleanup.register(() -> ec2.terminateInstances(request -> request.instanceIds(launched.instanceId())));
-        return launched;
     }
 
     private List<List<Boolean>> primaries(Instance launched) {
@@ -141,10 +132,8 @@ class Ec2PrimaryIpv6IntegrationTest {
     }
 
     private String create(Consumer<CreateNetworkInterfaceRequest.Builder> extra) {
-        String eni = ec2.createNetworkInterface(request -> extra.accept(request.subnetId(subnet)))
+        return ec2.createNetworkInterface(request -> extra.accept(request.subnetId(subnet)))
                 .networkInterface().networkInterfaceId();
-        cleanup.register(() -> ec2.deleteNetworkInterface(request -> request.networkInterfaceId(eni)));
-        return eni;
     }
 
     private List<String> addresses(String eni) {

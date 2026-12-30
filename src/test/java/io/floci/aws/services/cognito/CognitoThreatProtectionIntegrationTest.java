@@ -116,10 +116,29 @@ class CognitoThreatProtectionIntegrationTest {
             assertRefused("InvalidParameterException", call("SetRiskConfiguration", refused));
         }
         assertRefused("ResourceNotFoundException", call("SetRiskConfiguration", "\"ClientId\": \"none\""));
+    }
 
-        call("UpdateUserPool", mode("OFF")).then().statusCode(200);
-        assertRefused("UserPoolAddOnNotEnabledException", call("SetRiskConfiguration", blocked(ELSEWHERE)));
-        assertRefused("UserPoolAddOnNotEnabledException", call("DescribeRiskConfiguration", ""));
+    @Test
+    void settingsAreKeptWithoutThreatProtectionAndBlockNobodyUntilItIsOn() throws Exception {
+        done("UpdateUserPool", mode("OFF"));
+        assertTrue(described("").isMissingNode());
+        for (String action : List.of("NO_ACTION", "BLOCK")) {
+            done("SetRiskConfiguration", "\"CompromisedCredentialsRiskConfiguration\": {\"Actions\": "
+                    + "{\"EventAction\": \"" + action + "\"}}");
+            assertEquals(action, described("").at("/CompromisedCredentialsRiskConfiguration/Actions/EventAction")
+                    .asString());
+        }
+        done("SetRiskConfiguration", "\"AccountTakeoverRiskConfiguration\": {\"Actions\": {\"HighAction\": "
+                + "{\"Notify\": false, \"EventAction\": \"BLOCK\"}}}");
+        assertEquals("BLOCK", described("").at("/AccountTakeoverRiskConfiguration/Actions/HighAction/EventAction")
+                .asString());
+
+        done("SetRiskConfiguration", blocked(HERE));
+        assertEquals(2, described("").at("/RiskExceptionConfiguration/BlockedIPRangeList").size());
+        signIn(client, "").then().statusCode(200);
+
+        done("UpdateUserPool", mode("ENFORCED"));
+        assertBlocked(signIn(client, ""));
     }
 
     @Test

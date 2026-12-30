@@ -9,6 +9,7 @@ import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
+import io.floci.aws.services.cloudformation.CfnPropertySpellings;
 import io.floci.aws.services.cloudformation.CfnPropertyValues;
 import io.floci.aws.services.cloudformation.CfnRequestTags;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
@@ -163,6 +164,9 @@ public final class CfnHandlerWork {
         String type = resource.getResourceType();
         PropertyChanges changes = ctx.changes(type, properties);
         boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), resource.getAttributes());
+        if (unfinished || recovers || stub || ctx.writes(type, properties)) {
+            CfnPropertySpellings.requireDeclared(type, properties, ctx.engine()::resolveNode);
+        }
         if (!ctx.isUpdate() || unfinished || stub || changes.requiresReplacement()) {
             requireCreate(resource, properties, ctx);
             if (ctx.isUpdate() && !stub && changes.requiresReplacement() && CfnReplacementPolicy.deletesInline(type)) {

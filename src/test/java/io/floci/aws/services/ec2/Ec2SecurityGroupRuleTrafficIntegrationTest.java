@@ -1,55 +1,27 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.IpPermission;
 import software.amazon.awssdk.services.ec2.model.SecurityGroupRule;
 
 import java.util.List;
 import java.util.Locale;
-import java.util.UUID;
-import java.util.concurrent.ThreadLocalRandom;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The answers of AWS that {@link SecurityGroupRuleTraffic} names. */
 @QuarkusTest
-class Ec2SecurityGroupRuleTrafficIntegrationTest {
+class Ec2SecurityGroupRuleTrafficIntegrationTest extends Ec2SecurityGroupFixture {
 
     private static final String PEER = "198.51.100.0/24";
-
-    private Ec2Client ec2;
-    private String vpc;
-    private String group;
-
-    @BeforeEach
-    void createGroup() {
-        String account = String.format(Locale.ROOT, "%012d",
-                ThreadLocalRandom.current().nextLong(1, 1_000_000_000_000L));
-        ec2 = AwsTestClients.create(Ec2Client.builder(), account, Region.US_EAST_1);
-        vpc = ec2.createVpc(request -> request.cidrBlock("10.94.0.0/16")).vpc().vpcId();
-        group = ec2.createSecurityGroup(request -> request.vpcId(vpc).groupName("traffic-" + UUID.randomUUID())
-                .description("Rule traffic")).groupId();
-    }
-
-    @AfterEach
-    void cleanup() {
-        try (Ec2Client client = ec2) {
-            client.deleteSecurityGroup(request -> request.groupId(group));
-            client.deleteVpc(request -> request.vpcId(vpc));
-        }
-    }
 
     @ParameterizedTest
     @CsvSource({"TCP, tcp", "6, tcp", "Udp, udp", "17, udp"})
@@ -142,8 +114,7 @@ class Ec2SecurityGroupRuleTrafficIntegrationTest {
 
     @Test
     void aRuleIsNotChangedToAPortThatCannotExist() {
-        String rule = ec2.authorizeSecurityGroupIngress(request -> request.groupId(group)
-                .ipPermissions(permission("tcp", 22, 22))).securityGroupRules().getFirst().securityGroupRuleId();
+        String rule = authorize(false, permission("tcp", 22, 22)).getFirst().securityGroupRuleId();
 
         Ec2Exception refusal = assertThrows(Ec2Exception.class, () -> ec2.modifySecurityGroupRules(request -> request
                 .groupId(group).securityGroupRules(update -> update.securityGroupRuleId(rule).securityGroupRule(
@@ -212,8 +183,7 @@ class Ec2SecurityGroupRuleTrafficIntegrationTest {
                 + " not be specified or must be specified as from=-1 and to=-1.", permission(protocol, 0, 0));
         assertEquals(List.of(), rules());
 
-        assertEquals(List.of("icmpv6 128 0"), authorize(IpPermission.builder().ipProtocol(protocol).fromPort(128)
-                .toPort(0).userIdGroupPairs(pair -> pair.groupId(group)).build()));
+        assertEquals(List.of("icmpv6 128 0"), authorize(permission(protocol, 128, 0, group)));
         assertEquals(List.of("icmpv6 128 0"), permissions());
         ec2.revokeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(permission -> permission
                 .ipProtocol(protocol).fromPort(128).toPort(0).userIdGroupPairs(pair -> pair.groupId(group))));
@@ -221,15 +191,11 @@ class Ec2SecurityGroupRuleTrafficIntegrationTest {
     }
 
     private void refused(String code, String message, IpPermission... permissions) {
-        Ec2Exception refusal = assertThrows(Ec2Exception.class, () -> authorize(permissions));
-        assertEquals(code, refusal.awsErrorDetails().errorCode());
-        assertEquals(message, refusal.awsErrorDetails().errorMessage());
-        assertEquals(400, refusal.statusCode());
+        assertAwsError(code, 400, message, () -> authorize(permissions));
     }
 
     private List<String> authorize(IpPermission... permissions) {
-        return described(ec2.authorizeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(permissions))
-                .securityGroupRules());
+        return described(authorize(false, permissions));
     }
 
     private boolean revoke(IpPermission permission) {
@@ -239,8 +205,7 @@ class Ec2SecurityGroupRuleTrafficIntegrationTest {
 
     /** The group's inbound rules, each as protocol, first and last port. */
     private List<String> rules() {
-        return described(ec2.describeSecurityGroupRules(request -> request.filters(
-                filter -> filter.name("group-id").values(group))).securityGroupRules());
+        return described(rules(group));
     }
 
     private static List<String> described(List<SecurityGroupRule> rules) {
@@ -249,18 +214,15 @@ class Ec2SecurityGroupRuleTrafficIntegrationTest {
     }
 
     private List<String> permissions() {
-        return ec2.describeSecurityGroups(request -> request.groupIds(group)).securityGroups().getFirst()
-                .ipPermissions().stream().map(permission -> permission.ipProtocol() + " " + permission.fromPort() + " "
-                        + permission.toPort()).sorted().toList();
+        return describedGroup().ipPermissions().stream().map(permission -> permission.ipProtocol() + " "
+                + permission.fromPort() + " " + permission.toPort()).sorted().toList();
     }
 
     private static IpPermission ipv6(Integer type, Integer code) {
-        return IpPermission.builder().ipProtocol("icmpv6").fromPort(type).toPort(code)
-                .ipv6Ranges(range -> range.cidrIpv6("2001:db8::/32")).build();
+        return permission("icmpv6", type, code, "2001:db8::/32");
     }
 
     private static IpPermission permission(String protocol, Integer from, Integer to) {
-        return IpPermission.builder().ipProtocol(protocol).fromPort(from).toPort(to)
-                .ipRanges(range -> range.cidrIp(PEER)).build();
+        return permission(protocol, from, to, PEER);
     }
 }

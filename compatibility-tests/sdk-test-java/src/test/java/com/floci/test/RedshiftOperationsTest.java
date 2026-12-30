@@ -7,6 +7,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.redshift.RedshiftClient;
 import software.amazon.awssdk.services.redshift.model.Cluster;
 import software.amazon.awssdk.services.redshift.model.ClusterParameterGroup;
@@ -86,6 +87,7 @@ class RedshiftOperationsTest {
     private static final List<String> parameterGroupsToCleanup = new ArrayList<>();
     private static final List<String> subnetGroupsToCleanup = new ArrayList<>();
     private static final List<String> snapshotCopyGrantsToCleanup = new ArrayList<>();
+    private static String copyGrantKeyArn;
 
     @BeforeAll
     static void setup() {
@@ -142,6 +144,11 @@ class RedshiftOperationsTest {
                 }
             }
             client.close();
+        }
+        if (copyGrantKeyArn != null) {
+            try (KmsClient kms = TestFixtures.kmsClient()) {
+                kms.scheduleKeyDeletion(request -> request.keyId(copyGrantKeyArn).pendingWindowInDays(7));
+            }
         }
     }
 
@@ -415,17 +422,20 @@ class RedshiftOperationsTest {
     void testSnapshotCopyGrantLifecycle() {
         String grantName = TestFixtures.uniqueName("rs-copy-grant");
         String otherGrantName = TestFixtures.uniqueName("rs-copy-grant-other");
+        try (KmsClient kms = TestFixtures.kmsClient()) {
+            copyGrantKeyArn = kms.createKey().keyMetadata().arn();
+        }
 
         CreateSnapshotCopyGrantResponse created = client.createSnapshotCopyGrant(
                 CreateSnapshotCopyGrantRequest.builder()
                         .snapshotCopyGrantName(grantName)
-                        .kmsKeyId("key-abc")
+                        .kmsKeyId(copyGrantKeyArn)
                         .tags(Tag.builder().key("env").value("test").build())
                         .build());
         snapshotCopyGrantsToCleanup.add(grantName);
 
         assertThat(created.snapshotCopyGrant().snapshotCopyGrantName()).isEqualTo(grantName);
-        assertThat(created.snapshotCopyGrant().kmsKeyId()).isEqualTo("key-abc");
+        assertThat(created.snapshotCopyGrant().kmsKeyId()).isEqualTo(copyGrantKeyArn);
         assertThat(created.snapshotCopyGrant().tags())
                 .anyMatch(t -> "env".equals(t.key()) && "test".equals(t.value()));
 
@@ -451,7 +461,7 @@ class RedshiftOperationsTest {
         assertThat(filtered.snapshotCopyGrants()).hasSize(1);
         SnapshotCopyGrant found = filtered.snapshotCopyGrants().get(0);
         assertThat(found.snapshotCopyGrantName()).isEqualTo(grantName);
-        assertThat(found.kmsKeyId()).isEqualTo("key-abc");
+        assertThat(found.kmsKeyId()).isEqualTo(copyGrantKeyArn);
         assertThat(found.tags()).anyMatch(t -> "env".equals(t.key()) && "test".equals(t.value()));
 
         DescribeSnapshotCopyGrantsResponse all = client.describeSnapshotCopyGrants(

@@ -55,7 +55,7 @@ class RequestOperationResolverTest {
     private final ResolvedServiceCatalog catalog =
             new ResolvedServiceCatalog(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
     private final RequestOperationResolver resolver = new RequestOperationResolver(new IamActionRegistry(),
-            new AwsQueryServiceResolver(catalog), new ResourceArnBuilder(JacksonConfig.jsonMapper()), catalog);
+            new AwsQueryServiceResolver(catalog), new ResourceArnBuilder(), catalog);
 
     @Test
     void aQueryCallResolvesToTheOperationItsActionNames() {

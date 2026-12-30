@@ -140,6 +140,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private boolean endsAtShutdown;
     /** Whether the last pass that was due ran to its end. Used with the monitor held. */
     private boolean lastPassFinished = true;
+    /** Whether a pass has failed since the last one that wrote every namespace; what it was to write may be missing. */
+    private volatile boolean passFailed;
     /** The namespaces that come: each while it registers or gets its public address. */
     private final InProgress coming = new InProgress();
     /** Whether {@link #routeOthers} has a pass waiting. Cleared when the pass begins to read. */
@@ -496,6 +498,19 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         if (enabled()) {
             List<String> key = List.of(key(account, region, eni));
             share(new Departure(() -> key));
+        }
+    }
+
+    /**
+     * Gives up in one pass what {@link #unregisterAll(List)} has left of an owner's interfaces, such as the address of
+     * one that was never routed. Waits for no pass when that is nothing, unless one has failed: it may have been the
+     * one that was to take their routes away.
+     */
+    public void unregisterRest(String account, String region, List<String> enis) {
+        List<String> keys = enis.stream().map(eni -> key(account, region, eni)).toList();
+        if (enabled() && (passFailed || keys.stream()
+                .anyMatch(key -> endpoints.containsKey(key) || publicAddresses.containsKey(key)))) {
+            share(new Departure(() -> keys));
         }
     }
 
@@ -1612,6 +1627,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                     } else {
                         coveredRequest = covers;
                         lastPassFinished = true;
+                        passFailed = false;
                     }
                     return;
                 } catch (NotFoundException | ConflictException | InvalidPublicInterfaceException
@@ -1638,6 +1654,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             }
             throw alone;
         } catch (RuntimeException failure) {
+            passFailed = true;
             // Every call still waiting then runs a pass, which restores what is quarantined here and writes what a
             // shutdown leaves out.
             coveredRequest = 0;

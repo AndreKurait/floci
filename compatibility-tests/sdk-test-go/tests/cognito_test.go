@@ -36,7 +36,7 @@ func TestCognitoDescribeUserPoolStandardAttributes(t *testing.T) {
 	require.NoError(t, err)
 
 	schema := resp.UserPool.SchemaAttributes
-	assert.Len(t, schema, 20, "DescribeUserPool must return all 20 standard Cognito attributes")
+	assert.Len(t, schema, 21, "DescribeUserPool must return all 21 standard Cognito attributes")
 
 	names := make(map[string]bool, len(schema))
 	for _, attr := range schema {
@@ -47,7 +47,7 @@ func TestCognitoDescribeUserPoolStandardAttributes(t *testing.T) {
 		"sub", "name", "given_name", "family_name", "middle_name", "nickname",
 		"preferred_username", "profile", "picture", "website", "email",
 		"email_verified", "gender", "birthdate", "zoneinfo", "locale",
-		"phone_number", "phone_number_verified", "address", "updated_at",
+		"phone_number", "phone_number_verified", "address", "updated_at", "identities",
 	}
 	for _, attr := range expected {
 		assert.True(t, names[attr], "missing standard attribute: %s", attr)

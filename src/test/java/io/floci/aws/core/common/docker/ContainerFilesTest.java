@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -33,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ContainerFilesTest {
@@ -98,6 +100,19 @@ class ContainerFilesTest {
             assertEquals("name=value\n", new String(entries.readAllBytes(), UTF_8));
             assertNull(entries.getNextEntry());
         }
+    }
+
+    @Test
+    void aFolderIsCopiedAsItsArchiveComes() throws IOException {
+        byte[] archive = tar("./settings.conf", "name=value\n");
+        archives("/etc/app/.", archive);
+        List<byte[]> copied = copiedInto("c-2");
+
+        ContainerFiles.copyFolder(docker, "c-1", "/etc/app", "c-2", "/srv/app");
+
+        assertEquals(1, copied.size());
+        assertArrayEquals(archive, copied.getFirst());
+        verify(docker.copyArchiveToContainerCmd("c-2")).withRemotePath("/srv/app");
     }
 
     @Test

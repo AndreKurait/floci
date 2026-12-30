@@ -1,22 +1,20 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.testing.AwsSdkErrors;
-import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.CreateNetworkAclEntryRequest;
 import software.amazon.awssdk.services.ec2.model.RuleAction;
 
 import java.util.List;
-import java.util.Locale;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -27,25 +25,23 @@ class Ec2NetworkAclEntryCheckIntegrationTest {
 
     private static final List<String> NEW_ACL = List.of("out 32767 deny -1", "in 32767 deny -1");
 
-    private Ec2Client ec2;
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
+
+    private final Ec2Client ec2 = account.client(Ec2Client.builder());
     private String vpc;
     private String acl;
 
     @BeforeEach
     void createAcl() {
-        String account = String.format(Locale.ROOT, "%012d",
-                ThreadLocalRandom.current().nextLong(1, 1_000_000_000_000L));
-        ec2 = AwsTestClients.create(Ec2Client.builder(), account, Region.US_EAST_1);
         vpc = ec2.createVpc(request -> request.cidrBlock("10.95.0.0/16")).vpc().vpcId();
         acl = ec2.createNetworkAcl(request -> request.vpcId(vpc)).networkAcl().networkAclId();
     }
 
     @AfterEach
-    void cleanup() {
-        try (Ec2Client client = ec2) {
-            client.deleteNetworkAcl(request -> request.networkAclId(acl));
-            client.deleteVpc(request -> request.vpcId(vpc));
-        }
+    void deleteAcl() {
+        ec2.deleteNetworkAcl(request -> request.networkAclId(acl));
+        ec2.deleteVpc(request -> request.vpcId(vpc));
     }
 
     @ParameterizedTest

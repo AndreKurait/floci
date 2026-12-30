@@ -304,6 +304,9 @@ class GlueSchemaRegistryTest {
     @Test
     void sdkClientCanUseDefaultRegistryAndListRegistryResources() {
         String schemaName = TestFixtures.uniqueName("default-orders");
+        GetRegistryRequest defaultRegistry = GetRegistryRequest.builder()
+                .registryId(id -> id.registryName(AWSSchemaRegistryConstants.DEFAULT_REGISTRY_NAME))
+                .build();
 
         try (GlueClient glue = TestFixtures.glueClient()) {
             CreateSchemaResponse created = glue.createSchema(CreateSchemaRequest.builder()
@@ -318,7 +321,7 @@ class GlueSchemaRegistryTest {
                 assertThat(created.latestSchemaVersion()).isEqualTo(1L);
                 assertThat(created.nextSchemaVersion()).isEqualTo(2L);
 
-                assertThat(glue.getRegistry(GetRegistryRequest.builder().build()).registryName())
+                assertThat(glue.getRegistry(defaultRegistry).registryName())
                         .isEqualTo(AWSSchemaRegistryConstants.DEFAULT_REGISTRY_NAME);
                 UpdateRegistryResponse updatedRegistry = glue.updateRegistry(UpdateRegistryRequest.builder()
                         .registryId(RegistryId.builder()
@@ -327,7 +330,7 @@ class GlueSchemaRegistryTest {
                         .description("default registry updated through SDK")
                         .build());
                 assertThat(updatedRegistry.registryName()).isEqualTo(AWSSchemaRegistryConstants.DEFAULT_REGISTRY_NAME);
-                assertThat(glue.getRegistry(GetRegistryRequest.builder().build()).description())
+                assertThat(glue.getRegistry(defaultRegistry).description())
                         .isEqualTo("default registry updated through SDK");
 
                 assertThat(glue.listRegistries(ListRegistriesRequest.builder().build()).registries())

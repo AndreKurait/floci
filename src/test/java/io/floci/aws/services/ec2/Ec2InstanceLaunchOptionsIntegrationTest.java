@@ -1,9 +1,7 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
@@ -38,22 +36,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class Ec2InstanceLaunchOptionsIntegrationTest {
 
-    private static final String ACCOUNT = "555566668244";
     private static final Region REGION = Region.EU_WEST_1;
-    private static final String LICENSES = "arn:aws:license-manager:eu-west-1:" + ACCOUNT + ":license-configuration:";
-    private static final String LICENSE = LICENSES + "lic-0123456789abcdef0123456789abcdef";
-    private static final String OTHER_LICENSE = LICENSES + "lic-fedcba9876543210fedcba9876543210";
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
-    private Ec2Client ec2;
-
-    @BeforeEach
-    void client() {
-        ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, REGION);
-        cleanup.register(ec2::close);
-    }
+    private final Ec2Client ec2 = account.client(Ec2Client.builder(), REGION);
+    private final String licenses = "arn:aws:license-manager:eu-west-1:" + account.id() + ":license-configuration:";
+    private final String license = licenses + "lic-0123456789abcdef0123456789abcdef";
+    private final String otherLicense = licenses + "lic-fedcba9876543210fedcba9876543210";
 
     @Test
     void aLaunchKeepsTheOptionsItIsGiven() {
@@ -106,7 +97,6 @@ class Ec2InstanceLaunchOptionsIntegrationTest {
                 .monitoring(m -> m.enabled(true)).cpuOptions(c -> c.coreCount(2).threadsPerCore(1))
                 .hibernationOptions(h -> h.configured(true))
                 .maintenanceOptions(m -> m.autoRecovery("disabled"))));
-        cleanup.register(() -> ec2.deleteLaunchTemplate(r -> r.launchTemplateName(template)));
 
         String plain = launch(r -> r.launchTemplate(t -> t.launchTemplateName(template))).instanceId();
         assertTrue(protectedFromTermination(plain));
@@ -132,20 +122,19 @@ class Ec2InstanceLaunchOptionsIntegrationTest {
     void aLaunchHasTheLicenseConfigurationsOfTheRequestElseOfItsLaunchTemplate() {
         String template = "licensed-" + UUID.randomUUID();
         ec2.createLaunchTemplate(r -> r.launchTemplateName(template).launchTemplateData(d -> d.imageId("ami-alpine")
-                .licenseSpecifications(l -> l.licenseConfigurationArn(LICENSE),
-                        l -> l.licenseConfigurationArn(OTHER_LICENSE))));
-        cleanup.register(() -> ec2.deleteLaunchTemplate(r -> r.launchTemplateName(template)));
-        assertEquals(List.of(LICENSE, OTHER_LICENSE), ec2.describeLaunchTemplateVersions(r -> r
+                .licenseSpecifications(l -> l.licenseConfigurationArn(license),
+                        l -> l.licenseConfigurationArn(otherLicense))));
+        assertEquals(List.of(license, otherLicense), ec2.describeLaunchTemplateVersions(r -> r
                         .launchTemplateName(template)).launchTemplateVersions().getFirst().launchTemplateData()
                 .licenseSpecifications().stream().map(LaunchTemplateLicenseConfiguration::licenseConfigurationArn)
                 .toList());
 
         Instance templated = launch(r -> r.launchTemplate(t -> t.launchTemplateName(template)));
-        assertEquals(List.of(LICENSE, OTHER_LICENSE), licenses(templated));
-        assertEquals(List.of(LICENSE, OTHER_LICENSE), licenses(instance(templated.instanceId())));
+        assertEquals(List.of(license, otherLicense), licenses(templated));
+        assertEquals(List.of(license, otherLicense), licenses(instance(templated.instanceId())));
         String own = launch(r -> r.launchTemplate(t -> t.launchTemplateName(template))
-                .licenseSpecifications(l -> l.licenseConfigurationArn(OTHER_LICENSE))).instanceId();
-        assertEquals(List.of(OTHER_LICENSE), licenses(instance(own)));
+                .licenseSpecifications(l -> l.licenseConfigurationArn(otherLicense))).instanceId();
+        assertEquals(List.of(otherLicense), licenses(instance(own)));
         assertEquals(List.of(), licenses(instance(launch(r -> r.imageId("ami-alpine")).instanceId())));
     }
 
@@ -156,11 +145,10 @@ class Ec2InstanceLaunchOptionsIntegrationTest {
     /** Floci has no host resource groups, so a launch into one is refused instead of placed elsewhere. */
     @Test
     void aLaunchIntoAHostResourceGroupIsRefused() {
-        String group = "arn:aws:resource-groups:eu-west-1:" + ACCOUNT + ":group/hosts";
+        String group = "arn:aws:resource-groups:eu-west-1:" + account.id() + ":group/hosts";
         String template = "hosted-" + UUID.randomUUID();
         ec2.createLaunchTemplate(r -> r.launchTemplateName(template).launchTemplateData(d -> d.imageId("ami-refused")
                 .placement(p -> p.hostResourceGroupArn(group))));
-        cleanup.register(() -> ec2.deleteLaunchTemplate(r -> r.launchTemplateName(template)));
 
         assertRefused("UnsupportedOperation", () -> launch(r -> r.imageId("ami-refused")
                 .placement(p -> p.hostResourceGroupArn(group))));
@@ -175,23 +163,19 @@ class Ec2InstanceLaunchOptionsIntegrationTest {
         ec2.createLaunchTemplate(r -> r.launchTemplateName(template).launchTemplateData(d -> d
                 .imageId("ami-alpine").instanceType("m5.xlarge").kernelId("aki-0a1b2c3d").ebsOptimized(true)
                 .disableApiTermination(true).monitoring(m -> m.enabled(true)).cpuOptions(c -> c.coreCount(2))
-                .licenseSpecifications(l -> l.licenseConfigurationArn(LICENSE))));
-        cleanup.register(() -> ec2.deleteLaunchTemplate(r -> r.launchTemplateName(template)));
+                .licenseSpecifications(l -> l.licenseConfigurationArn(license))));
 
         CreateFleetResponse fleet = ec2.createFleet(r -> r.type(FleetType.INSTANT)
                 .targetCapacitySpecification(t -> t.totalTargetCapacity(1).defaultTargetCapacityType("on-demand"))
                 .launchTemplateConfigs(c -> c.launchTemplateSpecification(s -> s.launchTemplateName(template)
                         .version("1"))));
-        cleanup.register(() -> ec2.deleteFleets(r -> r.fleetIds(fleet.fleetId()).terminateInstances(true)));
         String id = fleet.instances().getFirst().instanceIds().getFirst();
-        cleanup.register(() -> ec2.modifyInstanceAttribute(r -> r.instanceId(id)
-                .disableApiTermination(v -> v.value(false))));
 
         assertEquals("aki-0a1b2c3d", instance(id).kernelId());
         assertEquals(MonitoringState.ENABLED, instance(id).monitoring().state());
         assertEquals(2, instance(id).cpuOptions().coreCount());
         assertTrue(instance(id).ebsOptimized());
-        assertEquals(List.of(LICENSE), licenses(instance(id)));
+        assertEquals(List.of(license), licenses(instance(id)));
         assertRefused("OperationNotPermitted", () -> ec2.terminateInstances(r -> r.instanceIds(id)));
     }
 
@@ -201,7 +185,6 @@ class Ec2InstanceLaunchOptionsIntegrationTest {
         ec2.createLaunchTemplate(r -> r.launchTemplateName(template).launchTemplateData(d -> d
                 .imageId("ami-refused").instanceType("m5.xlarge").hibernationOptions(h -> h.configured(true))
                 .enclaveOptions(e -> e.enabled(true))));
-        cleanup.register(() -> ec2.deleteLaunchTemplate(r -> r.launchTemplateName(template)));
 
         assertRefused("InvalidParameterCombination", () -> ec2.createFleet(r -> r.type(FleetType.INSTANT)
                 .targetCapacitySpecification(t -> t.totalTargetCapacity(1).defaultTargetCapacityType("on-demand"))
@@ -306,12 +289,6 @@ class Ec2InstanceLaunchOptionsIntegrationTest {
     private Instance launch(Consumer<RunInstancesRequest.Builder> options) {
         Instance launched = ec2.runInstances(r -> options.accept(r.instanceType("m5.xlarge").minCount(1).maxCount(1)))
                 .instances().getFirst();
-        String id = launched.instanceId();
-        cleanup.register(() -> {
-            ec2.modifyInstanceAttribute(r -> r.instanceId(id).disableApiStop(v -> v.value(false)));
-            ec2.modifyInstanceAttribute(r -> r.instanceId(id).disableApiTermination(v -> v.value(false)));
-            ec2.terminateInstances(r -> r.instanceIds(id));
-        });
         return launched;
     }
 
