@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_cfn_property_types.py",
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
-    "retrieved": "2026-12-29",
+    "retrieved": "2026-12-30",
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
@@ -26,8 +26,10 @@
     "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
     "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
     "AWS::DSQL::Cluster": "AWS::DSQL::Cluster",
+    "AWS::EC2::DHCPOptions": "AWS::EC2::DHCPOptions",
     "AWS::EC2::Instance": "AWS::EC2::Instance",
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
+    "AWS::EC2::VPCDHCPOptionsAssociation": "AWS::EC2::VPCDHCPOptionsAssociation",
     "AWS::ECS::TaskDefinition": "AWS::ECS::TaskDefinition",
     "AWS::EKS::Cluster": "AWS::EKS::Cluster",
     "AWS::EMR::Cluster": "AWS::EMR::Cluster",
@@ -2849,6 +2851,60 @@
         "Seconds"
       ]
     },
+    "AWS::EC2::DHCPOptions": {
+      "type": "structure",
+      "members": {
+        "DhcpOptionsId": "String",
+        "DomainName": "String",
+        "DomainNameServers": "AWS::EC2::DHCPOptions.DomainNameServers",
+        "NetbiosNameServers": "AWS::EC2::DHCPOptions.NetbiosNameServers",
+        "NetbiosNodeType": "Integer",
+        "NtpServers": "AWS::EC2::DHCPOptions.NtpServers",
+        "Ipv6AddressPreferredLeaseTime": "Integer",
+        "Tags": "AWS::EC2::DHCPOptions.Tags"
+      }
+    },
+    "AWS::EC2::DHCPOptions.DomainNameServers": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::EC2::DHCPOptions.NetbiosNameServers": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::EC2::DHCPOptions.NtpServers": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EC2::DHCPOptions.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::DHCPOptions/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::DHCPOptions/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::EC2::DHCPOptions/Tag.Key",
+        "Value": "AWS::EC2::DHCPOptions/Tag.Value"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::DHCPOptions/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::EC2::DHCPOptions/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
     "AWS::EC2::Instance": {
       "type": "structure",
       "members": {
@@ -3711,6 +3767,17 @@
         "Min": "Integer",
         "Max": "Integer"
       }
+    },
+    "AWS::EC2::VPCDHCPOptionsAssociation": {
+      "type": "structure",
+      "members": {
+        "DhcpOptionsId": "String",
+        "VpcId": "String"
+      },
+      "required": [
+        "VpcId",
+        "DhcpOptionsId"
+      ]
     },
     "AWS::ECS::TaskDefinition": {
       "type": "structure",
