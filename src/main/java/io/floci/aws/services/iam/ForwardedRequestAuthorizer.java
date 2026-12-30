@@ -26,6 +26,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -329,6 +330,24 @@ public class ForwardedRequestAuthorizer {
      */
     public Optional<String> madeForRefusal(Caller caller, String service, String operation, SentRequest request,
                                            String partition, String region, String accountId) {
+        return madeForRefusal(caller, service, operation, request, partition, region, accountId, action -> true,
+                heldDecision(caller, held -> heldKeys(held, service)));
+    }
+
+    /**
+     * As {@link #madeForRefusal}, of {@code operation}'s own action alone: for a request whose permissions an AWS page
+     * lists, none of them for what else one sent directly is checked for (a launch it makes, a role it passes).
+     */
+    public Optional<String> ownActionMadeForRefusal(Caller caller, String service, String operation,
+                                                    SentRequest request, String partition, String region,
+                                                    String accountId) {
+        return madeForRefusal(caller, service, operation, request, partition, region, accountId, operation::equals,
+                held -> Optional.empty());
+    }
+
+    private Optional<String> madeForRefusal(Caller caller, String service, String operation, SentRequest request,
+                                            String partition, String region, String accountId,
+                                            Predicate<String> asksFor, HeldDecision held) {
         if (!iamEnforcementFilter.enforces()) {
             return Optional.empty();
         }
@@ -337,10 +356,12 @@ public class ForwardedRequestAuthorizer {
             return Optional.of("The request names no caller.");
         }
         return roleAccess.requestRefusalAs(operation, request, partition, region, accountId, (check, context) ->
-                refusal(caller, check.action(), check.resource(), region, IamConditionContextResolver.invokedIn(
-                        service == null ? IamEnforcementFilter.withUnnamedForwardedCall(context)
-                                : IamEnforcementFilter.withForwardedCall(context, service), region), request.body()),
-                heldDecision(caller, held -> heldKeys(held, service)));
+                !asksFor.test(check.action()) ? Optional.empty()
+                        : refusal(caller, check.action(), check.resource(), region,
+                                IamConditionContextResolver.invokedIn(service == null
+                                        ? IamEnforcementFilter.withUnnamedForwardedCall(context)
+                                        : IamEnforcementFilter.withForwardedCall(context, service), region),
+                                request.body()), held);
     }
 
     /** Why the policies refuse {@code caller} the {@code request}'s {@code action} on {@code resource}, or nothing. */

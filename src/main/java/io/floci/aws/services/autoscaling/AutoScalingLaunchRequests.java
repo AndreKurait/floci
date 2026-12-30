@@ -36,6 +36,7 @@ public final class AutoScalingLaunchRequests {
 
     /** The versions of a launch template that are whichever it has by then. */
     private static final Set<String> MOVING_VERSIONS = Set.of("$Latest", "$Default");
+    private static final String FLEET_CONFIG = "LaunchTemplateConfigs.1.";
 
     private AutoScalingLaunchRequests() {
     }
@@ -147,6 +148,45 @@ public final class AutoScalingLaunchRequests {
         return launches;
     }
 
+    /**
+     * The CreateFleet requests that launch from {@code templates} right away in {@code subnets}, or in {@code zones}
+     * where it names none.
+     */
+    static List<SentRequest> fleets(List<Template> templates, List<String> subnets, List<String> zones) {
+        String member = subnets.isEmpty() ? "AvailabilityZone" : "SubnetId";
+        List<String> places = subnets.isEmpty() ? zones : subnets;
+        List<SentRequest> fleets = new ArrayList<>();
+        for (Template template : templates) {
+            if (places.isEmpty()) {
+                fleets.add(new SentRequest(null, fleet(template)));
+            }
+            for (String place : places) {
+                Map<String, String> fleet = fleet(template);
+                fleet.put(FLEET_CONFIG + "Overrides.1." + member, place);
+                fleets.add(new SentRequest(null, fleet));
+            }
+        }
+        return fleets;
+    }
+
+    private static Map<String, String> fleet(Template template) {
+        Map<String, String> fleet = new LinkedHashMap<>();
+        fleet.put("Type", "instant");
+        fleet.put("TargetCapacitySpecification.TotalTargetCapacity", "1");
+        name(fleet, FLEET_CONFIG + "LaunchTemplateSpecification.", template);
+        put(fleet, FLEET_CONFIG + "LaunchTemplateSpecification.Version", template.version());
+        put(fleet, FLEET_CONFIG + "Overrides.1.InstanceType", template.instanceType());
+        return fleet;
+    }
+
+    /** The DescribeLaunchTemplateVersions request that reads the version {@code template} launches from. */
+    static SentRequest read(Template template) {
+        Map<String, String> read = new LinkedHashMap<>();
+        name(read, "", template);
+        put(read, "LaunchTemplateVersion.1", template.version());
+        return new SentRequest(null, read);
+    }
+
     private static Map<String, String> instanceTags(Map<String, String> tags) {
         Map<String, String> given = new LinkedHashMap<>();
         int position = 0;
@@ -176,16 +216,20 @@ public final class AutoScalingLaunchRequests {
         Map<String, String> launch = new LinkedHashMap<>();
         launch.put("MinCount", "1");
         launch.put("MaxCount", "1");
-        put(launch, "LaunchTemplate.LaunchTemplateId", template.id());
-        put(launch, "LaunchTemplate.LaunchTemplateName", template.name());
+        name(launch, "LaunchTemplate.", template);
         put(launch, "LaunchTemplate.Version", template.version());
         put(launch, "InstanceType", template.instanceType());
         return launch;
     }
 
-    private static void put(Map<String, String> launch, String member, String value) {
+    private static void name(Map<String, String> request, String prefix, Template template) {
+        put(request, prefix + "LaunchTemplateId", template.id());
+        put(request, prefix + "LaunchTemplateName", template.name());
+    }
+
+    private static void put(Map<String, String> request, String member, String value) {
         if (value != null) {
-            launch.put(member, value);
+            request.put(member, value);
         }
     }
 }

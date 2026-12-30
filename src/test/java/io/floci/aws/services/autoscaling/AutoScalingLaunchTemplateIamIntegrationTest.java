@@ -314,6 +314,48 @@ class AutoScalingLaunchTemplateIamIntegrationTest {
         caller.startInstanceRefresh(r -> r.autoScalingGroupName(group));
     }
 
+    /**
+     * "You must have permissions for the following IAM actions: autoscaling:LaunchInstances, ec2:CreateFleet,
+     * ec2:DescribeLaunchTemplateVersions", as the guide's page on synchronous provisioning says. Who has them gets
+     * as far as the group's sizes.
+     */
+    @Test
+    void whoLaunchesInstancesAtOnceNeedsTheRightsTheGuideLists() {
+        String fleet = "ec2:CreateFleet";
+        String read = "ec2:DescribeLaunchTemplateVersions";
+        create(admin, r -> r.launchTemplate(from -> from.launchTemplateId(template).version("1"))
+                .vpcZoneIdentifier(subnet + "," + otherSubnet));
+
+        assertNotAuthorized(read, "*", launchAtOnce(caller(allow(fleet, "*")), "us-east-1a"));
+        assertNotAuthorized(fleet, "arn:aws:ec2:us-east-1:", launchAtOnce(caller(allow(read, "*")), "us-east-1a"));
+        AutoScalingClient first = caller(allow(read, "*"), allow(fleet, "*"),
+                deny(fleet, arn("subnet/" + otherSubnet)));
+        assertNotAuthorized(fleet, arn("subnet/" + otherSubnet), launchAtOnce(first, "us-east-1b"));
+        assertNotAuthorized(fleet, arn("subnet/" + otherSubnet), launchAtOnce(first, null));
+        assertNotAuthorized(fleet, arn("launch-template/" + template), launchAtOnce(caller(allow(read, "*"),
+                allow(fleet, "*"), deny(fleet, arn("launch-template/" + template))), "us-east-1a"));
+
+        AutoScalingException allowed = launchAtOnce(first, "us-east-1a");
+        assertEquals("ValidationError", allowed.awsErrorDetails().errorCode(), allowed.getMessage());
+        assertTrue(allowed.getMessage().contains("To launch 2 instances"), allowed.getMessage());
+    }
+
+    /** What two instances at once in {@code zone}, one more than the group may have, are refused with. */
+    private AutoScalingException launchAtOnce(AutoScalingClient caller, String zone) {
+        return assertThrows(AutoScalingException.class, () -> caller.launchInstances(r -> {
+            r.autoScalingGroupName(group).requestedCapacity(2).clientToken(UUID.randomUUID().toString());
+            if (zone != null) {
+                r.availabilityZones(zone);
+            }
+        }));
+    }
+
+    private static void assertNotAuthorized(String action, String resource, AutoScalingException refused) {
+        assertEquals("AccessDenied", refused.awsErrorDetails().errorCode(), refused.getMessage());
+        assertTrue(refused.getMessage().contains("perform: " + action + " on resource: " + resource),
+                refused.getMessage());
+    }
+
     private Consumer<CreateAutoScalingGroupRequest.Builder> mixed(String... types) {
         return r -> r.mixedInstancesPolicy(policy -> policy.launchTemplate(launch -> launch
                 .launchTemplateSpecification(from -> from.launchTemplateId(template).version("1"))

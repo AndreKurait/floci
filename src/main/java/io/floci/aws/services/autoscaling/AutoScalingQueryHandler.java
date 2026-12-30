@@ -2237,7 +2237,7 @@ public class AutoScalingQueryHandler {
         return specification;
     }
 
-    private List<String> indexedMembers(MultivaluedMap<String, String> params, String prefix) {
+    static List<String> indexedMembers(MultivaluedMap<String, String> params, String prefix) {
         String memberPrefix = prefix + ".member.";
         return params.entrySet().stream()
                 .filter(entry -> entry.getKey().startsWith(memberPrefix))

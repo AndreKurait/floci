@@ -6303,6 +6303,14 @@ floci populates:
   A launch configuration needs none of this, nor do the launches the group makes later, which use the
   service-linked role. A stack's `AWS::AutoScaling::AutoScalingGroup` is checked for the launch templates its template
   names, also by an update that changes only its sizes.
+- `LaunchInstances`: the EC2 Auto Scaling User Guide's
+  [page](https://docs.aws.amazon.com/autoscaling/ec2/userguide/launching-instances-synchronous-provisioning.html) says
+  "You must have permissions for the following IAM actions" and lists `autoscaling:LaunchInstances`, `ec2:CreateFleet`
+  and `ec2:DescribeLaunchTemplateVersions`. So the caller also needs `ec2:DescribeLaunchTemplateVersions`, and
+  `ec2:CreateFleet` on what a fleet from the group's launch template names (the fleet, the instances, the template)
+  and on each subnet the request may launch in: the one it names, or those of the group in the zone it names. The list
+  has neither `ec2:RunInstances` nor `iam:PassRole`, which are not asked. Both calls are made for the caller, so
+  `aws:ViaAWSService` is true.
 - A launch template named by its name: botocore documents a `LaunchTemplateId` and a `LaunchTemplateName` beside it in
   one structure as given instead of each other ("You must specify either the launch template ID or the launch template
   name, but not both"), so `RunInstances` naming its template by `LaunchTemplate.LaunchTemplateName` is checked on the
