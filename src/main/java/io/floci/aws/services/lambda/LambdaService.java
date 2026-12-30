@@ -151,6 +151,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      */
     private static final String QUALIFIER_PATTERN = "\\$(LATEST(\\.PUBLISHED)?)|[a-zA-Z0-9-_$]+";
     private static final Pattern QUALIFIER = Pattern.compile(QUALIFIER_PATTERN);
+    private static final List<String> INVOKE_LOG_TYPES = List.of("Tail", "None");
+    private static final List<String> INVOKE_INVOCATION_TYPES = List.of("DryRun", "RequestResponse", "Event");
     private static final Pattern EFS_ACCESS_POINT_ARN = Pattern.compile(
             "^arn:" + AwsArnUtils.PARTITION_REGEX + ":elasticfilesystem:(?:eusc-)?[a-z]{2}"
                     + "(?:(?:-gov)|(?:-iso[a-z]?))?-[a-z]+-\\d:"
@@ -5124,8 +5126,26 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
     }
 
+    /** Refuses what Invoke or InvokeWithResponseStream got outside AWS's model, every violation in one answer. */
+    static void validateInvokeArguments(String logType, String invocationType, String qualifier, String tenantId) {
+        List<String> violations = new ArrayList<>();
+        addEnumViolation(violations, logType, "logType", INVOKE_LOG_TYPES);
+        addEnumViolation(violations, invocationType, "invocationType", INVOKE_INVOCATION_TYPES);
+        violations.addAll(invokeQualifierViolations(qualifier));
+        violations.addAll(LambdaTenancy.violations(tenantId));
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
+    }
+
+    private static void addEnumViolation(List<String> violations, String value, String field, List<String> allowed) {
+        if (value != null && !allowed.contains(value)) {
+            violations.add(SmithyValidationErrors.notInEnum(value, field, allowed));
+        }
+    }
+
     /** The violations of Invoke's Qualifier as AWS lists them, the pattern before the length. */
-    static List<String> invokeQualifierViolations(String qualifier) {
+    private static List<String> invokeQualifierViolations(String qualifier) {
         List<String> violations = new ArrayList<>();
         if (qualifier == null) {
             return violations;
