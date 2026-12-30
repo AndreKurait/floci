@@ -234,6 +234,10 @@ public class CodeDeployService {
     private static final Pattern APPLICATION_NAME = Pattern.compile("[A-Za-z0-9+=,.@_-]{1,100}");
     private static final int MAX_BATCH_REVISIONS = 25;
     private static final Set<String> COMPUTE_PLATFORMS = Set.of("Server", "Lambda", "ECS", "Kubernetes");
+    private static final String TARGET_STATUS_FILTER = "TargetStatus";
+    private static final String SERVER_INSTANCE_LABEL_FILTER = "ServerInstanceLabel";
+    private static final Set<String> TARGET_STATUSES =
+            Set.of("Pending", "InProgress", "Succeeded", "Failed", "Skipped", "Unknown", "Ready");
 
     // key: region -> name -> application
     private Map<String, Map<String, Application>> applications = new ConcurrentHashMap<>();
@@ -1811,13 +1815,56 @@ public class CodeDeployService {
                 .collect(Collectors.toList());
     }
 
-    public List<String> listDeploymentTargets(String region, String deploymentId) {
-        getDeployment(region, deploymentId);
+    /** {@code targetFilters} keeps the targets that match every key, a key matching any of its values. */
+    public List<String> listDeploymentTargets(String region, String deploymentId,
+                                              Map<String, List<String>> targetFilters) {
+        Deployment deployment = getDeployment(region, deploymentId);
+        requireValidTargetFilters(deployment, targetFilters);
         Map<String, Map<String, Object>> targets = deploymentTargetsFor(region).get(deploymentId);
         if (targets == null) {
             return List.of();
         }
-        return new ArrayList<>(targets.keySet());
+        return targets.entrySet().stream()
+                .filter(target -> matchesTargetFilters(target.getValue(), targetFilters))
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toList());
+    }
+
+    private static void requireValidTargetFilters(Deployment deployment, Map<String, List<String>> targetFilters) {
+        for (Map.Entry<String, List<String>> filter : targetFilters.entrySet()) {
+            switch (filter.getKey()) {
+                case TARGET_STATUS_FILTER -> filter.getValue().forEach(status -> {
+                    if (!TARGET_STATUSES.contains(status)) {
+                        throw new AwsException("InvalidInstanceStatusException", "Invalid instance status: " + status, 400);
+                    }
+                });
+                case SERVER_INSTANCE_LABEL_FILTER -> {
+                    if ("Lambda".equals(deployment.getComputePlatform())) {
+                        throw new AwsException("InvalidDeploymentInstanceTypeException",
+                                "Instance type filter is not supported for LAMBDA deployment.", 400);
+                    }
+                }
+                default -> throw new AwsException("InvalidTargetFilterNameException",
+                        filter.getKey() + " is not a valid target filter name.", 400);
+            }
+        }
+    }
+
+    private static boolean matchesTargetFilters(Map<String, Object> target, Map<String, List<String>> targetFilters) {
+        return targetFilters.entrySet().stream().allMatch(filter -> {
+            String detail = targetDetail(target, TARGET_STATUS_FILTER.equals(filter.getKey()) ? "status" : "instanceLabel");
+            return detail != null && filter.getValue().contains(detail);
+        });
+    }
+
+    /** A member of the target's Lambda, ECS or instance body, which the wrapper's type names. */
+    private static String targetDetail(Map<String, Object> target, String member) {
+        String body = switch (String.valueOf(target.get("deploymentTargetType"))) {
+            case "LambdaTarget" -> "lambdaTarget";
+            case "ECSTarget" -> "ecsTarget";
+            default -> "instanceTarget";
+        };
+        return target.get(body) instanceof Map<?, ?> detail && detail.get(member) instanceof String value ? value : null;
     }
 
     public List<Map<String, Object>> batchGetDeploymentTargets(String region, String deploymentId, List<String> targetIds) {

@@ -487,6 +487,15 @@ class IotServiceDeviceAuthTest {
         assertFalse(service.isConnectAllowedBy(List.of(), "sensor-1", "127.0.0.1", null), "no policy means deny");
     }
 
+    /** No page of AWS's says that IoT completes the ARN, as IAM does one of an identity-based policy. */
+    @Test
+    void anArnWithoutAllItsFieldsIsMatchedAsItIsWritten() {
+        assertFalse(service.isConnectAllowedBy(List.of(statement("Allow", "arn:aws:iot", null)), "sensor-1",
+                "127.0.0.1", null));
+        assertTrue(service.isConnectAllowedBy(List.of(statement("Allow", "*", null),
+                statement("Deny", "arn:aws:iot:" + REGION, null)), "sensor-1", "127.0.0.1", null));
+    }
+
     @Test
     void customAuthorizerPoliciesResolveTheConnectionVariables() {
         String policy = statement("Allow", "arn:aws:iot:*:*:client/${iot:ClientId}",

@@ -1,5 +1,6 @@
 package io.floci.aws.services.dms.migration;
 
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection;
 import org.jboss.logging.Logger;
@@ -33,6 +34,7 @@ final class PostgresChangeSource implements ChangeSource {
         this.connection = backend.connection();
         this.slot = slot;
         this.publication = publication;
+        PostgresSuperuserSession.useCatalogOnly(connection);
         try (Statement statement = connection.createStatement()) {
             statement.execute(PostgresSourceCatalog.ISO_DATE_STYLE);
             statement.execute("SET TimeZone TO 'UTC'");

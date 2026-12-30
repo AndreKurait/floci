@@ -408,7 +408,15 @@ An inline policy is read before the session is made, and one that is no policy i
 records: a text that is no JSON with the reader's message after `Unexpected IOException: `, or with
 `Syntax errors in policy.` where `GetFederationToken` is given a policy that ends too early, a document without a
 statement with `Syntax error at position (-1,-1)`, and an `Effect` other than `Allow` and `Deny` with
-`Invalid effect: <value>`. `AssumeRole` reads the policy once the caller may assume the role, and the size of the
+`Invalid effect: <value>`. A `Resource` or `NotResource` other than `*` and an ARN with all six fields is refused with
+`The following resources are invalid. They must be either '*' or an arn pattern: <values>`, by `GetFederationToken`
+with `The following resources are invalid : <values>`. The suite records the two for `AssumeRoleWithWebIdentity` and
+`GetFederationToken`, and the IAM User Guide
+[says of the three operations that assume a role](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference-arns.html)
+that their session policies "do not support incomplete ARNs". A managed policy in `PolicyArns` may have one, which is
+[completed](iam.md#supported-policy-features).
+
+`AssumeRole` reads the inline policy once the caller may assume the role, and the size of the
 token after it, so a caller who may not is answered `AccessDenied` whatever its policy says. `AssumeRoleWithSAML` and
 `AssumeRoleWithWebIdentity` read it before the identity they are given.
 

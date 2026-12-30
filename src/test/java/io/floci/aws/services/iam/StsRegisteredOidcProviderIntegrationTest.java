@@ -168,9 +168,12 @@ class StsRegisteredOidcProviderIntegrationTest {
     void mixedCognitoTrustKeepsRegisteredProviderVerificationAndRejectsForgery() throws Exception {
         String host = issuer.substring("https://".length());
         String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"Federated\":[\"" + providerArn + "\",\"cognito-identity.amazonaws.com\"]},"
+                + "\"Principal\":{\"Federated\":\"" + providerArn + "\"},"
                 + "\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":{\"StringEquals\":{\""
-                + host + ":sub\":\"" + SUBJECT + "\"}}}]}";
+                + host + ":sub\":\"" + SUBJECT + "\"}}},{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"Federated\":\"cognito-identity.amazonaws.com\"},"
+                + "\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":{\"StringLike\":{"
+                + "\"cognito-identity.amazonaws.com:aud\":\"us-east-1:*\"}}}]}";
         iam.updateAssumeRolePolicy(b -> b.roleName(role.roleName()).policyDocument(trust));
         AssumeRoleWithWebIdentityResponse issued = assume(token(issuer, "sts.amazonaws.com", privateKey));
         assertEquals(issuer, issued.provider());

@@ -170,13 +170,12 @@ class RedshiftCopyUnloadRoleChainIntegrationTest {
 
         String copyText = "COPY t FROM 's3://" + bucket + "/in/' IAM_ROLE '" + chain.value() + "' CSV";
         ByteArrayOutputStream copied = new ByteArrayOutputStream();
+        RedshiftRoleCaller owner =
+                new RedshiftRoleCaller(CLUSTER_ACCOUNT, List.of(chain.firstArn()), null, "job_owner");
 
         CopyJobRunnerTest.withBackend(copied, new ArrayList<>(), sql -> {
             if (sql.contains("copy_job_for_run")) {
                 return List.of(List.of("1", copyText, bucket, "in/", "0", "job_owner"));
-            }
-            if (sql.equals("SELECT current_user")) {
-                return List.of(List.of("admin"));
             }
             if (sql.contains("reserve_copy_job_file")) {
                 return List.of(List.of("t"));
@@ -185,7 +184,7 @@ class RedshiftCopyUnloadRoleChainIntegrationTest {
         }, backend -> {
             backend.execute("BEGIN");
             long rows = RequestScopes.callAsChecked(CLUSTER_ACCOUNT,
-                    () -> CopyJobRunner.load(backend, "chain_job", s3, iam, chain.caller()));
+                    () -> CopyJobRunner.load(backend, "chain_job", s3, iam, owner));
             backend.execute("COMMIT");
             assertEquals(1L, rows);
         });

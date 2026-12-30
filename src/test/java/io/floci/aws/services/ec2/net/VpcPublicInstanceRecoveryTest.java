@@ -164,6 +164,7 @@ class VpcPublicInstanceRecoveryTest {
 
     @Test
     void changedSubnetCannotInheritTheRetainedPublicAttachment() {
+        manager.others = repeat -> { }; // the test looks at what the failed pass leaves
         manager.attachPublicInstance(identity, "helper", PUBLIC_IP);
         NetworkInterface changed = new NetworkInterface();
         changed.setVpcId("vpc");

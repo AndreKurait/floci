@@ -534,6 +534,24 @@ organization conditions, IAM user or role principals, `NotPrincipal`, policy var
 or malformed condition forms are refused. Shared IAM enforcement-off mode retains its existing
 permission bypass; destination, role and target existence checks still apply.
 
+`PutDestinationPolicy` takes a grant to accounts, by their IDs or root ARNs, or to everybody under a condition, such as
+the `aws:PrincipalOrgID` of the
+[organization example](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateDestination.html). It answers
+`InvalidParameterException` to an `Allow` for `"*"` without a condition, as AWS's
+[evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/logs/check_put_destination_policy_wildcard_principal_rejected.py)
+records it, and to a principal that is the ARN of a user, a role or a session, as the suite's
+[later version](https://github.com/aws/aws-emulator-evaluation-suite/blob/8105249defdbe2bc58a38aabfe5ac240df3eb4e3/behavioral/logs/check_destination_policy_naming_a_role_arn_principal_rejected.py)
+does, with IAM enforcement on or off. A stack's `DestinationPolicy` is held to the same when it is new or changed. A
+policy that a destination has already stays as it is, also when its stack updates something else or rolls back.
+
+A subscription filter of the destination's own account needs the destination to have an access policy as well, though the
+policy need not name that account. Without one, `PutSubscriptionFilter` answers `AccessDeniedException` with IAM
+enforcement on or off, as AWS's
+[evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/logs/check_destination_policy_enforces_cross_account_subscription.py)
+records it, and a stack that makes or changes an `AWS::Logs::SubscriptionFilter` for such a destination fails: give the
+stack's `AWS::Logs::Destination` a `DestinationPolicy`. A filter that is there already goes on delivering, also when its
+stack updates something else or rolls back.
+
 `DescribeDestinations` lists only the current account and Region, sorts names, and scopes its 24-hour
 pagination tokens to the account, Region and prefix. `DeleteDestination` removes the logical metadata
 and stops later delivery without deleting the stream. Same-account Lambda subscription admission
@@ -1107,6 +1125,10 @@ request needs at least one datum. Then a non-empty `Namespace` is required. In a
 `MetricData` or `EntityMetricData` index missing below the highest one is an empty member, so the
 request fails there. Before all of these, such an index of 0, one above 214748369, or one that skips
 more than 10 members fails the request with `MalformedInput`.
+
+A `Namespace` that begins with `AWS/` is taken, where AWS keeps those for its services and answers
+`InvalidParameterValue`: this is how a test puts a value of a service's metric that an alarm or a scaling policy
+watches. The caller needs `cloudwatch:PutMetricData` for it as for any other namespace.
 
 JSON and Query metric publication require finite numeric values in the inclusive range -2^360
 through 2^360. They reject incomplete `StatisticValues` sets and datums combining `Value` with

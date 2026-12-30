@@ -2,7 +2,8 @@
 """Vendor Cloud Map request constraints from botocore's Apache-2.0 service model.
 
 CloudMapRequestShapes checks the operations listed here through RequestConstraintCheck using the
-model's types, required members, bounds, patterns and enums.
+model's types, required members, bounds, patterns and enums. Of DiscoverInstances it checks the two
+attribute filters.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_cloudmap_shapes.py
@@ -20,6 +21,7 @@ MODEL = Path("servicediscovery/2017-03-14")
 
 OPERATIONS = (
     "DeleteServiceAttributes",
+    "DiscoverInstances",
     "GetServiceAttributes",
     "UpdateHttpNamespace",
     "UpdateInstanceCustomHealthStatus",

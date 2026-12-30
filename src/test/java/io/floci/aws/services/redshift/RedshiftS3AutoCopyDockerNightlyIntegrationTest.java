@@ -85,6 +85,7 @@ class RedshiftS3AutoCopyDockerNightlyIntegrationTest {
                 consumer.pollOnce();
                 assertEquals(1, count(statement, "events"));
                 assertEquals(1, count(statement, "floci_internal.copy_job_detail"));
+                aJobLoadsInASessionThatSignedInAsItsOwner(statement, s3, id, role);
             } finally {
                 redshift.deleteIntegration(request -> request.integrationArn(integration));
             }
@@ -130,6 +131,39 @@ class RedshiftS3AutoCopyDockerNightlyIntegrationTest {
         } finally {
             service.deleteCluster(id);
         }
+    }
+
+    /** An automatic run, a superuser's, and a superuser's in a session switched to the owner. */
+    private void aJobLoadsInASessionThatSignedInAsItsOwner(Statement statement, S3Client s3, String bucket, String role)
+            throws SQLException {
+        statement.execute("CREATE USER job_owner PASSWORD 'Secret123'");
+        statement.execute("CREATE SCHEMA owned AUTHORIZATION job_owner");
+        statement.execute("SET SESSION AUTHORIZATION job_owner");
+        statement.execute("CREATE FUNCTION owned.signed_in() RETURNS name AS $$SELECT usename "
+                + "FROM pg_catalog.pg_stat_activity WHERE pid = pg_catalog.pg_backend_pid()$$ LANGUAGE sql");
+        statement.execute("CREATE TABLE owned.events (id integer, loaded_by name DEFAULT owned.signed_in())");
+        statement.execute("COPY owned.events (id) FROM 's3://" + bucket + "/owned/' IAM_ROLE '" + role
+                + "' JOB CREATE owned_ingest");
+        statement.execute("RESET SESSION AUTHORIZATION");
+        put(s3, bucket, "owned/first", "7\n");
+        consumer.pollOnce();
+        put(s3, bucket, "owned/second", "8\n");
+        statement.execute("COPY JOB RUN owned_ingest");
+        put(s3, bucket, "owned/third", "9\n");
+        statement.execute("SET SESSION AUTHORIZATION job_owner");
+        statement.execute("COPY JOB RUN owned_ingest");
+        statement.execute("RESET SESSION AUTHORIZATION");
+        try (ResultSet loaded = statement.executeQuery(
+                "SELECT string_agg(id || ' ' || loaded_by, ', ' ORDER BY id) FROM owned.events")) {
+            assertTrue(loaded.next());
+            assertEquals("7 job_owner, 8 job_owner, 9 job_owner", loaded.getString(1));
+        }
+        statement.getConnection().setAutoCommit(false);
+        SQLException refused = assertThrows(SQLException.class, () -> statement.execute("COPY JOB RUN owned_ingest"));
+        assertEquals("25001", refused.getSQLState());
+        statement.getConnection().rollback();
+        statement.getConnection().setAutoCommit(true);
+        statement.execute("COPY JOB DROP owned_ingest");
     }
 
     private static void put(S3Client client, String bucket, String key, String body) {

@@ -1,5 +1,6 @@
 package io.floci.aws.services.dms.migration;
 
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.services.dms.migration.DmsDataType.Name;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceDatabase;
@@ -310,6 +311,20 @@ class PostgresToRedshiftChangesTest {
 
         assertTrue(ran("DROP PUBLICATION IF EXISTS \"" + PostgresToRedshiftWorker.publicationName(run) + "\""));
         assertTrue(ran("pg_drop_replication_slot"));
+    }
+
+    @Test
+    void everySessionThatReadsTheLogBeginsWithPostgresqlsNamesAlone() throws Exception {
+        open();
+        assertEquals(PostgresSuperuserSession.CATALOG_ONLY_SQL, sql.getFirst());
+
+        sql.clear();
+        worker.releaseChanges(run);
+        assertEquals(PostgresSuperuserSession.CATALOG_ONLY_SQL, sql.getFirst());
+
+        sql.clear();
+        new PostgresChangeSource(new BackendConnection(connection(), null), "slot", "publication");
+        assertEquals(PostgresSuperuserSession.CATALOG_ONLY_SQL, sql.getFirst());
     }
 
     @Test

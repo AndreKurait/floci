@@ -1,10 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SnsTopicTemplates;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -32,9 +34,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFormationSnsTopicRollbackIntegrationTest {
 
+    /** A policy SNS refuses, as a subscription can have it from before Floci checked it. */
+    private static final String UNCHECKED_POLICY = "{\"size\":[{\"greater-than\":5}]}";
+
     @Order(1)
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-sns-rollback");
+
+    @Inject
+    SnsService snsService;
 
     /** Runs before the stack is deleted, which a topic with an active archive policy would refuse. */
     @Order(2)
@@ -108,6 +116,41 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
         assertTrue(attributes.get("FilterPolicy").contains("blue"), attributes.get("FilterPolicy"));
         assertEquals("true", attributes.get("RawMessageDelivery"));
         assertEquals("", attributes.getOrDefault("RedrivePolicy", ""));
+    }
+
+    // Catches: a stack that names such a policy could not change any other setting of the subscription.
+    @Test
+    void anUpdateThatKeepsAFilterPolicyFromBeforeTheCheckChangesTheRest() {
+        SnsClient sns = stack.client(SnsClient.builder());
+        String subscription = createWithUncheckedPolicy();
+
+        stack.update(subscriptionTemplate(
+                "\"FilterPolicy\": " + UNCHECKED_POLICY + ", \"RawMessageDelivery\": true", false), "UPDATE_COMPLETE");
+
+        Map<String, String> attributes = subscriptionAttributes(sns, subscription);
+        assertEquals("true", attributes.get("RawMessageDelivery"));
+        assertEquals(UNCHECKED_POLICY, attributes.get("FilterPolicy"));
+    }
+
+    // Catches: an update that repaired such a policy ended in UPDATE_ROLLBACK_FAILED when a later resource failed.
+    @Test
+    void aLaterFailureGivesBackAFilterPolicyFromBeforeTheCheck() {
+        SnsClient sns = stack.client(SnsClient.builder());
+        String subscription = createWithUncheckedPolicy();
+
+        stack.update(subscriptionTemplate("\"FilterPolicy\": {\"size\": [{\"numeric\": [\">\", 5]}]}", true),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(UNCHECKED_POLICY, subscriptionAttributes(sns, subscription).get("FilterPolicy"));
+    }
+
+    /** A stack whose template and whose subscription have the policy. */
+    private String createWithUncheckedPolicy() {
+        String subscription = output(stack.create(subscriptionTemplate(
+                "\"FilterPolicy\": {\"size\": [5]}", false)), "SubscriptionArn");
+        snsService.restoreSubscriptionAttribute(subscription, "FilterPolicy", UNCHECKED_POLICY, "us-east-1");
+        stack.update(subscriptionTemplate("\"FilterPolicy\": " + UNCHECKED_POLICY, false), "UPDATE_COMPLETE");
+        return subscription;
     }
 
     // Catches: an update that only changed the display name ended in UPDATE_ROLLBACK_FAILED when a later

@@ -212,6 +212,9 @@ final class IamPolicyDocuments {
      * the assume actions among them, and no recording says what AWS makes of that. Refusing either
      * would be a refusal of this emulator's own invention, where the cost of being narrow is only
      * that a document AWS would refuse is stored.
+     *
+     * <p>A statement that lets a shared OpenID Connect provider's users assume the role has to say whose they are, as
+     * {@link IdentityProviderControls} reads it.
      */
     private static void checkTrustValues(String document) {
         JsonNode root = parse(document);
@@ -240,6 +243,12 @@ final class IamPolicyDocuments {
                 if (!ANY_ACTION.equals(action) && !namesStsNamespace(action)) {
                     throw malformed(TRUST_WITH_FOREIGN_ACTION);
                 }
+            }
+            if (!TrustPolicyStatements.denies(statement) && WebIdentityTrustPolicyEvaluator.aboutAssuming(statement)) {
+                IdentityProviderControls.refusal(statement, elementValues(statement.path("Principal"), "Federated"))
+                        .ifPresent(refusal -> {
+                            throw malformed(refusal);
+                        });
             }
         }
     }
@@ -547,7 +556,7 @@ final class IamPolicyDocuments {
      * {@code "123"} are refused alike. A null names nothing, as {@link #namesSomething} reads it,
      * and a list or an object is no value of these elements at all.
      */
-    private static List<String> elementValues(JsonNode statement, String... spellings) {
+    static List<String> elementValues(JsonNode statement, String... spellings) {
         List<String> values = new ArrayList<>();
         for (String spelling : spellings) {
             JsonNode element = statement.get(spelling);

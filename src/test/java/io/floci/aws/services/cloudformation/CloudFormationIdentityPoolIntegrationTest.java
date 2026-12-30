@@ -31,7 +31,8 @@ class CloudFormationIdentityPoolIntegrationTest extends CloudFormationEnforcemen
     private static final String POOL_ONLY = allow("cognito-identity:CreateIdentityPool",
             "cognito-identity:DeleteIdentityPool");
     private static final String GUESTS_TRUST = "{\"Statement\":{\"Effect\":\"Allow\",\"Principal\":{\"Federated\":"
-            + "\"cognito-identity.amazonaws.com\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\"}}";
+            + "\"cognito-identity.amazonaws.com\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\","
+            + "\"Condition\":{\"StringLike\":{\"cognito-identity.amazonaws.com:aud\":\"us-east-1:*\"}}}}";
     private static final String SET_ROLES = allow("cognito-identity:SetIdentityPoolRoles");
     private static final String SET_TAGS_ACTION = "cognito-identity:SetPrincipalTagAttributeMap";
     private static final String SET_TAGS = allow(SET_TAGS_ACTION);

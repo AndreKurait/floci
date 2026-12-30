@@ -26,6 +26,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -393,6 +394,8 @@ public class RedshiftAuthProxy {
                         roles.defaultIamRoleArn(), bridgeAudit, login.databaseUser, resourceArn, parquetWriter);
                 try (CopyLoadErrorLog loadErrors = new CopyLoadErrorLog(() -> openAdminConnection(login.database))) {
                     bridge.loadErrorSink(loadErrors);
+                    bridge.jobOwners(identityProvisioner == null ? null
+                            : (owner, job) -> runJobAs(owner, login.database, job));
                     bridge.run();
                 }
                 publishConnection(client, login, "disconnection");
@@ -453,16 +456,50 @@ public class RedshiftAuthProxy {
     }
 
     private Connection openAdminConnection(String database) throws SQLException {
-        PGSimpleDataSource source = new PGSimpleDataSource();
-        source.setServerNames(new String[]{backendHost});
-        source.setPortNumbers(new int[]{backendPort});
-        source.setDatabaseName(database);
-        source.setUser(masterUsername);
-        source.setPassword(masterPassword);
-        source.setConnectTimeout(Math.max(1, backendConnectTimeoutMillis / 1000));
+        PGSimpleDataSource source = dataSource(backendHost, backendPort, database);
         source.setSocketTimeout(10);
+        return source.getConnection(masterUsername, masterPassword);
+    }
+
+    private PGSimpleDataSource dataSource(String host, int port, String database) {
+        PGSimpleDataSource source = new PGSimpleDataSource();
+        source.setServerNames(new String[]{host});
+        source.setPortNumbers(new int[]{port});
+        source.setDatabaseName(database);
+        source.setConnectTimeout(Math.max(1, backendConnectTimeoutMillis / 1000));
         source.setSslMode("disable");
-        return source.getConnection();
+        return source;
+    }
+
+    /** Runs a COPY job in a session that signs in to this proxy as {@code owner}, as an automatic run's does. */
+    private long runJobAs(String owner, String database, String job) throws SQLException {
+        RedshiftDbIdentityProvisioner.PreparedIdentity identity;
+        try (Connection admin = openAdminConnection(database)) {
+            identity = identityProvisioner.prepare(admin, clusterKey, owner, false, List.of(),
+                    () -> openAdminConnection(database));
+        }
+        try (Connection session = signIn(owner, identity, database); Statement statement = session.createStatement()) {
+            return statement.executeLargeUpdate(CopyJobSql.run(job));
+        } finally {
+            identity.releaseLease().run();
+        }
+    }
+
+    private Connection signIn(String owner, RedshiftDbIdentityProvisioner.PreparedIdentity identity, String database)
+            throws SQLException {
+        ServerSocket listener = serverSockets.getFirst();
+        InetAddress address = listener.getInetAddress().isAnyLocalAddress()
+                ? InetAddress.getLoopbackAddress() : listener.getInetAddress();
+        PGSimpleDataSource source = dataSource(address.getHostAddress(), listener.getLocalPort(), database);
+        source.setApplicationName(RedshiftInternalAuth.issueDataApiToken());
+        // From 9.0 on the driver sends the name in the startup packet, where this proxy reads the token.
+        source.setAssumeMinServerVersion("9.0");
+        try {
+            return source.getConnection(owner,
+                    identity.backendPassword() == null ? masterPassword : identity.backendPassword());
+        } finally {
+            identity.restorePassword().run();
+        }
     }
 
     /**
