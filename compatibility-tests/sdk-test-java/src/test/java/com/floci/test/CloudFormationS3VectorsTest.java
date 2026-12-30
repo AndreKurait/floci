@@ -19,6 +19,8 @@ import software.amazon.awssdk.services.cloudformation.model.Output;
 import software.amazon.awssdk.services.cloudformation.model.Parameter;
 import software.amazon.awssdk.services.cloudformation.model.ResourceChange;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.KeyMetadata;
 import software.amazon.awssdk.services.s3vectors.S3VectorsClient;
 import software.amazon.awssdk.services.s3vectors.model.Index;
 import software.amazon.awssdk.services.s3vectors.model.IndexSummary;
@@ -43,6 +45,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class CloudFormationS3VectorsTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String KEY_ARN_TEMPLATE = "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/";
     private static final String TEMPLATE = """
             {
               "Parameters":{"Tag":{"Type":"String"},"Dimension":{"Type":"Number"}},
@@ -270,13 +273,14 @@ class CloudFormationS3VectorsTest {
         String name = "kms-vectors-" + UUID.randomUUID().toString().substring(0, 8);
         ObjectNode template = (ObjectNode) MAPPER.readTree(TEMPLATE);
         ObjectNode configuration = MAPPER.createObjectNode().put("SseType", "aws:kms");
-        configuration.putObject("KmsKeyArn").put("Fn::Sub",
-                "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/1234abcd-12ab-34cd-56ef-1234567890ab");
         for (String logicalId : List.of("Bucket", "Index")) {
             ((ObjectNode) template.path("Resources").path(logicalId).path("Properties"))
                     .set("EncryptionConfiguration", configuration);
         }
-        try (CloudFormationClient cfn = cloudFormation(region); S3VectorsClient vectors = vectors(region)) {
+        try (CloudFormationClient cfn = cloudFormation(region); S3VectorsClient vectors = vectors(region);
+                KmsClient kms = TestFixtures.kmsClient(Region.of(region))) {
+            KeyMetadata key = createVectorKey(kms, region);
+            configuration.putObject("KmsKeyArn").put("Fn::Sub", KEY_ARN_TEMPLATE + key.keyId());
             try {
                 cfn.createStack(request -> request.stackName(name).templateBody(template.toString())
                         .parameters(parameter("Tag", "kms"), parameter("Dimension", "3")));
@@ -286,15 +290,14 @@ class CloudFormationS3VectorsTest {
                         .vectorBucket();
                 Index index = vectors.getIndex(request -> request.vectorBucketName(bucketName)
                         .indexName(leaf(outputs.get("IndexArn")))).index();
-                String key = outputs.get("BucketArn").split(":bucket/")[0].replace(":s3vectors:", ":kms:")
-                        + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
                 assertThat(bucket.encryptionConfiguration().sseTypeAsString()).isEqualTo("aws:kms");
-                assertThat(bucket.encryptionConfiguration().kmsKeyArn()).isEqualTo(key);
+                assertThat(bucket.encryptionConfiguration().kmsKeyArn()).isEqualTo(key.arn());
                 assertThat(index.encryptionConfiguration().sseTypeAsString()).isEqualTo("aws:kms");
-                assertThat(index.encryptionConfiguration().kmsKeyArn()).isEqualTo(key);
+                assertThat(index.encryptionConfiguration().kmsKeyArn()).isEqualTo(key.arn());
             } finally {
                 cfn.deleteStack(request -> request.stackName(name));
                 awaitDeleted(cfn, name);
+                kms.scheduleKeyDeletion(request -> request.keyId(key.keyId()).pendingWindowInDays(7));
             }
         }
     }
@@ -423,14 +426,14 @@ class CloudFormationS3VectorsTest {
         ObjectNode template = (ObjectNode) MAPPER.readTree(TEMPLATE);
         ObjectNode bucketProps = (ObjectNode) template.path("Resources").path("Bucket").path("Properties");
         ObjectNode encryption = bucketProps.putObject("EncryptionConfiguration").put("SseType", "aws:kms");
-        encryption.putObject("KmsKeyArn").put("Fn::Sub",
-                "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/1234abcd-12ab-34cd-56ef-1234567890ab");
         if (!"absent".equals(configuration)) {
             ((ObjectNode) template.path("Resources").path("Index").path("Properties"))
                     .set("EncryptionConfiguration", MAPPER.readTree(configuration));
         }
         try (CloudFormationClient cfn = TestFixtures.cloudFormationClient();
-                S3VectorsClient vectors = TestFixtures.s3vectorsClient()) {
+                S3VectorsClient vectors = TestFixtures.s3vectorsClient(); KmsClient kms = TestFixtures.kmsClient()) {
+            KeyMetadata key = createVectorKey(kms, TestFixtures.region().id());
+            encryption.putObject("KmsKeyArn").put("Fn::Sub", KEY_ARN_TEMPLATE + key.keyId());
             try {
                 cfn.createStack(request -> request.stackName(name).templateBody(template.toString())
                         .parameters(parameter("Tag", "kms"), parameter("Dimension", "3")));
@@ -440,6 +443,7 @@ class CloudFormationS3VectorsTest {
                 Index index = vectors.getIndex(request -> request.vectorBucketName(bucketName)
                         .indexName(leaf(outputs.get("IndexArn")))).index();
                 assertThat(bucket.encryptionConfiguration().sseTypeAsString()).isEqualTo("aws:kms");
+                assertThat(bucket.encryptionConfiguration().kmsKeyArn()).isEqualTo(key.arn());
                 if (configuration.contains("AES256")) {
                     assertThat(index.encryptionConfiguration().sseTypeAsString()).isEqualTo("AES256");
                     assertThat(index.encryptionConfiguration().kmsKeyArn()).isNull();
@@ -449,6 +453,7 @@ class CloudFormationS3VectorsTest {
             } finally {
                 cfn.deleteStack(request -> request.stackName(name));
                 awaitDeleted(cfn, name);
+                kms.scheduleKeyDeletion(request -> request.keyId(key.keyId()).pendingWindowInDays(7));
             }
         }
     }
@@ -481,6 +486,19 @@ class CloudFormationS3VectorsTest {
                 awaitDeleted(cfn, name);
             }
         }
+    }
+
+    /** A key whose policy lets the account and S3 Vectors' indexing service use it, as its encryption guide asks. */
+    private static KeyMetadata createVectorKey(KmsClient kms, String region) {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"arn:%s:iam::000000000000:root"},
+                   "Action":"kms:*","Resource":"*"},
+                  {"Effect":"Allow","Principal":{"Service":"indexing.s3vectors.amazonaws.com"},
+                   "Action":["kms:Decrypt","kms:GenerateDataKey"],"Resource":"*",
+                   "Condition":{"StringEquals":{"aws:SourceAccount":"000000000000"}}}]}
+                """.formatted(Region.of(region).metadata().partition().id());
+        return kms.createKey(request -> request.policy(policy)).keyMetadata();
     }
 
     private CloudFormationClient cloudFormation(String region) {

@@ -416,16 +416,16 @@ describe('Cognito features (#218 #220 #228 #229 #233 #234 #235)', () => {
     ).rejects.toThrow();
   });
 
-  it('DescribeUserPool returns all 20 standard SchemaAttributes', async () => {
+  it('DescribeUserPool returns all 21 standard SchemaAttributes', async () => {
     const resp = await cognito.send(new DescribeUserPoolCommand({ UserPoolId: poolId }));
     const schema = resp.UserPool?.SchemaAttributes ?? [];
-    expect(schema).toHaveLength(20);
+    expect(schema).toHaveLength(21);
     const names = schema.map((a) => a.Name);
     const expected = [
       'sub', 'name', 'given_name', 'family_name', 'middle_name', 'nickname',
       'preferred_username', 'profile', 'picture', 'website', 'email',
       'email_verified', 'gender', 'birthdate', 'zoneinfo', 'locale',
-      'phone_number', 'phone_number_verified', 'address', 'updated_at',
+      'phone_number', 'phone_number_verified', 'address', 'updated_at', 'identities',
     ];
     for (const attr of expected) {
       expect(names).toContain(attr);

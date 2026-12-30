@@ -272,7 +272,7 @@ class StsTest {
     }
 
     @Test
-    void assumeRoleWithWebIdentityNonExistentRoleThrows403() {
+    void assumeRoleWithWebIdentityReadsTheTokenBeforeANonExistentRole() {
         assertThatThrownBy(() -> sts.assumeRoleWithWebIdentity(
                 AssumeRoleWithWebIdentityRequest.builder()
                         .roleArn("arn:aws:iam::000000000000:role/non-existent-role-" + UUID.randomUUID())
@@ -280,9 +280,10 @@ class StsTest {
                         .webIdentityToken("eyJhbGciOiJSUzI1NiJ9.test-token")
                         .durationSeconds(3600)
                         .build()))
-                .isInstanceOf(StsException.class)
+                .isInstanceOf(InvalidIdentityTokenException.class)
+                .hasMessageContaining("The ID Token provided is not a valid JWT.")
                 .extracting(e -> ((StsException) e).statusCode())
-                .isEqualTo(403);
+                .isEqualTo(400);
     }
 
     @Test
