@@ -5205,8 +5205,8 @@ public class CloudFormationService implements ResourceProvider {
             if (includeMerged || hasSamTransform) {
                 templateBody = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(template);
             }
-            Map<String, Set<String>> removedMetadataUses = removedMetadataUses(stack, template.path("Resources"),
-                    region);
+            Map<String, Set<String>> removedDependencies =
+                    removedResourceDependencies(stack, template.path("Resources"), region);
             stack.setTemplateBody(templateBody);
 
             // Merge default parameter values from the template with caller-supplied params
@@ -5780,7 +5780,7 @@ public class CloudFormationService implements ResourceProvider {
                     stack.setStackPolicyBody(stackPolicy);
                 }
                 stack.replaceTags(operationTags);
-                Runnable commit = () -> commitUpdate(stack, resources, conditions, physicalIds, removedMetadataUses,
+                Runnable commit = () -> commitUpdate(stack, resources, conditions, physicalIds, removedDependencies,
                         recoveredAttributes, attemptedResourceIds, region, skips.completionReason());
                 if (nestedUpdate) {
                     // "CloudFormation doesn't start cleaning up nested stack resources until all nested stacks have
@@ -5789,7 +5789,7 @@ public class CloudFormationService implements ResourceProvider {
                     StackUpdateSnapshot updatedFrom = previousState;
                     nestedUpdates.put(stack.getStackId(), new NestedUpdate(previousState, attemptedResourceIds,
                             rollbackDeployment, commit, () -> keepNestedUpdate(stack, resources, conditions,
-                                    physicalIds, removedMetadataUses, recoveredAttributes, updatedFrom,
+                                    physicalIds, removedDependencies, recoveredAttributes, updatedFrom,
                                     attemptedResourceIds, region)));
                     reportUpdateCleanup(stack, null);
                     return;
@@ -5847,7 +5847,7 @@ public class CloudFormationService implements ResourceProvider {
      * updated do the same.
      */
     private void commitUpdate(Stack stack, JsonNode resources, Map<String, Boolean> conditions,
-                              Map<String, String> physicalIds, Map<String, Set<String>> removedMetadataUses,
+                              Map<String, String> physicalIds, Map<String, Set<String>> removedDependencies,
                               Map<String, StackResource> recoveredAttributes,
                               Set<String> attemptedResourceIds, String region, String completionReason) {
         putRecovered(stack, recoveredAttributes, attemptedResourceIds);
@@ -5861,7 +5861,7 @@ public class CloudFormationService implements ResourceProvider {
             commitCreates(stack, region, goesBack);
         }
         refreshTemplateUses(stack, resources, conditions, physicalIds);
-        keepRemovedUses(stack, removedMetadataUses, physicalIds);
+        keepRemovedUses(stack, removedDependencies, physicalIds);
         // The committed template and new physical IDs must be durable before old
         // resources are deleted during post-update cleanup.
         if ("UPDATE_COMPLETE_CLEANUP_IN_PROGRESS".equals(stack.getStatus())) {
@@ -5914,12 +5914,12 @@ public class CloudFormationService implements ResourceProvider {
      * and what it replaced is owed, until an update of the root gets through or the stack is deleted.
      */
     private void keepNestedUpdate(Stack stack, JsonNode resources, Map<String, Boolean> conditions,
-                                  Map<String, String> physicalIds, Map<String, Set<String>> removedMetadataUses,
+                                  Map<String, String> physicalIds, Map<String, Set<String>> removedDependencies,
                                   Map<String, StackResource> recoveredAttributes,
                                   StackUpdateSnapshot previousState, Set<String> attemptedResourceIds, String region) {
         putRecovered(stack, recoveredAttributes, attemptedResourceIds);
         refreshTemplateUses(stack, resources, conditions, physicalIds);
-        keepRemovedUses(stack, removedMetadataUses, physicalIds);
+        keepRemovedUses(stack, removedDependencies, physicalIds);
         List<StackResource> updated = resourcesInCreationOrder(stack, region).stream()
                 .filter(resource -> attemptedResourceIds.contains(resource.getLogicalId())
                         && previousState.resources().containsKey(resource.getLogicalId()))
@@ -8447,28 +8447,27 @@ public class CloudFormationService implements ResourceProvider {
         return ordered;
     }
 
-    /** Keeps metadata links available to cleanup when an update removes their definitions from the template. */
-    private Map<String, Set<String>> removedMetadataUses(Stack stack, JsonNode newResources, String region) {
+    /** Reads dependencies before the new template replaces the definitions needed to order cleanup. */
+    private Map<String, Set<String>> removedResourceDependencies(Stack stack, JsonNode newResources, String region) {
         Set<String> held = stack.resourcesSnapshot().keySet();
-        if (held.stream().allMatch(newResources::has)) {
+        Set<String> removed = new LinkedHashSet<>(held);
+        removed.removeIf(newResources::has);
+        if (removed.isEmpty()) {
             return Map.of();
         }
         JsonNode priorTemplate = parsePreviousTemplate(stack, deployedTemplateBody(stack, stack.getTemplateBody()));
-        JsonNode priorResources = priorTemplate.path("Resources");
-        Map<String, Set<String>> uses = new LinkedHashMap<>();
-        for (String id : held) {
-            JsonNode metadata = priorResources.path(id).path("Metadata");
-            if (!newResources.has(id) && !metadata.isMissingNode()) {
-                Set<String> targets = new LinkedHashSet<>();
-                collectDependencies(everyIfBranch(metadata), held, targets, Map.of());
-                if (!targets.isEmpty()) {
-                    uses.put(id, targets);
-                }
-            }
+        removed.retainAll(priorTemplate.path("Resources").propertyNames());
+        if (removed.isEmpty()) {
+            return Map.of();
         }
-        if (!uses.isEmpty()) {
-            Map<String, Set<String>> ordered = cleanupOrder(stack, priorTemplate, region).dependencies();
-            uses.forEach((id, targets) -> targets.retainAll(ordered.get(id)));
+        Map<String, Set<String>> dependencies = cleanupOrder(stack, priorTemplate, region).dependencies();
+        Map<String, Set<String>> uses = new LinkedHashMap<>();
+        for (String id : removed) {
+            Set<String> targets = new LinkedHashSet<>(dependencies.get(id));
+            targets.retainAll(held);
+            if (!targets.isEmpty()) {
+                uses.put(id, targets);
+            }
         }
         return uses;
     }
@@ -9770,7 +9769,7 @@ public class CloudFormationService implements ResourceProvider {
                     recordTemplateUses(resource, collectResourceDependencies(definition, templateIds, conditions),
                             physicalIds);
                 } else {
-                    // A failed removal may have kept a metadata link from an older definition.
+                    // A failed removal may have kept dependencies from an older definition.
                     resource.getAttributes().keySet().removeIf(key -> key.startsWith(TEMPLATE_USES_PREFIX));
                 }
             }
