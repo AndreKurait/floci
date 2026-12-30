@@ -89,7 +89,8 @@ class AutoScalingStandbyServiceTest {
             }).toList());
             return List.of(reservation);
         });
-        handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
         reconciler = new AutoScalingReconciler(service, ec2, elb, classic, null, mock(AutoScalingNotifications.class));
     }
 

@@ -913,6 +913,32 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void queuedLaunchLeavesTerminationToTeardownWhenNoPortIsFree() {
+        ExecutorService executor = mock(ExecutorService.class);
+        LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(5));
+        when(harness.portAllocator().allocate(anyInt(), anyInt()))
+                .thenThrow(new RuntimeException("No free port available in range 2200-2299"));
+        Instance instance = instance("i-queued-launch");
+        try {
+            harness.manager().launch(instance, "ubuntu:24.04", null, "us-west-2");
+            ArgumentCaptor<Runnable> launch = ArgumentCaptor.forClass(Runnable.class);
+            verify(executor).execute(launch.capture());
+
+            harness.manager().terminate(instance);
+            launch.getValue().run();
+
+            assertEquals("shutting-down", instance.getState().getName());
+            verify(harness.portAllocator(), never()).allocate(anyInt(), anyInt());
+            ArgumentCaptor<Runnable> workers = ArgumentCaptor.forClass(Runnable.class);
+            verify(executor, times(2)).execute(workers.capture());
+            workers.getValue().run();
+            assertEquals("terminated", instance.getState().getName());
+        } finally {
+            harness.manager().stop();
+        }
+    }
+
+    @Test
     void queuedStartDoesNotRestartTheGuestAfterTerminationBegins() {
         ExecutorService executor = mock(ExecutorService.class);
         LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(5));
@@ -7771,6 +7797,30 @@ class Ec2ContainerManagerTest {
         assertEquals(1, removed);
         verify(harness.lifecycleManager).removeIfExistsStrict("c-orphan");
         verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-moved");
+    }
+
+    // Catches: a start on the same port that removes the instances, with their root disks, of another state directory.
+    @Test
+    void reconcileOrphanedContainersLeavesTheInstancesOfAnotherStateDirectoryOnThisPort(@TempDir Path directory)
+            throws IOException {
+        DockerClient volumes = StateDirectories.docker(new HashMap<>());
+        Path other = Files.createDirectory(directory.resolve("other"));
+        Map<String, String> others = FlociOwnership.labels(StateDirectories.start(other, null, 4680, volumes));
+        Path own = Files.createDirectory(directory.resolve("own"));
+        Map<String, String> ours = FlociOwnership.labels(StateDirectories.start(own, null, 4680, volumes));
+        LaunchHarness harness = reconcileHarness(true, 4680);
+        EmulatorConfig.StorageConfig storage = mock(EmulatorConfig.StorageConfig.class);
+        when(storage.persistentPath()).thenReturn(own.toString());
+        when(harness.config.storage()).thenReturn(storage);
+        stubContainerListing(harness.dockerClient, withOwners("c-other", others, "i-other"),
+                withOwners("c-orphan", ours, "i-orphan"), withOwners("c-kept", ours, "i-kept"));
+
+        int removed = harness.manager.reconcileOrphanedContainers((region, instanceId) -> "i-kept".equals(instanceId));
+
+        assertEquals(1, removed);
+        verify(harness.lifecycleManager).removeIfExistsStrict("c-orphan");
+        verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-other");
+        verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-kept");
     }
 
     @Test

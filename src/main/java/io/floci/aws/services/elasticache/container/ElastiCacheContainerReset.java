@@ -19,7 +19,7 @@ final class ElastiCacheContainerReset {
         });
     }
 
-    /** Whether {@code containerId} runs under {@code id}, which caches of two accounts can share. */
+    /** Whether {@code containerId} runs under {@code id}, which a cache created since can have. */
     static boolean runs(Map<String, ElastiCacheContainerHandle> activeContainers, String id, String containerId) {
         ElastiCacheContainerHandle handle = activeContainers.get(id);
         return handle != null && handle.getContainerId().equals(containerId);

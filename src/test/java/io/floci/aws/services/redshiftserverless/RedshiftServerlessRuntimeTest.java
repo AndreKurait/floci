@@ -117,6 +117,20 @@ class RedshiftServerlessRuntimeTest {
     }
 
     @Test
+    void aNewContainerGetsItsSavedDatabaseBeforeAnybodyCanConnect() {
+        when(containers.start(any(), any(), any(), any(), any(), any())).thenReturn(handle());
+
+        runtime.start(ACCOUNT, REGION, "my-wg", "root", "Secret123", "analytics", ENDPOINT, false, Optional::empty,
+                WORKGROUP_ARN, DUMP);
+
+        InOrder order = inOrder(containers, proxies);
+        order.verify(containers).start(ACCOUNT, BACKEND_ID, "root", "Secret123", "analytics", "serverless");
+        order.verify(containers).restoreSnapshot(ACCOUNT, BACKEND_ID, "root", "analytics", DUMP);
+        order.verify(proxies).startProxy(eq(RELAY_KEY), eq(7100), any(), anyInt(), any(), any(), any(), any(),
+                any(PasswordValidator.class), any(), any(), any());
+    }
+
+    @Test
     void takeSnapshotDumpsTheWorkgroupBackend() {
         Path dump = Path.of("/tmp/dump.sql");
 

@@ -26,10 +26,15 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 
-/** The registries of two Flocis, one after the other, with the same {@code floci.services.ecr.registry-volume}. */
+/**
+ * The registries of two Flocis on one Docker: one after the other with the same
+ * {@code floci.services.ecr.registry-volume}, or at the same time under the same container name.
+ */
 @QuarkusTest
 class EcrRegistryVolumeDockerIntegrationTest {
 
@@ -94,6 +99,35 @@ class EcrRegistryVolumeDockerIntegrationTest {
             assertTrue(lifecycleManager.findByName(ContainerStorageHelper.dockerName(config, "ecr-registry")).isEmpty(),
                     "the test leaves no registry behind");
         }
+    }
+
+    /** The second Floci is on another port and names no resource namespace that would give it another container. */
+    @Test
+    void aFlociTakesPushesAndPullsAfterAnotherOneFoundItsRegistry() throws Exception {
+        EmulatorConfig config = EcrRegistryTestConfig.memoryRegistry("ecrowner", 15900, 15999);
+        when(config.port()).thenReturn(4566);
+        Optional<String> namespace = config.docker().resourceNamespace();
+        EmulatorConfig otherConfig = EcrRegistryTestConfig.memoryRegistry("ecrowner", 15900, 15999);
+        when(otherConfig.port()).thenReturn(4567);
+        when(otherConfig.docker().resourceNamespace()).thenReturn(namespace);
+        EcrRegistryManager manager = manager(config);
+        EcrRegistryManager other = manager(otherConfig);
+        try {
+            manager.ensureStarted();
+            String digest = push(manager.httpClient());
+
+            assertThrows(RuntimeException.class, other::ensureStarted);
+            other.pruneStorage();
+            other.shutdown();
+
+            assertFalse(other.isStarted());
+            assertEquals(digest, manager.httpClient().getManifest(REPOSITORY, "v1", List.of(MANIFEST_TYPE)).digest());
+            assertEquals(digest, push(manager.httpClient()));
+        } finally {
+            manager.shutdown();
+        }
+        assertTrue(lifecycleManager.findByName(ContainerStorageHelper.dockerName(config, "ecr-registry")).isEmpty(),
+                "the test leaves no registry behind");
     }
 
     /** An image of a configuration alone, under the tag {@code v1}. Returns its digest. */

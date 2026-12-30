@@ -32,6 +32,7 @@ import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.InternetGatewayAttachment;
 import io.floci.aws.services.ec2.model.NatGateway;
+import io.floci.aws.services.ec2.model.NatGatewayAddress;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
 import io.floci.aws.services.ec2.model.Route;
@@ -1785,7 +1786,6 @@ class VpcPublicPeerRoutingTest {
         when(docker.execCreateCmd(helper)).thenThrow(new ConflictException("container is not running"));
     }
 
-    @SuppressWarnings("unchecked")
     private NatGateway installUnrelatedNat() throws Exception {
         prepareNamespace("nat-helper", 9, true);
         when(vpcs.effectiveVpcCidr("222222222222", REGION, "nat-vpc")).thenReturn(Optional.of("10.1.0.0/16"));
@@ -1815,12 +1815,17 @@ class VpcPublicPeerRoutingTest {
         nat.setConnectivityType("public");
         when(ec2.describeNatGateways(REGION, List.of(), Map.of())).thenReturn(List.of(nat));
 
+        installRuntime("222222222222", "nat-vpc", "nat-subnet", "10.1.1.20", "198.51.100.20");
+        return nat;
+    }
+
+    private void installRuntime(String account, String vpc, String subnet, String privateIp, String publicIp)
+            throws Exception {
         Class<?> runtimeType = Class.forName(VpcRoutingManager.class.getName() + "$NatRuntime");
         Constructor<?> constructor = runtimeType.getDeclaredConstructor(
                 String.class, String.class, String.class, String.class, String.class, String.class);
         constructor.setAccessible(true);
-        Object runtime = constructor.newInstance("222222222222", REGION, "nat-vpc", "nat-subnet",
-                "10.1.1.20", "198.51.100.20");
+        Object runtime = constructor.newInstance(account, REGION, vpc, subnet, privateIp, publicIp);
         for (Map.Entry<String, Object> entry : Map.<String, Object>of(
                 "namespace", new NetworkNamespaceLease("nat-helper", "/nat-helper"),
                 "transport", "240.0.0.9", "privateDevice", "eth1", "publicDevice", "eth2").entrySet()) {
@@ -1828,11 +1833,196 @@ class VpcPublicPeerRoutingTest {
             field.setAccessible(true);
             field.set(runtime, entry.getValue());
         }
-        Field field = VpcRoutingManager.class.getDeclaredField("nats");
+        installedNats().put(account + "/" + REGION + "/nat", runtime);
+    }
+
+    /** The routes of a private subnet whose way out is a NAT gateway in the public one. */
+    private List<Route> installPrivateSubnet() throws Exception {
+        prepareNamespace("nat-helper", 9, true);
+        List<Route> own = new ArrayList<>(List.of(route("10.0.0.0/16", "local", "active"), toNat("0.0.0.0/0")));
+        RouteTable table = new RouteTable();
+        table.setVpcId("vpc");
+        table.setRoutes(own);
+        RouteTableAssociation explicit = new RouteTableAssociation();
+        explicit.setSubnetId("private-subnet");
+        explicit.setAssociationState("associated");
+        table.setAssociations(List.of(explicit));
+        List<RouteTable> tables = new ArrayList<>(ec2.describeRouteTables(REGION, List.of(), Map.of()));
+        tables.add(table);
+        when(ec2.describeRouteTables(REGION, List.of(), Map.of())).thenReturn(tables);
+        NatGateway nat = new NatGateway();
+        nat.setNatGatewayId("nat");
+        nat.setVpcId("vpc");
+        nat.setSubnetId("subnet");
+        nat.setState("available");
+        nat.setConnectivityType("public");
+        NatGatewayAddress address = new NatGatewayAddress();
+        address.setPublicIp("203.0.113.20");
+        nat.setNatGatewayAddresses(List.of(address));
+        when(ec2.describeNatGateways(REGION, List.of(), Map.of())).thenReturn(List.of(nat));
+        installRuntime(ACCOUNT, "vpc", "subnet", "10.0.9.10", "203.0.113.20");
+        return own;
+    }
+
+    private static Route toNat(String destination) {
+        Route route = route(destination, null, "active");
+        route.setNatGatewayId("nat");
+        return route;
+    }
+
+    private void registerPrivate(String helper, int host) {
+        prepareNamespace(helper, host, true);
+        ec2.describeNetworkInterfaces(ACCOUNT, REGION, List.of(helper), Map.of()).networkInterfaces().getFirst()
+                .setSubnetId("private-subnet");
+        manager.register(identity(helper, host), helper, List.of());
+        routeOthers();
+    }
+
+    /** Catches: every load balancer that came or went changed the routes of every private namespace. */
+    @Test
+    void aFrontendThatComesOrGoesChangesTheGatewayAndNoNamespaceBehindIt() throws Exception {
+        installPrivateSubnet();
+        String first = frontend("first", 3);
+        registerPrivate("private", 4);
+        int written = scripts.get("private").size();
+
+        assertTrue(latest("private").contains("\n198.51.100.0/24 via 10.0.9.10 dev eth1 src 10.0.4.10\n"), latest("private"));
+        assertTrue(latest("private").contains("egress ip daddr 198.51.100.0/24 oifname \"eth1\" counter accept"));
+        assertFalse(latest("private").contains(first));
+        assertTrue(latest("nat-helper").contains("ip daddr " + first + " meta l4proto { tcp, udp, icmp } counter accept"));
+
+        String second = frontend("second", 5);
+
+        assertTrue(latest("nat-helper").contains("ip daddr " + second + " meta l4proto { tcp, udp, icmp } counter accept"));
+        assertEquals(written, scripts.get("private").size(), "Nothing changes behind the gateway");
+
+        manager.prepareNamespaceRemovals(Set.of("second"));
+
+        assertFalse(latest("nat-helper").contains(second), "The gateway refuses the address of a namespace that leaves");
+        assertEquals(written, scripts.get("private").size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"blackhole", "prefix list", "transit gateway", "local overlap", "gateway without a way out",
+            "gateway with a second route"})
+    void eachFrontendHasItsOwnRouteWhereTheRangeMayLeadElsewhere(String reason) throws Exception {
+        List<Route> own = installPrivateSubnet();
+        String address = frontend("frontend", 3);
+        registerPrivate("private", 4);
+        assertTrue(latest("private").contains("198.51.100.0/24"));
+        switch (reason) {
+            case "blackhole" -> own.add(route("203.0.113.0/24", "igw", "blackhole"));
+            case "prefix list" -> {
+                Route route = toNat(null);
+                route.setDestinationPrefixListId("pl-1");
+                own.add(route);
+                when(ec2.getManagedPrefixListEntries(REGION, "pl-1", null)).thenReturn(List.of());
+            }
+            case "transit gateway" -> {
+                Route route = route("172.31.0.0/16", null, "active");
+                route.setTransitGatewayId("tgw");
+                own.add(route);
+            }
+            case "local overlap" -> own.add(route("198.51.100.0/24", "local", "active"));
+            case "gateway without a way out" -> gateway.setAttachments(List.of());
+            default -> routes.add(route("203.0.113.0/24", "igw", "blackhole"));
+        }
+
+        manager.reconcile();
+
+        assertFalse(latest("private").contains("198.51.100.0/24 via"), latest("private"));
+        assertTrue(latest("private").contains("\n" + address + " "), latest("private"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"closed", "starting", "retiring", "gone"})
+    void eachFrontendIsRefusedWhileTheGatewayHasNoRoutes(String state) throws Exception {
+        installPrivateSubnet();
+        String address = frontend("frontend", 3);
+        registerPrivate("private", 4);
+        switch (state) {
+            case "closed" -> unavailable("nat-helper");
+            case "starting" -> {
+                installedNats().clear();
+                ec2.describeNatGateways(REGION, List.of(), Map.of()).getFirst().setState("pending");
+            }
+            case "retiring" -> {
+                natField("retiring", true);
+                ec2.describeNatGateways(REGION, List.of(), Map.of()).getFirst().setState("deleting");
+            }
+            default -> when(ec2.describeNatGateways(REGION, List.of(), Map.of())).thenReturn(List.of());
+        }
+
+        manager.reconcile();
+
+        assertFalse(latest("private").contains("198.51.100.0/24"), latest("private"));
+        assertTrue(latest("private").contains("egress ip daddr " + address + " counter drop"), latest("private"));
+
+        manager.prepareNamespaceRemovals(Set.of("frontend"));
+
+        assertFalse(latest("private").contains("198.51.100.0/24"), latest("private"));
+        assertFalse(latest("private").lines().anyMatch(line -> line.contains(address) && line.contains("accept")));
+    }
+
+    /** Catches: a namespace that loses Floci, its resolver or its metadata with the one route to all frontends. */
+    @Test
+    void theRangeChangesNothingButTheWayToTheFrontends() throws Exception {
+        List<Route> own = installPrivateSubnet();
+        String address = frontend("frontend", 3);
+        registerPrivate("private", 4);
+        List<String> withRange = othersThan("198.51.100.0/24");
+
+        own.add(route("203.0.113.0/24", "igw", "blackhole"));
+        manager.reconcile();
+
+        assertTrue(latest("private").contains("\n" + address + " "), latest("private"));
+        List<String> withList = othersThan(address);
+        withList.removeIf(line -> line.contains("203.0.113.0/24"));
+        assertEquals(withRange, withList);
+    }
+
+    private List<String> othersThan(String destination) {
+        return new ArrayList<>(latest("private").lines().filter(line -> !line.contains(destination)).toList());
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> installedNats() throws Exception {
+        Field nats = VpcRoutingManager.class.getDeclaredField("nats");
+        nats.setAccessible(true);
+        return (Map<String, Object>) nats.get(manager);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void unavailable(String helper) throws Exception {
+        Field helpers = VpcRoutingManager.class.getDeclaredField("unavailableNamespaces");
+        helpers.setAccessible(true);
+        ((Set<String>) helpers.get(manager)).add(helper);
+    }
+
+    private void natField(String name, Object value) throws Exception {
+        Object runtime = installedNats().values().iterator().next();
+        Field field = runtime.getClass().getDeclaredField(name);
         field.setAccessible(true);
-        Map<String, Object> nats = (Map<String, Object>) field.get(manager);
-        nats.put("222222222222/" + REGION + "/nat", runtime);
-        return nat;
+        field.set(runtime, value);
+    }
+
+    @Test
+    void aNamespaceThatRefusedItsRoutesGetsTheRangeFromTheRepeatedPass() throws Exception {
+        List<Route> own = installPrivateSubnet();
+        manager.retryPause = Duration.ofMillis(1);
+        frontend("frontend", 3);
+        registerPrivate("private", 4);
+        Route other = route("203.0.113.0/24", "igw", "blackhole");
+        own.add(other);
+        AtomicInteger left = new AtomicInteger(3);
+        refuses("private", script -> script.contains("ip -4 route show") && left.getAndDecrement() > 0);
+        assertThrows(IllegalStateException.class, manager::reconcile);
+        assertFalse(latest("private").contains("accept"));
+        own.remove(other);
+
+        routeOthers();
+
+        assertTrue(latest("private").contains("egress ip daddr 198.51.100.0/24 oifname \"eth1\" counter accept"));
     }
 
     private static NetworkInterface interfaceFor(String helper, int host) {

@@ -192,7 +192,7 @@ class ElastiCacheContainerManagerTest {
             when(elasticache.dockerNetwork()).thenReturn(Optional.empty());
 
             RegionResolver regionResolver = mock(RegionResolver.class);
-            when(regionResolver.getAccountId()).thenReturn("000000000000");
+            when(regionResolver.getDefaultAccountId()).thenReturn("000000000000");
             when(regionResolver.getDefaultRegion()).thenReturn("us-east-1");
 
             ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
@@ -217,7 +217,8 @@ class ElastiCacheContainerManagerTest {
             verify(lifecycleManager).removeIfFlociCreatedExistsStrict(
                     eq("floci-aws-valkey-my-group"), eq(true), any());
             verify(lifecycleManager, never()).removeIfExists(anyString());
-            verify(logStreamer).attachPolled(eq("container-id"), anyString(), any(), eq("eu-west-1"), anyString());
+            verify(logStreamer).attachPolledForAccount(eq("000000000000"), eq("container-id"), anyString(), any(),
+                    eq("eu-west-1"), anyString());
         }
     }
 
@@ -229,7 +230,7 @@ class ElastiCacheContainerManagerTest {
                         new ContainerLifecycleManager.EndpointInfo("127.0.0.1", 6379))));
         when(lifecycleManager.isDockerReachable()).thenReturn(false);
         ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
-        when(logStreamer.attachPolled(any(), any(), any(), any(), any()))
+        when(logStreamer.attachPolledForAccount(any(), any(), any(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("log attach failed after daemon went away"));
 
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
