@@ -774,6 +774,11 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             config.setCustomErrorResponses(cfnCustomErrorResponses(dc, engine));
             config.setViewerCertificate(cfnViewerCertificate(dc.path("ViewerCertificate"), engine));
             config.setTenantConfig(cfnTenantConfig(dc.path("TenantConfig"), engine));
+            config.setWebAclId(cfnTextOrNull(dc, "WebACLId", engine));
+            config.setGeoRestriction(cfnGeoRestriction(dc.path("Restrictions"), engine));
+            config.setLogging(cfnLogging(dc.path("Logging"), engine));
+            config.setContinuousDeploymentPolicyId(cfnTextOrNull(dc, "ContinuousDeploymentPolicyId", engine));
+            config.setStaging(cfnBool(dc, "Staging", engine, false));
         }
 
         Distribution dist = new Distribution();
@@ -843,6 +848,36 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         putIfPresent(certificate, "MinimumProtocolVersion", cfnText(node, "MinimumProtocolVersion", engine));
         putIfPresent(certificate, "SSLSupportMethod", cfnText(node, "SslSupportMethod", engine));
         return certificate.isEmpty() ? null : certificate;
+    }
+
+    /** The template's {@code Restrictions} as the REST controller stores a request's; without one there is none. */
+    private Map<String, Object> cfnGeoRestriction(JsonNode node, CloudFormationTemplateEngine engine) {
+        JsonNode geoRestriction = engine.resolveNodeOmittingNoValue(node).path("GeoRestriction");
+        if (!geoRestriction.isObject()) {
+            return null;
+        }
+        Map<String, Object> restriction = new LinkedHashMap<>();
+        restriction.put("RestrictionType", cfnTextOrDefault(geoRestriction, "RestrictionType", engine, "none"));
+        List<String> locations = cfnStringList(geoRestriction.path("Locations"), engine);
+        if (!locations.isEmpty()) {
+            restriction.put("Locations", locations);
+        }
+        return restriction;
+    }
+
+    /** The template's {@code Logging}. A template has no {@code Enabled}: a bucket turns the access logs on. */
+    private Map<String, Object> cfnLogging(JsonNode node, CloudFormationTemplateEngine engine) {
+        JsonNode logging = engine.resolveNodeOmittingNoValue(node);
+        if (!logging.isObject()) {
+            return null;
+        }
+        String bucket = cfnText(logging, "Bucket", engine);
+        Map<String, Object> settings = new LinkedHashMap<>();
+        settings.put("Enabled", String.valueOf(!bucket.isEmpty()));
+        settings.put("IncludeCookies", String.valueOf(cfnBool(logging, "IncludeCookies", engine, false)));
+        settings.put("Bucket", bucket);
+        settings.put("Prefix", cfnText(logging, "Prefix", engine));
+        return settings;
     }
 
     private List<Origin> cfnOrigins(JsonNode dc, CloudFormationTemplateEngine engine) {
