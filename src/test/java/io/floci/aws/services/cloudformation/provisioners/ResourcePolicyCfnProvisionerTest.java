@@ -18,21 +18,27 @@ import io.floci.aws.services.secretsmanager.ResourcePolicyValidator;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.services.sqs.SqsServiceFactory;
+import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.changing;
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.goingBack;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.json;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.provisionUpdate;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.standalone;
@@ -43,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 /** What the types of one resource policy have in common, on the policy of a secret held in memory. */
+@ResourceLock(ParallelLocks.PORTS)
 class ResourcePolicyCfnProvisionerTest {
 
     private static final String TYPE = "AWS::SecretsManager::ResourcePolicy";
@@ -55,6 +62,7 @@ class ResourcePolicyCfnProvisionerTest {
     private StorageFactory storage;
     private SecretsManagerService secrets;
     private S3VectorsService vectors;
+    private SqsService queues;
     private ResourcePolicyCfnProvisioner provisioner;
     private String arn;
     private final Set<String> absent = new HashSet<>();
@@ -67,7 +75,8 @@ class ResourcePolicyCfnProvisionerTest {
         vectors = new S3VectorsService(storage, regions, mock(S3VectorsKeyAuthorizer.class));
         secrets = new SecretsManagerService(storage, config, regions, null,
                 JacksonConfig.jsonMapper(), null);
-        provisioner = new ResourcePolicyCfnProvisioner(new CfnResourcePolicies(secrets, mock(SqsService.class),
+        queues = SqsServiceFactory.createInMemory("http://localhost:4566", regions);
+        provisioner = new ResourcePolicyCfnProvisioner(new CfnResourcePolicies(secrets, queues,
                 mock(SnsService.class), mock(CloudWatchLogsService.class), mock(KinesisService.class),
                 vectors, mock(EcrService.class), mock(BedrockService.class),
                 mock(BedrockAgentCoreResourcePolicyService.class),
@@ -216,6 +225,29 @@ class ResourcePolicyCfnProvisionerTest {
 
         assertEquals("ValidationError", refused.getErrorCode());
         assertNull(vectors.getVectorBucket("vectors", REGION).getPolicy());
+    }
+
+    /** The last stable state of a stack can have a policy from before SQS's limits were checked. */
+    @Test
+    void aStackThatGoesBackPutsBackAQueuePolicyThatIsNoLongerTaken() {
+        String type = "AWS::SQS::QueueInlinePolicy";
+        String queue = queues.createQueue("orders", null, REGION).getQueueUrl();
+        JsonNode failed = queuePolicy(queue, 1);
+        JsonNode stable = queuePolicy(queue, 21);
+        StackResource resource = created(type, failed);
+
+        assertThrows(AwsException.class,
+                () -> provisioner.provision(resource, stable, changing(type, queue, failed, stable)));
+        provisioner.provision(resource, stable, goingBack(type, queue, failed, stable));
+
+        assertEquals(stable.path("PolicyDocument"),
+                json(queues.getQueueAttributes(queue, List.of("Policy"), REGION).get("Policy")));
+    }
+
+    private static JsonNode queuePolicy(String queue, int statements) {
+        return json("{\"Queue\":\"" + queue + "\",\"PolicyDocument\":{\"Version\":\"2012-10-17\",\"Statement\":["
+                + String.join(",", Collections.nCopies(statements, "{\"Effect\":\"Deny\",\"Principal\":\"*\","
+                        + "\"Action\":\"sqs:SendMessage\",\"Resource\":\"*\"}")) + "]}}");
     }
 
     private StackResource created(JsonNode props) {

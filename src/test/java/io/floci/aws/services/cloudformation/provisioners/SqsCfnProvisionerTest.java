@@ -22,11 +22,14 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.changing;
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.goingBack;
 import static io.floci.aws.testing.SqsRedrivePolicies.storedRedrivePolicy;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -856,6 +859,54 @@ class SqsCfnProvisionerTest {
         provisioner.delete(r, "us-east-1");
 
         assertEquals("", held.get(queue));
+    }
+
+    /** The last stable state of a stack can have a policy from before SQS's limits were checked. */
+    @Test
+    void aStackThatGoesBackPutsBackAQueuePolicyThatIsNoLongerTaken() {
+        SqsService realSqs = SqsServiceFactory.createInMemory("http://localhost:4566",
+                new RegionResolver("us-east-1", "000000000000"));
+        SqsCfnProvisioner realProvisioner = new SqsCfnProvisioner(realSqs);
+        String type = "AWS::SQS::QueuePolicy";
+        String queue = realSqs.createQueue("orders", null, "us-east-1").getQueueUrl();
+        ObjectNode failed = queuePolicyProps(List.of(queue), "2012-10-17");
+        ObjectNode stable = queuePolicyProps(List.of(queue), "2012-10-17");
+        ((ObjectNode) stable.path("PolicyDocument")).set("Statement", mapper.valueToTree(Collections.nCopies(21,
+                Map.of("Effect", "Deny", "Principal", "*", "Action", "sqs:SendMessage", "Resource", "*"))));
+        StackResource r = resource(type, "MyPolicy");
+        realProvisioner.provision(r, failed, templateCtx());
+
+        assertThrows(AwsException.class, () -> realProvisioner.provision(r, stable,
+                changing(type, r.getPhysicalId(), failed, stable)));
+        realProvisioner.provision(r, stable, goingBack(type, r.getPhysicalId(), failed, stable));
+
+        assertEquals(stable.path("PolicyDocument"), mapper.readTree(
+                realSqs.getQueueAttributes(queue, List.of("Policy"), "us-east-1").get("Policy")));
+    }
+
+    /** A failed update that replaced the queue leaves the former one to be created again with what it had. */
+    @Test
+    void aStackThatGoesBackCreatesItsFormerQueueWithAThroughputPairThatIsNoLongerTaken() {
+        SqsService realSqs = SqsServiceFactory.createInMemory("http://localhost:4566",
+                new RegionResolver("us-east-1", "000000000000"));
+        SqsCfnProvisioner realProvisioner = new SqsCfnProvisioner(realSqs);
+        String type = "AWS::SQS::Queue";
+        ObjectNode failed = mapper.createObjectNode().put("QueueName", "renamed.fifo").put("FifoQueue", true);
+        ObjectNode stable = mapper.createObjectNode().put("QueueName", "orders.fifo").put("FifoQueue", true)
+                .put("DeduplicationScope", "queue").put("FifoThroughputLimit", "perMessageGroupId");
+        StackResource r = resource(type, "MyQueue");
+        realProvisioner.provision(r, failed, templateCtx());
+        String renamed = r.getPhysicalId();
+
+        assertThrows(AwsException.class, () -> realProvisioner.provision(r, stable,
+                changing(type, renamed, failed, stable)));
+        assertFalse(realSqs.hasQueue("orders.fifo", "us-east-1"));
+        realProvisioner.provision(r, stable, goingBack(type, renamed, failed, stable));
+
+        assertEquals("orders.fifo", r.getAttributes().get("QueueName"));
+        assertEquals(Map.of("DeduplicationScope", "queue", "FifoThroughputLimit", "perMessageGroupId"),
+                realSqs.getQueueAttributes(r.getPhysicalId(), List.of("DeduplicationScope", "FifoThroughputLimit"),
+                        "us-east-1"));
     }
 
     @Test

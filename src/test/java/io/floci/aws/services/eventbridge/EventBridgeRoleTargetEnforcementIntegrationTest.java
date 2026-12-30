@@ -228,8 +228,7 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
         String family = familyOf(first);
         target.getBatchParameters().setJobDefinition(family);
         target.setRoleArn(role(events(null), allow("batch:SubmitJob", target.getArn()) + ","
-                + allow("batch:SubmitJob", first) + ","
-                + allow("batch:SubmitJob", "arn:aws:batch:" + REGION + ":" + ACCOUNT + ":job/*")));
+                + allow("batch:SubmitJob", first)));
         AtomicReference<String> next = new AtomicReference<>();
         doAnswer(invocation -> {
             next.set(registerJobDefinition(family));

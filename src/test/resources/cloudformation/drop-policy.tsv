@@ -206,7 +206,7 @@ AWS::EC2::Instance	AdditionalInfo	keep:a stack that gives one fails, so there is
 AWS::EC2::Instance	Affinity	keep:no AWS page says what an instance whose affinity is no longer declared becomes, so it stays where it is
 AWS::EC2::Instance	AvailabilityZone	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	AvailabilityZoneId	create-only	a drop differs from the declared value, so the instance is replaced
-AWS::EC2::Instance	BlockDeviceMappings	keep:read only when an instance launches
+AWS::EC2::Instance	BlockDeviceMappings	keep:a dropped device replaces the instance, and a dropped DeleteOnTermination stays on its volume
 AWS::EC2::Instance	CpuOptions	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	CreditSpecification	keep:read only when an instance launches
 AWS::EC2::Instance	DisableApiTermination	default:false	a launch template that sets it still supplies its value

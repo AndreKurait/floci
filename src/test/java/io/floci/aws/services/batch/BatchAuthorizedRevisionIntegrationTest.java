@@ -97,7 +97,7 @@ class BatchAuthorizedRevisionIntegrationTest {
             definitions.add(first);
             String policy = """
                     {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"batch:SubmitJob",
-                    "Resource":["%s","%s","arn:aws:batch:us-east-1:000000000000:job/*"]}]}
+                    "Resource":["%s","%s"]}]}
                     """.formatted(queue, first);
             AtomicBoolean registered = new AtomicBoolean();
             doAnswer(invocation -> {

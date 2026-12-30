@@ -134,8 +134,9 @@ class CloudFormationBatchJobDefinitionConditionKeysIamIntegrationTest extends Cl
         }
     }
 
+    /** The user guide's policy: the two resources a submission names, under one condition on its share. */
     @Test
-    void aJobIsCheckedWithItsShare() {
+    void aJobIsCheckedWithItsShareOnItsQueueAndItsDefinition() {
         String policy = batch.createSchedulingPolicy(request -> request.name("fair").fairsharePolicy(fair ->
                 fair.shareDecaySeconds(60))).arn();
         String environment = batch.createComputeEnvironment(request -> request.computeEnvironmentName("e")
@@ -143,9 +144,24 @@ class CloudFormationBatchJobDefinitionConditionKeysIamIntegrationTest extends Cl
         batch.createJobQueue(request -> request.jobQueueName("q").priority(1).schedulingPolicyArn(policy)
                 .computeEnvironmentOrder(order -> order.order(1).computeEnvironment(environment)));
         container(batch, SAFE);
-        try (BatchClient client = client(caller(on("Allow", "batch:SubmitJob", "StringEquals", "batch:ShareIdentifier",
-                "mine"), statement("Allow", "batch:SubmitJob", "arn:aws:batch:us-east-1:" + account + ":job-queue/*"),
-                statement("Allow", "batch:SubmitJob", "arn:aws:batch:us-east-1:" + account + ":job-definition/*")))) {
+        String here = "arn:aws:batch:us-east-1:" + account + ":";
+        String queue = here + "job-queue/q";
+        String definitions = here + "job-definition/*";
+        try (BatchClient client = client(caller(submitsMine(queue), submitsMine(definitions)))) {
+            submit(client, "mine");
+            assertRefused("batch:SubmitJob", () -> submit(client, "theirs"));
+            assertRefused("batch:SubmitJob", () -> submit(client, null));
+        }
+        // The condition holds for each of the two by itself.
+        for (String[] either : List.of(new String[]{queue, definitions}, new String[]{definitions, queue})) {
+            try (BatchClient client = client(caller(submitsMine(either[0]),
+                    statement("Allow", "batch:SubmitJob", either[1])))) {
+                submit(client, "mine");
+                assertRefused("batch:SubmitJob", () -> submit(client, "theirs"));
+            }
+        }
+        try (BatchClient client = client(caller(allow("batch:SubmitJob"),
+                on("Deny", "batch:SubmitJob", "StringEquals", "batch:ShareIdentifier", "theirs")))) {
             submit(client, "mine");
             assertRefused("batch:SubmitJob", () -> submit(client, "theirs"));
         }
@@ -206,6 +222,11 @@ class CloudFormationBatchJobDefinitionConditionKeysIamIntegrationTest extends Cl
     private static String on(String effect, String action, String operator, String key, String value) {
         return "{\"Effect\":\"" + effect + "\",\"Action\":\"" + action + "\",\"Resource\":\"*\",\"Condition\":{\""
                 + operator + "\":{\"" + key + "\":\"" + value + "\"}}}";
+    }
+
+    private static String submitsMine(String resource) {
+        return on("Allow", "batch:SubmitJob", "StringEquals", "batch:ShareIdentifier", "mine")
+                .replace("\"Resource\":\"*\"", "\"Resource\":\"" + resource + "\"");
     }
 
     private static void container(BatchClient client, Consumer<ContainerProperties.Builder> settings) {

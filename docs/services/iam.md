@@ -3751,7 +3751,12 @@ routes are checked the same way: a compute environment, a job queue or a job def
 compute environments a job queue's `computeEnvironmentOrder` names, the job definition revision a `name:revision`
 names, and for a job submitted from a definition's name alone the latest active revision it runs ("the request ARN
 includes the revision"), each as Batch resolves it, a job by its id, and each consumable resource that a job or its
-definition needs, for itself or for its nodes, by its name or its ARN. Amazon MSK's routes are checked the same way:
+definition needs, for itself or for its nodes, by its name or its ARN. The job a `SubmitJob` makes is not one of the
+resources it is checked on, as the [AWS Batch user
+guide](https://docs.aws.amazon.com/batch/latest/userguide/iam-example-restrict-job-queue.html) says "you must provide
+both job queue and job definition resource types" and its policy allows it on those two alone
+(`tools/aws/sources/batch-submission-policy.json`, written by `tools/aws/fetch_batch_submission_policy.py`); its tags
+are checked on `job/*`. Amazon MSK's routes are checked the same way:
 a cluster, a configuration, a replicator, a VPC connection or a topic by the ARN its path or body gives, and an
 `aws:ResourceTag` condition reads the tags MSK holds on a cluster. Amazon MWAA's routes are checked the same way: an
 environment by the name its path gives, and an `aws:ResourceTag` condition reads the tags MWAA holds on it.
@@ -4898,8 +4903,9 @@ one it makes alone, the resource of the type it is named after: Cloud Map's `Cre
 checked on its namespace and on `service/*`, and its tags on `service/*`; CodePipeline's
 `PutWebhook` on the webhook and the pipeline it connects to, and its tags on the webhook. An operation
 named with another verb is such a create where the rest of its name is a type's whole name and its response
-answers that type's id, which its request does not give: Batch's `SubmitJob` is checked on its queue, its job
-definition and `job/*`, and its tags on `job/*`, as `SubmitServiceJob`'s are on `service-job/*`. A create
+answers that type's id, which its request does not give: Batch's `SubmitServiceJob` is checked on its queue and
+`service-job/*`, and its tags on `service-job/*`. Its `SubmitJob` is checked on its queue and its job definition, the
+two the AWS Batch user guide's policy allows it on, and its tags on `job/*`. A create
 whose action acts on no resource type is checked on `*`, and its tags on the resource it makes, of the
 type it is named after with the ids its service mints open, where its tagging action acts on that type:
 Resource Explorer's `CreateView` on `view/<ViewName>/*`, OAM's `CreateSink` on `sink/*`, ACM's
@@ -7045,7 +7051,10 @@ floci populates:
   and init container of its pod, the pod's own `securityContext` included, and `batch:EKSNamespace` and
   `batch:EKSServiceAccountName` the pod's. A container that leaves a member out has no such key: Floci gives none the
   value AWS Batch would use (`privileged` false, the `awslogs` driver), so an allow bound to one refuses it. A
-  `SubmitJob` or `SubmitServiceJob` has its `shareIdentifier` as `batch:ShareIdentifier`. The
+  `SubmitJob` or `SubmitServiceJob` has its `shareIdentifier` as `batch:ShareIdentifier`, a `SubmitJob` on every
+  resource it is checked on, as the AWS Batch user guide [allows
+  it](https://docs.aws.amazon.com/batch/latest/userguide/iam-example-share-identifier.html) on a job definition and a
+  job queue in one statement with that condition. The
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsbatch.html)
   gives `SubmitJob` `batch:EKSImage` and `batch:EKSNamespace` too, which are not read there: a job takes what it does
   not override from its job definition. A vendored source, `tools/aws/sources/batch-condition-keys.json`, written by

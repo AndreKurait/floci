@@ -8,13 +8,17 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * What a failed update of an {@code AWS::SecretsManager::SecretTargetAttachment} leaves behind, read back
@@ -52,6 +56,81 @@ class SecretTargetAttachmentRollbackCfnIntegrationTest {
         assertEquals("initial-password", after.path("password").asString());
     }
 
+    // Catches: an attachment that a failed update had moved to another secret stayed there, the former secret lost its
+    // connection data, and the stack ended in UPDATE_ROLLBACK_FAILED.
+    @Test
+    void aLaterFailureMovesTheAttachmentBackToItsFormerSecret() throws Exception {
+        SecretsManagerClient secrets = stack.client(SecretsManagerClient.builder());
+        Stack created = stack.create(twoSecrets("First", ""));
+        String first = output(created, "FirstArn");
+        String second = output(created, "SecondArn");
+        ObjectNode attached = (ObjectNode) secretJson(secrets, first);
+        ObjectNode own = ((ObjectNode) secretJson(secrets, second)).put("host", "own.test");
+        put(secrets, second, own);
+        String failing = twoSecrets("Second", CfnStackWaits.failingResourceAfter("Attachment"));
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            stack.update(failing, "UPDATE_ROLLBACK_COMPLETE");
+
+            assertTrue(attached.has("host"));
+            assertEquals(attached, secretJson(secrets, first));
+            assertEquals(own, secretJson(secrets, second));
+            assertEquals(first, attachment());
+            // A new attachment needs a password; the one that comes back does not.
+            attached.remove("password");
+            put(secrets, first, attached);
+        }
+
+        // The former secret has its attachment, and the other one is free.
+        stack.update(twoSecrets("First", attachmentAfter("Other", "First")), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(attached, secretJson(secrets, first));
+        stack.update(twoSecrets("First", attachmentAfter("Other", "Second")), "UPDATE_COMPLETE");
+        assertTrue(secretJson(secrets, second).has("dbInstanceIdentifier"));
+    }
+
+    @Test
+    void anAttachmentMadeOnTheFormerSecretGoesBeforeTheOtherComesBack() throws Exception {
+        SecretsManagerClient secrets = stack.client(SecretsManagerClient.builder());
+        Stack created = stack.create(twoSecrets("First", ""));
+        String first = output(created, "FirstArn");
+        JsonNode attached = secretJson(secrets, first);
+
+        stack.update(twoSecrets("Second", attachmentAfter("Other", "First")
+                + CfnStackWaits.failingResourceAfter("Other")), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(attached, secretJson(secrets, first));
+        assertEquals(first, attachment());
+        assertFalse(secretJson(secrets, output(created, "SecondArn")).has("host"));
+    }
+
+    /** An update without rollback replaces nothing, so RollbackStack has no attachment to move back. */
+    @Test
+    void anUpdateWithoutRollbackDoesNotMoveTheAttachment() throws Exception {
+        SecretsManagerClient secrets = stack.client(SecretsManagerClient.builder());
+        Stack created = stack.create(twoSecrets("First", ""));
+        String first = output(created, "FirstArn");
+        JsonNode attached = secretJson(secrets, first);
+
+        stack.updateWithoutRollback(twoSecrets("Second", ""), "UPDATE_FAILED");
+        assertEquals("Replacement type updates not supported on stack with disable-rollback.",
+                stack.reasonOf(stack.name(), "Attachment"));
+        assertEquals(attached, secretJson(secrets, first));
+
+        stack.rollBack();
+        assertEquals(attached, secretJson(secrets, first));
+        assertFalse(secretJson(secrets, output(created, "SecondArn")).has("host"));
+        assertEquals(first, attachment());
+    }
+
+    private String attachment() {
+        return stack.client(CloudFormationClient.builder()).describeStackResource(request -> request
+                .stackName(stack.name()).logicalResourceId("Attachment")).stackResourceDetail().physicalResourceId();
+    }
+
+    private static void put(SecretsManagerClient secrets, String secretArn, JsonNode value) {
+        secrets.putSecretValue(request -> request.secretId(secretArn).secretString(value.toString()));
+    }
+
     private static JsonNode secretJson(SecretsManagerClient secrets, String secretArn) throws Exception {
         return MAPPER.readTree(secrets.getSecretValue(request -> request.secretId(secretArn)).secretString());
     }
@@ -71,16 +150,55 @@ class SecretTargetAttachmentRollbackCfnIntegrationTest {
                 }""".formatted(logicalId);
     }
 
+    private static String secret(String logicalId) {
+        return """
+                "%s": {
+                  "Type": "AWS::SecretsManager::Secret",
+                  "Properties": {
+                    "SecretString": "{\\"username\\":\\"admin\\",\\"password\\":\\"initial-password\\"}"
+                  }
+                }""".formatted(logicalId);
+    }
+
+    private static String attachment(String logicalId, String secret, String more) {
+        return """
+                "%s": {
+                  "Type": "AWS::SecretsManager::SecretTargetAttachment"%s,
+                  "Properties": {
+                    "SecretId": {"Ref": "%s"},
+                    "TargetType": "AWS::RDS::DBInstance",
+                    "TargetId": {"Ref": "DbOne"}
+                  }
+                }""".formatted(logicalId, more, secret);
+    }
+
+    private static String attachmentAfter(String logicalId, String secret) {
+        return ",\n" + attachment(logicalId, secret, ", \"DependsOn\": \"Attachment\"");
+    }
+
+    private static String twoSecrets(String attached, String more) {
+        return """
+                {
+                  "Resources": {
+                    %s,
+                    %s,
+                    %s,
+                    %s%s
+                  },
+                  "Outputs": {
+                    "FirstArn": {"Value": {"Ref": "First"}},
+                    "SecondArn": {"Value": {"Ref": "Second"}}
+                  }
+                }
+                """.formatted(secret("First"), secret("Second"), database("DbOne"),
+                attachment("Attachment", attached, ""), more);
+    }
+
     private static String template(String target, boolean withSecondDatabase, String failing) {
         return """
                 {
                   "Resources": {
-                    "Secret": {
-                      "Type": "AWS::SecretsManager::Secret",
-                      "Properties": {
-                        "SecretString": "{\\"username\\":\\"admin\\",\\"password\\":\\"initial-password\\"}"
-                      }
-                    },
+                    %s,
                     %s%s,
                     "Attachment": {
                       "Type": "AWS::SecretsManager::SecretTargetAttachment",
@@ -96,6 +214,7 @@ class SecretTargetAttachmentRollbackCfnIntegrationTest {
                     "DbOneId": {"Value": {"Ref": "DbOne"}}
                   }
                 }
-                """.formatted(database("DbOne"), withSecondDatabase ? ",\n" + database("DbTwo") : "", target, failing);
+                """.formatted(secret("Secret"), database("DbOne"),
+                withSecondDatabase ? ",\n" + database("DbTwo") : "", target, failing);
     }
 }

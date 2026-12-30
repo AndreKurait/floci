@@ -3,6 +3,7 @@
     "pages": [
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsbatch.html",
       "https://docs.aws.amazon.com/batch/latest/userguide/using_awslogs.html",
+      "https://docs.aws.amazon.com/batch/latest/userguide/iam-example-share-identifier.html",
       "https://docs.aws.amazon.com/batch/latest/APIReference/API_ContainerProperties.html",
       "https://docs.aws.amazon.com/batch/latest/APIReference/API_TaskContainerProperties.html",
       "https://docs.aws.amazon.com/batch/latest/APIReference/API_LogConfiguration.html",
@@ -16,8 +17,8 @@
       "https://docs.aws.amazon.com/batch/latest/APIReference/API_UpdateServiceJob.html"
     ],
     "fetcher": "tools/aws/fetch_batch_conditions.py",
-    "retrieved": "2026-12-28",
-    "note": "Each AWS Batch condition key with its row of the Service Authorization Reference's table of condition keys, copied as it stands, and what the AWS Batch API reference names as the key is: the member of each data type of a job definition (types), those of an Amazon EKS job for a key whose row says so, or the parameter of each operation (member, operations). An AWSLogs key is held by the option of its name in the user guide's list of the awslogs log driver's options (entry), in the member of the one data type that holds options."
+    "retrieved": "2026-12-30",
+    "note": "Each AWS Batch condition key with its row of the Service Authorization Reference's table of condition keys, copied as it stands, and what the AWS Batch API reference names as the key is: the member of each data type of a job definition (types), those of an Amazon EKS job for a key whose row says so, or the parameter of each operation (member, operations). An AWSLogs key is held by the option of its name in the user guide's list of the awslogs log driver's options (entry), in the member of the one data type that holds options. everyResource gives the keys the user guide's policy allows an operation under on the resources of several types."
   },
   "keys": [
     {
@@ -145,5 +146,11 @@
       },
       "row": "Filters access by user name or numeric uid used inside the container"
     }
-  ]
+  ],
+  "everyResource": {
+    "operation": "SubmitJob",
+    "keys": [
+      "batch:ShareIdentifier"
+    ]
+  }
 }

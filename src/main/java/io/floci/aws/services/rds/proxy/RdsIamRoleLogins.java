@@ -35,8 +35,6 @@ public final class RdsIamRoleLogins {
 
     private static final String PASSWORD_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     private static final int PASSWORD_LENGTH = 32;
-    private static final int SCRAM_ITERATIONS = 4096;
-    private static final int SCRAM_SALT_BYTES = 16;
     private static final String NO_LIMIT = "infinity";
     /**
      * Keeps the password verifiers this transaction writes out of the server log, {@code pg_stat_activity} and
@@ -259,11 +257,9 @@ public final class RdsIamRoleLogins {
         return password.toString();
     }
 
-    private String verifier(String password) throws SQLException {
-        byte[] salt = new byte[SCRAM_SALT_BYTES];
-        random.nextBytes(salt);
+    private static String verifier(String password) throws SQLException {
         try {
-            return BackendAuthenticator.scramVerifier(password, salt, SCRAM_ITERATIONS);
+            return BackendAuthenticator.scramVerifier(password);
         } catch (GeneralSecurityException e) {
             throw new SQLException("SCRAM-SHA-256 is not available", "XX000", e);
         }

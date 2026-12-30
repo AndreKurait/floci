@@ -77,6 +77,15 @@ final class CognitoRefreshTokenRotation {
         return rotation;
     }
 
+    /** A setting the client had before. One that {@link #checked} refuses today is taken as it was. */
+    static Map<String, Object> former(Map<String, Object> requested) {
+        try {
+            return checked(requested, null);
+        } catch (AwsException refusedToday) {
+            return new LinkedHashMap<>(requested);
+        }
+    }
+
     private static int checkedGraceSeconds(Object value) {
         int seconds = graceSeconds(value);
         if (seconds < 0 || seconds > MAX_GRACE_SECONDS) {
