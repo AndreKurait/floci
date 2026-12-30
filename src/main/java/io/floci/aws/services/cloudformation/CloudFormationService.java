@@ -1221,8 +1221,10 @@ public class CloudFormationService implements ResourceProvider {
         Optional<String> changedTypes = live == null || isImportType || refusedForItsStack
                 || processedTemplate.failureReason() != null ? Optional.empty()
                 : changedTypes(live, processedTemplate.body(), parameters, region, accountId);
-        // The call answers it, unless a transform made the template: then it is the change set that fails.
-        if (changedTypes.isPresent() && (!explicitChangeSet || processedTemplate.body().equals(resolvedTemplate))) {
+        // The call answers it, unless a transform made the template: then it is the change set that fails. For a stack
+        // set it always is, so that one instance fails and not the call.
+        if (changedTypes.isPresent() && !options.isOfStackSet()
+                && (!explicitChangeSet || processedTemplate.body().equals(resolvedTemplate))) {
             throw new AwsException("ValidationError", changedTypes.get(), 400);
         }
         PreparedChangeSetTemplate preparedTemplate = changedTypes

@@ -1830,10 +1830,12 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 ss.getTemplateBody(), null, parameters, ss.getCapabilities(), ss.getTags(), region, account, roles);
         // An instance whose stack already has what the stack set describes is left as it is, as on
         // AWS: executing its change set, which has nothing to change, would update the stack anyway.
+        // An update whose change set failed for another reason leaves the stack as it is too, and the instance failed.
         // That change set is the engine's own and is not left behind.
-        boolean nothingToChange = changeSet != null && "FAILED".equals(changeSet.getStatus())
-                && CloudFormationService.NO_CHANGES_REASON.equals(changeSet.getStatusReason());
-        if (nothingToChange) {
+        String unchangedReason = updatedStack != null && changeSet != null && "FAILED".equals(changeSet.getStatus())
+                ? changeSet.getStatusReason() : null;
+        boolean nothingToChange = CloudFormationService.NO_CHANGES_REASON.equals(unchangedReason);
+        if (unchangedReason != null) {
             RequestScopes.runAs(account, region, () -> cfnService.deleteChangeSet(stackName, changeSetName, region));
         } else {
             await(cfnService.executeChangeSet(stackName, changeSetName, region, account, roles));
@@ -1857,10 +1859,12 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         // earlier rolled-back update left it in.
         if (nothingToChange) {
             inst.setDetailedStatus("SUCCEEDED");
-        } else if (!"CREATE_COMPLETE".equals(stackStatus) && !"UPDATE_COMPLETE".equals(stackStatus)) {
+        } else if (unchangedReason != null || !"CREATE_COMPLETE".equals(stackStatus)
+                && !"UPDATE_COMPLETE".equals(stackStatus)) {
             markOutdated(inst);
             inst.setDetailedStatus("FAILED");
-            inst.setStatusReason(stack == null ? null : CloudFormationService.failureCause(stack));
+            inst.setStatusReason(unchangedReason != null || stack == null ? unchangedReason
+                    : CloudFormationService.failureCause(stack));
         } else {
             inst.setDetailedStatus("SUCCEEDED");
         }

@@ -8,12 +8,17 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationService;
 import io.floci.aws.services.cloudformation.CloudFormationServiceFixture;
+import io.floci.aws.services.cloudformation.StackSetService;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
 import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.services.cloudformation.model.StackInstance;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.model.StackSetOperation;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamUser;
+import io.floci.aws.testing.AllowingAuthorizers;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -128,6 +133,39 @@ class CfnChangedTypeTest {
                     assertThrows(AwsException.class, () -> request("enable", false, enabled)).getMessage());
         }
         service.deleteStack(STACK, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
+        assertEquals(Set.of(), groups());
+        assertEquals(Set.of("team"), users());
+    }
+
+    /** The call goes on with the other instances, so each tells why it was not updated. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theInstanceOfAStackSetTellsTheReason(boolean transformed) {
+        StackSetService stackSets = new StackSetService(service, new InMemoryStorageFactory(ACCOUNT), null,
+                new RegionResolver(REGION, ACCOUNT), AllowingAuthorizers.allowStackRoles(), Clock.systemUTC());
+        stackSets.createStackSet(STACK, template(resources("Member", group("team"))).toString(), Map.of(),
+                List.of("CAPABILITY_AUTO_EXPAND", "CAPABILITY_NAMED_IAM"), Map.of(), null);
+        stackSets.createStackInstances(STACK, List.of(ACCOUNT), List.of(REGION));
+
+        for (String user : List.of("ann", "ben")) {
+            ObjectNode template = template(resources("Member", user(user)));
+            if (transformed) {
+                template.put("Transform", "AWS::Serverless-2016-10-31");
+            }
+            StackSetOperation operation = stackSets.updateStackSet(STACK, template.toString(), null, null, null, null);
+
+            StackInstance instance = stackSets.describeStackInstance(STACK, ACCOUNT, REGION);
+            assertEquals("FAILED", operation.getStatus());
+            assertEquals("OUTDATED: " + REFUSED, instance.getStatus() + ": " + instance.getStatusReason());
+            Stack deployed = service.describeStacks(instance.getStackName(), REGION, ACCOUNT).getFirst();
+            assertEquals("CREATE_COMPLETE", deployed.getStatus());
+            assertTrue(deployed.getChangeSets().values().stream()
+                    .noneMatch(changeSet -> "FAILED".equals(changeSet.getStatus())));
+            assertEquals(Set.of("team"), groups());
+            assertEquals(Set.of("team"), users());
+        }
+
+        stackSets.deleteStackInstances(STACK, List.of(ACCOUNT), List.of(REGION), false);
         assertEquals(Set.of(), groups());
         assertEquals(Set.of("team"), users());
     }
