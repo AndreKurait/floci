@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.amplifygen3.Gen3AccessLogs.Visited;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.testing.AllowingAuthorizers;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -146,6 +148,24 @@ class Gen3AccessLogsTest {
     }
 
     @Test
+    void aBucketWhosePolicyDoesNotLetCloudWatchLogsWriteGetsNone() {
+        deliverToBucket("site-logs", 100);
+        when(s3.bucketPartition("site-logs")).thenReturn("aws");
+        when(s3.findBucketRegion("site-logs")).thenReturn(Optional.of(REGION));
+        ServiceCallAuthorizer authorizer = AllowingAuthorizers.allowServiceCalls();
+        Gen3AccessLogs refused = accessLogs(authorizer);
+        when(authorizer.authorize(eq("delivery.logs"), eq("s3:PutObject"),
+                startsWith("arn:aws:s3:::site-logs/AWSLogs/000000000000/amplifygen3/us-east-1/2026/12/28/10/"),
+                startsWith("arn:aws:logs:us-east-1:000000000000:delivery-source:"), eq("000000000000"),
+                eq(Map.of("s3:x-amz-acl", List.of("bucket-owner-full-control"))))).thenReturn(Decision.DENY);
+        refused.add("shop", "preview", REGION, VISIT);
+
+        refused.deliver();
+
+        verify(s3, never()).putObject(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
     void onlyTheArnOfABucketIsStored() {
         for (String arn : List.of("site-logs", "arn:aws:s3:::", "arn:aws:sqs:us-east-1:000000000000:site-logs")) {
             assertEquals("ValidationException", assertThrows(AwsException.class, () -> gen3.updateEnvironment("shop",
@@ -164,19 +184,6 @@ class Gen3AccessLogsTest {
         accessLogs.deliver();
 
         verify(s3).putObject(any(), any(), any(), any(), any(), any());
-    }
-
-    @Test
-    void aBucketThatDoesNotLetTheDeliveryInGetsNoFile() {
-        deliverToBucket("site-logs", 100);
-        when(s3.findBucketRegion("site-logs")).thenReturn(Optional.of(REGION));
-        // A plain mock decides nothing, which allows nothing.
-        Gen3AccessLogs refused = accessLogs(mock(ServiceCallAuthorizer.class));
-        refused.add("shop", "preview", REGION, VISIT);
-
-        refused.deliver();
-
-        verify(s3, never()).putObject(any(), any(), any(), any(), any(), any());
     }
 
     private void deliverToBucket(String bucket, int samplingRate) {

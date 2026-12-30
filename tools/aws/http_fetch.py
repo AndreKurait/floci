@@ -12,15 +12,20 @@ found nothing to change.
 from __future__ import annotations
 
 import email.utils
+import hashlib
 import http.client
+import json
+import os
 import re
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from datetime import datetime, timezone
+from pathlib import Path
 
 ATTEMPTS = 5
 BASE_DELAY_SECONDS = 1.0
@@ -28,6 +33,9 @@ MAX_DELAY_SECONDS = 30.0
 TOTAL_SECONDS = 120.0
 DEFAULT_TIMEOUT_SECONDS = 60
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+# The variable naming a directory in which the checks of one run keep the pages they read, so that one does not ask AWS
+# for a page another has read. The CI job sets it to a directory of its own. Unset, each page is asked for.
+PAGES_VARIABLE = "FLOCI_AWS_PAGES"
 # Hosts whose 403 is a passing refusal, asked again like a busy answer. A 403 from any other host is a verdict.
 REFERENCE_HOSTS = re.compile(r"docs\.aws\.amazon\.com|servicereference\.[a-z0-9-]+\.amazonaws\.com")
 # Connection failures worth another try: the server or the network refused or broke the connection, left it to time
@@ -49,9 +57,34 @@ class FetchError(OSError):
 def get(url: str, *, headers: dict[str, str] | None = None, timeout: float = DEFAULT_TIMEOUT_SECONDS,
         open_url: Callable | None = None, sleep: Callable[[float], None] | None = None,
         clock: Callable[[], float] | None = None) -> bytes:
-    """The body of `url`, asked again as described above. `open_url` opens the request in place of urlopen, `sleep`
-    waits in place of time.sleep and `clock` reads the time in place of time.monotonic; tests pass fakes for all three.
-    No attempt is given more time than the TOTAL_SECONDS left."""
+    """The body of `url`: the one an earlier check of the run has kept (PAGES_VARIABLE), or else asked for as described
+    above. `open_url` opens the request in place of urlopen, `sleep` waits in place of time.sleep and `clock` reads the
+    time in place of time.monotonic; tests pass fakes for all three."""
+    kept = _kept_page(url, headers)
+    if kept is not None and kept.exists():
+        return kept.read_bytes()
+    page = _ask(url, headers, timeout, open_url, sleep, clock)
+    if kept is not None:
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        # Renamed into place, so that a check running at the same time never reads half a page.
+        with tempfile.NamedTemporaryFile(dir=kept.parent, delete=False) as written:
+            written.write(page)
+        os.replace(written.name, kept)
+    return page
+
+
+def _kept_page(url: str, headers: dict[str, str] | None) -> Path | None:
+    """Where the page is kept, named by all that a request for it says, or None when pages are not kept."""
+    directory = os.environ.get(PAGES_VARIABLE)
+    if not directory:
+        return None
+    request = json.dumps([url, sorted((headers or {}).items())])
+    return Path(directory) / hashlib.sha256(request.encode("utf-8")).hexdigest()
+
+
+def _ask(url: str, headers: dict[str, str] | None, timeout: float, open_url: Callable | None,
+         sleep: Callable[[float], None] | None, clock: Callable[[], float] | None) -> bytes:
+    """The body of `url`, asked again as described above. No attempt is given more time than the TOTAL_SECONDS left."""
     request = urllib.request.Request(url, headers=headers or {})
     opener = open_url or urllib.request.urlopen
     wait = sleep or time.sleep
