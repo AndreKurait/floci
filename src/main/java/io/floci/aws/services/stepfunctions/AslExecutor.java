@@ -194,6 +194,7 @@ public class AslExecutor {
     // How long a Task waits for its token, or for a .sync job to end, when the state declares no
     // TimeoutSeconds. AWS lets it run for a year; the emulator would rather free the worker thread.
     private static final int DEFAULT_TASK_TIMEOUT_SECONDS = 300;
+    private static final long MAX_TASK_TIME_SECONDS = 99_999_999;
     // AWS's hard quota on an Express execution, synchronous or not.
     private static final Duration EXPRESS_MAX_EXECUTION_TIME = Duration.ofMinutes(5);
     private static final Set<String> TERMINAL_STATUSES = Set.of("SUCCEEDED", "FAILED", "TIMED_OUT", "ABORTED");
@@ -1014,8 +1015,8 @@ public class AslExecutor {
                                      long executionDeadlineNanos) throws Exception {
         return switch (type) {
             case "Pass" -> executePassState(stateDef, input, jsonata, context, variables);
-            case "Task" -> executeTaskState(name, stateDef, input, chain, sm,
-                    jsonata, context, variables, executionDeadlineNanos);
+            case "Task" -> executeTaskState(name, withTaskTimes(stateDef, input, jsonata, context, variables), input,
+                    chain, sm, jsonata, context, variables, executionDeadlineNanos);
             case "Choice" -> executeChoiceState(stateDef, input, jsonata, context, variables);
             case "Wait" -> executeWaitState(stateDef, input, jsonata, context, variables, executionDeadlineNanos);
             case "Succeed" -> executeSucceedState(stateDef, input, jsonata, context, variables);
@@ -1060,6 +1061,62 @@ public class AslExecutor {
         JsonNode output = mergeResult(stateDef, input, result);
         output = applyOutputPath(stateDef, output, context);
         return new StateResult(output, JsonNodes.asText(stateDef.path("Next"), null));
+    }
+
+    /**
+     * The Task state with the number its {@code TimeoutSecondsPath}, {@code HeartbeatSecondsPath} or JSONata expression
+     * gives in place of {@code TimeoutSeconds} and {@code HeartbeatSeconds}, where the waits and the scheduled event
+     * read it.
+     */
+    private JsonNode withTaskTimes(JsonNode stateDef, JsonNode input, boolean jsonata, JsonNode context,
+                                   ObjectNode variables) {
+        ObjectNode resolved = null;
+        for (String field : List.of("TimeoutSeconds", "HeartbeatSeconds")) {
+            JsonNode declared = stateDef.path(field);
+            long seconds;
+            if (jsonata && declared.isString() && JsonataEvaluator.isExpression(JsonNodes.asText(declared))) {
+                seconds = taskTimeOfExpression(jsonataEvaluator.evaluateField(JsonNodes.asText(declared), field,
+                        buildStatesVar(input, null, context), variables), field);
+            } else if (!jsonata && stateDef.has(field + "Path")) {
+                seconds = taskTimeAtPath(JsonNodes.asText(stateDef.get(field + "Path")), field + "Path",
+                        applyInputPath(stateDef, input, context), context);
+            } else {
+                continue;
+            }
+            if (resolved == null) {
+                resolved = ((ObjectNode) stateDef).deepCopy();
+            }
+            resolved.put(field, seconds);
+        }
+        return resolved == null ? stateDef : resolved;
+    }
+
+    private static long taskTimeOfExpression(JsonNode value, String field) {
+        if (!value.isIntegralNumber() || value.bigIntegerValue().signum() < 0
+                || value.bigIntegerValue().compareTo(BigInteger.valueOf(MAX_TASK_TIME_SECONDS)) > 0) {
+            throw new FailStateException("States.QueryEvaluationError",
+                    field + " must evaluate to an integer between 0 and " + MAX_TASK_TIME_SECONDS, field);
+        }
+        return JsonNodes.longValue(value);
+    }
+
+    private long taskTimeAtPath(String path, String field, JsonNode input, JsonNode context) {
+        JsonNode value = resolvePath(path, input, context);
+        if (value.isMissingNode() || value.isNull()) {
+            throw unresolvedPayloadTemplateReference(path, field, input);
+        }
+        long seconds;
+        try {
+            seconds = Long.parseLong(JsonNodes.asText(value));
+        } catch (NumberFormatException e) {
+            throw new FailStateException("States.Runtime",
+                    "The " + field + " parameter cannot be parsed as a long value: " + path + " == " + value);
+        }
+        if (seconds < 0 || seconds > MAX_TASK_TIME_SECONDS) {
+            throw new FailStateException("States.Runtime", "The value referenced by " + field
+                    + " must be an integer between 0 and " + MAX_TASK_TIME_SECONDS + " but was " + seconds);
+        }
+        return seconds;
     }
 
     private StateResult executeTaskState(String stateName, JsonNode stateDef, JsonNode input,
@@ -3551,12 +3608,31 @@ public class AslExecutor {
         return JsonNodes.asText(resolved);
     }
 
+    /**
+     * What every branch gets: the state's input as its {@code InputPath} and {@code Parameters}, or its
+     * {@code Arguments}, shape it. It is read before the state's Started event, so a field that can't be read fails the
+     * state before a branch runs.
+     */
+    private JsonNode parallelInput(JsonNode stateDef, JsonNode input, boolean jsonata, JsonNode context,
+                                   ObjectNode variables) throws Exception {
+        if (jsonata) {
+            return stateDef.has("Arguments")
+                    ? jsonataEvaluator.resolveTemplate(stateDef.get("Arguments"), "Arguments",
+                            buildStatesVar(input, null, context), variables)
+                    : input;
+        }
+        JsonNode selected = applyInputPath(stateDef, input, context);
+        return stateDef.has("Parameters")
+                ? resolveParameters(stateDef.get("Parameters"), selected, context)
+                : selected;
+    }
+
     private StateResult executeParallelState(String name, JsonNode stateDef, JsonNode input,
                                               HistoryChain chain, StateMachine sm, boolean jsonata,
                                               String topLevelQueryLanguage, JsonNode context,
                                               ObjectNode variables, long executionDeadlineNanos)
             throws Exception {
-        JsonNode effectiveInput = jsonata ? input : applyInputPath(stateDef, input, context);
+        JsonNode effectiveInput = parallelInput(stateDef, input, jsonata, context, variables);
         JsonNode branches = stateDef.path("Branches");
         chain.publish("ParallelStateStarted", null);
         ArrayList<HistoryChain> branchChains = new ArrayList<>();
@@ -4452,14 +4528,10 @@ public class AslExecutor {
     private ResolvedMapItems resolveMapItems(JsonNode stateDef, JsonNode input, boolean jsonata, JsonNode context,
                                              ObjectNode variables, StateMachine sm) throws Exception {
         if (jsonata && stateDef.has("Items")) {
-            JsonNode itemsNode = stateDef.get("Items");
-            if (itemsNode.isString() && JsonataEvaluator.isExpression(JsonNodes.asText(itemsNode))) {
-                JsonNode statesVar = buildStatesVar(input, null, context);
-                return new ResolvedMapItems(
-                        jsonataEvaluator.evaluateField(JsonNodes.asText(itemsNode), "Items", statesVar, variables),
-                        MapItemsSource.DEFAULT);
-            }
-            return new ResolvedMapItems(itemsNode, MapItemsSource.DEFAULT);
+            return new ResolvedMapItems(
+                    jsonataEvaluator.resolveTemplate(stateDef.get("Items"), "Items",
+                            buildStatesVar(input, null, context), variables),
+                    MapItemsSource.DEFAULT);
         }
 
         if (stateDef.has("ItemReader")) {
