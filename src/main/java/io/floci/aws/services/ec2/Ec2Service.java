@@ -1074,6 +1074,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * {@code vpcId} follow.
      */
     private void tellRouteTableListeners(Consumer<VpcRouteTableListener> call, String what, String vpcId) {
+        callRouteTableListeners(call, what);
+        notifyPacketTopologyChanged(vpcId);
+    }
+
+    /** {@link #tellRouteTableListeners} for a caller that has the packet routes follow itself. */
+    private void callRouteTableListeners(Consumer<VpcRouteTableListener> call, String what) {
         for (VpcRouteTableListener listener : routeTableListeners) {
             try {
                 call.accept(listener);
@@ -1090,7 +1096,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
         }
-        notifyPacketTopologyChanged(vpcId);
     }
 
     private VpcRoutingManager packetRouting() {
@@ -11011,6 +11016,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // would silently fall back to the default account.
         String owner = callerAccountId();
         boolean reconcileCapacity = false;
+        List<Instance> ending = new ArrayList<>();
+        RuntimeException refused = null;
         // Every id is checked before any instance is touched: a request naming one instance that
         // cannot be terminated terminates none of them.
         for (String id : instanceIds) {
@@ -11069,7 +11076,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     }
                 }
                 instances.put(key(region, id), inst);
-                forgetInstanceRoutes(inst);
+                ending.add(inst);
                 // The last instance depending on a deregistered AMI's capture has just gone away.
                 // Cheap and usually sufficient: by here the container is often already removed.
                 reclaimCapturesPinnedBy(region, inst, terminating);
@@ -11081,10 +11088,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 entry.put("currentCode", "32");
                 result.add(entry);
             }
+        } catch (RuntimeException failure) {
+            refused = failure;
+            throw failure;
         } finally {
-            if (reconcileCapacity) {
-                synchronized (capacityReservationLock) {
-                    reconcileCapacityMembership(region);
+            try {
+                forgetInstanceRoutes(ending);
+            } catch (RuntimeException failure) {
+                if (refused == null) {
+                    throw failure;
+                }
+                refused.addSuppressed(failure);
+            } finally {
+                if (reconcileCapacity) {
+                    synchronized (capacityReservationLock) {
+                        reconcileCapacityMembership(region);
+                    }
                 }
             }
         }
@@ -19330,11 +19349,40 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private void forgetInstanceRoutes(Instance instance) {
-        if (instanceRoutes != null) {
-            instanceRoutes.namespaceGone(instance);
+        forgetInstanceRoutes(List.of(instance));
+    }
+
+    /**
+     * One pass over the packet routes stands for all of {@code gone}. The caller waits for it, and with many namespaces
+     * it takes seconds. Their interfaces are not free before the teardown of each has its own pass.
+     */
+    private void forgetInstanceRoutes(List<Instance> gone) {
+        Set<String> changed = new LinkedHashSet<>();
+        for (Instance instance : gone) {
+            if (instanceRoutes != null) {
+                instanceRoutes.namespaceGone(instance);
+            }
+            String accountId = instance.getOwnerId();
+            String region = instance.getRegion();
+            if (region != null && hasRouteTableListeners()) {
+                for (String vpcId : interfaceVpcs(instance)) {
+                    callRouteTableListeners(listener -> listener.onVpcTargetsChanged(accountId, region, vpcId),
+                            "the targets of VPC " + vpcId);
+                    changed.add(vpcId);
+                }
+            }
         }
-        notifyVpcTargetsChanged(instance);
-        notifyInstanceNetworkGone(instance);
+        try {
+            if (!changed.isEmpty()) {
+                notifyPacketTopologyChanged(changed);
+            }
+        } catch (VpcRoutingManager.ClosedNamespaceException closed) {
+            // As in notifyVpcTargetsChanged: not the fault of the instances that end.
+            LOG.debugv("The targets of VPCs {0} changed while a namespace is closed: {1}", changed,
+                    closed.getMessage());
+        } finally {
+            gone.forEach(this::notifyInstanceNetworkGone);
+        }
     }
 
     /** An instance a previous run left pending or stopping, now settled: running, as restored, or stopped. */
@@ -19361,6 +19409,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** As below, for each VPC {@code instance} has a network interface in, its own first. */
     private void notifyVpcTargetsChanged(Instance instance) {
+        interfaceVpcs(instance).forEach(vpcId ->
+                notifyVpcTargetsChanged(instance.getOwnerId(), instance.getRegion(), vpcId));
+    }
+
+    private static Set<String> interfaceVpcs(Instance instance) {
         Set<String> vpcs = new LinkedHashSet<>();
         vpcs.add(instance.getVpcId());
         List<InstanceNetworkInterface> interfaces = instance.getNetworkInterfaces();
@@ -19372,7 +19425,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
         }
-        vpcs.forEach(vpcId -> notifyVpcTargetsChanged(instance.getOwnerId(), instance.getRegion(), vpcId));
+        vpcs.remove(null);
+        return vpcs;
     }
 
     /**

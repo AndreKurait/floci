@@ -5621,6 +5621,23 @@ class Ec2ServiceTest {
                 .getAttachments());
     }
 
+    /** Catches: a termination that fails, or leaves the instances after it running, for a namespace that is closed. */
+    @Test
+    void instancesEndBesideAClosedNamespaceOfTheirVpc() {
+        Ec2Service service = containerModeService(mock(Ec2ContainerManager.class));
+        String region = "us-east-1";
+        String subnetId = publicSubnet(service, region, "10.246.0.0/24");
+        Instance first = runningContainerInstance(service, region, subnetId, null);
+        Instance second = runningContainerInstance(service, region, subnetId, null);
+        VpcRoutingManager routing = routing(service);
+        doThrow(new VpcRoutingManager.ClosedNamespaceException(Map.of("helper", new IllegalStateException("refused")),
+                Set.of(first.getVpcId()))).when(routing).reconcile();
+
+        assertEquals(2, service.terminateInstances(region, List.of(first.getInstanceId(), second.getInstanceId()))
+                .size());
+        verify(routing).reconcile();
+    }
+
     /** Catches: a caller with a timeout that finds the interface in use when it asks again for a slow device. */
     @Test
     void anAttachmentIsAnsweredBeforeItsDeviceIsThere() throws Exception {
