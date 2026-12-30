@@ -29,6 +29,7 @@ AWS::ApiGateway::RestApi	provisioner
 AWS::ApiGateway::Stage	own:Moving a stage to another REST API can keep its name. Cleanup also needs the prior REST API id.
 AWS::ApiGateway::UsagePlan	unchecked:not read yet
 AWS::ApiGateway::UsagePlanKey	unchecked:not read yet
+AWS::ApiGateway::VpcLink	engine
 AWS::ApiGatewayV2::Api	unchecked:not read yet
 AWS::ApiGatewayV2::ApiMapping	own:The mapping checks the new cleanup record before discarding displaced domain names.
 AWS::ApiGatewayV2::Authorizer	unchecked:not read yet
@@ -126,6 +127,9 @@ AWS::EC2::SubnetRouteTableAssociation	engine
 AWS::EC2::VPC	engine
 AWS::EC2::VPCEndpoint	inline:Provision deletes the previous endpoint after creating its replacement.
 AWS::EC2::VPCGatewayAttachment	unchecked:not read yet
+AWS::ECR::PullTimeUpdateExclusion	engine
+AWS::ECR::RegistryScanningConfiguration	engine
+AWS::ECR::ReplicationConfiguration	engine
 AWS::ECR::Repository	provisioner
 AWS::ECS::CapacityProvider	unchecked:not read yet
 AWS::ECS::Cluster	engine

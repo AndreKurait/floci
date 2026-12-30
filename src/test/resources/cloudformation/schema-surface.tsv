@@ -29,6 +29,7 @@ AWS::ApiGateway::RestApi	RestApiId,RootResourceId	ApiKeySourceType,BinaryMediaTy
 AWS::ApiGateway::Stage		AccessLogSetting,CacheClusterEnabled,CacheClusterSize,CanarySetting,ClientCertificateId,DeploymentId,Description,DocumentationVersion,MethodSettings,RestApiId,StageName,Tags,TracingEnabled,Variables
 AWS::ApiGateway::UsagePlan	Id	ApiStages,Description,Quota,Tags,Throttle,UsagePlanName
 AWS::ApiGateway::UsagePlanKey	Id	KeyId,KeyType,UsagePlanId
+AWS::ApiGateway::VpcLink	VpcLinkId	Description,Name,Tags,TargetArns
 AWS::ApiGatewayV2::Api	ApiEndpoint,ApiId,ExecuteApiArn	ApiKeySelectionExpression,BasePath,Body,BodyS3Location,CorsConfiguration,CredentialsArn,Description,DisableExecuteApiEndpoint,DisableSchemaValidation,FailOnWarnings,IpAddressType,Name,ProtocolType,RouteKey,RouteSelectionExpression,Tags,Target,Version
 AWS::ApiGatewayV2::ApiMapping	ApiMappingId	ApiId,ApiMappingKey,DomainName,Stage
 AWS::ApiGatewayV2::Authorizer	AuthorizerId	ApiId,AuthorizerCredentialsArn,AuthorizerPayloadFormatVersion,AuthorizerResultTtlInSeconds,AuthorizerType,AuthorizerUri,EnableSimpleResponses,IdentitySource,IdentityValidationExpression,JwtConfiguration,Name
@@ -125,6 +126,9 @@ AWS::EC2::SubnetRouteTableAssociation	Id	RouteTableId,SubnetId
 AWS::EC2::VPC	CidrBlockAssociations,DefaultNetworkAcl,DefaultSecurityGroup,Ipv6CidrBlocks,VpcId	CidrBlock,EnableDnsHostnames,EnableDnsSupport,InstanceTenancy,Ipv4IpamPoolId,Ipv4NetmaskLength,Tags,VpcEncryptionControl
 AWS::EC2::VPCEndpoint	CreationTimestamp,DnsEntries,Id,NetworkInterfaceIds	DnsOptions,IpAddressType,PolicyDocument,PrivateDnsEnabled,ResourceConfigurationArn,RouteTableIds,SecurityGroupIds,ServiceName,ServiceNetworkArn,ServiceRegion,SubnetIds,Tags,VpcEndpointType,VpcId
 AWS::EC2::VPCGatewayAttachment	AttachmentType	InternetGatewayId,VpcId,VpnGatewayId
+AWS::ECR::PullTimeUpdateExclusion		PrincipalArn
+AWS::ECR::RegistryScanningConfiguration	RegistryId	Rules,ScanType
+AWS::ECR::ReplicationConfiguration	RegistryId	ReplicationConfiguration
 AWS::ECR::Repository	Arn,RepositoryUri	EmptyOnDelete,EncryptionConfiguration,ImageScanningConfiguration,ImageTagMutability,ImageTagMutabilityExclusionFilters,LifecyclePolicy,RepositoryName,RepositoryPolicyText,Tags
 AWS::ECS::CapacityProvider		AutoScalingGroupProvider,ClusterName,ManagedInstancesProvider,Name,Tags
 AWS::ECS::Cluster	Arn	CapacityProviders,ClusterName,ClusterSettings,Configuration,DefaultCapacityProviderStrategy,ServiceConnectDefaults,Tags

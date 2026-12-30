@@ -181,6 +181,12 @@
     "required": ["KeyType", "UsagePlanId", "KeyId"],
     "types": {"Id": "string", "KeyId": "string", "KeyType": "string", "UsagePlanId": "string"}
   },
+  "AWS::ApiGateway::VpcLink": {
+    "primaryIdentifier": ["VpcLinkId"],
+    "readOnly": ["VpcLinkId"],
+    "required": ["Name", "TargetArns"],
+    "types": {"Description": "string", "Name": "string", "Tags": "array", "TargetArns": "array", "VpcLinkId": "string"}
+  },
   "AWS::ApiGatewayV2::Api": {
     "primaryIdentifier": ["ApiId"],
     "readOnly": ["ApiId", "ApiEndpoint", "ExecuteApiArn"],
@@ -771,6 +777,23 @@
     "readOnly": ["AttachmentType"],
     "required": ["VpcId"],
     "types": {"AttachmentType": "string", "InternetGatewayId": "string", "VpcId": "string", "VpnGatewayId": "string"}
+  },
+  "AWS::ECR::PullTimeUpdateExclusion": {
+    "primaryIdentifier": ["PrincipalArn"],
+    "required": ["PrincipalArn"],
+    "types": {"PrincipalArn": "string"}
+  },
+  "AWS::ECR::RegistryScanningConfiguration": {
+    "primaryIdentifier": ["RegistryId"],
+    "readOnly": ["RegistryId"],
+    "required": ["Rules", "ScanType"],
+    "types": {"RegistryId": "string", "Rules": "array", "ScanType": "string"}
+  },
+  "AWS::ECR::ReplicationConfiguration": {
+    "primaryIdentifier": ["RegistryId"],
+    "readOnly": ["RegistryId"],
+    "required": ["ReplicationConfiguration"],
+    "types": {"RegistryId": "string", "ReplicationConfiguration": "object"}
   },
   "AWS::ECR::Repository": {
     "primaryIdentifier": ["RepositoryName"],
