@@ -191,6 +191,9 @@ class CognitoPasswordUserExistenceIntegrationTest {
                      "UserAttributes":[{"Name":"email","Value":"alice@example.com"},
                                        {"Name":"email_verified","Value":"true"}]}
                     """.formatted(poolId)).then().statusCode(200);
+            cognitoAction("AdminSetUserPassword", """
+                    {"UserPoolId":"%s","Username":"alice","Password":"Perm1234!","Permanent":true}
+                    """.formatted(poolId)).then().statusCode(200);
 
             forgotPassword(clientId, "alice").then()
                     .statusCode(200)
