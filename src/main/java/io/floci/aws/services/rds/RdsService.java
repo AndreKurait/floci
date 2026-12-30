@@ -2254,7 +2254,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
-    /** The engine, the class and the IOPS, null where it has none, that a DB instance made from another takes from it. */
+    /**
+     * The engine, the class and the IOPS that a DB instance made from another takes from it. The IOPS are null where it
+     * has none, and empty where its record does not say, as that of a snapshot on io1 from before a snapshot kept them.
+     */
     public record InstanceSource(String engine, String instanceClass, String iops) {}
 
     /**
@@ -2267,8 +2270,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             return switch (member) {
                 case "DBSnapshotIdentifier" ->
                         Optional.ofNullable(findSnapshotForScope(currentAccountId(), effectiveRegion, value))
-                                .map(snapshot -> new InstanceSource(engineName(snapshot),
-                                        snapshot.getDbInstanceClass(), RdsQueryHandler.iops(snapshot)));
+                                .map(snapshot -> new InstanceSource(engineName(snapshot), snapshot.getDbInstanceClass(),
+                                        sourceIops(snapshot.getStorageType(), RdsQueryHandler.iops(snapshot))));
                 case "DBClusterSnapshotIdentifier" -> Optional.of(new InstanceSource(
                         engineName(requireNamedClusterSnapshot(value, effectiveRegion)), null, null));
                 case "SourceDBInstanceIdentifier" -> Optional.of(
@@ -2288,7 +2291,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     private static InstanceSource instanceSource(DbInstance source) {
-        return new InstanceSource(engineName(source), source.getDbInstanceClass(), RdsQueryHandler.iops(source));
+        return new InstanceSource(engineName(source), source.getDbInstanceClass(),
+                sourceIops(source.getStorageType(), RdsQueryHandler.iops(source)));
+    }
+
+    private static String sourceIops(String storageType, String reported) {
+        return reported == null && ("io1".equals(storageType) || "io2".equals(storageType)) ? "" : reported;
     }
 
     /** RestoreDBInstanceFromDBSnapshot takes the snapshot of an instance or that of a cluster, not both. */

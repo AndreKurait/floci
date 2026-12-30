@@ -24,7 +24,8 @@ class AutoScalingDescribeTagsQueryHandlerTest {
         service.createAutoScalingGroup(REGION, "query-tags", null, "lt", null, "1", null,
                 0, 0, 0, 300, List.of(REGION + "a"), List.of(), List.of(), List.of(),
                 "EC2", 0, List.of("Default"), Map.of("key", "<ops&team>"), Map.of(), AsgOptionalFields.none());
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         params.add("Filters.member.1.Name", "key");
         params.add("Filters.member.1.Values", "");
@@ -52,7 +53,8 @@ class AutoScalingDescribeTagsQueryHandlerTest {
     void malformedRecordCountsReturnAwsQueryErrors() {
         AutoScalingService service = new AutoScalingService();
         service.regionResolver = new RegionResolver(REGION, "000000000000");
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         for (String value : List.of("", "invalid", "1.5")) {
             params.putSingle("MaxRecords", value);

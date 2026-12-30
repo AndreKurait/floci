@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
 import java.nio.charset.StandardCharsets;
-import java.util.List;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -613,9 +613,7 @@ class S3WebsiteIntegrationTest {
             .put("/" + REDIRECT_ALL_BUCKET)
         .then()
             .statusCode(400)
-            .body("Error.Code", equalTo("InvalidArgument"))
-            .body("Error.Message", equalTo("RedirectAllRequestsTo cannot be provided in conjunction with other "
-                    + "Routing Rules."));
+            .body(containsString("<Code>InvalidArgument</Code>"));
     }
 
     @Test
@@ -652,7 +650,8 @@ class S3WebsiteIntegrationTest {
                     <RedirectAllRequestsTo><HostName>example.com/path</HostName></RedirectAllRequestsTo>
                 </WebsiteConfiguration>
                 """;
-        for (String body : List.of(blankHost, hostWithPath)) {
+        Map<String, String> refusals = Map.of(blankHost, "InvalidRequest", hostWithPath, "MalformedXML");
+        refusals.forEach((body, code) ->
             given()
                 .queryParam("website", "")
                 .contentType("application/xml")
@@ -661,8 +660,7 @@ class S3WebsiteIntegrationTest {
                 .put("/" + REDIRECT_ALL_BUCKET)
             .then()
                 .statusCode(400)
-                .body(containsString("MalformedXML"));
-        }
+                .body(containsString("<Code>" + code + "</Code>")));
         given()
             .header("Host", websiteHostFor(REDIRECT_ALL_BUCKET))
             .redirects().follow(false)

@@ -470,6 +470,19 @@ public final class ContainerStorageHelper {
     }
 
     /**
+     * {@link #removeStaleExactNameStrict} for an engine whose data is in its container alone, before something new
+     * starts under the name: a container that {@link FlociOwnership#keptByAnotherState another state directory} keeps
+     * fails the start too. Its anonymous volumes go with one that is removed.
+     */
+    public static void removeStaleDataContainerStrict(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String name) {
+        lifecycleManager.removeIfFlociCreatedExistsStrict(name, true,
+                createdUnderExactName(config).and(labels -> !FlociOwnership.keptByAnotherState(config, labels)));
+    }
+
+    /**
      * {@link #removeStaleExactNameStrict} for an engine that must flush its data on a clean stop: the container
      * Floci created under the name is stopped, waiting {@code stopTimeoutSeconds}, then removed by its ID, with its
      * anonymous volumes when {@code removeAnonymousVolumes}.
@@ -516,6 +529,19 @@ public final class ContainerStorageHelper {
                 && (labelValue(labels, OWNER_LABEL) == null
                 || FlociOwnership.owns(config, labels))
                 && (namespace.isBlank() || namespace.equals(labels.get(FlociLabels.RESOURCE_NAMESPACE)));
+    }
+
+    /**
+     * Whether {@code labels} say that another Floci made what carries them, by its owner or its resource namespace.
+     * An earlier version's name no owner, or are missing altogether, and say no such thing.
+     */
+    public static boolean namesAnotherFloci(EmulatorConfig config, Map<String, String> labels) {
+        if (labels == null) {
+            return false;
+        }
+        String namespace = labels.get(FlociLabels.RESOURCE_NAMESPACE);
+        return labelValue(labels, OWNER_LABEL) != null && !FlociOwnership.owns(config, labels)
+                || namespace != null && !namespace.equals(resourceNamespace(config));
     }
 
     /**

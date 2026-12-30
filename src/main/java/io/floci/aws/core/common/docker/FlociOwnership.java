@@ -7,6 +7,7 @@ import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.core.docker.LabelAliases;
+import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -26,6 +27,7 @@ import java.util.stream.Collectors;
  */
 public final class FlociOwnership {
 
+    private static final Logger LOG = Logger.getLogger(FlociOwnership.class);
     private static final LabelAliases ALIASES = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
 
     private FlociOwnership() {
@@ -86,6 +88,28 @@ public final class FlociOwnership {
     public static boolean sameState(EmulatorConfig config, Map<String, String> labels) {
         return labels != null && state(config)
                 .filter(state -> state.equals(labels.get(ContainerStorageHelper.STATE_LABEL))).isPresent();
+    }
+
+    /**
+     * Whether what carries {@code labels}, which no record of this Floci names, was created on another state directory:
+     * a Floci started on that one again has the record. So what removes leftovers because no record names them leaves
+     * it alone, though {@link #owns} goes by the port: a container can be an instance with its root disk, a volume the
+     * data of a cluster. The log says so once for each state directory.
+     */
+    public static boolean keptByAnotherState(EmulatorConfig config, Map<String, String> labels) {
+        String state = labels == null ? null : labels.get(ContainerStorageHelper.STATE_LABEL);
+        if (state == null || sameState(config, labels)) {
+            return false;
+        }
+        if (StateDirectoryId.firstLeftAlone(config, state)) {
+            LOG.warnv("Floci leaves alone the containers, volumes, networks and images of the state directory whose {0}"
+                    + " file has the ID {1}: they are of this API port, but no record of this Floci names them, and a"
+                    + " Floci started on that directory uses them again. To see them, give docker ps -a, docker volume"
+                    + " ls, docker network ls and docker images the option --filter label={2}={3}. Remove them yourself"
+                    + " if that directory is gone.", StateDirectoryId.FILE,
+                    state.substring(state.lastIndexOf('/') + 1), ContainerStorageHelper.STATE_LABEL, state);
+        }
+        return true;
     }
 
     /** {@code labels} and those of {@link #labels(EmulatorConfig)}, as {@link #list} and {@link #matches} take them. */

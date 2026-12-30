@@ -1,5 +1,7 @@
 package io.floci.aws.core.storage;
 
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -15,11 +17,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** The reset that also deletes the files of stores nobody has opened since the start. */
 class StorageFactoryResetTest {
@@ -65,6 +71,55 @@ class StorageFactoryResetTest {
         assertEquals(Set.of(), plain(third, "unopened.json", profile).keys());
         assertEquals(Set.of(), regional(third, "unopened-regional.json", profile).keys());
         third.shutdownAll();
+    }
+
+    /** What lies in the data directory of a run in memory is another run's: its own state is in no file. */
+    @Test
+    void aResetInMemoryLeavesTheStoresOfAnEarlierRun() throws IOException {
+        StorageFactory kept = open("persistent");
+        plain(kept, "used.json", WriteProfile.DEFAULT).put(BEFORE, "value");
+        plain(kept, "unopened.json", WriteProfile.DEFAULT).put(BEFORE, "value");
+        plain(kept, "unopened-journaled.json", WriteProfile.APPEND_HEAVY).put(BEFORE, "value");
+        kept.releaseDataDirectory();
+        List<Path> files = filesNamed("");
+
+        StorageFactory inMemory = openWithOwnModes("memory", Map.of());
+        AccountAwareStorageBackend<String> used = plain(inMemory, "used.json", WriteProfile.DEFAULT);
+        used.put(AFTER, "value");
+        inMemory.clearAll(Set.of());
+        assertEquals(Set.of(), used.keys());
+        inMemory.shutdownAll();
+
+        assertEquals(files, filesNamed(""));
+        StorageFactory again = open("persistent");
+        assertEquals(Set.of(BEFORE), plain(again, "used.json", WriteProfile.DEFAULT).keys());
+        assertEquals(Set.of(BEFORE), plain(again, "unopened.json", WriteProfile.DEFAULT).keys());
+        assertEquals(Set.of(BEFORE), plain(again, "unopened-journaled.json", WriteProfile.APPEND_HEAVY).keys());
+        again.shutdownAll();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            // Some services keep their state beside those in memory: the reset is theirs alone.
+            "memory, persistent, s3tables-buckets.json|rds-instances.json|queries.json",
+            // One service in memory beside those that keep their state, whose names need not tell them.
+            "persistent, memory, s3-objects.json|cwlogs-events.json|emr-serverless-applications.json"})
+    void aResetLeavesTheStoresOfTheServicesInMemory(String mode, String ownMode, String left) throws IOException {
+        StorageFactory earlier = open("persistent");
+        for (String file : List.of("s3-objects.json", "s3tables-buckets.json", "rds-instances.json", "queries.json",
+                "cwlogs-events.json", "emr-serverless-applications.json")) {
+            plain(earlier, file, WriteProfile.DEFAULT).put(BEFORE, "value");
+        }
+        earlier.releaseDataDirectory();
+
+        StorageFactory factory = openWithOwnModes(mode, Map.of("s3", ownMode, "cloudwatchlogs", ownMode,
+                "emrserverless", ownMode, "s3tables", mode, "rds", mode));
+        factory.create("s3", "s3-versions.json", TYPE).put(AFTER, "value");
+        factory.clearAll(Set.of());
+        factory.shutdownAll();
+
+        assertEquals(Set.of(left.split("\\|")), filesNamed("").stream().map(file -> file.getFileName().toString())
+                .filter(file -> !file.startsWith("s3-versions")).collect(Collectors.toSet()));
     }
 
     @Test
@@ -134,6 +189,16 @@ class StorageFactoryResetTest {
     private static AccountAwareStorageBackend<String> regional(StorageFactory factory, String file,
                                                                WriteProfile profile) {
         return factory.createRegional("svc", file, TYPE, profile, "us-east-1");
+    }
+
+    private StorageFactory openWithOwnModes(String mode, Map<String, String> ownModes) {
+        EmulatorConfig config = StorageFactories.config(directory, "000000000000");
+        when(config.storage().mode()).thenReturn(mode);
+        ServiceConfigAccess access = mock(ServiceConfigAccess.class);
+        when(access.storageMode(anyString()))
+                .thenAnswer(call -> ownModes.getOrDefault(call.<String>getArgument(0), mode));
+        when(access.storageModes()).thenReturn(ownModes);
+        return new StorageFactory(config, access);
     }
 
     private StorageFactory open(String mode) {

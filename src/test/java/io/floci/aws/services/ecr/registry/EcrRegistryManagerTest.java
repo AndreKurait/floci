@@ -13,6 +13,8 @@ import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.InspectImageCmd;
 import com.github.dockerjava.api.command.InspectImageResponse;
+import com.github.dockerjava.api.command.InspectVolumeCmd;
+import com.github.dockerjava.api.command.InspectVolumeResponse;
 import com.github.dockerjava.api.exception.DockerClientException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
@@ -33,6 +35,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerPresence;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.HostBlindPortAllocator;
 import io.floci.aws.core.common.docker.PortAllocator;
@@ -461,6 +464,7 @@ class EcrRegistryManagerTest {
                 "io.floci.service", "ecr",
                 "io.floci.account", "000000000000",
                 "io.floci.region", "us-east-1",
+                "io.floci.owner", "4566",
                 BackendNetworks.MEMBER_LABEL, "ecr"));
     }
 
@@ -1149,6 +1153,8 @@ class EcrRegistryManagerTest {
         Container survivor = loopbackSurvivorOn(BACKEND_NETWORK);
         when(survivor.getMounts()).thenReturn(List.of(
                 new ContainerMount().withName(mounted).withDestination("/var/lib/registry")));
+        labelVolume("floci-aws-ecr-registry-data", null);
+        labelVolume("shared-images", "io.floci.owner=4567");
         when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
         when(lifecycleManager.adopt(anyString(), any(), any()))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("0123456789abcdef", Map.of()));
@@ -1160,6 +1166,91 @@ class EcrRegistryManagerTest {
         verify(lifecycleManager, times(adopted ? 1 : 0)).adopt(eq("0123456789abcdef"), any(), any());
         verify(lifecycleManager, times(adopted ? 0 : 1)).stopAndRemove("0123456789abcdef", null);
         verify(builder, times(adopted ? 0 : 1)).withNamedVolume("shared-images", "/var/lib/registry");
+    }
+
+    /**
+     * Two Flocis with no resource namespace name the registry alike on one Docker. The labels are those of the
+     * registry and of its data volume, which had an owner label first.
+     */
+    @ParameterizedTest
+    @CsvSource(nullValues = "none", value = {
+            "io.floci.owner=4567, io.floci.owner=4567",
+            "io.floci.owner=4567, none",
+            "io.floci.service=ecr, io.floci.owner=4567",
+            "none, io.floci.owner=4567"})
+    void anotherFlocisRegistryIsLeftAsItIsAndFailsTheStart(String registry, String volume) {
+        Container survivor = labelledSurvivor(registry, volume);
+        when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
+        when(lifecycleManager.isDockerReachable()).thenReturn(true);
+
+        RuntimeException refused = assertThrows(RuntimeException.class, manager::ensureStarted);
+
+        assertTrue(refused.getMessage().contains("floci.docker.resource-namespace"), refused.getMessage());
+        assertFalse(manager.tryEnsureStarted());
+        assertEquals(refused.getMessage(), manager.unavailableReason());
+        manager.pruneStorage();
+        verify(lifecycleManager, never()).stop(anyString(), anyInt());
+        verify(lifecycleManager, never()).stopAndRemove(anyString(), any());
+        verify(lifecycleManager, never()).adopt(anyString(), any(), any());
+        verify(lifecycleManager, never()).createAndStart(any(), any(Consumer.class));
+        verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
+    }
+
+    /** Releases up to 1.6.0 gave the registry no label and its volume {@code floci=true} alone. */
+    @ParameterizedTest
+    @CsvSource(nullValues = "none", value = {
+            "io.floci.owner=4566, io.floci.owner=4566",
+            "io.floci.service=ecr, io.floci.owner=4566",
+            "io.floci.service=ecr, floci_emulator=floci-aws",
+            "none, floci=true",
+            "none, none"})
+    void aRegistryThatNamesNoOtherFlociIsAdopted(String registry, String volume) {
+        Container survivor = labelledSurvivor(registry, volume);
+        when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
+        when(lifecycleManager.adopt("0123456789abcdef", List.of(5000), Optional.of(BACKEND_NETWORK)))
+                .thenReturn(new ContainerLifecycleManager.ContainerInfo("0123456789abcdef", Map.of()));
+
+        manager.ensureStarted();
+
+        assertTrue(manager.isStarted());
+        verify(lifecycleManager, never()).stopAndRemove(anyString(), any());
+    }
+
+    @Test
+    void aRegistryWhoseVolumeIsGoneIsAdopted() {
+        Container survivor = labelledSurvivor(null, null);
+        InspectVolumeCmd gone = Mockito.mock(InspectVolumeCmd.class);
+        when(gone.exec()).thenThrow(new NotFoundException("no such volume"));
+        when(dockerClient.inspectVolumeCmd("floci-aws-ecr-registry-data")).thenReturn(gone);
+        when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
+        when(lifecycleManager.adopt("0123456789abcdef", List.of(5000), Optional.of(BACKEND_NETWORK)))
+                .thenReturn(new ContainerLifecycleManager.ContainerInfo("0123456789abcdef", Map.of()));
+
+        manager.ensureStarted();
+
+        assertTrue(manager.isStarted());
+    }
+
+    /** A registry on its named volume, each with the one label {@code key=value}, or with no labels at all. */
+    private Container labelledSurvivor(String registry, String volume) {
+        Container survivor = loopbackSurvivorOn(BACKEND_NETWORK);
+        when(survivor.getLabels()).thenReturn(label(registry));
+        when(survivor.getMounts()).thenReturn(List.of(new ContainerMount().withName("floci-aws-ecr-registry-data")
+                .withDestination("/var/lib/registry")));
+        labelVolume("floci-aws-ecr-registry-data", volume);
+        return survivor;
+    }
+
+    private void labelVolume(String name, String label) {
+        InspectVolumeCmd inspect = Mockito.mock(InspectVolumeCmd.class);
+        InspectVolumeResponse response = Mockito.mock(InspectVolumeResponse.class);
+        when(response.getLabels()).thenReturn(label(label));
+        when(inspect.exec()).thenReturn(response);
+        when(dockerClient.inspectVolumeCmd(name)).thenReturn(inspect);
+    }
+
+    private static Map<String, String> label(String label) {
+        return label == null ? null : Map.of(label.split("=")[0], label.split("=")[1]);
     }
 
     @Test
@@ -1622,6 +1713,7 @@ class EcrRegistryManagerTest {
     @Test
     void pruneStorageRemovesTheRegistryAndVolumeWhenConfigured() {
         when(storage.pruneVolumesOnDelete()).thenReturn(true);
+        when(lifecycleManager.tryVolumeLabels("floci-aws-ecr-registry-data")).thenReturn(Optional.of(Map.of()));
         when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         manager.ensureStarted();
@@ -1647,6 +1739,7 @@ class EcrRegistryManagerTest {
     @Test
     void shutdownRemovesTheRegistryVolumeWhenItIsNotRetained() {
         when(storage.pruneVolumesOnDelete()).thenReturn(true);
+        when(lifecycleManager.tryVolumeLabels("floci-aws-ecr-registry-data")).thenReturn(Optional.of(Map.of()));
         when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         manager.ensureStarted();
@@ -1655,6 +1748,22 @@ class EcrRegistryManagerTest {
 
         verify(lifecycleManager).stopAndRemove(Mockito.eq("container-id"), Mockito.isNull());
         verify(lifecycleManager).removeOwnedVolume("floci-aws-ecr-registry-data");
+    }
+
+    // Catches: a run without a state directory that takes the images of the one that has this port otherwise with it.
+    @Test
+    void shutdownLeavesTheRegistryVolumeOfAnotherStateDirectory() {
+        when(storage.pruneVolumesOnDelete()).thenReturn(true);
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        when(lifecycleManager.tryVolumeLabels("floci-aws-ecr-registry-data")).thenReturn(
+                Optional.of(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32))));
+        manager.ensureStarted();
+
+        manager.shutdown();
+
+        verify(lifecycleManager).stopAndRemove(Mockito.eq("container-id"), Mockito.isNull());
+        verify(lifecycleManager, never()).removeOwnedVolume(anyString());
     }
 
     @Test

@@ -18,6 +18,9 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The core factory for the backends of this emulator. It reports a data directory that stays locked after a release,
@@ -29,9 +32,12 @@ final class WorkerAwareStorageFactory extends StorageFactory {
     private static final Logger LOG = Logger.getLogger(WorkerAwareStorageFactory.class);
 
     private final Set<Path> openJournalFiles = new HashSet<>();
+    private final UnaryOperator<String> modeOfFile;
 
     WorkerAwareStorageFactory(StorageSettings settings, StoreScoping scoping, StoreScoping globalScoping) {
         super(settings, scoping, globalScoping);
+        this.modeOfFile = settings instanceof EmulatorStorageSettings emulator
+                ? emulator::modeOfFile : name -> settings.mode();
     }
 
     @Override
@@ -45,20 +51,36 @@ final class WorkerAwareStorageFactory extends StorageFactory {
     }
 
     /**
-     * Without the open journals among the kept files, what is written after the reset is lost at the next start. And the
-     * core's search ends at a directory that it may not open, such as a database's or {@code lost+found}. It only passes
-     * by one whose parent is kept, so an unopened store beside such a directory stays.
+     * What lies in the data directory of a service that keeps its state in memory is not this run's: an earlier run
+     * kept it there, or it is a seed. It stays.
+     *
+     * <p>Without the open journals among the kept files, what is written after the reset is lost at the next start. And
+     * the core's search ends at a directory that it may not open, such as a database's or {@code lost+found}. It only
+     * passes by one whose parent is kept, so an unopened store beside such a directory stays.
      */
     @Override
     public synchronized void clearAll(Set<Path> preservedPaths) {
         Set<Path> kept = new HashSet<>(preservedPaths);
         kept.addAll(openJournalFiles);
+        kept.addAll(filesOfServicesInMemory());
         for (Path closed : closedDirectories(kept)) {
             LOG.warnv("The reset leaves the stores in {0} that nothing has opened: {1} cannot be read",
                     closed.getParent(), closed);
             kept.add(closed.getParent());
         }
         super.clearAll(kept);
+    }
+
+    private Set<Path> filesOfServicesInMemory() {
+        if (Files.notExists(dataPath())) {
+            return Set.of();
+        }
+        try (Stream<Path> files = Files.list(dataPath())) {
+            return files.filter(file -> StorageSettings.MEMORY.equals(modeOfFile.apply(file.getFileName().toString())))
+                    .collect(Collectors.toSet());
+        } catch (IOException e) {
+            throw new StorageException("Failed to search " + dataPath() + " for the files of services in memory", e);
+        }
     }
 
     private Set<Path> closedDirectories(Set<Path> kept) {

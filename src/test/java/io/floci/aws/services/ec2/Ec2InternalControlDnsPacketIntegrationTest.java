@@ -106,7 +106,50 @@ class Ec2InternalControlDnsPacketIntegrationTest extends Ec2PublicPeerPacketInte
         await().atMost(Duration.ofSeconds(60)).until(() -> "running".equals(
                 sdk.describeInstances(request -> request.instanceIds(instance))
                         .reservations().getFirst().instances().getFirst().state().nameAsString()));
-        String workload = service.findInstanceById("111111111111", instance).getDockerContainerId();
+        assertLinkLocalDns("111111111111", instance, flociContainer.orElseThrow());
+        assertTrue(sdk.describeRouteTables(request -> request.filters(
+                        filter -> filter.name("vpc-id").values(vpc))).routeTables().stream()
+                .flatMap(table -> table.routes().stream())
+                .noneMatch(route -> "0.0.0.0/0".equals(route.destinationCidrBlock())),
+                "DNS must work without admitting a general internet route");
+    }
+
+    /** Catches: an instance that loses its resolver or its metadata with the one route to all public frontends. */
+    @Test
+    void anInstanceBehindANatGatewayHasItsDnsAndMetadataBesideTheRouteToAllFrontends() {
+        Optional<String> flociContainer = currentContainer.resolveContainerId();
+        assumeTrue(flociContainer.isPresent(), "Requires Floci inside an attached Docker network");
+        Ec2Client sdk = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                .httpClientBuilder(UrlConnectionHttpClient.builder())
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create("111111111111", "test"))).build();
+        cleanup.addFirst(sdk::close);
+        String vpc = routedVpc(sdk, "10.93.0.0/16");
+        String privateSubnet = subnet(sdk, vpc, "10.93.2.0/24");
+        natGatewayFor(sdk, vpc, subnet(sdk, vpc, "10.93.1.0/24"), privateSubnet);
+        String instance = launch(sdk, privateSubnet, packetGroup(sdk, vpc, "dns"), "10.93.2.10", null, false);
+
+        String probe = assertLinkLocalDns("111111111111", instance, flociContainer.orElseThrow());
+
+        ContainerExec.Result metadata = ContainerExec.run(docker, probe, new String[]{"python3", "-c", """
+                import urllib.request
+                token = urllib.request.Request('http://169.254.169.254/latest/api/token', method='PUT',
+                                               headers={'X-aws-ec2-metadata-token-ttl-seconds': '60'})
+                value = urllib.request.urlopen(token, timeout=3).read().decode()
+                name = urllib.request.Request('http://169.254.169.254/latest/meta-data/instance-id',
+                                              headers={'X-aws-ec2-metadata-token': value})
+                print(urllib.request.urlopen(name, timeout=3).read().decode())
+                """}, 15);
+        assertEquals(instance, metadata.stdout().strip(), metadata.summary());
+        String helper = docker.inspectContainerCmd(probe).exec().getHostConfig().getNetworkMode()
+                .substring("container:".length());
+        String routes = ContainerExec.run(docker, helper, new String[]{"ip", "-4", "route"}, 10).stdout();
+        assertTrue(routes.contains("198.51.100.0/24 via "), routes);
+    }
+
+    /** Asks for a name over UDP and TCP from the instance's own network, and returns the container that asked. */
+    private String assertLinkLocalDns(String account, String instance, String flociContainer) {
+        String workload = service.findInstanceById(account, instance).getDockerContainerId();
         assertNotNull(workload);
         String networkMode = docker.inspectContainerCmd(workload).exec().getHostConfig().getNetworkMode();
         assertTrue(networkMode.startsWith("container:"));
@@ -120,7 +163,7 @@ class Ec2InternalControlDnsPacketIntegrationTest extends Ec2PublicPeerPacketInte
         docker.startContainerCmd(probe).exec();
         String network = docker.inspectNetworkCmd().withNetworkId(config.docker().network().orElseThrow())
                 .exec().getName();
-        String expected = docker.inspectContainerCmd(flociContainer.orElseThrow()).exec().getNetworkSettings().getNetworks()
+        String expected = docker.inspectContainerCmd(flociContainer).exec().getNetworkSettings().getNetworks()
                 .get(network).getIpAddress();
         assertNotEquals(expected, dns.getServerIp().orElseThrow());
         assertTrue(dns.networkResolverIps().contains(expected));
@@ -155,10 +198,6 @@ class Ec2InternalControlDnsPacketIntegrationTest extends Ec2PublicPeerPacketInte
                 """, expected}, 15);
         assertEquals(0, result.exitCode(), result.summary() + "\n" + result.stdout());
         assertTrue(result.stdout().contains("UDP_AND_TCP_LINKLOCAL_DNS_PASSED"));
-        assertTrue(sdk.describeRouteTables(request -> request.filters(
-                        filter -> filter.name("vpc-id").values(vpc))).routeTables().stream()
-                .flatMap(table -> table.routes().stream())
-                .noneMatch(route -> "0.0.0.0/0".equals(route.destinationCidrBlock())),
-                "DNS must work without admitting a general internet route");
+        return probe;
     }
 }
