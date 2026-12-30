@@ -7363,6 +7363,7 @@
       "rds:ManageMasterUserPassword",
       "rds:MultiAz",
       "rds:Piops",
+      "rds:PubliclyAccessible",
       "rds:StorageSize",
       "rds:Vpc"
     ],
@@ -22517,6 +22518,9 @@
       "rds:Piops": [
         "Iops"
       ],
+      "rds:PubliclyAccessible": [
+        "PubliclyAccessible"
+      ],
       "rds:StorageSize": [
         "AllocatedStorage"
       ]
@@ -29680,7 +29684,8 @@
       "DBInstanceClass": "String",
       "Iops": "IntegerOptional",
       "ManageMasterUserPassword": "BooleanOptional",
-      "MultiAZ": "BooleanOptional"
+      "MultiAZ": "BooleanOptional",
+      "PubliclyAccessible": "BooleanOptional"
     },
     "rds:ModifyTenantDatabase": {
       "ManageMasterUserPassword": "BooleanOptional"
@@ -35515,7 +35520,8 @@
       "DBInstanceClass": "string",
       "Iops": "integer",
       "ManageMasterUserPassword": "boolean",
-      "MultiAZ": "boolean"
+      "MultiAZ": "boolean",
+      "PubliclyAccessible": "boolean"
     },
     "rds:ModifyTenantDatabase": {
       "ManageMasterUserPassword": "boolean"

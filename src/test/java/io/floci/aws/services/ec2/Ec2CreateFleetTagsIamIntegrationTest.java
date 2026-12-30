@@ -1,17 +1,13 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.floci.aws.testing.SignedIamUsers;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.CreateFleetRequest;
 import software.amazon.awssdk.services.ec2.model.CreateFleetResponse;
@@ -20,13 +16,11 @@ import software.amazon.awssdk.services.ec2.model.LaunchTemplateTagSpecificationR
 import software.amazon.awssdk.services.ec2.model.Tag;
 import software.amazon.awssdk.services.ec2.model.TagSpecification;
 import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.iam.model.AccessKey;
 
-import java.net.URI;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -39,14 +33,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
-class Ec2CreateFleetTagsIamIntegrationTest {
-    private static final String ACCOUNT = "000000000000";
-    private static final String IMAGE = "ami-12345678";
-    private static final String PREFIX = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":";
+class Ec2CreateFleetTagsIamIntegrationTest extends Ec2IamFixture {
     private static final String CLUSTER_KEY = "eks:eks-cluster-name";
-    private static final String TRUST = """
-            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},
-            "Action":"sts:AssumeRole"}]}""";
+    /** Named as AWS's managed policy for ECS Managed Instances lets the role of an instance be. */
+    private static final String PROFILE = "ecsInstanceRole-fleet";
 
     /**
      * What AWS's managed policy AmazonEKSComputePolicy says of launching a cluster's nodes
@@ -100,45 +90,23 @@ class Ec2CreateFleetTagsIamIntegrationTest {
             "Condition":{"StringEquals":{"iam:PassedToService":["ec2.amazonaws.com","ec2.amazonaws.com.cn"]}}}]}
             """;
 
-    @TestHTTPResource("/")
-    URI endpoint;
-
-    private final String name = "fleet-tags-" + UUID.randomUUID().toString().substring(0, 8);
-    /** Named as AWS's managed policy for ECS Managed Instances lets the role of an instance be. */
-    private final String role = "ecsInstanceRole-" + name;
-    private final List<String> templates = new ArrayList<>();
-    private Ec2Client admin;
-    private IamClient iam;
+    private int templates;
 
     @BeforeEach
     void makeInstanceProfile() {
-        admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint);
-        iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1, endpoint);
-        iam.createRole(r -> r.roleName(role).assumeRolePolicyDocument(TRUST));
-        iam.createInstanceProfile(r -> r.instanceProfileName(name));
-        iam.addRoleToInstanceProfile(r -> r.instanceProfileName(name).roleName(role));
-    }
-
-    @AfterEach
-    void deleteWhatWasMade() {
-        templates.forEach(template -> admin.deleteLaunchTemplate(r -> r.launchTemplateId(template)));
-        iam.removeRoleFromInstanceProfile(r -> r.instanceProfileName(name).roleName(role));
-        iam.deleteInstanceProfile(r -> r.instanceProfileName(name));
-        iam.deleteRole(r -> r.roleName(role));
-        iam.close();
-        admin.close();
+        profile(PROFILE);
     }
 
     @Test
-    void theManagedPolicyForNodesLaunchesThemOnlyWithTheirTags() throws Exception {
+    void theManagedPolicyForNodesLaunchesThemOnlyWithTheirTags() {
         assertLaunchesOnlyTagged(MANAGED, Map.of(CLUSTER_KEY, "web", "eks:kubernetes-node-class-name", "default",
                 "eks:kubernetes-node-pool-name", "system"));
     }
 
     @Test
-    void aControllersPolicyLaunchesNodesOnlyWithTheirTags() throws Exception {
-        assertLaunchesOnlyTagged(CONTROLLER, Map.of(CLUSTER_KEY, "web", "kubernetes.io/cluster/web", "owned",
-                "karpenter.sh/nodepool", "default"));
+    void aControllersPolicyLaunchesNodesOnlyWithTheirTags() {
+        assertLaunchesOnlyTagged(CONTROLLER.replace("000000000000", account.id()), Map.of(CLUSTER_KEY, "web",
+                "kubernetes.io/cluster/web", "owned", "karpenter.sh/nodepool", "default"));
     }
 
     /**
@@ -146,87 +114,76 @@ class Ec2CreateFleetTagsIamIntegrationTest {
      * makes with the tag, and those it only uses without.
      */
     @Test
-    void theManagedPolicyForEcsInstancesLaunchesThemOnlyWithTheirTag() throws Exception {
+    void theManagedPolicyForEcsInstancesLaunchesThemOnlyWithTheirTag() {
         String policy = "arn:aws:iam::aws:policy/AmazonECSInfrastructureRolePolicyForManagedInstances";
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "fleet-tags-")) {
-            iam.attachUserPolicy(r -> r.userName(user.name()).policyArn(policy));
-            try {
-                assertLaunchesOnlyTagged(user, "AmazonECSManaged", Map.of("AmazonECSManaged", "true"));
-            } finally {
-                iam.detachUserPolicy(r -> r.userName(user.name()).policyArn(policy));
-            }
-        }
+        AccessKey user = account.user(IamTestPolicies.EMPTY_POLICY_DOCUMENT);
+        account.client(IamClient.builder()).attachUserPolicy(r -> r.userName(user.userName()).policyArn(policy));
+        assertLaunchesOnlyTagged(user, "AmazonECSManaged", Map.of("AmazonECSManaged", "true"));
     }
 
     /** A Deny on a tag holds for what a launch makes with it, whether the template gives the tag or the request. */
     @ParameterizedTest
     @ValueSource(strings = {"volume", "network-interface"})
-    void aDenyOnATagHoldsForWhatALaunchMakes(String type) throws Exception {
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"ec2:*\","
-                + "\"iam:PassRole\"],\"Resource\":\"*\"},{\"Effect\":\"Deny\",\"Action\":\"ec2:RunInstances\","
-                + "\"Resource\":\"" + PREFIX + type + "/*\",\"Condition\":{\"StringEquals\":{"
-                + "\"aws:RequestTag/team\":\"red\"}}}]}";
+    void aDenyOnATagHoldsForWhatALaunchMakes(String type) {
+        Ec2Client caller = user(allowAll("ec2:*", "iam:PassRole"), deny("ec2:RunInstances",
+                "arn:aws:ec2:us-east-1:" + account.id() + ":" + type + "/*", "StringEquals", "aws:RequestTag/team",
+                "red"));
         Map<String, String> red = Map.of("team", "red");
         Map<String, String> blue = Map.of("team", "blue");
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "fleet-tags-", "launch", policy);
-                Ec2Client caller = client(user)) {
-            String redTemplate = template(caller, Map.of(), type, red);
-            String plain = template(caller, Map.of(), type, Map.of());
+        String redTemplate = template(caller, Map.of(), type, red);
+        String plain = template(caller, Map.of(), type, Map.of());
 
-            assertEquals("UnauthorizedOperation", dryRun(caller, redTemplate));
-            assertEquals("DryRunOperation", dryRun(caller, plain));
-            assertEquals("UnauthorizedOperation", dryRun(caller, plain, tags(type, red)));
-            // The request's tag goes over the template's, and one of the fleet itself is no launch's.
-            assertEquals("DryRunOperation", dryRun(caller, redTemplate, tags(type, blue)));
-            assertEquals("DryRunOperation", dryRun(caller, plain, tags("fleet", red)));
-        }
+        assertEquals("UnauthorizedOperation", dryRun(caller, redTemplate));
+        assertEquals("DryRunOperation", dryRun(caller, plain));
+        assertEquals("UnauthorizedOperation", dryRun(caller, plain, tags(type, red)));
+        // The request's tag goes over the template's, and one of the fleet itself is no launch's.
+        assertEquals("DryRunOperation", dryRun(caller, redTemplate, tags(type, blue)));
+        assertEquals("DryRunOperation", dryRun(caller, plain, tags("fleet", red)));
     }
 
-    /** {@link #assertLaunchesOnlyTagged(SignedIamUsers.User, String, Map)} for a cluster's user with {@code policy}. */
-    private void assertLaunchesOnlyTagged(String policy, Map<String, String> tags) throws Exception {
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "fleet-tags-", "launch", policy)) {
-            iam.tagUser(r -> r.userName(user.name()).tags(tag -> tag.key(CLUSTER_KEY).value("web")));
-            assertLaunchesOnlyTagged(user, CLUSTER_KEY, tags);
-        }
+    /** {@link #assertLaunchesOnlyTagged(AccessKey, String, Map)} for a cluster's user with {@code policy}. */
+    private void assertLaunchesOnlyTagged(String policy, Map<String, String> tags) {
+        AccessKey user = account.user(policy);
+        account.client(IamClient.builder()).tagUser(r -> r.userName(user.userName())
+                .tags(tag -> tag.key(CLUSTER_KEY).value("web")));
+        assertLaunchesOnlyTagged(user, CLUSTER_KEY, tags);
     }
 
     /**
      * {@code user} makes a launch template and an instant fleet that launches a node from it, each with {@code tags}
      * on what they make, and none that lacks them, or has another value of {@code key}, on one of these.
      */
-    private void assertLaunchesOnlyTagged(SignedIamUsers.User user, String key, Map<String, String> tags) {
+    private void assertLaunchesOnlyTagged(AccessKey user, String key, Map<String, String> tags) {
         TagSpecification[] all = {tags("instance", tags), tags("volume", tags), tags("fleet", tags)};
         Map<String, String> foreign = new HashMap<>(tags);
         foreign.put(key, "other");
-        try (Ec2Client caller = client(user)) {
-            String template = template(caller, tags, "network-interface", tags);
-            String untagged = template(caller, tags, "network-interface", Map.of());
+        Ec2Client caller = account.client(Ec2Client.builder(), user);
+        String template = template(caller, tags, "network-interface", tags);
+        String untagged = template(caller, tags, "network-interface", Map.of());
 
-            CreateFleetResponse made = caller.createFleet(fleet(template, all).build());
-            assertTrue(made.errors().isEmpty(), made.toString());
-            String node = made.instances().getFirst().instanceIds().getFirst();
-            assertTrue(admin.describeInstances(r -> r.instanceIds(node)).reservations().getFirst().instances()
-                    .getFirst().tags().containsAll(ec2Tags(tags)));
-            admin.terminateInstances(r -> r.instanceIds(node));
+        CreateFleetResponse made = caller.createFleet(fleet(template, all).build());
+        assertTrue(made.errors().isEmpty(), made.toString());
+        String node = made.instances().getFirst().instanceIds().getFirst();
+        assertTrue(admin.describeInstances(r -> r.instanceIds(node)).reservations().getFirst().instances()
+                .getFirst().tags().containsAll(ec2Tags(tags)));
 
-            assertEquals("UnauthorizedOperation", dryRun(caller, untagged, all));
-            for (int left = 0; left < all.length; left++) {
-                TagSpecification without = all[left];
-                assertEquals("UnauthorizedOperation", dryRun(caller, template, Stream.of(all)
-                        .filter(each -> each != without).toArray(TagSpecification[]::new)), without.toString());
-            }
-            assertEquals("UnauthorizedOperation", dryRun(caller, template, all[0], tags("volume", foreign), all[2]));
-            assertEquals("UnauthorizedOperation", dryRun(caller,
-                    template(caller, tags, "network-interface", foreign), all));
+        assertEquals("UnauthorizedOperation", dryRun(caller, untagged, all));
+        for (int left = 0; left < all.length; left++) {
+            TagSpecification without = all[left];
+            assertEquals("UnauthorizedOperation", dryRun(caller, template, Stream.of(all)
+                    .filter(each -> each != without).toArray(TagSpecification[]::new)), without.toString());
         }
+        assertEquals("UnauthorizedOperation", dryRun(caller, template, all[0], tags("volume", foreign), all[2]));
+        assertEquals("UnauthorizedOperation", dryRun(caller,
+                template(caller, tags, "network-interface", foreign), all));
     }
 
     /** The launch template {@code caller} makes with the tags {@code own}, giving each {@code type} {@code tags}. */
     private String template(Ec2Client caller, Map<String, String> own, String type, Map<String, String> tags) {
-        String template = caller.createLaunchTemplate(r -> {
-            r.launchTemplateName(name + "-" + templates.size()).launchTemplateData(data -> {
-                data.imageId(IMAGE).iamInstanceProfile(profile -> profile.name(name))
-                        .securityGroupIds(Ec2Service.defaultSecurityGroupId("us-east-1", ACCOUNT))
+        return caller.createLaunchTemplate(r -> {
+            r.launchTemplateName("nodes-" + templates++).launchTemplateData(data -> {
+                data.imageId(IMAGE).iamInstanceProfile(profile -> profile.name(PROFILE))
+                        .securityGroupIds(Ec2Service.defaultSecurityGroupId("us-east-1", account.id()))
                         .blockDeviceMappings(device -> device.deviceName("/dev/xvda").ebs(ebs -> ebs.volumeSize(20)
                                 .encrypted(true)));
                 if (!tags.isEmpty()) {
@@ -238,28 +195,21 @@ class Ec2CreateFleetTagsIamIntegrationTest {
                 r.tagSpecifications(tags("launch-template", own));
             }
         }).launchTemplate().launchTemplateId();
-        templates.add(template);
-        return template;
     }
 
-    private static CreateFleetRequest.Builder fleet(String template, TagSpecification... tags) {
+    private CreateFleetRequest.Builder fleet(String template, TagSpecification... tags) {
         return CreateFleetRequest.builder().type("instant").tagSpecifications(tags)
                 .targetCapacitySpecification(t -> t.totalTargetCapacity(1).defaultTargetCapacityType("on-demand"))
                 .launchTemplateConfigs(config -> config
                         .launchTemplateSpecification(from -> from.launchTemplateId(template).version("$Latest"))
                         .overrides(override -> override.instanceType("t3.micro").imageId(IMAGE)
                                 .availabilityZone("us-east-1a")
-                                .subnetId(Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT))));
+                                .subnetId(Ec2Service.defaultSubnetId("us-east-1", "a", account.id()))));
     }
 
-    private static String dryRun(Ec2Client caller, String template, TagSpecification... tags) {
+    private String dryRun(Ec2Client caller, String template, TagSpecification... tags) {
         return assertThrows(Ec2Exception.class, () -> caller.createFleet(fleet(template, tags).dryRun(true).build()))
                 .awsErrorDetails().errorCode();
-    }
-
-    private Ec2Client client(SignedIamUsers.User user) {
-        return AwsTestClients.create(Ec2Client.builder(), user.accessKeyId(), user.secretAccessKey(),
-                Region.US_EAST_1, endpoint);
     }
 
     private static TagSpecification tags(String type, Map<String, String> tags) {

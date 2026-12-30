@@ -1308,7 +1308,8 @@ ALIAS_KEY_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
 # `InstanceLifecycle`, else `on-demand`), with the EC2 user guide's sentence on the keys a parameter of a call is
 # checked by, of an instance a ModifyInstanceMetadataOptions changes too (`asked`), and the keys holding what a request
 # gives the resource (`requested`: `ec2:NewInstanceProfile`, AssociateIamInstanceProfile's `IamInstanceProfile`). A key
-# the Service Reference does not list on the type fails the run, and so does one whose name gives a member.
+# the Service Reference does not list on the type fails the run, and so does one whose member botocore names too, unless
+# a call is said to be checked by it.
 # ---------------------------------------------------------------------------------------------------------------------
 NAMED_MEMBER_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
 
@@ -2070,7 +2071,10 @@ def named_member_keys(document: dict, resource: dict, inferred: dict[str, dict],
     for row in source["members"]:
         if row["type"] != kind:
             continue
-        if row["key"] not in listed or row["key"] in inferred:
+        # A row on a key botocore names the same member for is there for what it says a call is checked by.
+        named_twice = row["key"] in inferred and not (inferred[row["key"]] == {"member": row["member"]} and any(
+            row["key"] in said["keys"] for said in source["asked"]))
+        if row["key"] not in listed or named_twice:
             raise ValueError(f"{NAMED_MEMBER_SOURCES[namespace].name} reads {row['key']} from {namespace}'s {kind}, "
                              + ("whose member it names itself" if row["key"] in listed else "which does not list it"))
         found[row["key"]] = {name: row[name] for name in ("member", "unset") if name in row}
@@ -3009,14 +3013,16 @@ def format_within(inner: str, outer: str) -> bool:
     return True
 
 
-def format_pattern(format_: str) -> re.Pattern:
-    """The format's pattern as the reader builds it (`RequestResourceMembers.pattern`)."""
+def format_pattern(format_: str, own: str | None = None) -> re.Pattern:
+    """The format's pattern as the reader builds it (`RequestResourceMembers.pattern`), a variable taking a line break
+    too, as the reader's does. The variable `own`, where given, is captured as `value`."""
     parts, at = [], 0
     for variable in VARIABLE_RE.finditer(format_):
         colon, least = FORMAT_VARIABLE_CLASSES.get(variable.group(1), ANY_VARIABLE_CLASS)
-        parts += [re.escape(format_[at:variable.start()]), ("." if colon else "[^:]") + ("+" if least else "*")]
+        taken = ("." if colon else "[^:]") + ("+" if least else "*")
+        parts += [re.escape(format_[at:variable.start()]), f"(?P<value>{taken})" if variable.group(1) == own else taken]
         at = variable.end()
-    return re.compile("".join(parts) + re.escape(format_[at:]))
+    return re.compile("".join(parts) + re.escape(format_[at:]), re.S)
 
 
 def format_sample(format_: str) -> str:

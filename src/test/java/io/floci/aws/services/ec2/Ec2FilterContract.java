@@ -1,31 +1,34 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.AwsException;
 import org.junit.jupiter.api.Test;
 
-import java.util.Collection;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.function.BiFunction;
-import java.util.stream.Stream;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** What holds for the filters of every describe call, whatever their names. A test of such calls names them. */
-interface Ec2FilterContract {
+/**
+ * What holds for the filters of every describe call, whatever their names. A test of such calls makes them with
+ * {@link #call} and creates something for each of them to find before each test.
+ */
+abstract class Ec2FilterContract {
 
     // A value that nothing has for any filter.
-    String NO_SUCH_VALUE = "floci-no-such-value";
+    private static final String NO_SUCH_VALUE = "floci-no-such-value";
 
-    /** The filter names a call takes, what it finds for a name and its values, and names of other calls it refuses. */
-    record FilteredCall(Collection<String> names, BiFunction<String, String[], Set<String>> found, String... refused) {}
+    private final List<Ec2FilteredCall<?>> calls = new ArrayList<>();
 
-    /** The calls, once there is something for them to find. */
-    List<FilteredCall> filteredCalls() throws Exception;
+    <T> Ec2FilteredCall<T> call(Set<String> names, Function<List<Map.Entry<String, List<String>>>, List<T>> described,
+                                Function<T, String> id, String... refused) {
+        Ec2FilteredCall<T> call = new Ec2FilteredCall<>(names, described, id, refused);
+        calls.add(call);
+        return call;
+    }
 
     static Set<String> withTag(Set<String> names) {
         Set<String> all = new TreeSet<>(names);
@@ -34,38 +37,29 @@ interface Ec2FilterContract {
     }
 
     @Test
-    default void aFilterFindsNothingForAValueNothingHas() throws Exception {
+    void aFilterFindsNothingForAValueNothingHas() {
         assertNoFilterFinds(NO_SUCH_VALUE);
     }
 
     @Test
-    default void aFilterWithoutValuesFindsNothing() throws Exception {
+    void aFilterWithoutValuesFindsNothing() {
         assertNoFilterFinds();
     }
 
     @Test
-    default void aFilterNameTheCallDoesNotTakeIsRefused() throws Exception {
-        for (FilteredCall call : filteredCalls()) {
-            for (String name : Stream.concat(Stream.of("not-a-filter"), Stream.of(call.refused())).toList()) {
-                AwsException refused = assertThrows(AwsException.class,
-                        () -> call.found().apply(name, new String[]{"anything"}), name);
-
-                assertEquals("InvalidParameterValue", refused.getErrorCode(), name);
-                assertEquals(400, refused.getHttpStatus(), name);
-                assertTrue(refused.getMessage().contains(name), refused.getMessage());
-            }
+    void aFilterNameTheCallDoesNotTakeIsRefused() {
+        assertFalse(calls.isEmpty());
+        for (Ec2FilteredCall<?> call : calls) {
+            call.assertRefuses("not-a-filter");
+            call.assertRefuses(call.refused());
         }
     }
 
-    private void assertNoFilterFinds(String... values) throws Exception {
-        for (FilteredCall call : filteredCalls()) {
-            assertFalse(finding(call, "*").isEmpty(), "nothing is there to find for " + call.names());
-            assertEquals(List.of(), finding(call, values));
+    private void assertNoFilterFinds(String... values) {
+        assertFalse(calls.isEmpty());
+        for (Ec2FilteredCall<?> call : calls) {
+            assertFalse(call.namesFinding("*").isEmpty(), "nothing is there to find for " + call.names());
+            assertEquals(List.of(), call.namesFinding(values));
         }
-    }
-
-    /** The names of the call's filters that find something for {@code values}. */
-    private static List<String> finding(FilteredCall call, String... values) {
-        return call.names().stream().filter(name -> !call.found().apply(name, values).isEmpty()).toList();
     }
 }

@@ -8,6 +8,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.ContainerTeardowns;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
@@ -112,6 +113,14 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
 
     /** The bootstrap superuser of a PostgreSQL cluster, whatever initdb named it. */
     private static final String POSTGRES_SUPERUSER_SQL = "SELECT rolname FROM pg_catalog.pg_roles WHERE oid = 10";
+
+    /**
+     * Has the session give text in UTF-8, unless its database has an encoding PostgreSQL cannot always convert to it.
+     * Returns no row.
+     */
+    private static final String POSTGRES_READ_UTF8_SQL = "SELECT WHERE pg_catalog.set_config('client_encoding', "
+            + "CASE WHEN pg_catalog.getdatabaseencoding() IN ('SQL_ASCII', 'MULE_INTERNAL')"
+            + " THEN 'SQL_ASCII' ELSE 'UTF8' END, false) IS NULL";
 
     /** The Floci process run that created a snapshot export's container, which never outlives its export. */
     static final String EXPORT_RUN_LABEL = FlociLabels.key("rds.export.run");
@@ -1230,7 +1239,13 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         client.add("psql");
         client.addAll(List.of(connection));
         client.addAll(List.of("-X", "-q", "-1", "-v", "ON_ERROR_STOP=1", "-U", role, "-d", "postgres", "-f", "-"));
-        return new ExecCommand(ExecInput.command(client.toArray(String[]::new)), List.of(ExecInput.environment(sql)));
+        return new ExecCommand(ExecInput.command(client.toArray(String[]::new)),
+                List.of(PostgresSuperuserSession.ENVIRONMENT, ExecInput.environment(sql)));
+    }
+
+    /** {@code cmd}, a PostgreSQL client or a script of them, with {@link PostgresSuperuserSession#ENVIRONMENT}. */
+    private static ExecCommand postgresCommand(String... cmd) {
+        return new ExecCommand(cmd, List.of(PostgresSuperuserSession.ENVIRONMENT));
     }
 
     static String sqlServerMasterLoginSql(String masterUsername, String masterPassword) {
@@ -1674,21 +1689,19 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     private RdsContainerHandle.PostgresSuperuser initializePostgres(String containerName, String containerId,
                                                                     String masterUsername) {
         String master = effectivePostgresMaster(masterUsername);
-        String[] lookup = {
+        ExecCommand lookup = postgresCommand(
                 "psql",
                 "-h", "127.0.0.1",
                 "-X", "-q", "-A", "-t",
                 "-v", "ON_ERROR_STOP=1",
                 "-U", master,
                 "-d", "postgres",
-                "-c", POSTGRES_SUPERUSER_SQL
-        };
+                "-c", POSTGRES_SUPERUSER_SQL);
         PostgresStartupSignal startup = new PostgresStartupSignal();
         String superuser = master;
         // This path receives a newly created container, so replay cannot include a prior start.
         try (Closeable observation = logStreamer.observe(containerId, startup)) {
-            String found = execUntilSuccess(containerName, containerId, new ExecCommand(lookup, List.of()),
-                    "PostgreSQL superuser lookup", startup.signal).trim();
+            String found = execUntilSuccess(containerName, containerId, lookup, "PostgreSQL superuser lookup", startup.signal).trim();
             if (!found.isEmpty()) {
                 superuser = found;
             }
@@ -1706,7 +1719,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 command.env());
         LOG.infov("Initialized PostgreSQL IAM role in RDS container {0}", containerName);
         execUntilSuccess(containerName, containerId,
-                new String[]{"sh", "-c", postgresDatabaseFunctionsScript(), "sh", superuser},
+                postgresCommand("sh", "-c", postgresDatabaseFunctionsScript(), "sh", superuser),
                 "PostgreSQL database functions");
         prepareUntrustedExtensionControls(containerName, containerId, superuser);
         return new RdsContainerHandle.PostgresSuperuser(superuser, password);
@@ -1719,10 +1732,10 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * instance still starts.
      */
     void prepareUntrustedExtensionControls(String containerName, String containerId, String superuser) {
-        String[] cmd = {"sh", "-c", postgresUntrustedExtensionControlsScript(), "sh", superuser};
+        ExecCommand command = postgresCommand("sh", "-c", postgresUntrustedExtensionControlsScript(), "sh", superuser);
         String output;
         try {
-            ContainerExec.Result result = execInContainer(containerId, cmd, 60);
+            ContainerExec.Result result = execInContainer(containerId, command.cmd(), command.env(), 60);
             if (result.exitCode() == 0) {
                 LOG.infov("Initialized PostgreSQL untrusted extension controls in RDS container {0}",
                         containerName);
@@ -1897,10 +1910,6 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, uploadBackoffMillis);
     }
 
-    private String execUntilSuccess(String containerName, String containerId, String[] cmd, String description) {
-        return execUntilSuccess(containerName, containerId, new ExecCommand(cmd, List.of()), description);
-    }
-
     private String execUntilSuccess(String containerName, String containerId, ExecCommand command,
                                     String description) {
         return execUntilSuccess(containerName, containerId, command, description, new Semaphore(0));
@@ -2067,14 +2076,23 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         return List.of(text.split("\r?\n"));
     }
 
+    /**
+     * Dumps every database in UTF-8, as Floci reads the dump. PostgreSQL has no UTF-8 for some text: a database in
+     * {@code MULE_INTERNAL} has no conversion to it, one in {@code SQL_ASCII} may hold any byte, and one in
+     * {@code WIN1252} may hold a byte without a character. Where that dump fails, each database is dumped in its own
+     * encoding.
+     *
+     * @see <a href="https://www.postgresql.org/docs/current/multibyte.html">Character Set Support</a>
+     */
     public String createPostgresSnapshot(String containerId, String masterUsername) {
         String effectiveUser = postgresSuperuser(containerId, masterUsername);
-        String[] cmd = {
-                "pg_dumpall",
-                "-U", effectiveUser
-        };
         try (Lease _ = holdContainer(containerId)) {
-            ContainerExec.Result result = execInContainer(containerId, cmd, 120);
+            ContainerExec.Result result = dumpPostgres(containerId, effectiveUser, "UTF8");
+            if (result.exitCode() != 0) {
+                LOG.warnv("pg_dumpall in UTF-8 failed in container {0}, taking each database in its own encoding: {1}",
+                        containerId, result.stderr());
+                result = dumpPostgres(containerId, effectiveUser, "SQL_ASCII");
+            }
             if (result.exitCode() != 0) {
                 throw new RuntimeException("pg_dumpall failed with exit code " + result.exitCode() + ": " + result.stderr());
             }
@@ -2084,10 +2102,16 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         }
     }
 
+    /** {@code encoding} is that of the dump's text; {@code SQL_ASCII} leaves it as each database holds it. */
+    private ContainerExec.Result dumpPostgres(String containerId, String superuser, String encoding) {
+        return execInContainer(containerId, new String[]{"pg_dumpall", "-U", superuser},
+                List.of(PostgresSuperuserSession.ENVIRONMENT, "PGCLIENTENCODING=" + encoding), 120);
+    }
+
     /**
      * Runs one query as the backend's superuser ({@link #postgresSuperuser}) and returns its rows, one per
      * line, unaligned and without headers. The session uses ISO dates in UTC, so a value's text output does not depend on the
-     * image's defaults.
+     * image's defaults, and gives text in UTF-8 where the database's encoding has a conversion to it.
      */
     public String queryPostgres(String containerId, String masterUsername, String database, String sql) {
         ByteArrayOutputStream rows = new ByteArrayOutputStream();
@@ -2103,9 +2127,12 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                               OutputStream rows, int timeoutSeconds) {
         String effectiveUser = postgresSuperuser(containerId, masterUsername);
         String[] cmd = {
-                "env", "PGOPTIONS=-c DateStyle=ISO -c TimeZone=UTC -c IntervalStyle=postgres",
+                "env", PostgresSuperuserSession.ENVIRONMENT
+                        + " -c DateStyle=ISO -c TimeZone=UTC -c IntervalStyle=postgres",
+                // Not by -d, which reads a name with an equals sign as a connection string.
+                "PGDATABASE=" + database,
                 "psql", "-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1",
-                "-U", effectiveUser, "-d", database, "-c", sql
+                "-U", effectiveUser, "-c", POSTGRES_READ_UTF8_SQL, "-c", sql
         };
         ByteArrayOutputStream errors = new ByteArrayOutputStream();
         try (Lease _ = holdContainer(containerId)) {
@@ -2136,7 +2163,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         files.put("restore.sh", postgresRestoreScript(
                 adminBackend ? postgresRdsRolesSql(master) : postgresIamRoleInitSql()));
         runSnapshotScript(containerId, "postgres-restore", files,
-                new String[]{"sh", "/tmp/restore.sh", superuser}, List.of(), 60, 120, "psql restore");
+                new String[]{"sh", "/tmp/restore.sh", superuser}, List.of(PostgresSuperuserSession.ENVIRONMENT),
+                60, 120, "psql restore");
         RdsContainerHandle handle = activeHandleOfContainer(containerId);
         RdsContainerHandle.PostgresSuperuser login = handle == null ? null : handle.getPostgresSuperuser();
         if (adminBackend && login != null && login.password() != null) {
@@ -2379,9 +2407,10 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     public void renamePostgresDatabase(String containerId, String masterUsername, String from, String to) {
         String effectiveUser = postgresSuperuser(containerId, masterUsername);
         String sql = "ALTER DATABASE " + quotePostgresIdentifier(from) + " RENAME TO " + quotePostgresIdentifier(to);
-        String[] cmd = {"psql", "-v", "ON_ERROR_STOP=1", "-U", effectiveUser, "-d", "template1", "-c", sql};
+        ExecCommand command = postgresCommand("psql", "-v", "ON_ERROR_STOP=1", "-U", effectiveUser,
+                "-d", "template1", "-c", sql);
         try (Lease _ = holdContainer(containerId)) {
-            ContainerExec.Result result = execInContainer(containerId, cmd, 60);
+            ContainerExec.Result result = execInContainer(containerId, command.cmd(), command.env(), 60);
             if (result.exitCode() != 0) {
                 throw new RuntimeException("Renaming database " + from + " to " + to + " failed with exit code "
                         + result.exitCode() + ": " + result.stderr());
