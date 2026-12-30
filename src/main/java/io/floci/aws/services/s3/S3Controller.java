@@ -93,8 +93,10 @@ import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.server.ServerExceptionMapper;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
+import tools.jackson.core.json.JsonReadFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.node.ObjectNode;
 
 import javax.xml.stream.XMLStreamConstants;
@@ -169,6 +171,14 @@ public class S3Controller {
     /** The errors S3Service answers a read of an object that is not there with. */
     private static final Set<String> MISSING_OBJECT_ERRORS = Set.of("NoSuchBucket", "NoSuchKey", "NoSuchVersion");
 
+    /**
+     * The browser POST fields, by lowercase name, a form's policy need not name: "Each form field that you specify in
+     * a form (except x-amz-signature, file, policy, and field names that have an x-ignore- prefix) must appear in the
+     * list of conditions", and the two a signature version 2 form carries in the place of x-amz-signature.
+     */
+    private static final Set<String> POST_FIELDS_NO_CONDITION_NAMES =
+            Set.of("x-amz-signature", "file", "policy", "awsaccesskeyid", "signature");
+
     /** The header a CopyObject names whether it copies the source's annotations in, as botocore sends it. */
     private static final String ANNOTATION_DIRECTIVE = "x-amz-object-annotation-directive";
     private static final String SOURCE_EXPECTED_BUCKET_OWNER = "x-amz-source-expected-bucket-owner";
@@ -204,6 +214,13 @@ public class S3Controller {
     private static final String[] MONTH_NAMES = {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
+    /**
+     * Reads a browser POST's policy as the guide writes one: "\$" stands for a dollar symbol, an escape JSON does not
+     * have, and the list of conditions of its example ends in a comma.
+     */
+    private static final ObjectReader POST_POLICY_READER = OBJECT_MAPPER.reader()
+            .with(JsonReadFeature.ALLOW_BACKSLASH_ESCAPING_ANY_CHARACTER)
+            .with(JsonReadFeature.ALLOW_TRAILING_COMMA);
 
     private final S3Service s3Service;
     private final S3SelectService s3SelectService;
@@ -4804,11 +4821,17 @@ public class S3Controller {
                         "Could not determine multipart boundary from Content-Type.", 400));
 
         MultipartFormParser.ParsedForm form = MultipartFormParser.parse(body, boundary);
-        Map<String, String> fields = form.fields();
+        // The form's fields by lowercase name, for the policy's conditions and for the upload alike, so a field is never
+        // checked under one spelling and applied under another. The AWS SDK sends "Policy" (capital P) while some
+        // clients use "policy".
+        Map<String, String> lcFields = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : form.fields().entrySet()) {
+            lcFields.put(e.getKey().toLowerCase(Locale.ROOT), e.getValue());
+        }
         byte[] fileData = form.file().map(MultipartFormParser.FilePart::content).orElse(null);
         String fileContentType = form.file().map(MultipartFormParser.FilePart::contentType).orElse(null);
 
-        String key = fields.get("key");
+        String key = lcFields.get("key");
         if (key == null || key.isEmpty()) {
             throw new AwsException("InvalidArgument",
                     "Bucket POST must contain a field named 'key'.", 400);
@@ -4820,13 +4843,6 @@ public class S3Controller {
                     "Bucket POST must contain a file field.", 400);
         }
 
-        // Build a case-insensitive (lowercased) view of the form fields for policy
-        // validation, matching the behaviour of LocalStack and real AWS S3.
-        // The AWS SDK sends "Policy" (capital P) while some clients use "policy".
-        Map<String, String> lcFields = new LinkedHashMap<>(fields.size());
-        for (Map.Entry<String, String> e : fields.entrySet()) {
-            lcFields.put(e.getKey().toLowerCase(Locale.ROOT), e.getValue());
-        }
         // A form field standing for a header of the operation the form's fields are (postObjectFields: PutObject), as
         // the POST Object page says they are, read as that header is, trimmed, both for the keys the request condition
         // key table reads from the header and for what the upload applies, so the two never differ. A header no form
@@ -4928,15 +4944,14 @@ public class S3Controller {
                 s3Service.authorizeSignedRequest(new S3Service.RequestAuthorization(true, formKey.get(),
                         lcFields.get("x-amz-security-token")));
             }
-            // Validate policy conditions if present
-            String policy = lcFields.get("policy");
-            if (policy != null && !policy.isEmpty()) {
-                validatePolicyConditions(policy, bucket, lcFields, fileData.length);
+            if (hasPolicy) {
+                validatePolicyExpiration(formPolicy);
+                validatePolicyConditions(formPolicy, bucket, lcFields, fileData.length);
             }
         }
 
         // Use Content-Type from form fields, fall back to file part Content-Type
-        String objectContentType = fields.get("Content-Type");
+        String objectContentType = lcFields.get("content-type");
         if (objectContentType == null || objectContentType.isEmpty()) {
             objectContentType = fileContentType;
         }
@@ -4945,8 +4960,8 @@ public class S3Controller {
         }
 
         Map<String, String> metadata = new LinkedHashMap<>();
-        for (Map.Entry<String, String> entry : fields.entrySet()) {
-            String fieldName = entry.getKey().toLowerCase(Locale.ROOT);
+        for (Map.Entry<String, String> entry : lcFields.entrySet()) {
+            String fieldName = entry.getKey();
             if (fieldName.startsWith("x-amz-meta-")) {
                 String metaKey = fieldName.substring("x-amz-meta-".length());
                 if (!metaKey.isBlank()) {
@@ -5279,10 +5294,14 @@ public class S3Controller {
         }
     }
 
+    /** The policy a browser POST carries, whose Base64 may be broken into lines. */
+    private static JsonNode readPostPolicy(String policyBase64) {
+        return POST_POLICY_READER.readTree(Base64.getMimeDecoder().decode(policyBase64));
+    }
+
     private void validatePolicyExpiration(String policyBase64) {
         try {
-            byte[] decoded = Base64.getDecoder().decode(policyBase64);
-            JsonNode policy = OBJECT_MAPPER.readTree(decoded);
+            JsonNode policy = readPostPolicy(policyBase64);
             JsonNode expirationNode = policy.get("expiration");
             if (expirationNode == null || expirationNode.isNull()) {
                 throw new AwsException("AccessDenied",
@@ -5305,29 +5324,39 @@ public class S3Controller {
      * Checks a browser POST's policy conditions, its {@code bucket} condition against the name the request gives in
      * place of a bucket: {@code bucket}, or the access point's name the request was routed by
      * ({@link RequestContext#getS3AccessPointRequestedName}), as S3 takes an access point's in place of a bucket's.
+     * Every field of the form must be named by a condition but those the policy page excepts, and a condition that is
+     * none of the three kinds the page gives fails.
      */
     private void validatePolicyConditions(String policyBase64, String routedBucket,
                                            Map<String, String> fields, int contentLength) {
         String requestedName = requestContext == null ? null : requestContext.getS3AccessPointRequestedName();
         String bucket = requestedName != null ? requestedName : routedBucket;
         try {
-            byte[] decoded = Base64.getDecoder().decode(policyBase64);
-            JsonNode policy = OBJECT_MAPPER.readTree(decoded);
+            JsonNode policy = readPostPolicy(policyBase64);
+            Set<String> named = new HashSet<>(POST_FIELDS_NO_CONDITION_NAMES);
             JsonNode conditions = policy.get("conditions");
-            if (conditions == null || !conditions.isArray()) {
-                return;
-            }
-            for (JsonNode condition : conditions) {
-                if (condition.isObject()) {
-                    validateExactMatchCondition(condition, bucket, fields);
-                } else if (condition.isArray()) {
-                    validateArrayCondition(condition, bucket, fields, contentLength);
+            if (conditions != null && conditions.isArray()) {
+                for (JsonNode condition : conditions) {
+                    if (condition.isObject()) {
+                        validateExactMatchCondition(condition, bucket, fields);
+                        condition.properties().forEach(member -> named.add(member.getKey().toLowerCase(Locale.ROOT)));
+                    } else {
+                        validateArrayCondition(condition, bucket, fields, contentLength).ifPresent(named::add);
+                    }
                 }
+            }
+            List<String> extraFields = fields.keySet().stream()
+                    .filter(name -> !named.contains(name) && !name.startsWith("x-ignore-"))
+                    .toList();
+            if (!extraFields.isEmpty()) {
+                throw new AwsException("AccessDenied",
+                        "Invalid according to Policy: Extra input fields: " + String.join(", ", extraFields), 403);
             }
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {
-            LOG.debugv("Failed to parse presigned POST policy: {0}", e.getMessage());
+            throw new AwsException("AccessDenied",
+                    "Invalid according to Policy: unable to parse policy document.", 403);
         }
     }
 
@@ -5350,10 +5379,11 @@ public class S3Controller {
         }
     }
 
-    private void validateArrayCondition(JsonNode condition, String bucket,
-                                        Map<String, String> fields, int contentLength) {
-        if (condition.size() < 3) {
-            return;
+    /** Checks a condition written as an array of three elements, and returns the name of the field it names. */
+    private Optional<String> validateArrayCondition(JsonNode condition, String bucket,
+                                                    Map<String, String> fields, int contentLength) {
+        if (!condition.isArray() || condition.size() != 3) {
+            throw policyConditionFailed(policyConditionText(condition));
         }
         String operator = JsonNodes.asText(condition.get(0)).toLowerCase(Locale.ROOT);
         if ("content-length-range".equals(operator)) {
@@ -5365,6 +5395,7 @@ public class S3Controller {
             if (contentLength > max) {
                 throw S3Service.entityTooLarge(contentLength, max);
             }
+            return Optional.empty();
         } else if ("eq".equals(operator)) {
             String fieldRef = JsonNodes.asText(condition.get(1));
             String expectedValue = JsonNodes.asText(condition.get(2));
@@ -5373,15 +5404,23 @@ public class S3Controller {
             if (actualValue == null || !actualValue.equals(expectedValue)) {
                 throw policyConditionFailed("[\"eq\", \"$" + fieldName + "\", \"" + expectedValue + "\"]");
             }
+            return Optional.of(fieldName.toLowerCase(Locale.ROOT));
         } else if ("starts-with".equals(operator)) {
             String fieldRef = JsonNodes.asText(condition.get(1));
             String prefix = JsonNodes.asText(condition.get(2));
             String fieldName = fieldRef.startsWith("$") ? fieldRef.substring(1) : fieldRef;
-            String actualValue = resolveFieldValue(fieldName.toLowerCase(Locale.ROOT), bucket, fields);
-            if (actualValue == null || !actualValue.startsWith(prefix)) {
+            String field = fieldName.toLowerCase(Locale.ROOT);
+            String actualValue = resolveFieldValue(field, bucket, fields);
+            // "Content-Types values for a starts-with condition that include commas are interpreted as lists. Each
+            // value in the list must meet the condition for the whole condition to pass."
+            if (actualValue == null || !("content-type".equals(field)
+                    ? Arrays.stream(actualValue.split(",", -1)).allMatch(value -> value.startsWith(prefix))
+                    : actualValue.startsWith(prefix))) {
                 throw policyConditionFailed("[\"starts-with\", \"$" + fieldName + "\", \"" + prefix + "\"]");
             }
+            return Optional.of(field);
         }
+        throw policyConditionFailed(policyConditionText(condition));
     }
 
     /**
@@ -5406,6 +5445,9 @@ public class S3Controller {
 
     /** A policy condition as S3 quotes it in an error: its elements as JSON, comma-separated. */
     private static String policyConditionText(JsonNode condition) {
+        if (!condition.isArray()) {
+            return condition.toString();
+        }
         StringJoiner elements = new StringJoiner(", ", "[", "]");
         for (JsonNode element : condition) {
             elements.add(element.toString());

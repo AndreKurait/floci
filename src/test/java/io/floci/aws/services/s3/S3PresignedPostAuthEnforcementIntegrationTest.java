@@ -36,6 +36,7 @@ import java.util.UUID;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_KEY;
+import static io.floci.aws.testing.AccessKeyUploads.SIGNING_FIELD_CONDITIONS;
 import static io.floci.aws.testing.EnforcementFixtures.createKmsKeyNamed;
 import static io.floci.aws.testing.EnforcementFixtures.createUser;
 import static io.floci.aws.testing.EnforcementFixtures.removeBucket;
@@ -278,6 +279,39 @@ class S3PresignedPostAuthEnforcementIntegrationTest {
         .then()
             .statusCode(200)
             .body(Matchers.equalTo(fileContent));
+    }
+
+    /** The signature covers the policy, and the policy must name every other field, so one it does not is refused. */
+    @Test
+    @Order(24)
+    void rejectsAFieldThePolicyDoesNotNameEvenWithGenuineSignature() {
+        String key = "uploads/field-not-named.txt";
+        String policyBase64 = buildPolicyBase64(BUCKET, key);
+        String credential = LEGACY_ACCESS_KEY_ID + "/20260101/us-east-1/s3/aws4_request";
+
+        given()
+            .multiPart("key", key)
+            .multiPart("policy", policyBase64)
+            .multiPart("x-amz-algorithm", "AWS4-HMAC-SHA256")
+            .multiPart("x-amz-credential", credential)
+            .multiPart("x-amz-date", AMZ_DATE)
+            .multiPart("x-amz-signature", signPolicy(policyBase64, credential, LEGACY_SECRET_KEY))
+            .multiPart("x-amz-meta-reviewed", "yes")
+            .multiPart("file", "field-not-named.txt",
+                    "should not be stored".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + BUCKET)
+        .then()
+            .statusCode(403)
+            .body("Error.Code", equalTo("AccessDenied"))
+            .body("Error.Message", equalTo("Invalid according to Policy: Extra input fields: x-amz-meta-reviewed"));
+
+        given()
+            .filter(S3RequestSigner.signedAs(LEGACY_ACCESS_KEY_ID, LEGACY_SECRET_KEY))
+        .when()
+            .get("/" + BUCKET + "/" + key)
+        .then()
+            .statusCode(404);
     }
 
     @Test
@@ -588,8 +622,10 @@ class S3PresignedPostAuthEnforcementIntegrationTest {
                         {"expiration":"%s","conditions":[
                           {"bucket":"%s"},{"key":"%s"},
                           {"x-amz-server-side-encryption":"aws:kms"},
-                          {"x-amz-server-side-encryption-aws-kms-key-id":"%s"}
-                        ]}""".formatted(Instant.now().plusSeconds(3600), bucket, key, alias);
+                          {"x-amz-server-side-encryption-aws-kms-key-id":"%s"},
+                          %s
+                        ]}""".formatted(Instant.now().plusSeconds(3600), bucket, key, alias,
+                        SIGNING_FIELD_CONDITIONS);
                 String policyBase64 = Base64.getEncoder().encodeToString(policy.getBytes(StandardCharsets.UTF_8));
                 String credential = LEGACY_ACCESS_KEY_ID + "/20260101/us-east-1/s3/aws4_request";
 
@@ -768,10 +804,11 @@ class S3PresignedPostAuthEnforcementIntegrationTest {
                   "expiration": "%s",
                   "conditions": [
                     {"bucket": "%s"},
-                    {"key": "%s"}
+                    {"key": "%s"},
+                    %s
                   ]
                 }
-                """.formatted(expiration, bucket, key);
+                """.formatted(expiration, bucket, key, SIGNING_FIELD_CONDITIONS);
         return Base64.getEncoder().encodeToString(policy.getBytes(StandardCharsets.UTF_8));
     }
 
