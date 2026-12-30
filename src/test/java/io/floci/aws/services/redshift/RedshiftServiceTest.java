@@ -833,46 +833,39 @@ class RedshiftServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void rebootTeardownFailureKeepsDumpAndMarksClusterFailed(boolean proxyFailure) throws Exception {
-        Cluster cluster = new Cluster();
-        cluster.setClusterIdentifier("partial-stop");
-        cluster.setMasterUsername("admin");
-        cluster.setMasterPassword("Secret123");
-        cluster.setClusterStatus("available");
-        cluster.setProxyPort(7107);
-        when(clusterBackend.get("partial-stop")).thenReturn(Optional.of(cluster));
-        AtomicReference<Path> dump = new AtomicReference<>();
-        doAnswer(invocation -> {
-            Path path = invocation.getArgument(3, Path.class);
-            Files.writeString(path, "preserved database");
-            dump.set(path);
-            return null;
-        }).when(cm).takeSnapshot(eq("111111111111"), eq("partial-stop"), eq("admin"), any(Path.class));
-        if (proxyFailure) {
-            doThrow(new IllegalStateException("proxy stop failed"))
-                    .when(proxyManager).stopProxy("111111111111:partial-stop");
-        } else {
-            doThrow(new IllegalStateException("log close failed after container removal"))
-                    .when(cm).stop("111111111111", "partial-stop");
+    @ValueSource(strings = {"stopProxy", "pause", "resume", "startProxy"})
+    void aFailedRebootKeepsTheContainerAndCanBeSentAgain(String failing) {
+        Cluster cluster = lifecycleCluster("available");
+        service.reserveProxyPort(7107);
+        IllegalStateException failure = new IllegalStateException(failing + " failed");
+        RedshiftContainerHandle handle = new RedshiftContainerHandle("original", "warehouse", "backend", 5433);
+        when(cm.resume("111111111111", "warehouse", "admin", "dev")).thenReturn(handle);
+        switch (failing) {
+            case "stopProxy" -> doThrow(failure, failure).doNothing().when(proxyManager)
+                    .stopProxy("111111111111:warehouse");
+            case "pause" -> doThrow(failure).doNothing().when(cm).pause("111111111111", "warehouse");
+            case "resume" -> when(cm.resume("111111111111", "warehouse", "admin", "dev")).thenThrow(failure)
+                    .thenReturn(handle);
+            default -> doThrow(failure).doNothing().when(proxyManager).startProxy(anyString(), anyInt(), anyString(),
+                    anyInt(), anyString(), anyString(), anyString(), anyString(), any(), anyList(), isNull(), any());
         }
-        try {
-            assertThrows(AwsException.class, () -> service.rebootCluster("partial-stop"));
-            assertTrue(Files.exists(dump.get()), "The pre-reboot dump must survive partial teardown");
-            assertEquals("preserved database", Files.readString(dump.get()));
-            assertEquals("failed", cluster.getClusterStatus());
-            if (proxyFailure) {
-                verify(cm, never()).stop(anyString(), anyString());
-            } else {
-                verify(cm, atLeastOnce()).stop("111111111111", "partial-stop");
-            }
-        } finally {
-            if (dump.get() != null) {
-                Files.deleteIfExists(dump.get());
-            }
-        }
-    }
 
+        assertEquals("Failed to reboot cluster warehouse: " + failing + " failed", assertThrows(AwsException.class,
+                () -> service.rebootCluster("warehouse")).getMessage());
+
+        assertEquals("unavailable", cluster.getClusterStatus());
+        assertNull(cluster.getContainerHost());
+        assertFalse(service.reserveProxyPort(7107));
+        verify(proxyManager, times(2)).stopProxy("111111111111:warehouse");
+        verify(cm, failing.equals("stopProxy") ? never() : times(1)).pause("111111111111", "warehouse");
+        verify(clusterBackend).put("warehouse", cluster);
+        verifyNoInteractions(events);
+
+        assertEquals("available", service.rebootCluster("warehouse").getClusterStatus());
+        assertEquals(5433, cluster.getContainerPort());
+        assertEquals(7107, cluster.getEndpoint().getPort());
+        verify(cm, never()).stop(anyString(), anyString());
+    }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -1976,6 +1969,8 @@ class RedshiftServiceTest {
     void successfulClusterOperationsRecordTheirLifecycleEvents() {
         when(cm.start(any(), any(), any(), any()))
                 .thenReturn(new RedshiftContainerHandle("container", "event-cluster", "localhost", 5432));
+        when(cm.resume("111111111111", "event-cluster", "admin", "dev"))
+                .thenReturn(new RedshiftContainerHandle("container", "event-cluster", "localhost", 5432));
         Cluster cluster = service.createCluster("event-cluster", "dc2.large", "admin", "password123");
         when(clusterBackend.get("event-cluster")).thenReturn(Optional.of(cluster));
 
@@ -1998,6 +1993,8 @@ class RedshiftServiceTest {
     @Test
     void creationEventIsRecordedBeforeAQueuedClusterOperationCanRun() throws Exception {
         when(cm.start(any(), any(), any(), any()))
+                .thenReturn(new RedshiftContainerHandle("container", "event-cluster", "localhost", 5432));
+        when(cm.resume("111111111111", "event-cluster", "admin", "dev"))
                 .thenReturn(new RedshiftContainerHandle("container", "event-cluster", "localhost", 5432));
         AtomicReference<Cluster> stored = new AtomicReference<>();
         when(clusterBackend.get("event-cluster")).thenAnswer(invocation -> Optional.ofNullable(stored.get()));
@@ -2039,7 +2036,7 @@ class RedshiftServiceTest {
                 .when(cm).alterUserPassword(anyString(), anyString(), anyString(), anyString());
         assertThrows(AwsException.class,
                 () -> service.modifyCluster("event-cluster", null, null, "changedPassword123", null, null));
-        doThrow(new RuntimeException("dump failed")).when(cm).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+        doThrow(new RuntimeException("stop failed")).when(cm).pause("111111111111", "event-cluster");
         assertThrows(AwsException.class, () -> service.rebootCluster("event-cluster"));
         doThrow(new RuntimeException("proxy stop failed")).when(proxyManager).stopProxy("111111111111:event-cluster");
         assertThrows(AwsException.class, () -> service.deleteCluster("event-cluster"));
@@ -2812,58 +2809,30 @@ class RedshiftServiceTest {
     }
 
     @Test
-    void rebootClusterDumpsAndRestoresData() throws Exception {
-        Cluster cluster = new Cluster();
-        cluster.setClusterIdentifier("my-cluster");
-        cluster.setMasterUsername("admin");
-        cluster.setMasterPassword("pw");
-        cluster.setClusterStatus("available");
-        when(clusterBackend.get("my-cluster")).thenReturn(Optional.of(cluster));
-        when(cm.start(eq("111111111111"), eq("my-cluster"), eq("admin"), eq("pw")))
-                .thenReturn(new RedshiftContainerHandle("c-rebooted", "my-cluster", "localhost", 5555));
-        doAnswer(invocation -> {
-            Path dumpFile = invocation.getArgument(3);
-            Files.writeString(dumpFile, "-- dump");
-            return null;
-        }).when(cm).takeSnapshot(eq("111111111111"), eq("my-cluster"), eq("admin"), any(Path.class));
-
-        Cluster rebooted = service.rebootCluster("my-cluster");
-
-        assertEquals("available", rebooted.getClusterStatus());
-        // Endpoint now advertises the auth proxy; the restarted container is tracked separately.
-        assertEquals(5555, rebooted.getContainerPort());
-        assertTrue(rebooted.getEndpoint().getPort() >= 7100 && rebooted.getEndpoint().getPort() <= 7199);
-        verify(cm).stop("111111111111", "my-cluster");
-        verify(cm).start("111111111111", "my-cluster", "admin", "pw");
-        verify(cm).restoreSnapshot(eq("111111111111"), eq("my-cluster"), eq("admin"), any(Path.class));
-    }
-
-    @Test
-    void rebootClusterRestartsTheProxyOnTheSamePort() {
-        Cluster cluster = new Cluster();
-        cluster.setClusterIdentifier("c1");
+    void aRebootRestartsTheClustersOwnContainer() {
+        Cluster cluster = lifecycleCluster("available");
         cluster.setDefaultIamRoleArn("arn:aws:iam::111111111111:role/default");
         cluster.setIamRoleArns(List.of(cluster.getDefaultIamRoleArn()));
-        cluster.setMasterUsername("admin");
-        cluster.setMasterPassword("Secret123");
-        cluster.setProxyPort(7107);
-        cluster.setEndpoint(new Endpoint("localhost", 7107));
-        when(clusterBackend.get("c1")).thenReturn(Optional.of(cluster));
-        when(clusterBackend.accountId()).thenReturn("111111111111");
-        RedshiftContainerHandle handle = mock(RedshiftContainerHandle.class);
-        when(handle.getHost()).thenReturn("172.17.0.11");
-        when(handle.getPort()).thenReturn(32820);
-        when(cm.start(eq("111111111111"), eq("c1"), eq("admin"), eq("Secret123"))).thenReturn(handle);
+        when(cm.resume("111111111111", "warehouse", "admin", "dev"))
+                .thenReturn(new RedshiftContainerHandle("original", "warehouse", "backend", 5433));
 
-        Cluster rebooted = service.rebootCluster("c1");
+        assertSame(cluster, service.rebootCluster("warehouse"));
 
-        assertEquals(7107, rebooted.getEndpoint().getPort());
-        assertEquals("localhost", rebooted.getEndpoint().getAddress());
-        assertEquals("172.17.0.11", rebooted.getContainerHost());
-        verify(proxyManager).stopProxy("111111111111:c1");
-        verify(proxyManager).startProxy(eq("111111111111:c1"), eq(7107),
-                eq("172.17.0.11"), eq(32820), eq("localhost"),
-                eq("admin"), eq("Secret123"), eq("dev"), any(), eq(cluster.getIamRoleArns()), eq(cluster.getDefaultIamRoleArn()), any());
+        assertEquals("available", cluster.getClusterStatus());
+        assertEquals("localhost", cluster.getEndpoint().getAddress());
+        assertEquals(7107, cluster.getEndpoint().getPort());
+        assertEquals("backend", cluster.getContainerHost());
+        assertEquals(5433, cluster.getContainerPort());
+        InOrder order = inOrder(proxyManager, cm, clusterBackend);
+        order.verify(proxyManager).stopProxy("111111111111:warehouse");
+        order.verify(cm).pause("111111111111", "warehouse");
+        order.verify(cm).resume("111111111111", "warehouse", "admin", "dev");
+        order.verify(proxyManager).startProxy(eq("111111111111:warehouse"), eq(7107), eq("backend"), eq(5433),
+                eq("localhost"), eq("admin"), eq("Secret123"), eq("dev"), any(), eq(cluster.getIamRoleArns()),
+                eq(cluster.getDefaultIamRoleArn()), any());
+        order.verify(clusterBackend).put("warehouse", cluster);
+        order.verify(clusterBackend).flush();
+        verifyNoMoreInteractions(cm);
     }
 
     @Test
@@ -2871,94 +2840,6 @@ class RedshiftServiceTest {
         when(clusterBackend.get("missing")).thenReturn(Optional.empty());
 
         assertThrows(AwsException.class, () -> service.rebootCluster("missing"));
-    }
-
-    @Test
-    void rebootClusterTearsDownTheProxyWhenRestoreFails() {
-        Cluster cluster = new Cluster();
-        cluster.setClusterIdentifier("c1");
-        cluster.setMasterUsername("admin");
-        cluster.setMasterPassword("Secret123");
-        cluster.setProxyPort(7107);
-        when(clusterBackend.get("c1")).thenReturn(Optional.of(cluster));
-        RedshiftContainerHandle handle = mock(RedshiftContainerHandle.class);
-        when(handle.getHost()).thenReturn("172.17.0.11");
-        when(handle.getPort()).thenReturn(32820);
-        when(cm.start(eq("111111111111"), eq("c1"), eq("admin"), eq("Secret123"))).thenReturn(handle);
-        doThrow(new RuntimeException("restore boom"))
-                .when(cm).restoreSnapshot(eq("111111111111"), eq("c1"), eq("admin"), any(Path.class));
-
-        assertThrows(AwsException.class, () -> service.rebootCluster("c1"));
-
-        // The proxy started during the reboot must be stopped again on failure, and the
-        // replacement container must be stopped too, once before the restart, once in
-        // rollback, so it is not left running behind a "failed" cluster.
-        verify(proxyManager).startProxy(eq("111111111111:c1"), eq(7107), any(), anyInt(),
-                any(), any(), any(), any(), any(), any(), isNull(), any());
-        verify(proxyManager, times(2)).stopProxy("111111111111:c1");
-        verify(cm, times(2)).stop("111111111111", "c1");
-    }
-
-    @Test
-    void rebootClusterLeavesTheOriginalContainerAloneWhenTheDumpFails() {
-        Cluster cluster = new Cluster();
-        cluster.setClusterIdentifier("c1");
-        cluster.setMasterUsername("admin");
-        cluster.setMasterPassword("Secret123");
-        cluster.setProxyPort(7107);
-        when(clusterBackend.get("c1")).thenReturn(Optional.of(cluster));
-        doThrow(new RuntimeException("dump boom"))
-                .when(cm).takeSnapshot(eq("111111111111"), eq("c1"), eq("admin"), any(Path.class));
-
-        assertThrows(AwsException.class, () -> service.rebootCluster("c1"));
-
-        // The dump failed before the original was torn down: rollback must not stop the
-        // still-running original container or touch its proxy.
-        verify(cm, never()).stop(anyString(), anyString());
-        verify(proxyManager, never()).stopProxy(anyString());
-    }
-
-    @Test
-    void rebootClusterRemovesTheReplacementWhenItsStartupThrows() {
-        Cluster cluster = new Cluster();
-        cluster.setClusterIdentifier("c1");
-        cluster.setMasterUsername("admin");
-        cluster.setMasterPassword("Secret123");
-        cluster.setProxyPort(7107);
-        when(clusterBackend.get("c1")).thenReturn(Optional.of(cluster));
-        when(cm.start(eq("111111111111"), eq("c1"), eq("admin"), eq("Secret123")))
-                .thenThrow(new RuntimeException("readiness timed out"));
-
-        assertThrows(AwsException.class, () -> service.rebootCluster("c1"));
-
-        // start() can create the container before throwing (readiness check); the
-        // original is already gone, so rollback removes anything under the name:
-        // once for the original teardown, once for the possible orphan.
-        verify(cm, times(2)).stop("111111111111", "c1");
-
-        // The reserved port belongs to the cluster and is not released by reboot rollback;
-        // it is released only when the cluster is successfully deleted.
-        assertEquals(7107, cluster.getProxyPort());
-    }
-
-    @Test
-    void rebootClusterKeepsProxyPortWhenRollbackStopFails() {
-        Cluster cluster = new Cluster();
-        cluster.setClusterIdentifier("c1");
-        cluster.setMasterUsername("admin");
-        cluster.setMasterPassword("Secret123");
-        cluster.setProxyPort(7107);
-        when(clusterBackend.accountId()).thenReturn("111111111111");
-        when(clusterBackend.get("c1")).thenReturn(Optional.of(cluster));
-        when(cm.start(eq("111111111111"), eq("c1"), eq("admin"), eq("Secret123")))
-                .thenThrow(new RuntimeException("readiness timed out"));
-        
-        // The first call stops the proxy during takeSnapshot; the second call happens in rollback.
-        doNothing().doThrow(new RuntimeException("stop failed")).when(proxyManager).stopProxy(anyString());
-
-        assertThrows(AwsException.class, () -> service.rebootCluster("c1"));
-
-        assertEquals(7107, cluster.getProxyPort());
     }
 
     @Test

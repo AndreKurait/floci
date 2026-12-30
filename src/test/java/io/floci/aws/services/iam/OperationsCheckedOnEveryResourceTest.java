@@ -46,13 +46,6 @@ class OperationsCheckedOnEveryResourceTest {
     private static final String DAX_MANAGEMENT = "AWS checks DAX's management actions on * alone";
 
     /**
-     * Amplify's backend actions list several types each, {@code backend} and {@code environment} for GetBackend, and
-     * the ARN of every one of them takes the app's id alone. Which of them AWS requires is not in the vendored
-     * reference, so no rule chooses one.
-     */
-    private static final String AMPLIFY_BACKEND = "its types all take the app's id, the required ones are not vendored";
-
-    /**
      * An outbound connection names two domains, the local one and the remote one. The Service Reference requires the
      * type {@code domain} for it and does not say which of the two, nor does the OpenSearch Service Developer Guide,
      * so no rule chooses one.
@@ -61,31 +54,6 @@ class OperationsCheckedOnEveryResourceTest {
 
     private static final Map<String, String> REVIEWED = Map.ofEntries(
             entry("amplify:GetArtifactUrl", "names a test artifact by its id alone, and no job of Floci's has one"),
-            entry("amplifybackend:CreateBackendAPI", AMPLIFY_BACKEND),
-            entry("amplifybackend:CreateBackendAuth", AMPLIFY_BACKEND),
-            entry("amplifybackend:CreateBackendStorage", AMPLIFY_BACKEND),
-            entry("amplifybackend:CreateToken", AMPLIFY_BACKEND),
-            entry("amplifybackend:DeleteBackend", AMPLIFY_BACKEND),
-            entry("amplifybackend:DeleteBackendAPI", AMPLIFY_BACKEND),
-            entry("amplifybackend:DeleteBackendAuth", AMPLIFY_BACKEND),
-            entry("amplifybackend:DeleteBackendStorage", AMPLIFY_BACKEND),
-            entry("amplifybackend:DeleteToken", AMPLIFY_BACKEND),
-            entry("amplifybackend:GenerateBackendAPIModels", AMPLIFY_BACKEND),
-            entry("amplifybackend:GetBackend", AMPLIFY_BACKEND),
-            entry("amplifybackend:GetBackendAPI", AMPLIFY_BACKEND),
-            entry("amplifybackend:GetBackendAPIModels", AMPLIFY_BACKEND),
-            entry("amplifybackend:GetBackendAuth", AMPLIFY_BACKEND),
-            entry("amplifybackend:GetBackendJob", AMPLIFY_BACKEND),
-            entry("amplifybackend:GetBackendStorage", AMPLIFY_BACKEND),
-            entry("amplifybackend:GetToken", AMPLIFY_BACKEND),
-            entry("amplifybackend:ImportBackendAuth", AMPLIFY_BACKEND),
-            entry("amplifybackend:ImportBackendStorage", AMPLIFY_BACKEND),
-            entry("amplifybackend:ListBackendJobs", AMPLIFY_BACKEND),
-            entry("amplifybackend:RemoveAllBackends", AMPLIFY_BACKEND),
-            entry("amplifybackend:UpdateBackendAPI", AMPLIFY_BACKEND),
-            entry("amplifybackend:UpdateBackendAuth", AMPLIFY_BACKEND),
-            entry("amplifybackend:UpdateBackendJob", AMPLIFY_BACKEND),
-            entry("amplifybackend:UpdateBackendStorage", AMPLIFY_BACKEND),
             entry("cloudtrail:StartQuery", "not served: the handler naming it is CloudWatch Logs'"),
             entry("cloudwatch:GetMetricData", "AWS does not require its type, dataset, and a request names none"),
             entry("cloudwatch:ListAlarmMuteRules", "not served: answered as an unknown operation"),

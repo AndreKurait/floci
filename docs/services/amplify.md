@@ -188,7 +188,7 @@ changed platform takes effect with the next job.
 - A server that has exited is started again by the next request. One that does not start or fails a request is answered
   with `500`, and one that takes longer than 15 minutes with `504`.
 - The environment variables of the app are for its builds and do not reach the server, as on AWS. Have a build command
-  write what it needs to a file the server reads. It does get a Region, placeholder credentials and `AWS_ENDPOINT_URL`,
+  write what it needs to a file the server reads. It does get a Region, [credentials](#roles) and `AWS_ENDPOINT_URL`,
   so that an AWS SDK reaches Floci.
 - What the server writes goes to the log group `/aws/amplify/<appId>`, in a stream whose name starts with the branch.
 
@@ -230,6 +230,19 @@ curl -H "Host: www.example.org" http://localhost:4566/
   the domain under its `InUseBy`, and refuses to delete it meanwhile. Floci serves the hosts with its own certificate.
 - An app has at most 5 domains, and a domain at most 50 subdomains. A host belongs to one app at a time.
 
+### Roles
+
+- A build gets credentials of the app's `iamServiceRoleArn`, and none without one. A server gets those of the
+  `computeRoleArn` of its branch, or else of the app. The AWS SDKs find them by themselves.
+- With IAM enforcement off, a server without a compute role, or whose role does not exist, gets the placeholder
+  credentials of its account. With it on, a server without a compute role gets none.
+- A new compute role stops the running server, and the next visitor starts one with it.
+- With IAM enforcement on, a role that `amplify.amazonaws.com` cannot assume is refused with a `BadRequestException`
+  when it is added to an app or a branch. AWS documents that this is an error, but not which. An update that names the
+  role the app or the branch has already is taken. A role that stops trusting Amplify later fails the build, and leaves
+  the server unstarted. The `aws:SourceArn` is the ARN of the branch, so a condition on that of the app alone matches
+  none. A role of an app has to be assumable for one of its branches, or for `apps/<id>/branches/*`.
+
 ### CloudFormation
 
 `AWS::Amplify::App`, `Branch`, `Domain` and `Webhook` take every property of their resource schemas. `Ref` returns the
@@ -251,13 +264,14 @@ ARN of each.
 - Next.js apps as they are built: AWS turns `.next` into a server itself, and Floci fails the job. An adapter that
   writes a `deploy-manifest.json` works.
 - Image optimization: a path that a route leads to `ImageOptimization` is answered with `501`.
-- For a server: the credentials of its compute role, the read-only file system outside `/tmp`, the limit of 5.72 MB on
-  an answer, and skew protection.
-- In a build: credentials of the app's service role, and a repository that is cloned over SSH with a key.
+- For a server: the read-only file system outside `/tmp`, the limit of 5.72 MB on an answer, and skew protection.
+- In a build: a repository that is cloned over SSH with a key.
 - `totalNumberOfJobs` stays `0` for a connected app too.
 - The screenshots and artifact of a job's `VERIFY` step.
 - The MD5 hashes of a `fileMap` are not compared with the uploaded files.
-- For a custom domain: the `autoSubDomainIAMRole`. Its `cloudfront.net` name leads nowhere.
+- For a custom domain: the `autoSubDomainIAMRole` is kept but not used, and not refused when Amplify cannot assume it. AWS
+  does not document what it has to allow. The caller does need `iam:PassRole` on it. The domain's `cloudfront.net` name
+  leads nowhere.
 - A web ACL on an app filters no request, and does not get the resource policy that Amplify adds to it on AWS.
 - CloudFormation does not add its `aws:cloudformation:` tags to an app or a branch.
 

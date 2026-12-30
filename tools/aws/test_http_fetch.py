@@ -239,6 +239,36 @@ def test_a_failed_fetch_never_reads_as_a_match_in_a_verify_run(capsys):
     assert captured.err.count("\n") == 1 and "could not fetch" in captured.err
 
 
+def test_a_page_is_asked_for_once_by_the_checks_that_share_a_directory(monkeypatch, tmp_path):
+    monkeypatch.setenv(http_fetch.PAGES_VARIABLE, str(tmp_path / "pages"))
+    opener = Scripted(b"the page", b"as JSON", b"another")
+
+    assert [get(URL, open_url=opener) for _ in range(2)] == [b"the page"] * 2
+    # Another request for it may be answered otherwise.
+    assert get(URL, headers={"Accept": "application/json"}, open_url=opener) == b"as JSON"
+    assert get(URL + "2", open_url=opener) == b"another"
+    assert opener.requests == [URL, URL, URL + "2"]
+    assert len(list((tmp_path / "pages").iterdir())) == 3
+
+
+def test_a_page_that_cannot_be_read_is_not_kept(monkeypatch, tmp_path):
+    monkeypatch.setenv(http_fetch.PAGES_VARIABLE, str(tmp_path))
+    opener = Scripted(http(404), b"the page")
+
+    with pytest.raises(FetchError):
+        get(URL, open_url=opener)
+    assert get(URL, open_url=opener) == b"the page"
+    assert opener.requests == [URL, URL]
+
+
+def test_each_page_is_asked_for_when_no_directory_is_named(monkeypatch):
+    monkeypatch.delenv(http_fetch.PAGES_VARIABLE, raising=False)
+    opener = Scripted(b"before", b"after")
+
+    assert [get(URL, open_url=opener) for _ in range(2)] == [b"before", b"after"]
+    assert opener.requests == [URL, URL]
+
+
 def test_every_try_carries_the_headers_given():
     sent = []
 

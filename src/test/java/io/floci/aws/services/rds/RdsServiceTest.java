@@ -10283,6 +10283,18 @@ class RdsServiceTest {
         assertEquals("my_master_user", instance.getMasterUsername());
     }
 
+    /** No request may name a new master user {@code rdsadmin}, a copy takes it over from a source that has it. */
+    @Test
+    void aCopyHasTheMasterUserOfItsSourceWhateverItsName() {
+        when(containerManager.createPostgresSnapshot(any(), any())).thenReturn("DUMP");
+        rdsService.createDbInstance("source", "postgres", "16.3", "rdsadmin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        rdsService.createDbSnapshot("snap", "source");
+
+        assertEquals("rdsadmin", rdsService.restoreDbInstanceFromDbSnapshot("restored", "snap", null, null, false,
+                null, List.of(), Map.of()).getMasterUsername());
+    }
+
     @Test
     void createDbInstanceRejectsInvalidMasterUsername() {
         AwsException ex1 = assertThrows(AwsException.class, () ->

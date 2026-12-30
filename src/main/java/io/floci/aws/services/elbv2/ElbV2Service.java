@@ -2438,15 +2438,20 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     public void modifyTargetGroupAttributes(String region, String arn, Map<String, String> newAttrs) {
         TargetGroup tg = requireTargetGroup(region, arn);
-        ElbV2AttributeRules.requireForTargetGroup(tg, newAttrs);
-        if ("false".equalsIgnoreCase(newAttrs.get(ElbV2DefaultAttributes.PRESERVE_CLIENT_IP))
-                && Set.of("UDP", "TCP_UDP").contains(String.valueOf(tg.getProtocol()).toUpperCase(Locale.ROOT))) {
-            // AWS documents that it can't, but not its words.
-            throw new AwsException("InvalidConfigurationRequest", "Client IP preservation can't be disabled for a "
-                    + tg.getProtocol() + " target group", 400);
+        synchronized (tg) {
+            ElbV2AttributeRules.requireForTargetGroup(tg, newAttrs);
+            if ("false".equalsIgnoreCase(newAttrs.get(ElbV2DefaultAttributes.PRESERVE_CLIENT_IP))
+                    && Set.of("UDP", "TCP_UDP").contains(String.valueOf(tg.getProtocol()).toUpperCase(Locale.ROOT))) {
+                // AWS documents that it can't, but not its words.
+                throw new AwsException("InvalidConfigurationRequest", "Client IP preservation can't be disabled for a "
+                        + tg.getProtocol() + " target group", 400);
+            }
+            // Published as a new map: a request on a listener reads the attributes without this lock.
+            Map<String, String> updated = new LinkedHashMap<>(tg.getAttributes());
+            updated.putAll(newAttrs);
+            tg.setAttributes(updated);
+            persistRegion(targetGroups, region);
         }
-        tg.getAttributes().putAll(newAttrs);
-        persistRegion(targetGroups, region);
     }
 
     /** The port a request stored for the target optimizer's control agent, or null while none did. */
@@ -2477,14 +2482,18 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     /** Puts back the values a rolled-back update replaced; a key that had no stored value is removed again. */
     public void restoreTargetGroupAttributes(String region, String arn, Map<String, String> previous) {
         TargetGroup tg = requireTargetGroup(region, arn);
-        previous.forEach((key, value) -> {
-            if (value == null) {
-                tg.getAttributes().remove(key);
-            } else {
-                tg.getAttributes().put(key, value);
-            }
-        });
-        persistRegion(targetGroups, region);
+        synchronized (tg) {
+            Map<String, String> updated = new LinkedHashMap<>(tg.getAttributes());
+            previous.forEach((key, value) -> {
+                if (value == null) {
+                    updated.remove(key);
+                } else {
+                    updated.put(key, value);
+                }
+            });
+            tg.setAttributes(updated);
+            persistRegion(targetGroups, region);
+        }
     }
 
     // ── Listeners ─────────────────────────────────────────────────────────────

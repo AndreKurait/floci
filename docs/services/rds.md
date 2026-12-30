@@ -2000,7 +2000,8 @@ that role, as on RDS. `rds_superuser` holds, with ADMIN OPTION, `rds_password`, 
 predefined roles `pg_checkpoint`, `pg_create_subscription`, `pg_maintain`, `pg_monitor`, `pg_read_all_data`,
 `pg_signal_backend`, `pg_use_reserved_connections` and `pg_write_all_data` where the server has them, so the
 master can grant `rds_replication` and `rds_password` to other roles. It can grant `rds_iam` too. No client logs
-in as `rdsadmin`, and the `rdsadmin` database refuses everyone else, as on RDS.
+in as `rdsadmin`, and the `rdsadmin` database refuses everyone else, as on RDS. Floci gives the role a new random
+password at every start, of which PostgreSQL 10 and later get the SCRAM-SHA-256 verifier alone.
 
 On RDS, `rds_superuser` can do some things that stock PostgreSQL leaves to a superuser alone. In Floci the master
 cannot:
@@ -2054,8 +2055,11 @@ Like any role that is not a superuser, it also cannot set a parameter PostgreSQL
 `log_min_duration_statement`, nor store a custom placeholder parameter as a role default.
 
 A data volume first initialized by an earlier Floci keeps the master user it was initialized with, as its
-bootstrap superuser. A snapshot of such an instance restores with the master user as described above. A master
-user named `rdsadmin` stays the bootstrap superuser.
+bootstrap superuser. A snapshot of such an instance restores with the master user as described above.
+
+A request for a new instance or cluster of any engine that names its master user `rdsadmin` returns
+`InvalidParameterValue`, as on RDS. A PostgreSQL database that has such a master user already keeps it as its bootstrap
+superuser, and a copy of it, such as a restored snapshot, has it too.
 
 On RDS the master creates and alters event triggers (RDS User Guide,
 [Event triggers for RDS for PostgreSQL](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/PostgreSQL.Concepts.General.FeatureSupport.EventTriggers.html)).

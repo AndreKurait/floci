@@ -1507,7 +1507,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     id,
                     engineName,
                     resolveOptional(props, "EngineVersion", engine),
-                    masterCredential(props, "MasterUsername", engine, region, false),
+                    newMasterUsername(props, engine, region),
                     masterPassword(props, engine, region),
                     resolveOptional(props, "DBName", engine),
                     firstNonBlank(resolveOptional(props, "DBInstanceClass", engine), "db.t3.micro"),
@@ -2529,7 +2529,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 String engineName = resolveOptional(props, "Engine", engine);
                 RdsFamilyQuerySupport.requireEngine(engineName);
                 String engineVersion = resolveOptional(props, "EngineVersion", engine);
-                String masterUsername = masterCredential(asked, "MasterUsername", engine, region, false);
+                String masterUsername = newMasterUsername(asked, engine, region);
                 String masterPassword = masterPassword(props, engine, region);
                 String database = resolveOptional(asked, "DatabaseName", engine);
                 boolean encrypted = parseBoolProp(asked, "StorageEncrypted", engine);
@@ -3627,6 +3627,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     private String masterPassword(JsonNode props, CloudFormationTemplateEngine engine, String region) {
         return masterCredential(props, "MasterUserPassword", engine, region, true);
+    }
+
+    /** The master user of a new database. */
+    private String newMasterUsername(JsonNode props, CloudFormationTemplateEngine engine, String region) {
+        String masterUsername = masterCredential(props, "MasterUsername", engine, region, false);
+        RdsService.requireFreeMasterUsername(masterUsername);
+        return masterUsername;
     }
 
     private String masterCredential(JsonNode props, String name, CloudFormationTemplateEngine engine, String region,

@@ -661,7 +661,7 @@ public class AmplifyDeploymentService implements Resettable {
         Optional<String> buildSpec = Optional.ofNullable(branch.getBuildSpec()).filter(spec -> !spec.isBlank())
                 .or(() -> Optional.ofNullable(app.getBuildSpec()).filter(spec -> !spec.isBlank()));
         return new AmplifyBuilder.Request(job, app.getRepository(), job.build().commitId(), buildSpec, variables,
-                buildTimeout(variables));
+                AmplifyService.serviceRole(app, branch), buildTimeout(variables));
     }
 
     static Duration buildTimeout(Map<String, String> variables) {

@@ -517,7 +517,9 @@ public final class RequestChecks {
      * Region of each replica its table has. A member sent in a query parameter or a label of
      * a URI is none the request sets, and a value only a copy's source or the caller carries is none either, nor is
      * what a companion's own service asks another for on what a record holds
-     * ({@link IamAuthorizedActions.Companion#forwarded}), which only the filter reads.
+     * ({@link IamAuthorizedActions.Companion#forwarded}), which only the filter reads. A companion
+     * that another action may stand in for ({@link IamAuthorizedActions.Companion#or}) gives a check of each, any one
+     * of which will do.
      */
     private static List<Check> companionChecks(String operation, String action, SentRequest request,
                                                List<Map<String, List<String>>> contexts, List<String> resources,
@@ -559,7 +561,7 @@ public final class RequestChecks {
                 continue;
             }
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()
-                    || !companion.actsOn(resources) || !setIn(companion, request)
+                    || !companion.actsOn(resources) || !setIn(operation, companion, request)
                     || S3ObjectActions.isDefaultAcl(companion, sentHeaders(request),
                             () -> S3ObjectActions.fixedAcl(stored, resources))) {
                 continue;
@@ -571,8 +573,10 @@ public final class RequestChecks {
                     keys.put(key, values);
                 }
             });
+            String anyOf = companion.or().isEmpty() ? null : String.join(" or ", companion.actions());
             if (companion.anyResource()) {
-                checks.add(new Check(companion.action(), "*", Map.copyOf(keys)));
+                companion.actions().forEach(needed ->
+                        checks.add(new Check(needed, "*", Map.copyOf(keys), null, anyOf, null)));
                 continue;
             }
             if (companion.checkedInRegions()) {
@@ -595,7 +599,6 @@ public final class RequestChecks {
                     : companion.types().isEmpty() ? resources
                     : RequestResources.ofTypes(operation, companion.types(), resources, request, partition,
                             region, accountId);
-            String anyOf = companion.or().isEmpty() ? null : String.join(" or ", companion.actions());
             for (String needed : companion.actions()) {
                 for (String resource : on) {
                     contexts.forEach(context -> checks.add(new Check(needed, resource, Map.copyOf(context), null,
@@ -624,13 +627,17 @@ public final class RequestChecks {
      * default where the request leaves it out, so a CreateBucket whose {@code ACL} is {@code private} needs no
      * {@code s3:PutBucketAcl}.
      */
-    private static boolean setIn(IamAuthorizedActions.Companion companion, SentRequest request) {
+    private static boolean setIn(String operation, IamAuthorizedActions.Companion companion, SentRequest request) {
         if (companion.always()) {
             return true;
         }
         if (companion.header() != null) {
             String value = request.value(companion.member());
             return companion.setIn(header -> value);
+        }
+        if (!companion.memberTypes().isEmpty()) {
+            return !RequestResources.arnsOfTypes(operation, companion.memberTypes(),
+                    request.values(companion.member())).isEmpty();
         }
         return companion.readsPath() ? companion.givenIn(request.values(companion.member()))
                 : !companion.values().isEmpty() ? companion.setTo(request.values(companion.member()))

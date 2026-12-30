@@ -2191,10 +2191,10 @@ class AutoScalingServiceTest {
         service.ec2Service = ec2Service;
         AutoScalingGroupFixture.addInstance(service, REGION, "test-asg", "i-first", "InService", "lt-original", "1");
         AutoScalingGroupFixture.addInstance(service, REGION, "test-asg", "i-second", "InService", "lt-original", "1");
-        when(ec2Service.terminateInstances(REGION, List.of("i-first"))).thenReturn(List.of())
-                .thenThrow(new AwsException("InvalidInstanceID.NotFound", "Already removed", 400));
         AwsException failure = new AwsException("InternalError", "Termination failed", 500);
-        when(ec2Service.terminateInstances(REGION, List.of("i-second"))).thenThrow(failure).thenReturn(List.of());
+        AwsException removed = new AwsException("InvalidInstanceID.NotFound", "Already removed", 400);
+        when(ec2Service.terminateInstances(REGION, List.of("i-first", "i-second"))).thenThrow(failure, removed);
+        when(ec2Service.terminateInstances(REGION, List.of("i-first"))).thenThrow(removed);
 
         assertSame(failure, assertThrows(AwsException.class,
                 () -> service.deleteAutoScalingGroup(REGION, "test-asg", true)));
@@ -2203,8 +2203,8 @@ class AutoScalingServiceTest {
 
         service.deleteAutoScalingGroup(REGION, "test-asg", true);
 
-        verify(ec2Service, times(2)).terminateInstances(REGION, List.of("i-first"));
-        verify(ec2Service, times(2)).terminateInstances(REGION, List.of("i-second"));
+        verify(ec2Service, times(2)).terminateInstances(REGION, List.of("i-first", "i-second"));
+        verify(ec2Service).terminateInstances(REGION, List.of("i-second"));
         assertTrue(service.describeAutoScalingGroups(REGION, List.of("test-asg")).isEmpty());
     }
 

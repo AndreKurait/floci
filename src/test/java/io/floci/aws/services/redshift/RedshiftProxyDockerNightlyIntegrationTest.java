@@ -131,6 +131,9 @@ class RedshiftProxyDockerNightlyIntegrationTest {
             Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE t (n int)");
             st.execute("INSERT INTO t VALUES (42)");
+            st.execute("CREATE USER analyst PASSWORD 'Secret456'");
+            st.execute("ALTER TABLE t OWNER TO analyst");
+            st.execute("CREATE DATABASE second");
         }
 
         Cluster rebooted = service.rebootCluster(clusterId);
@@ -138,9 +141,14 @@ class RedshiftProxyDockerNightlyIntegrationTest {
 
         try (Connection conn = waitForConnection(rebooted, "admin", "Secret123");
              Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("SELECT n FROM t")) {
+             ResultSet rs = st.executeQuery("SELECT n, tableowner, (SELECT passwd FROM pg_shadow"
+                     + " WHERE usename = tableowner) IS NOT NULL, (SELECT count(*) FROM pg_database"
+                     + " WHERE datname = 'second') FROM t, pg_tables WHERE tablename = 't'")) {
             assertTrue(rs.next());
             assertEquals(42, rs.getInt(1));
+            assertEquals("analyst", rs.getString(2));
+            assertTrue(rs.getBoolean(3));
+            assertEquals(1, rs.getInt(4));
         }
     }
 }

@@ -329,6 +329,13 @@ public final class BackendAuthenticator {
                 + base64.encodeToString(storedKey) + ":" + base64.encodeToString(serverKey);
     }
 
+    /** {@link #scramVerifier(String, byte[], int)} with a new salt, as long as PostgreSQL's own, and its iterations. */
+    public static String scramVerifier(String password) throws GeneralSecurityException {
+        byte[] salt = new byte[16];
+        new SecureRandom().nextBytes(salt);
+        return scramVerifier(password, salt, 4096);
+    }
+
     public static byte[] hmac(byte[] key, byte[] data) throws GeneralSecurityException {
         Mac mac = Mac.getInstance("HmacSHA256");
         mac.init(new SecretKeySpec(key, "HmacSHA256"));

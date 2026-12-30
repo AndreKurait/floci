@@ -1074,6 +1074,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * {@code vpcId} follow.
      */
     private void tellRouteTableListeners(Consumer<VpcRouteTableListener> call, String what, String vpcId) {
+        callRouteTableListeners(call, what);
+        notifyPacketTopologyChanged(vpcId);
+    }
+
+    /** {@link #tellRouteTableListeners} for a caller that has the packet routes follow itself. */
+    private void callRouteTableListeners(Consumer<VpcRouteTableListener> call, String what) {
         for (VpcRouteTableListener listener : routeTableListeners) {
             try {
                 call.accept(listener);
@@ -1090,7 +1096,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
         }
-        notifyPacketTopologyChanged(vpcId);
     }
 
     private VpcRoutingManager packetRouting() {
@@ -10978,11 +10983,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Internal completion notification after the request succeeds and native teardown is complete.
-     * A failed request, failed teardown, or already terminal instance produces no notification.
+     * Internal completion notification, once for each instance that this request ends and whose guest is gone. It follows
+     * also when the request then fails, for this instance or another. An instance that keeps running, one whose guest
+     * cannot be removed, or one that was ending before produces none.
      */
     public List<Map<String, String>> terminateInstancesWithCompletion(String region, List<String> instanceIds,
-                                                                      Consumer<Instance> onTerminated) {
+                                                                      TerminationObserver onTerminated) {
         return terminateInstances(region, instanceIds, null, onTerminated);
     }
 
@@ -10992,15 +10998,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private List<Map<String, String>> terminateInstances(String region, List<String> instanceIds,
-                                                         Runnable afterVolumeDetach, Consumer<Instance> onTerminated) {
+                                                         Runnable afterVolumeDetach,
+                                                         TerminationObserver onTerminated) {
         return operationAdmission.call(() -> terminateInstancesAdmitted(region, instanceIds,
                 afterVolumeDetach, onTerminated));
     }
 
     private List<Map<String, String>> terminateInstancesAdmitted(String region, List<String> instanceIds,
-                                                         Runnable afterVolumeDetach, Consumer<Instance> onTerminated) {
+                                                         Runnable afterVolumeDetach,
+                                                         TerminationObserver onTerminated) {
         ensureDefaultResources(region);
-        CompletableFuture<Void> requestComplete = new CompletableFuture<>();
         List<Map<String, String>> result = new ArrayList<>();
         // Every instance named here is going away, so none of them counts as a live dependant of
         // a capture -- not the ones already processed, which linger as shutting-down while their
@@ -11011,6 +11018,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // would silently fall back to the default account.
         String owner = callerAccountId();
         boolean reconcileCapacity = false;
+        List<Instance> ending = new ArrayList<>();
+        Map<CompletableFuture<Void>, Instance> named = new LinkedHashMap<>();
+        RuntimeException refused = null;
         // Every id is checked before any instance is touched: a request naming one instance that
         // cannot be terminated terminates none of them.
         for (String id : instanceIds) {
@@ -11025,7 +11035,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
                 InstanceState prev = inst.getState();
                 CompletableFuture<Void> nativeComplete = new CompletableFuture<>();
-                observeTermination(onTerminated, inst, prev, nativeComplete, requestComplete);
+                CompletableFuture<Void> instanceAccepted = new CompletableFuture<>();
+                observeTermination(onTerminated, inst, nativeComplete, instanceAccepted);
+                named.put(instanceAccepted, inst);
                 if (prev == null || !"terminated".equals(prev.getName()) && !"shutting-down".equals(prev.getName())) {
                     notifyInstanceTerminating(owner, region, inst);
                 }
@@ -11037,12 +11049,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         // Termination also disassociates an Elastic IP, so nothing public is left.
                         clearPublicAddress(inst);
                     }
+                    nativeComplete.complete(null);
                     releaseStandaloneInterfacesOnTermination(region, inst);
                     detachAttachedVolumesOnTermination(region, inst);
                     if (afterVolumeDetach != null) {
                         afterVolumeDetach.run();
                     }
-                    nativeComplete.complete(null);
                 } else {
                     // Docker still holds mounted volumes until asynchronous guest teardown completes.
                     containerManager.terminate(inst, () -> RequestScopes.runAs(owner, region, () -> {
@@ -11058,9 +11070,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 afterVolumeDetach.run();
                             }
                         } finally {
+                            nativeComplete.complete(null);
                             reclaimCapturesPinnedBy(region, inst, terminating);
                         }
-                        nativeComplete.complete(null);
                     }));
                     // Termination releases the public address with a container too, under the lock a
                     // DescribeAddresses re-point holds, so one already under way cannot write it back.
@@ -11069,7 +11081,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     }
                 }
                 instances.put(key(region, id), inst);
-                forgetInstanceRoutes(inst);
+                ending.add(inst);
                 // The last instance depending on a deregistered AMI's capture has just gone away.
                 // Cheap and usually sufficient: by here the container is often already removed.
                 reclaimCapturesPinnedBy(region, inst, terminating);
@@ -11081,14 +11093,33 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 entry.put("currentCode", "32");
                 result.add(entry);
             }
+        } catch (RuntimeException failure) {
+            refused = failure;
+            throw failure;
         } finally {
-            if (reconcileCapacity) {
-                synchronized (capacityReservationLock) {
-                    reconcileCapacityMembership(region);
+            try {
+                forgetInstanceRoutes(ending);
+            } catch (RuntimeException failure) {
+                if (refused == null) {
+                    throw failure;
+                }
+                refused.addSuppressed(failure);
+            } finally {
+                try {
+                    if (reconcileCapacity) {
+                        synchronized (capacityReservationLock) {
+                            reconcileCapacityMembership(region);
+                        }
+                    }
+                } finally {
+                    named.forEach((instanceAccepted, instance) -> {
+                        if (isEnding(instance)) {
+                            instanceAccepted.complete(null);
+                        }
+                    });
                 }
             }
         }
-        requestComplete.complete(null);
         return result;
     }
 
@@ -11099,13 +11130,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
 
-    private static void observeTermination(Consumer<Instance> observer, Instance instance, InstanceState previous,
+    private static void observeTermination(TerminationObserver observer, Instance instance,
                                            CompletableFuture<Void> nativeComplete,
-                                           CompletableFuture<Void> requestComplete) {
-        if (observer == null || "terminated".equals(previous.getName()) || "shutting-down".equals(previous.getName())) {
+                                           CompletableFuture<Void> accepted) {
+        if (observer == null || isEnding(instance)) {
             return;
         }
-        nativeComplete.thenCombine(requestComplete, (nativeDone, requestDone) -> instance).thenAccept(completed -> {
+        accepted.thenRun(() -> observer.ending(instance));
+        nativeComplete.thenCombine(accepted, (nativeDone, acceptedDone) -> instance).thenAccept(completed -> {
             if (completed.getState() == null || !"terminated".equals(completed.getState().getName())) {
                 return;
             }
@@ -19356,11 +19388,40 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private void forgetInstanceRoutes(Instance instance) {
-        if (instanceRoutes != null) {
-            instanceRoutes.namespaceGone(instance);
+        forgetInstanceRoutes(List.of(instance));
+    }
+
+    /**
+     * One pass over the packet routes stands for all of {@code gone}. The caller waits for it, and with many namespaces
+     * it takes seconds. Their interfaces are not free before the teardown of each has its own pass.
+     */
+    private void forgetInstanceRoutes(List<Instance> gone) {
+        Set<String> changed = new LinkedHashSet<>();
+        for (Instance instance : gone) {
+            if (instanceRoutes != null) {
+                instanceRoutes.namespaceGone(instance);
+            }
+            String accountId = instance.getOwnerId();
+            String region = instance.getRegion();
+            if (region != null && hasRouteTableListeners()) {
+                for (String vpcId : interfaceVpcs(instance)) {
+                    callRouteTableListeners(listener -> listener.onVpcTargetsChanged(accountId, region, vpcId),
+                            "the targets of VPC " + vpcId);
+                    changed.add(vpcId);
+                }
+            }
         }
-        notifyVpcTargetsChanged(instance);
-        notifyInstanceNetworkGone(instance);
+        try {
+            if (!changed.isEmpty()) {
+                notifyPacketTopologyChanged(changed);
+            }
+        } catch (VpcRoutingManager.ClosedNamespaceException closed) {
+            // As in notifyVpcTargetsChanged: not the fault of the instances that end.
+            LOG.debugv("The targets of VPCs {0} changed while a namespace is closed: {1}", changed,
+                    closed.getMessage());
+        } finally {
+            gone.forEach(this::notifyInstanceNetworkGone);
+        }
     }
 
     /** An instance a previous run left pending or stopping, now settled: running, as restored, or stopped. */
@@ -19387,6 +19448,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** As below, for each VPC {@code instance} has a network interface in, its own first. */
     private void notifyVpcTargetsChanged(Instance instance) {
+        interfaceVpcs(instance).forEach(vpcId ->
+                notifyVpcTargetsChanged(instance.getOwnerId(), instance.getRegion(), vpcId));
+    }
+
+    private static Set<String> interfaceVpcs(Instance instance) {
         Set<String> vpcs = new LinkedHashSet<>();
         vpcs.add(instance.getVpcId());
         List<InstanceNetworkInterface> interfaces = instance.getNetworkInterfaces();
@@ -19398,7 +19464,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
         }
-        vpcs.forEach(vpcId -> notifyVpcTargetsChanged(instance.getOwnerId(), instance.getRegion(), vpcId));
+        vpcs.remove(null);
+        return vpcs;
     }
 
     /**
@@ -23840,7 +23907,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    private void validateFutureCapacityReservation(String instanceType, int count, String matching) {
+    private void validateFutureCapacityReservation(String instanceType, int count, String matching,
+            long commitmentSeconds) {
         if (!"targeted".equals(matching)) {
             throw new AwsException("InvalidParameterValue",
                     "Future-dated Capacity Reservations require targeted instance matching criteria.", 400);
@@ -23853,6 +23921,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (!supportedFamily) {
             throw new AwsException("InvalidParameterValue",
                     "Future-dated Capacity Reservations support only C, G, I, M, R, T, U and X instance families.", 400);
+        }
+        // https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-reservations-create.html
+        Duration minimumCommitment = Duration.ofDays("ux".indexOf(instanceType.charAt(0)) >= 0 ? 12 * 7 : 14);
+        if (commitmentSeconds < minimumCommitment.toSeconds()) {
+            throw new AwsException("InvalidParameterValue", "CommitmentDuration must be at least "
+                    + minimumCommitment.toSeconds() + " seconds for instance type '" + instanceType + "'.", 400);
         }
         int vcpus = instanceTypeCatalog.defaultVcpus(instanceType)
                 .orElseThrow(() -> new AwsException("InvalidParameterValue",
@@ -24291,7 +24365,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             validateCapacityReservationSchedule(startDate, commitmentDuration, deliveryPreference, endDate, now);
             if (startDate != null) {
-                validateFutureCapacityReservation(instanceType, count, instanceMatchCriteria);
+                validateFutureCapacityReservation(instanceType, count, instanceMatchCriteria, commitmentDuration);
             }
             if (startDate != null) {
                 reservation.setCommitmentEndDate(startDate.plusSeconds(commitmentDuration));
