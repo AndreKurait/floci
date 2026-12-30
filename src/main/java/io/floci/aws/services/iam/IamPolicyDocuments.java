@@ -556,7 +556,7 @@ final class IamPolicyDocuments {
      * {@code "123"} are refused alike. A null names nothing, as {@link #namesSomething} reads it,
      * and a list or an object is no value of these elements at all.
      */
-    private static List<String> elementValues(JsonNode statement, String... spellings) {
+    static List<String> elementValues(JsonNode statement, String... spellings) {
         List<String> values = new ArrayList<>();
         for (String spelling : spellings) {
             JsonNode element = statement.get(spelling);
