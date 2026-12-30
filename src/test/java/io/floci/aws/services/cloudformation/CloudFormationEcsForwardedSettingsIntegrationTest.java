@@ -369,6 +369,23 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
     }
 
     @Test
+    void createStack_deploymentController_reachesTheServiceAndStaysOnAnUpdate() {
+        String name = stackName();
+        String controller = "\"DeploymentController\": {\"Type\": \"CODE_DEPLOY\"}";
+        createServiceStack(name, controller);
+
+        describeService(name)
+            .body("services[0].deploymentController.type", equalTo("CODE_DEPLOY"))
+            .body("services[0].taskSets.status", equalTo(List.of("PRIMARY")));
+
+        updateServiceStack(name, 2, controller);
+
+        describeService(name)
+            .body("services[0].deploymentController.type", equalTo("CODE_DEPLOY"))
+            .body("services[0].runningCount", equalTo(2));
+    }
+
+    @Test
     void updateStack_serviceTags_changeInPlaceKeepingTheOnesAddedOutside() {
         String name = stackName();
         createServiceStack(name, TEAM_AND_ENV_TAGS);

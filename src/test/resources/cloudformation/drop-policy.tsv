@@ -198,6 +198,7 @@ AWS::EC2::Subnet	VpcId	create-only	a drop is refused
 AWS::ECS::Service	CapacityProviderStrategy	keep:AWS documents a removed strategy as no update; a declared empty list clears it
 AWS::ECS::Service	Cluster	create-only
 AWS::ECS::Service	DeploymentConfiguration	clear	it is stored as none, so it reads back as never set; a declared {} is stored as given
+AWS::ECS::Service	DeploymentController	keep:the update cannot change the deployment controller, so the stored one stays
 AWS::ECS::Service	DesiredCount	keep:AWS omits it from the update, so the stored count stays
 AWS::ECS::Service	EnableECSManagedTags	keep:the update leaves it out, so the stored value stays, as measured on AWS
 AWS::ECS::Service	EnableExecuteCommand	keep:the update leaves it out, so the stored value stays, as measured on AWS

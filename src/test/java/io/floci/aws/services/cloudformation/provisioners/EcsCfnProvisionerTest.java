@@ -26,6 +26,7 @@ import io.floci.aws.services.ecs.model.RuntimePlatform;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import io.floci.aws.services.ecs.model.Volume;
+import io.floci.aws.testing.AwsRefusals;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -1745,6 +1746,51 @@ class EcsCfnProvisionerTest {
         ContainerDefinition def = request.getContainerDefinitions().get(0);
         assertEquals("1000", def.getUser());
         assertEquals(new HealthCheck(List.of("CMD-SHELL", "true"), 30, 5, 3, null), def.getHealthCheck());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"ECS", "CODE_DEPLOY", "EXTERNAL"})
+    void aServiceIsCreatedWithTheTemplatesDeploymentController(String controller) {
+        when(ecs.createService(any(CreateServiceRequest.class), eq(REGION))).thenReturn(service("front"));
+        ObjectNode props = mapper.createObjectNode()
+                .put("Cluster", "web").put("ServiceName", "front").put("TaskDefinition", TASK_DEF_ARN);
+        if (controller != null) {
+            props.putObject("DeploymentController").put("Type", controller);
+        }
+
+        provisioner.provision(resource("AWS::ECS::Service", "Service"), props, ctx());
+
+        ArgumentCaptor<CreateServiceRequest> request = ArgumentCaptor.forClass(CreateServiceRequest.class);
+        verify(ecs).createService(request.capture(), eq(REGION));
+        assertEquals(controller, request.getValue().getDeploymentControllerType());
+    }
+
+    @Test
+    void anUnknownDeploymentControllerIsRefusedBeforeTheServiceIsCreated() {
+        ObjectNode props = mapper.createObjectNode().put("Cluster", "web").put("TaskDefinition", TASK_DEF_ARN);
+        props.putObject("DeploymentController").put("Type", "ROLLING");
+
+        AwsRefusals.assertRefused("InvalidRequest",
+                "Model validation failed (#/DeploymentController/Type: ROLLING is not a valid enum value)",
+                () -> provisioner.provision(resource("AWS::ECS::Service", "Service"), props, ctx()));
+
+        verify(ecs, never()).createService(any(CreateServiceRequest.class), anyString());
+    }
+
+    /** An update leaves the controller alone, also in a stack from before it was read. */
+    @Test
+    void anUpdateDoesNotReadTheDeploymentController() {
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(service("front"));
+        StackResource r = resource("AWS::ECS::Service", "Service");
+        r.getAttributes().put("Name", "front");
+        ObjectNode props = mapper.createObjectNode()
+                .put("Cluster", "web").put("ServiceName", "front").put("TaskDefinition", TASK_DEF_ARN);
+        props.putObject("DeploymentController").put("Type", "ROLLING");
+
+        provisioner.provision(r, props, ctx(SERVICE_ARN));
+
+        assertEquals(SERVICE_ARN, r.getPhysicalId());
     }
 
     @Test

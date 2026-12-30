@@ -1858,7 +1858,7 @@ public class EcsJsonHandler {
     private static final Set<String> CONTAINER_INSTANCE_STATUSES =
             Set.of("ACTIVE", "DRAINING", "REGISTERING", "DEREGISTERING", "REGISTRATION_FAILED");
     private static final Set<String> SCHEDULING_STRATEGIES = Set.of("REPLICA", "DAEMON");
-    private static final Set<String> DEPLOYMENT_CONTROLLER_TYPES = Set.of("ECS", "CODE_DEPLOY", "EXTERNAL");
+    public static final Set<String> DEPLOYMENT_CONTROLLER_TYPES = Set.of("ECS", "CODE_DEPLOY", "EXTERNAL");
     private static final Set<String> AZ_REBALANCING = Set.of("ENABLED", "DISABLED");
     private static final Set<String> PROPAGATE_TAGS = Set.of("TASK_DEFINITION", "SERVICE", "NONE");
     private static final Set<String> DESIRED_STATUSES = Set.of("RUNNING", "PENDING", "STOPPED");

@@ -476,6 +476,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             create.setCapacityProviderStrategy(
                     capacityProviderStrategy != null && capacityProviderStrategy.isEmpty() ? null : capacityProviderStrategy);
             create.setServiceRegistries(serviceRegistries);
+            create.setDeploymentControllerType(
+                    parseDeploymentController(props != null ? props.get("DeploymentController") : null, ctx));
             create.setEnableExecuteCommand(Boolean.TRUE.equals(enableExecuteCommand));
             create.setEnableECSManagedTags(Boolean.TRUE.equals(enableManagedTags));
             create.setPropagateTags(propagateTags);
@@ -981,6 +983,17 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return result;
+    }
+
+    /** The {@code Type} of a {@code DeploymentController}, null when the template leaves it to ECS. */
+    private static String parseDeploymentController(JsonNode node, ProvisionContext ctx) {
+        JsonNode resolved = ctx.engine().resolveNode(node);
+        String type = resolved == null ? null : JsonNodes.asText(resolved.path("Type"), null);
+        if (type != null && !EcsJsonHandler.DEPLOYMENT_CONTROLLER_TYPES.contains(type)) {
+            throw CfnPropertyTypes.modelValidation(
+                    "#/DeploymentController/Type: " + type + " is not a valid enum value)");
+        }
+        return type;
     }
 
     /**
