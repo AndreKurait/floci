@@ -87,6 +87,10 @@
   "AWS::CodePipeline::Pipeline": [
     "Name"
   ],
+  "AWS::Cognito::IdentityPoolPrincipalTag": [
+    "IdentityPoolId",
+    "IdentityProviderName"
+  ],
   "AWS::Cognito::UserPoolDomain": [
     "UserPoolId",
     "Domain"
@@ -123,6 +127,9 @@
   ],
   "AWS::EC2::KeyPair": [
     "KeyName"
+  ],
+  "AWS::ECR::PullTimeUpdateExclusion": [
+    "PrincipalArn"
   ],
   "AWS::ECR::Repository": [
     "RepositoryName"

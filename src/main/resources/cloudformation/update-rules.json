@@ -565,6 +565,18 @@
     "required": ["AuthenticationConfiguration", "Filters", "Authentication", "TargetPipeline", "TargetAction"],
     "types": {"Authentication": "string", "AuthenticationConfiguration": "object", "Filters": "array", "Id": "string", "Name": "string", "RegisterWithThirdParty": "boolean", "Tags": "array", "TargetAction": "string", "TargetPipeline": "string", "TargetPipelineVersion": "integer", "Url": "string"}
   },
+  "AWS::Cognito::IdentityPool": {
+    "primaryIdentifier": ["Id"],
+    "readOnly": ["Id", "Name"],
+    "writeOnly": ["PushSync", "CognitoStreams", "CognitoEvents"],
+    "required": ["AllowUnauthenticatedIdentities"],
+    "types": {"AllowClassicFlow": "boolean", "AllowUnauthenticatedIdentities": "boolean", "CognitoEvents": "object", "CognitoIdentityProviders": "array", "CognitoStreams": "object", "DeveloperProviderName": "string", "Id": "string", "IdentityPoolName": "string", "IdentityPoolTags": "array", "Name": "string", "OpenIdConnectProviderARNs": "array", "PushSync": "object", "SamlProviderARNs": "array", "SupportedLoginProviders": "object"}
+  },
+  "AWS::Cognito::IdentityPoolPrincipalTag": {
+    "primaryIdentifier": ["IdentityPoolId", "IdentityProviderName"],
+    "required": ["IdentityPoolId", "IdentityProviderName"],
+    "types": {"IdentityPoolId": "string", "IdentityProviderName": "string", "PrincipalTags": "object", "UseDefaults": "boolean"}
+  },
   "AWS::Cognito::UserPool": {
     "primaryIdentifier": ["UserPoolId"],
     "readOnly": ["ProviderName", "UserPoolId", "ProviderURL", "Arn"],
@@ -771,6 +783,23 @@
     "readOnly": ["AttachmentType"],
     "required": ["VpcId"],
     "types": {"AttachmentType": "string", "InternetGatewayId": "string", "VpcId": "string", "VpnGatewayId": "string"}
+  },
+  "AWS::ECR::PullTimeUpdateExclusion": {
+    "primaryIdentifier": ["PrincipalArn"],
+    "required": ["PrincipalArn"],
+    "types": {"PrincipalArn": "string"}
+  },
+  "AWS::ECR::RegistryScanningConfiguration": {
+    "primaryIdentifier": ["RegistryId"],
+    "readOnly": ["RegistryId"],
+    "required": ["Rules", "ScanType"],
+    "types": {"RegistryId": "string", "Rules": "array", "ScanType": "string"}
+  },
+  "AWS::ECR::ReplicationConfiguration": {
+    "primaryIdentifier": ["RegistryId"],
+    "readOnly": ["RegistryId"],
+    "required": ["ReplicationConfiguration"],
+    "types": {"RegistryId": "string", "ReplicationConfiguration": "object"}
   },
   "AWS::ECR::Repository": {
     "primaryIdentifier": ["RepositoryName"],

@@ -92,6 +92,8 @@ AWS::CodeDeploy::DeploymentGroup	own
 AWS::CodePipeline::CustomActionType	none:no property is updated in place
 AWS::CodePipeline::Pipeline	unchecked:replaying the previous properties is not checked yet
 AWS::CodePipeline::Webhook	unchecked:replaying the previous properties is not checked yet
+AWS::Cognito::IdentityPool	own
+AWS::Cognito::IdentityPoolPrincipalTag	own
 AWS::Cognito::UserPool	own
 AWS::Cognito::UserPoolClient	own
 AWS::Cognito::UserPoolDomain	none:the update keeps a property the template drops
@@ -126,6 +128,9 @@ AWS::EC2::SubnetRouteTableAssociation	own
 AWS::EC2::VPC	own
 AWS::EC2::VPCEndpoint	none:no property is updated in place
 AWS::EC2::VPCGatewayAttachment	none:no property is updated in place
+AWS::ECR::PullTimeUpdateExclusion	none:no property is updated in place
+AWS::ECR::RegistryScanningConfiguration	own
+AWS::ECR::ReplicationConfiguration	own
 AWS::ECR::Repository	own
 AWS::ECS::CapacityProvider	unchecked:replaying the previous properties is not checked yet
 AWS::ECS::Cluster	own

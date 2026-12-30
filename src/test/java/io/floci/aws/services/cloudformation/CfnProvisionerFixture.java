@@ -65,6 +65,8 @@ import io.floci.aws.services.cloudformation.provisioners.CodeBuildSourceCredenti
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployDeploymentGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolPrincipalTagCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityProviderCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoResourceServerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolGroupCfnProvisioner;
@@ -86,6 +88,7 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2VpcCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcEndpointCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcGatewayAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcrCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.EcrRegistryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCapacityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EfsCfnProvisioner;
@@ -171,6 +174,7 @@ import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationServ
 import io.floci.aws.services.codebuild.CodeBuildService;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import io.floci.aws.services.cognito.CognitoService;
+import io.floci.aws.services.cognitoidentity.CognitoIdentityService;
 import io.floci.aws.services.configservice.AwsConfigService;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.dsql.DsqlService;
@@ -179,6 +183,7 @@ import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.FlowLogService;
+import io.floci.aws.services.ecr.EcrJsonHandler;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
@@ -309,6 +314,7 @@ final class CfnProvisionerFixture {
         private EcrService ecrService;
         private PipesService pipesService;
         private CognitoService cognitoService;
+        private CognitoIdentityService cognitoIdentityService;
         private LambdaLayerService lambdaLayerService;
         private ObjectMapper objectMapper;
         private CustomResourceResponseStore customResourceResponseStore;
@@ -476,6 +482,7 @@ final class CfnProvisionerFixture {
             }
             if (ecrService != null) {
                 discovered.add(new EcrCfnProvisioner(ecrService));
+                discovered.add(new EcrRegistryCfnProvisioner(Mockito.mock(EcrJsonHandler.class), ecrService));
             }
             if (pipesService != null) {
                 discovered.add(new PipesCfnProvisioner(pipesService, objectMapper));
@@ -487,6 +494,10 @@ final class CfnProvisionerFixture {
                 discovered.add(new CognitoUserPoolGroupCfnProvisioner(cognitoService));
                 discovered.add(new CognitoUserPoolUserCfnProvisioner(cognitoService));
                 discovered.add(new CognitoUserPoolUserToGroupAttachmentCfnProvisioner(cognitoService));
+            }
+            if (cognitoIdentityService != null) {
+                discovered.add(new CognitoIdentityPoolCfnProvisioner(cognitoIdentityService));
+                discovered.add(new CognitoIdentityPoolPrincipalTagCfnProvisioner(cognitoIdentityService));
             }
             if (cloudFrontService != null) {
                 discovered.add(new CloudFrontCfnProvisioner(cloudFrontService));
@@ -870,6 +881,11 @@ final class CfnProvisionerFixture {
 
         public Builder cognito(CognitoService v) {
             this.cognitoService = v;
+            return this;
+        }
+
+        public Builder cognitoIdentity(CognitoIdentityService v) {
+            this.cognitoIdentityService = v;
             return this;
         }
 

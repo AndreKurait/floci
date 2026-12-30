@@ -92,6 +92,8 @@ AWS::CodeDeploy::DeploymentGroup	engine
 AWS::CodePipeline::CustomActionType	inline:Provision deletes the previous category, provider and version after creating the new action type.
 AWS::CodePipeline::Pipeline	inline:Provision deletes the previous pipeline on rename.
 AWS::CodePipeline::Webhook	inline:Provision deletes the previous webhook on rename.
+AWS::Cognito::IdentityPool	engine
+AWS::Cognito::IdentityPoolPrincipalTag	engine
 AWS::Cognito::UserPool	provisioner
 AWS::Cognito::UserPoolClient	provisioner
 AWS::Cognito::UserPoolDomain	inline:Provision deletes the previous domain after creating its replacement.
@@ -126,6 +128,9 @@ AWS::EC2::SubnetRouteTableAssociation	engine
 AWS::EC2::VPC	engine
 AWS::EC2::VPCEndpoint	inline:Provision deletes the previous endpoint after creating its replacement.
 AWS::EC2::VPCGatewayAttachment	unchecked:not read yet
+AWS::ECR::PullTimeUpdateExclusion	engine
+AWS::ECR::RegistryScanningConfiguration	engine
+AWS::ECR::ReplicationConfiguration	engine
 AWS::ECR::Repository	provisioner
 AWS::ECS::CapacityProvider	unchecked:not read yet
 AWS::ECS::Cluster	engine
