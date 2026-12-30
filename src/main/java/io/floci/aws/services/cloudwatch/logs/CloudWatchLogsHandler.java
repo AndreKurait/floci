@@ -81,7 +81,12 @@ public class CloudWatchLogsHandler {
                 objectMapper);
     }
 
-    public Response handle(String action, JsonNode request, String region) {
+    /**
+     * Handles {@code sent} without its nulls: a null member is one the caller left out. The metric filter operations
+     * read it as it was sent.
+     */
+    public Response handle(String action, JsonNode sent, String region) {
+        JsonNode request = withoutNulls(sent);
         return switch (action) {
             case "CreateLogGroup" -> handleCreateLogGroup(request, region);
             case "DeleteLogGroup" -> handleDeleteLogGroup(request, region);
@@ -105,7 +110,7 @@ public class CloudWatchLogsHandler {
             case "DescribeSubscriptionFilters" -> handleDescribeSubscriptionFilters(request, region);
             case "DeleteSubscriptionFilter" -> handleDeleteSubscriptionFilter(request, region);
             case "PutMetricFilter", "DescribeMetricFilters", "DeleteMetricFilter", "TestMetricFilter" ->
-                    metricFilterHandler.handle(action, request, region);
+                    metricFilterHandler.handle(action, sent, region);
             case "PutDeliverySource", "GetDeliverySource", "DeleteDeliverySource", "DescribeDeliverySources",
                     "PutDeliveryDestination", "GetDeliveryDestination", "DeleteDeliveryDestination",
                     "DescribeDeliveryDestinations", "CreateDelivery", "GetDelivery", "UpdateDeliveryConfiguration",
@@ -132,6 +137,19 @@ public class CloudWatchLogsHandler {
                     .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported."))
                     .build();
         };
+    }
+
+    /**
+     * {@code sent} without its nulls. {@code tags} is a map, so a tag with a null value is given: it keeps its key and
+     * has an empty value, as the request's condition keys read it.
+     */
+    private static JsonNode withoutNulls(JsonNode sent) {
+        JsonNode request = JsonNodes.withoutNulls(sent);
+        if (request instanceof ObjectNode read && read.path("tags") instanceof ObjectNode tags) {
+            sent.path("tags").properties().stream().filter(tag -> tag.getValue().isNull())
+                    .forEach(tag -> tags.put(tag.getKey(), ""));
+        }
+        return request;
     }
 
     private Response handleCreateLogGroup(JsonNode request, String region) {

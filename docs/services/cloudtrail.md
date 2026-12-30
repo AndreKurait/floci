@@ -33,6 +33,10 @@ ${prefix}AWSLogs/${accountId}/CloudTrail/${region}/yyyy/MM/dd/${accountId}_Cloud
 | `ListTags` | Returns the tags for one or more trails, identified by ARN |
 <!-- floci:actions:end -->
 
+Every operation reads a member sent as `null` as one left out, in nested structures too: `UpdateTrail` with a null
+`IsMultiRegionTrail` keeps the setting, and an event selector with a null `IncludeManagementEvents` records management
+events. An empty value still clears an encryption or CloudWatch Logs setting, and a null in a list stays.
+
 Selector matching honors `ReadWriteType` (`All`, `ReadOnly`, `WriteOnly`)
 and `AWS::S3::Object` data resource ARNs in any of these forms:
 

@@ -2,7 +2,9 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.codebuild.CodeBuildRequests;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.testing.CloudTrailRequests;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -2078,6 +2080,33 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     @Test
+    void anUpdateGivingADeploymentGroupsRoleAsNullKeepsItAndPassesNone() {
+        String role = role("null-deploy");
+        String application = "passrole-null-deploy-" + suffix();
+        String named = "{\"applicationName\": \"" + application + "\"}";
+        String group = """
+                {"applicationName": "%s", "deploymentGroupName": "web", "serviceRoleArn": "%s"}"""
+                .formatted(application, role);
+        User root = new User("root", ADMIN);
+        root.json("codedeploy", "CodeDeploy_20141006.CreateApplication").body(named).post("/").then().statusCode(200);
+        cleanup.register(() -> root.json("codedeploy", "CodeDeploy_20141006.DeleteApplication").body(named).post("/")
+                .then().statusCode(200));
+        root.json("codedeploy", "CodeDeploy_20141006.CreateDeploymentGroup").body(group).post("/").then()
+                .statusCode(200);
+        User user = user("passrole-null-deploy");
+        user.policy(allow("codedeploy:UpdateDeploymentGroup", "*"));
+        String update = """
+                {"applicationName": "%s", "currentDeploymentGroupName": "web", "serviceRoleArn": %s}""";
+
+        user.json("codedeploy", "CodeDeploy_20141006.UpdateDeploymentGroup")
+                .body(update.formatted(application, "null")).post("/").then().statusCode(200);
+        deniedJson(user.json("codedeploy", "CodeDeploy_20141006.UpdateDeploymentGroup")
+                .body(update.formatted(application, "\"" + role + "\"")).post("/").then());
+        root.json("codedeploy", "CodeDeploy_20141006.GetDeploymentGroup").body(group).post("/").then().statusCode(200)
+                .body("deploymentGroupInfo.serviceRoleArn", equalTo(role));
+    }
+
+    @Test
     void anSnsTopicsDeliveryStatusRoleNeedsPassRoleForSns() {
         String role = role("sns-feedback");
         User user = user("passrole-sns");
@@ -2168,6 +2197,31 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     @Test
+    void anUpdateGivingABuildProjectsRoleAsNullKeepsItAndPassesNone() {
+        String role = role("null-build");
+        String project = "passrole-null-project-" + suffix();
+        CodeBuildRequests root = new CodeBuildRequests(auth(ADMIN, "codebuild"));
+        root.call("CreateProject", """
+                {"name": "%s", "source": {"type": "NO_SOURCE", "buildspec": "version: 0.2"}, "serviceRole": "%s",
+                 "artifacts": {"type": "NO_ARTIFACTS"}, "environment": {"type": "LINUX_CONTAINER",
+                     "image": "aws/codebuild/standard:7.0", "computeType": "BUILD_GENERAL1_SMALL"}}"""
+                .formatted(project, role)).statusCode(200);
+        cleanup.register(() -> root.call("DeleteProject", "{\"name\": \"" + project + "\"}").statusCode(200));
+        User user = user("passrole-null-build");
+        user.policy(allow("codebuild:UpdateProject",
+                "arn:aws:codebuild:us-east-1:" + ACCOUNT + ":project/" + project));
+        String update = """
+                {"name": "%s", "serviceRole": %s, "environment": {"type": "LINUX_CONTAINER",
+                     "image": "aws/codebuild/standard:7.0", "computeType": "BUILD_GENERAL1_SMALL",
+                     "fleet": {"fleetArn": null}}}""";
+
+        CodeBuildRequests caller = new CodeBuildRequests(auth(user.accessKeyId(), "codebuild"));
+        caller.call("UpdateProject", update.formatted(project, "null")).statusCode(200)
+                .body("project.serviceRole", equalTo(role));
+        deniedJson(caller.call("UpdateProject", update.formatted(project, "\"" + role + "\"")));
+    }
+
+    @Test
     void aGlueJobsRoleNamedByNameNeedsPassRoleOnTheArnIamHoldsItUnder() {
         String role = role("/glue/", "glue-job");
         String name = roleName(role);
@@ -2222,6 +2276,31 @@ class IamPassRoleEnforcementIntegrationTest {
         cleanup.register(() -> admin("logs").header("X-Amz-Target", "Logs_20140328.DeleteAccountPolicy")
                 .contentType("application/x-amz-json-1.1")
                 .body("{\"policyName\":\"" + policy + "\",\"policyType\":\"SUBSCRIPTION_FILTER_POLICY\"}").post("/"));
+    }
+
+    @Test
+    void anUpdateGivingATrailsLogsRoleAsNullKeepsItAndPassesNone() {
+        String role = role("null-trail");
+        String trail = "passrole-null-trail-" + suffix();
+        String group = "arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group:passrole-null-trail:*";
+        String root = auth(ADMIN, "cloudtrail");
+        CloudTrailRequests.invokeCloudTrail(root, "CreateTrail", """
+                {"Name": "%s", "S3BucketName": "passrole-null-trail", "CloudWatchLogsLogGroupArn": "%s",
+                 "CloudWatchLogsRoleArn": "%s", "IsMultiRegionTrail": true}""".formatted(trail, group, role)).then()
+                .statusCode(200);
+        cleanup.register(() -> CloudTrailRequests.invokeCloudTrail(root, "DeleteTrail",
+                "{\"Name\": \"" + trail + "\"}").then().statusCode(200));
+        User user = user("passrole-null-trail");
+        user.policy(allow("cloudtrail:UpdateTrail", "arn:aws:cloudtrail:us-east-1:" + ACCOUNT + ":trail/" + trail));
+        String caller = auth(user.accessKeyId(), "cloudtrail");
+
+        CloudTrailRequests.invokeCloudTrail(caller, "UpdateTrail", """
+                {"Name": "%s", "CloudWatchLogsLogGroupArn": null, "CloudWatchLogsRoleArn": null,
+                 "IsMultiRegionTrail": null}""".formatted(trail)).then().statusCode(200)
+                .body("CloudWatchLogsLogGroupArn", equalTo(group)).body("CloudWatchLogsRoleArn", equalTo(role))
+                .body("IsMultiRegionTrail", equalTo(true));
+        deniedJson(CloudTrailRequests.invokeCloudTrail(caller, "UpdateTrail", """
+                {"Name": "%s", "CloudWatchLogsRoleArn": "%s"}""".formatted(trail, role)).then());
     }
 
     private static RequestSpecification receiptRule(User user, String role) {

@@ -66,8 +66,8 @@ public class CodeBuildJsonHandler {
      */
     public Response handle(String action, JsonNode request, String region, String account) throws Exception {
         Served served = switch (action) {
-            case "CreateProject" -> () -> createProject(request, region, account);
-            case "UpdateProject" -> () -> updateProject(request, region);
+            case "CreateProject" -> () -> createProject(JsonNodes.withoutNulls(request), region, account);
+            case "UpdateProject" -> () -> updateProject(JsonNodes.withoutNulls(request), region);
             case "DeleteProject" -> () -> deleteProject(request, region);
             case "BatchGetProjects" -> () -> batchGetProjects(request, region);
             case "ListProjects" -> () -> listProjects(request, region);
@@ -88,7 +88,7 @@ public class CodeBuildJsonHandler {
             case "ListSourceCredentials" -> () -> listSourceCredentials(region);
             case "DeleteSourceCredentials" -> () -> deleteSourceCredentials(request, region);
             case "ListCuratedEnvironmentImages" -> () -> listCuratedEnvironmentImages();
-            case "StartBuild" -> () -> startBuild(request, region, account);
+            case "StartBuild" -> () -> startBuild(JsonNodes.withoutNulls(request), region, account);
             case "BatchGetBuilds" -> () -> batchGetBuilds(request, region, account);
             case "ListBuilds" -> () -> listBuilds(request, region, account);
             case "ListBuildsForProject" -> () -> listBuildsForProject(request, region, account);
