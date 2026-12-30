@@ -1046,6 +1046,8 @@ public class CognitoJsonHandler {
     }
 
     private Response handleGetTokensFromRefreshToken(JsonNode request) {
+        service.requireClientSecret(JsonNodes.asText(request.path("ClientId")),
+                JsonNodes.asText(request.path("ClientSecret"), null));
         Map<String, Object> result = service.getTokensFromRefreshToken(
                 JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("RefreshToken")),

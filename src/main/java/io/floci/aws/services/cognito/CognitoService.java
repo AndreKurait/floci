@@ -1494,6 +1494,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 .orElseThrow(() -> CognitoErrors.userPoolClientNotFound(clientId));
     }
 
+    /** Refuses an API request without a secret of its app client, unless the client has none. */
+    void requireClientSecret(String clientId, String clientSecret) {
+        UserPoolClient client = describeUserPoolClient(clientId);
+        if (ClientSecrets.has(client) && !ClientSecrets.matches(client, clientSecret)) {
+            throw new AwsException("NotAuthorizedException", "Invalid client or secret", 400);
+        }
+    }
+
     public List<UserPoolClient> listUserPoolClients(String userPoolId) {
         describeUserPool(userPoolId);
         return clientStore.scan(k -> clientStore.get(k).map(c -> c.getUserPoolId().equals(userPoolId)).orElse(false));

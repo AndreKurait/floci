@@ -94,6 +94,21 @@ class CognitoClientSecretsIntegrationTest {
     }
 
     @Test
+    void newTokensForARefreshTokenTakeEitherSecretAndNotTheDeletedOne() {
+        String refreshToken = signIn(hash(first)).statusCode(200).extract().path("AuthenticationResult.RefreshToken");
+        String second = addSecret();
+        refresh(refreshToken, first).statusCode(200);
+        refresh(refreshToken, second).statusCode(200);
+
+        deleteTheFirstSecret();
+
+        refresh(refreshToken, second).statusCode(200).body("AuthenticationResult.AccessToken", notNullValue());
+        for (String secret : new String[] {first, "", null}) {
+            refused(refresh(refreshToken, secret), "NotAuthorizedException", "Invalid client or secret");
+        }
+    }
+
+    @Test
     void anAuthorizationCodeTakesEitherSecretAndNotTheDeletedOne() {
         String second = addSecret();
         redeemUnknownCode(first).body("error", equalTo("invalid_grant"));
@@ -157,6 +172,12 @@ class CognitoClientSecretsIntegrationTest {
 
     private ValidatableResponse describe() {
         return send("DescribeUserPoolClient", ofTheClient("")).statusCode(200);
+    }
+
+    private ValidatableResponse refresh(String refreshToken, String secret) {
+        return send("GetTokensFromRefreshToken", """
+                {"ClientId":"%s","RefreshToken":"%s"%s}"""
+                .formatted(client, refreshToken, member("ClientSecret", secret)));
     }
 
     private ValidatableResponse revoke(String refreshToken, String secret) {
