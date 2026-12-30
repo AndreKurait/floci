@@ -1514,7 +1514,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     LOG.infov("Setting stage variable {0} = {1}", varKey, value);
                     stage.getVariables().put(varKey, value);
                 } else {
-                    applyMethodSettingPatch(stage, path, value);
+                    applyMethodSettingPatch(stage, opType, path, value);
                 }
             }
         }
@@ -1789,20 +1789,47 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     );
 
     /**
+     * The paths AWS lists when it refuses an UpdateStage replace, spelled and spaced as AWS's evaluation suite
+     * records them. AWS runs some neighbouring paths together without a comma, and the text must match it.
+     */
+    private static final String STAGE_PATCH_PATHS = "[/deploymentId, /description, /cacheClusterEnabled, "
+            + "/cacheClusterSize, /clientCertificateId, /accessLogSettings, /accessLogSettings/destinationArn, "
+            + "/accessLogSettings/format, /{resourcePath}/{httpMethod}/metrics/enabled, "
+            + "/{resourcePath}/{httpMethod}/logging/dataTrace, /{resourcePath}/{httpMethod}/logging/loglevel, "
+            + "/{resourcePath}/{httpMethod}/throttling/burstLimit/{resourcePath}/{httpMethod}/throttling/rateLimit"
+            + "/{resourcePath}/{httpMethod}/caching/ttlInSeconds, /{resourcePath}/{httpMethod}/caching/enabled, "
+            + "/{resourcePath}/{httpMethod}/caching/dataEncrypted, "
+            + "/{resourcePath}/{httpMethod}/caching/requireAuthorizationForCacheControl, "
+            + "/{resourcePath}/{httpMethod}/caching/unauthorizedCacheControlHeaderStrategy, "
+            + "/*/*/metrics/enabled, /*/*/logging/dataTrace, /*/*/logging/loglevel, "
+            + "/*/*/throttling/burstLimit /*/*/throttling/rateLimit /*/*/caching/ttlInSeconds, "
+            + "/*/*/caching/enabled, /*/*/caching/dataEncrypted, "
+            + "/*/*/caching/requireAuthorizationForCacheControl, "
+            + "/*/*/caching/unauthorizedCacheControlHeaderStrategy, /variables/{variable_name}, /tracingEnabled]";
+
+    /** AWS's answer to a replace of the whole access log settings, a space before the colon included. */
+    private static final String ACCESS_LOG_WHOLE_PATH_MESSAGE = "Invalid accessLogSettings path. "
+            + "Must be one of : [/accessLogSettings/destinationArn, /accessLogSettings/format]";
+
+    /**
      * Applies a method-settings patch operation in the form
      * <code>/{resourcePath}/{httpMethod}/{settingKey}</code>, e.g.
      * <code>/*&#47;*&#47;metrics/enabled</code> or
-     * <code>/pets/GET/throttling/burstLimit</code>. Unknown setting keys are
-     * silently ignored to match real API Gateway's lenient PATCH semantics.
+     * <code>/pets/GET/throttling/burstLimit</code>. A replace of the whole access log settings is refused as AWS
+     * refuses it, and so is any other path that is none of these, except four that stay accepted and ignored as
+     * they always were: the whole {@code /variables} and {@code /methodSettings}, which AWS's table of patch
+     * operations lists as supported and no recording shows refused; the members of the canary settings, which AWS
+     * takes and stores and Floci answers without storing; and the whole canary settings, which the table lists as
+     * not supported and no recording answers, so that taking it is Floci's choice.
      */
-    private void applyMethodSettingPatch(Stage stage, String path, String value) {
+    private void applyMethodSettingPatch(Stage stage, String op, String path, String value) {
         for (String settingKey : METHOD_SETTING_KEYS) {
             String suffix = "/" + settingKey;
-            if (!path.endsWith(suffix)) continue;
+            if (!path.endsWith(suffix) || path.length() == suffix.length()) continue;
 
             String methodKey = path.substring(1, path.length() - suffix.length());
             if (methodKey.lastIndexOf('/') < 0) {
-                return;
+                break;
             }
 
             MethodSetting setting = stage.getMethodSettings()
@@ -1810,6 +1837,16 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             applyMethodSettingValue(setting, settingKey, value);
             return;
         }
+        if ("replace".equals(op) && "/accessLogSettings".equals(path)) {
+            throw new AwsException("BadRequestException", ACCESS_LOG_WHOLE_PATH_MESSAGE, 400);
+        }
+        if ("/variables".equals(path) || "/methodSettings".equals(path) || "/canarySettings".equals(path)
+                || path.startsWith("/canarySettings/")) {
+            return;
+        }
+        requireReplace(op, path);
+        throw new AwsException("BadRequestException",
+                "Invalid method setting path: " + path + ". Must be one of: " + STAGE_PATCH_PATHS, 400);
     }
 
     /**
