@@ -8,6 +8,7 @@ import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2SubnetCidrReservations;
 import io.floci.aws.services.ec2.Ec2VpnGatewayService;
+import io.floci.aws.services.ec2.model.CustomerGateway;
 import io.floci.aws.services.ec2.model.InstanceConnectEndpoint;
 import io.floci.aws.services.ec2.model.SubnetCidrReservation;
 import io.floci.aws.services.ec2.model.Tag;
@@ -86,18 +87,26 @@ public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
                 case CIDR_RESERVATION -> createCidrReservation(r, props, ctx, newTags);
                 default -> throw new IllegalArgumentException("Unsupported resource type: " + r.getResourceType());
             }
-            Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
+            if (ctx.isUpdate() && r.getPhysicalId().equals(ctx.priorPhysicalId())) {
+                // The new properties ask EC2 for what the resource names already, so its tags alone may differ.
+                retag(r, tags, ctx);
+            } else {
+                Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
+            }
         }
         SettledValues.record(r, digest);
     }
 
     private void createCustomerGateway(StackResource r, JsonNode props, ProvisionContext ctx, List<Tag> tags) {
         BigInteger extended = ctx.resolveOptionalBigInteger(props, "BgpAsnExtended");
+        List<String> standing = customerGateways.describe(ctx.region(), List.of()).stream()
+                .map(CustomerGateway::customerGatewayId).toList();
         String id = customerGateways.create(ctx.region(), new Ec2CustomerGatewayService.CreateRequest(
                 ctx.resolveOptional(props, "Type"), ctx.resolveOptional(props, "IpAddress"),
                 ctx.resolveOptionalInt(props, "BgpAsn"), extended == null ? null : extended.longValueExact(),
                 ctx.resolveOptional(props, "CertificateArn"), ctx.resolveOptional(props, "DeviceName")), tags)
                 .customerGatewayId();
+        requireOwn(r, id, standing, tags, ctx);
         r.setPhysicalId(id);
         r.getAttributes().put("CustomerGatewayId", id);
     }
@@ -111,10 +120,13 @@ public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void createConnectEndpoint(StackResource r, JsonNode props, ProvisionContext ctx, List<Tag> tags) {
+        List<String> standing = ec2.describeInstanceConnectEndpoints(ctx.region(), List.of(), Map.of()).stream()
+                .map(InstanceConnectEndpoint::getInstanceConnectEndpointId).toList();
         InstanceConnectEndpoint made = ec2.createInstanceConnectEndpoint(ctx.region(),
                 ctx.resolveOptional(props, "SubnetId"), ctx.resolveStringList(props, "SecurityGroupIds"),
                 ctx.resolveOptionalBoolean(props, "PreserveClientIp"), null, tags,
                 ctx.resolveOptional(props, "ClientToken"));
+        requireOwn(r, made.getInstanceConnectEndpointId(), standing, tags, ctx);
         r.setPhysicalId(made.getInstanceConnectEndpointId());
         r.getAttributes().put("Id", made.getInstanceConnectEndpointId());
         r.getAttributes().put("InstanceConnectEndpointArn", made.getInstanceConnectEndpointArn());
@@ -125,6 +137,21 @@ public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("OwnerId", made.getOwnerId());
         r.getAttributes().put("State", made.getState());
         r.getAttributes().put("VpcId", made.getVpcId());
+    }
+
+    /**
+     * Fails a create that EC2 answers with what stands already, as it does one that repeats another: that is somebody
+     * else's, and the stack would delete it. What Floci made for this resource and stopped before the stack had its
+     * ID is told by the tags CloudFormation gives it, which nobody else can. Cloud Control gives none.
+     */
+    private void requireOwn(StackResource r, String id, List<String> standing, List<Tag> tags, ProvisionContext ctx) {
+        List<Tag> marks = tags.stream().filter(tag -> Ec2Service.isAwsTagKey(tag.getKey())).toList();
+        List<Map<String, String>> held = ec2.describeTags(ctx.region(), Map.of("resource-id", List.of(id)));
+        boolean own = marks.isEmpty() ? !standing.contains(id) : marks.stream().allMatch(mark -> held.stream()
+                .anyMatch(tag -> mark.getKey().equals(tag.get("key")) && mark.getValue().equals(tag.get("value"))));
+        if (!own && !id.equals(ctx.priorPhysicalId())) {
+            throw CfnExceptions.alreadyExists(r.getResourceType(), id);
+        }
     }
 
     /** Waits for the peer gateway's owner to accept it, whoever that is: accepting is no property of the type. */

@@ -165,6 +165,22 @@ class CloudControlIntegrationTest {
         assertThat(progress.path("StatusMessage").asString(), containsString("log group does not exist"));
     }
 
+    /** CreateCustomerGateway answers a request like an earlier one with that gateway, which this one did not make. */
+    @Test
+    void aCreateThatEc2AnswersWithAStandingGatewayFails() {
+        String contentType = "application/x-amz-json-1.0";
+        String desiredState = MAPPER.createObjectNode().put("Type", "ipsec.1").put("IpAddress", "198.51.100.61")
+                .put("DeviceName", "cloudcontrol-standing").toString();
+        String made = awaitIdentifier(startCreate("AWS::EC2::CustomerGateway", desiredState, contentType,
+                ACCOUNT_A_AUTH), contentType, ACCOUNT_A_AUTH);
+
+        JsonNode progress = CloudControlWaits.awaitCreateProgress(startCreate("AWS::EC2::CustomerGateway",
+                desiredState, contentType, ACCOUNT_A_AUTH), contentType, ACCOUNT_A_AUTH, CREATE_TIMEOUT);
+
+        assertEquals("FAILED", progress.path("OperationStatus").asString(), progress::toString);
+        assertThat(progress.path("StatusMessage").asString(), containsString("'" + made + "' already exists"));
+    }
+
     @Test
     void failedInlinePolicyCreateCanDeleteItsSuccessfulAttachment() {
         String role = "cc-partial-" + UUID.randomUUID();
