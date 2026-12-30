@@ -581,9 +581,9 @@ public class Ec2QueryHandler {
         }
     }
 
-    /** The value is echoed as the client wrote it, any character an XML document can't carry replaced. */
+    /** The value is echoed as the client wrote it. */
     private static AwsException invalidInteger(String value) {
-        return new AwsException("InvalidParameterValue", "Invalid integer value " + XmlBuilder.cleaned(value), 400);
+        return new AwsException("InvalidParameterValue", "Invalid integer value " + value, 400);
     }
 
     /**

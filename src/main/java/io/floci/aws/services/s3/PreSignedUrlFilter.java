@@ -474,7 +474,7 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
                   .elem("Message", message)
                 .end("Error")
                 .build();
-        return Response.status(status).entity(xml).type(MediaType.APPLICATION_XML).build();
+        return Response.status(status).entity(XmlBuilder.cleaned(xml)).type(MediaType.APPLICATION_XML).build();
     }
 
     private static Response headersNotSignedResponse(List<String> headerNames) {

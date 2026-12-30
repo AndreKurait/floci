@@ -584,16 +584,6 @@ public class ElbClassicQueryHandler {
     }
 
     private static Response xmlError(String code, String message, int status) {
-        String xml = new XmlBuilder()
-                .start("ErrorResponse", AwsNamespaces.ELB_CLASSIC)
-                  .start("Error")
-                    .elem("Type", "Sender")
-                    .elem("Code", code)
-                    .elem("Message", message)
-                  .end("Error")
-                  .raw(AwsQueryResponse.responseMetadata())
-                .end("ErrorResponse")
-                .build();
-        return Response.status(status).entity(xml).type(MediaType.APPLICATION_XML).build();
+        return AwsQueryResponse.error(code, message, AwsNamespaces.ELB_CLASSIC, status, "Sender");
     }
 }

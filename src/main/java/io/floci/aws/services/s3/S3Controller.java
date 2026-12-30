@@ -4482,7 +4482,7 @@ public class S3Controller {
                 .end("Error")
                 .build();
         Response.ResponseBuilder response = Response.status(e.getHttpStatus())
-                .entity(xml).type(MediaType.APPLICATION_XML);
+                .entity(XmlBuilder.cleaned(xml)).type(MediaType.APPLICATION_XML);
         // A request refused because it reached a delete marker says so in x-amz-delete-marker.
         if (e.getExtendedData() != null && "DeleteMarker".equals(e.getExtendedData().get("ResourceType"))) {
             response.header("x-amz-delete-marker", "true");

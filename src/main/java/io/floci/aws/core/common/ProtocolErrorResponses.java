@@ -54,7 +54,7 @@ public final class ProtocolErrorResponses {
                   .elem("RequestId", requestId)
                 .end("ErrorResponse")
                 .build();
-        return Response.status(status).type(MediaType.APPLICATION_XML).entity(xml).build();
+        return Response.status(status).type(MediaType.APPLICATION_XML).entity(XmlBuilder.cleaned(xml)).build();
     }
 
     /** S3's bare {@code <Error>} body, naming the bucket or object in {@code Resource} when given one. */
@@ -69,7 +69,7 @@ public final class ProtocolErrorResponses {
         }
         xml.elem("RequestId", AwsRequestIds.s3())
            .end("Error");
-        return Response.status(status).type(MediaType.APPLICATION_XML).entity(xml.build()).build();
+        return Response.status(status).type(MediaType.APPLICATION_XML).entity(XmlBuilder.cleaned(xml.build())).build();
     }
 
     /**

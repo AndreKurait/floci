@@ -3264,7 +3264,7 @@ public class CloudFrontController {
                 .elem("RequestId", "00000000-0000-0000-0000-000000000000")
                 .end("ErrorResponse")
                 .build();
-        return Response.status(e.getHttpStatus()).type(XML).entity(xml).build();
+        return Response.status(e.getHttpStatus()).type(XML).entity(XmlBuilder.cleaned(xml)).build();
     }
 
     // ── Request parsers ───────────────────────────────────────────────────────

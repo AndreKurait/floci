@@ -1446,17 +1446,7 @@ public class ElbV2QueryHandler {
     }
 
     private Response xmlError(String code, String message, int status) {
-        String xml = new XmlBuilder()
-                .start("ErrorResponse")
-                  .start("Error")
-                    .elem("Type", "Sender")
-                    .elem("Code", code)
-                    .elem("Message", message)
-                  .end("Error")
-                  .raw(AwsQueryResponse.responseMetadata())
-                .end("ErrorResponse")
-                .build();
-        return Response.status(status).entity(xml).type(MediaType.APPLICATION_XML).build();
+        return AwsQueryResponse.error(code, message, null, status, "Sender");
     }
 
     private static String safe(String s) { return s != null ? s : ""; }

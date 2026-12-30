@@ -422,7 +422,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
                 .build();
         requestContext.abortWith(Response.status(missing.getHttpStatus())
                 .type(MediaType.APPLICATION_XML)
-                .entity(xml)
+                .entity(XmlBuilder.cleaned(xml))
                 .build());
     }
 

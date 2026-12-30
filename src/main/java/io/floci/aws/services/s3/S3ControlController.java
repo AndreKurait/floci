@@ -708,7 +708,7 @@ public class S3ControlController {
                 .header(AMZ_REQUEST_ID, requestId)
                 .header(AMZN_REQUEST_ID, requestId)
                 .header(AMZ_ID_2, requestId)
-                .entity(xml.build())
+                .entity(XmlBuilder.cleaned(xml.build()))
                 .build();
     }
 }

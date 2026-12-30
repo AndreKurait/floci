@@ -51,6 +51,6 @@ public final class Ec2ErrorResponses {
                 .elem("RequestID", UUID.randomUUID().toString())
                 .end("Response")
                 .build();
-        return Response.status(status).entity(xml).type(MediaType.APPLICATION_XML).build();
+        return Response.status(status).entity(XmlBuilder.cleaned(xml)).type(MediaType.APPLICATION_XML).build();
     }
 }

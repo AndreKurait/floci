@@ -10,7 +10,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
@@ -3042,7 +3041,7 @@ public class AutoScalingService implements PassedRoleLookup {
         if (nextToken != null && !nextToken.isBlank()
                 && groups.values().stream().anyMatch(g -> g != null && region.equals(g.getRegion()))) {
             throw new AwsException("InvalidNextToken",
-                    "The token '" + XmlBuilder.cleaned(nextToken) + "' " + verb + " invalid", 400);
+                    "The token '" + nextToken + "' " + verb + " invalid", 400);
         }
     }
 

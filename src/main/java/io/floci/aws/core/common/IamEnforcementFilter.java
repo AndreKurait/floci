@@ -4184,7 +4184,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 .elem("RequestId", requestId)
                 .end("ErrorResponse")
                 .build();
-        return Response.status(status).type(MediaType.APPLICATION_XML).entity(xml).build();
+        return Response.status(status).type(MediaType.APPLICATION_XML).entity(XmlBuilder.cleaned(xml)).build();
     }
 
     /**

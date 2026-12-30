@@ -99,6 +99,8 @@ public final class AwsQueryResponse {
      * </ErrorResponse>
      * }</pre>
      *
+     * <p>A character of the request that XML 1.0 cannot carry is written as U+FFFD, so that a client can read the error.
+     *
      * @param xmlns the namespace URI, or {@code null} for namespace-free error responses (e.g. SQS)
      */
     public static Response error(String code, String message, String xmlns, int status) {
@@ -143,6 +145,6 @@ public final class AwsQueryResponse {
                   .raw(responseMetadata())
                 .end("ErrorResponse")
                 .build();
-        return Response.status(status).entity(xml).type(MediaType.APPLICATION_XML).build();
+        return Response.status(status).entity(XmlBuilder.cleaned(xml)).type(MediaType.APPLICATION_XML).build();
     }
 }
