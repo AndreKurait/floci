@@ -30,14 +30,19 @@ where `errorMessage` is taken verbatim from the function's error payload, as on 
 Sign-in by a disabled user fails with `NotAuthorizedException` (`User is disabled.`), as on AWS.
 
 `AdminCreateUser`, `SignUp`, `AdminUpdateUserAttributes` and `UpdateUserAttributes` reject
-`custom:` attributes that the user pool's schema does not declare with `InvalidParameterException`
-and `Attribute does not exist in the schema.`. Declare custom attributes with `CreateUserPool`
-or `AddCustomAttributes` before writing them. Validation runs before creating a user or changing
-any attributes, so a rejected request does not save partial changes.
+attributes that the user pool's schema does not declare, with or without the `custom:` prefix, with
+`InvalidParameterException` and `Attribute does not exist in the schema.`. Every pool has the standard
+attributes; declare custom attributes with `CreateUserPool` or `AddCustomAttributes` before writing
+them. Validation runs before creating a user or changing any attributes, so a rejected request does
+not save partial changes. `identities` counts as an attribute of every pool. The ID token carries only
+attributes of the pool.
 
 `NEW_PASSWORD_REQUIRED` responses, including custom SRP flows and administrative responses, also
-validate custom attributes before changing the password or consuming the challenge session. An
+validate the attributes before changing the password or consuming the challenge session. An
 undeclared attribute leaves both unchanged, so the client can correct the attributes and retry.
+
+A user whom the migration trigger answers with an undeclared attribute is not created. A `username`
+among its `userAttributes` is accepted and not stored as an attribute.
 
 `sub` and `identities` cannot be written or deleted: `UpdateUserAttributes`, `DeleteUserAttributes`,
 `AdminUpdateUserAttributes`, `AdminDeleteUserAttributes` and `SignUp` refuse them with `InvalidParameterException`
@@ -46,7 +51,8 @@ one of them is refused the same way, before the password is changed or the chall
 records that answer for `DeleteUserAttributes` and `sub`; Floci gives the same answer to the other operations and
 for `identities`, which AWS documents as not directly changeable without naming an error. `AdminLinkProviderForUser`
 and a federated sign-in add to `identities`. `AdminCreateUser` and a migration trigger may give a new user a `sub`
-that no user of the pool has, but not one that a user of the pool already has.
+that no user of the pool has, but not one that a user of the pool already has. The same holds for each identity,
+a provider and a user ID, in `identities`.
 
 `CreateUserPool` supports overriding several values using user-pool tags **only** at creation time:
 * `floci:override-id`, to pin the resulting `UserPool.Id`. Because a pinned id is caller-chosen it can be reused, which AWS never does. `DeleteUserPool` therefore deletes everything the pool owns (users, groups, app clients, resource servers, revoked token records and outstanding verification codes) so a pool recreated on the same id starts empty rather than inheriting the deleted pool's password hashes and client secrets.
@@ -82,7 +88,7 @@ format. Validation runs before pool or client lookup.
 | UpdateUserPool | Updates mutable user pool settings and persisted user-pool tags. |
 | DeleteUserPool | Deletes a local user pool and everything it owns: users, groups, app clients, resource servers, identity providers, revoked tokens and verification codes. Refused with `InvalidParameterException` while `DeletionProtection` is `ACTIVE` (switch it to `INACTIVE` with `UpdateUserPool` first, as on AWS) or while a domain is still configured. |
 | GetUserPoolMfaConfig | Returns the pool's MFA mode and, once configured, its software-token, SMS and email MFA, and passkey (`WebAuthnConfiguration`) settings. |
-| AddCustomAttributes | Adds 1 to 25 attributes to a user pool's schema, prefixing each name with `custom:`, or `dev:` for a `DeveloperOnlyAttribute`, and rejecting a name the schema already has. |
+| AddCustomAttributes | Adds 1 to 25 attributes to a user pool's schema, prefixing each name with `custom:`, or `dev:custom:` for a `DeveloperOnlyAttribute`, and rejecting a name the schema already has. |
 | SetUserPoolMfaConfig | Sets `MfaConfiguration` (`OFF`/`ON`/`OPTIONAL`) and `SoftwareTokenMfaConfiguration`. An absent `MfaConfiguration` means `OFF`, and turning MFA off drops the factor configuration with it. Validation follows the live service: `OFF` alongside a software-token, email or SMS factor is rejected, and `ON`/`OPTIONAL` with none of those three is rejected, in both cases on the member being present, not on its `Enabled` value. `WebAuthnConfiguration` sits outside both rules, as it does in AWS, and is stored: see [Passkeys](#passkeys). A request without it keeps the stored one. `SmsMfaConfiguration` and `EmailMfaConfiguration` are stored and offer SMS and email MFA (see [SMS and email MFA](#sms-and-email-mfa)); `SmsMfaConfiguration` also sets the pool's `SmsAuthenticationMessage` and `SmsConfiguration`. |
 
 Email that Cognito sends to users, such as verification codes, goes through Floci's SES (readable

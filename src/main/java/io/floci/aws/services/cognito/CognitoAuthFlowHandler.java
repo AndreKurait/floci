@@ -603,7 +603,7 @@ final class CognitoAuthFlowHandler {
             throw new AwsException("InvalidParameterException", "USERNAME and NEW_PASSWORD are required", 400);
         }
         Map<String, String> attributes = newPasswordAttributes(responses);
-        CognitoService.validateCustomAttributes(pool, attributes);
+        CognitoService.validateSchemaAttributes(pool, attributes);
         CognitoService.requireMutableAttributes(attributes.keySet());
         service.adminSetUserPassword(pool.getId(), username, newPassword, true);
     }
