@@ -214,6 +214,7 @@ class CognitoRefreshTokenRotationTest {
         long signedInAt = System.currentTimeMillis() - Duration.ofDays(29).toMillis();
         String old = service.buildRefreshToken(pool, USERNAME, client.getClientId(), signedInAt, "family",
                 List.of("openid"), signedInAt / 1000L);
+        client.setAllowedOAuthFlowsUserPoolClient(true);
         client.setAllowedOAuthScopes(List.of("openid"));
 
         String[] first = service.parseRefreshToken(old);
