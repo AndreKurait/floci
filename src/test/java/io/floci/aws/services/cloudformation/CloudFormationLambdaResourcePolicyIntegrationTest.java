@@ -41,6 +41,9 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Inject
+    CloudFormationService cloudFormation;
+
+    @Inject
     LambdaService lambdaService;
 
     @BeforeAll
@@ -1140,6 +1143,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         try {
             deploy("CreateStack", stackName, stubbedPolicy(fnName), "CREATE_COMPLETE");
             assertTrue(CfnRequests.physicalId(stackName, "FnPolicy", CFN_AUTH).startsWith("FnPolicy-"));
+            CloudFormationServiceFixture.stubAs(cloudFormation, stackName, "FnPolicy", "AWS::Lambda::ResourcePolicy");
 
             deploy("UpdateStack", stackName, "{\"Resources\": {" + roleAndFunction(fnName) + ", " + realPolicy() + "}}",
                     "UPDATE_COMPLETE");
@@ -1164,6 +1168,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         deploy("CreateStack", stackName, stubbedPolicy(fnName), "CREATE_COMPLETE");
         try {
             String stubId = CfnRequests.physicalId(stackName, "FnPolicy", CFN_AUTH);
+            CloudFormationServiceFixture.stubAs(cloudFormation, stackName, "FnPolicy", "AWS::Lambda::ResourcePolicy");
 
             deploy("UpdateStack", stackName,
                     "{\"Resources\": {" + roleAndFunction(fnName) + ", " + realPolicy() + ", " + broken + "}}",

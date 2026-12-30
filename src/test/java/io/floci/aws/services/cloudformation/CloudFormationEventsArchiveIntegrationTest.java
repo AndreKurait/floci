@@ -8,6 +8,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -49,6 +50,9 @@ class CloudFormationEventsArchiveIntegrationTest {
     private static final String PATTERN = "{\"source\":[\"app.orders\"]}";
     private final List<String> stacks = new ArrayList<>();
     private final List<String> buses = new ArrayList<>();
+
+    @Inject
+    CloudFormationService cloudFormation;
 
     @BeforeAll
     static void configureContentTypes() {
@@ -273,6 +277,7 @@ class CloudFormationEventsArchiveIntegrationTest {
         String stubId = XmlParser.extractFirst(cfn(stack, "DescribeStackResources", null).then().statusCode(200)
                 .extract().asString(), "PhysicalResourceId", null);
         assertTrue(stubId != null && stubId.startsWith("Archive-"), stubId);
+        CloudFormationServiceFixture.stubAs(cloudFormation, stack, "Archive", "AWS::Events::Archive");
 
         updateStack(stack, template(archiveProperties(null, busArnSub("default"))));
         String name = output(awaitStatus(stack, "UPDATE_COMPLETE"), "ArchiveRef");

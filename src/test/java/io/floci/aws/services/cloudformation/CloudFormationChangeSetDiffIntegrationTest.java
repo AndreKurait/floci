@@ -12,12 +12,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.SsmParameterTestSupport.putParameter;
 import static io.floci.aws.testing.CfnRequests.cfn;
+import static io.floci.aws.testing.CfnRequests.previewUpdate;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -418,7 +418,7 @@ class CloudFormationChangeSetDiffIntegrationTest {
     }
 
     @Test
-    void resourceTypeChange_reportsReplacementTrue() {
+    void resourceTypeChange_isRefused() {
         String stackName = "cs-diff-replacement-stack";
         stacksToDelete.add(stackName);
 
@@ -432,7 +432,6 @@ class CloudFormationChangeSetDiffIntegrationTest {
               }
             }
             """;
-        // Same logical id, different resource Type: AWS always forces a replacement here.
         String replacedTemplate = """
             {
               "Resources": {
@@ -465,18 +464,10 @@ class CloudFormationChangeSetDiffIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200);
-
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DescribeChangeSet")
-            .formParam("StackName", stackName)
-            .formParam("ChangeSetName", "replacement-cs")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body(containsString("<Replacement>True</Replacement>"));
+            .statusCode(400)
+            .body(containsString("<Code>ValidationError</Code>"))
+            .body(containsString("Update of resource type is not permitted. The new template modifies resource type of "
+                    + "the following resources: [R]"));
     }
 
     /**
@@ -920,8 +911,8 @@ class CloudFormationChangeSetDiffIntegrationTest {
 
         createStack(stackName, healthCheckTemplate("HTTP", 80));
 
-        assertEquals("False", previewReplacement(stackName, "hc-port-cs", healthCheckTemplate("HTTP", 8080)).get("Check"));
-        assertEquals("True", previewReplacement(stackName, "hc-type-cs", healthCheckTemplate("HTTPS", 80)).get("Check"));
+        assertEquals("False", previewUpdate(stackName, "hc-port-cs", healthCheckTemplate("HTTP", 8080)).get("Check"));
+        assertEquals("True", previewUpdate(stackName, "hc-type-cs", healthCheckTemplate("HTTPS", 80)).get("Check"));
     }
 
     private static String healthCheckTemplate(String type, int port) {
@@ -954,9 +945,9 @@ class CloudFormationChangeSetDiffIntegrationTest {
         try {
             createStack(stackName, receiptRuleTemplate(ruleSet, "rule-a", true));
 
-            assertEquals("False", previewReplacement(stackName, "ses-enabled-cs",
+            assertEquals("False", previewUpdate(stackName, "ses-enabled-cs",
                     receiptRuleTemplate(ruleSet, "rule-a", false)).get("Rule"));
-            assertEquals("True", previewReplacement(stackName, "ses-name-cs",
+            assertEquals("True", previewUpdate(stackName, "ses-name-cs",
                     receiptRuleTemplate(ruleSet, "rule-b", true)).get("Rule"));
         } finally {
             deleteStackNow(stackName);
@@ -994,7 +985,7 @@ class CloudFormationChangeSetDiffIntegrationTest {
 
         createStack(stackName, roleAndComputeTemplate("cs-diff-nested-role-a"));
 
-        Map<String, String> replacement = previewReplacement(stackName, "dep-cs",
+        Map<String, String> replacement = previewUpdate(stackName, "dep-cs",
                 roleAndComputeTemplate("cs-diff-nested-role-b"));
         assertEquals("True", replacement.get("Role"));
         assertEquals("True", replacement.get("CreateOnlyRef"));
@@ -1056,16 +1047,6 @@ class CloudFormationChangeSetDiffIntegrationTest {
             .formParam("StackName", stackName)
         .when()
             .post("/");
-    }
-
-    /** Creates an UPDATE change set and returns the Replacement value per logical id. */
-    private Map<String, String> previewReplacement(String stackName, String changeSetName, String template) {
-        Map<String, String> result = new HashMap<>();
-        for (Map<String, String> change : XmlParser.extractGroups(
-                describeChangeSet(stackName, changeSetName, template, null), "ResourceChange")) {
-            result.put(change.get("LogicalResourceId"), change.get("Replacement"));
-        }
-        return result;
     }
 
     /** Creates an UPDATE change set (with one "Name=value" parameter when given) and returns the DescribeChangeSet body. */

@@ -79,6 +79,13 @@ public final class CloudFormationServiceFixture {
         service.executeChangeSet(stackName, changeSet, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
     }
 
+    /** Has a resource of type AWS::Foo::Bar be what a version without a provisioner for {@code type} made of it. */
+    static void stubAs(CloudFormationService service, String stackName, String logicalId, String type) {
+        Stack stack = stack(service, stackName);
+        stack.setTemplateBody(stack.getTemplateBody().replace("AWS::Foo::Bar", type));
+        stack.getResources().get(logicalId).setResourceType(type);
+    }
+
     public static Stack stack(CloudFormationService service, String stackName) {
         return service.describeStacks(stackName, REGION, ACCOUNT).getFirst();
     }
