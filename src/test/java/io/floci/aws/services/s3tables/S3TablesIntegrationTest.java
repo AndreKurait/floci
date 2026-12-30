@@ -465,8 +465,10 @@ class S3TablesIntegrationTest {
     void refusesAMaximumOutsideOneToAThousandOrNotANumberOnListTableBucketsAndListNamespaces() {
         Map<String, String> lists = Map.of("maxBuckets", "/buckets",
                 "maxNamespaces", "/namespaces/" + ENCODED_BUCKET_ARN);
-        Map<String, String> refusals = Map.of("0", "must be between 1 and 1000.", "1001", "must be between 1 and 1000.",
-                "many", "must be an integer.");
+        String outOfRange = "1 validation error detected: Value at '%s' failed to satisfy constraint: "
+                + "Member must have value ";
+        Map<String, String> refusals = Map.of("0", outOfRange + "greater than or equal to 1",
+                "1001", outOfRange + "less than or equal to 1000", "many", "%s must be an integer.");
         lists.forEach((member, path) -> refusals.forEach((value, refusal) -> s3tables()
                 .urlEncodingEnabled(false)
         .when()
@@ -474,6 +476,6 @@ class S3TablesIntegrationTest {
         .then()
                 .statusCode(400)
                 .body("__type", equalTo("BadRequestException"))
-                .body("message", equalTo(member + " " + refusal))));
+                .body("message", equalTo(refusal.formatted(member)))));
     }
 }
