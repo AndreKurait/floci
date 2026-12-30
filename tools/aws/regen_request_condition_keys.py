@@ -1920,7 +1920,8 @@ def carried_member(model: dict, shape: str, path: str, xml: bool) -> tuple[str, 
 
 
 def render(document: dict) -> str:
-    return json.dumps(document, indent=2) + "\n"
+    """The document with each action on a line of its own."""
+    return vendored_sources.render_rows(document)
 
 
 def validate(document: dict) -> list[str]:
