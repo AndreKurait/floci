@@ -11041,6 +11041,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                         + "values of the source DB cluster.", 400);
             }
             DbCluster source = resolveClusterReference(sourceDbClusterIdentifier, region);
+            requireAllData(source);
             requireVpcNetworking(source, "a global cluster");
             requireGlobalClusterEngine(source.getEngineIdentifier(), source.getDbClusterIdentifier());
             if (source.getGlobalClusterIdentifier() != null) {
@@ -11199,6 +11200,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 throw new AwsException("InvalidParameterCombination",
                         "Cannot specify database name for cross region replication cluster", 400);
             }
+            requireAllData(primary);
             String primaryAuthentication = primary.getMasterUserAuthenticationType();
             String authentication = RdsMasterAuthentication.requested(masterUserAuthenticationType,
                     engineName(primary));
@@ -11461,6 +11463,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "DB cluster " + target.getDbClusterIdentifier() + " is already the primary cluster of "
                     + "global cluster " + global.getGlobalClusterIdentifier() + ".", 400);
         }
+        requireAllData(target);
         for (GlobalClusterMember member : global.getMembers()) {
             member.setWriter(member == targetMember);
         }

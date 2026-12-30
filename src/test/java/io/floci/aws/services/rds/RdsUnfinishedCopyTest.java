@@ -64,6 +64,7 @@ class RdsUnfinishedCopyTest {
     private static final String INSTANCES = "rds-instances.json";
     private static final String CLUSTERS = "rds-clusters.json";
     private static final String UNFINISHED = "rds-unfinished-copies.json";
+    private static final String COPY_ARN = "arn:aws:rds:eu-west-1:123456789012:cluster:copy";
     private static final JsonMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
@@ -400,12 +401,47 @@ class RdsUnfinishedCopyTest {
                 null, null, false, false, REGION, null));
         assertRefused(state, "", () -> service.createDbClusterSnapshot("half", "copy", Map.of()));
         assertRefused(state, "", () -> service.rebootDbCluster("copy", REGION));
+        assertRefused(state, why, () -> service.createGlobalCluster("half", "copy", null, null, null, null, null,
+                Map.of(), REGION));
         assertRefused(state, "", () -> service.stopDbCluster("copy", REGION));
         assertRefused(state, "", () -> service.deleteDbCluster("copy", REGION, true, "half"));
         assertRefused(state, "", () -> service.createDbInstance("member", "aurora-postgresql", "16.3", null, null, null,
                 "db.r6g.large", 20, false, null, null, "copy"));
         assertRefused(state, "", () -> service.restoreDbClusterToPointInTime("half", "copy", null, null, null, true,
                 null, null, null, null, null, false, Map.of(), REGION, null));
+    }
+
+    @Test
+    void aGlobalClusterTakesNoPrimaryThatHasNotAllItsData() {
+        RdsService service = withSource(true);
+        AtomicReference<Disk> stopped = new AtomicReference<>();
+        whileCopying(() -> {
+            assertNotPromoted(service, "it is being filled from DB cluster source");
+            stopped.set(disk.copy());
+        });
+        Way.GLOBAL_SECONDARY.copy(service);
+        service.switchoverGlobalCluster("global", COPY_ARN, REGION);
+
+        RdsService restarted = service(containers(), stopped.get());
+        restarted.restorePersistedRuntime();
+        String why = "Floci stopped while it was being filled from DB cluster source";
+        assertNotPromoted(restarted, why);
+
+        // An earlier version has promoted it.
+        restarted.describeGlobalCluster("global").getMembers()
+                .forEach(member -> member.setWriter(member.getDbClusterArn().equals(COPY_ARN)));
+        assertRefused("InvalidDBClusterStateFault", why, () -> restarted.createDbClusterInGlobalCluster("global",
+                "third", "aurora-postgresql", null, null, null, null, false, null, null, null, false, "ap-south-1",
+                null, null, null, false, null, null, false, null, false, Map.of()));
+    }
+
+    private static void assertNotPromoted(RdsService service, String why) {
+        assertRefused("InvalidDBClusterStateFault", why,
+                () -> service.failoverGlobalCluster("global", COPY_ARN, true, null, REGION));
+        assertRefused("InvalidDBClusterStateFault", why,
+                () -> service.switchoverGlobalCluster("global", COPY_ARN, REGION));
+        assertTrue(service.describeGlobalCluster("global").findPrimary().orElseThrow().getDbClusterArn()
+                .endsWith(":cluster:source"));
     }
 
     @ParameterizedTest
@@ -425,7 +461,7 @@ class RdsUnfinishedCopyTest {
         RdsService restarted = service(containers(), stopped.get());
         restarted.restorePersistedRuntime();
         if (way == Way.GLOBAL_SECONDARY) {
-            restarted.removeFromGlobalCluster("global", "arn:aws:rds:eu-west-1:123456789012:cluster:copy", REGION);
+            restarted.removeFromGlobalCluster("global", COPY_ARN, REGION);
         }
         restarted.deleteDbCluster("copy", region);
 
