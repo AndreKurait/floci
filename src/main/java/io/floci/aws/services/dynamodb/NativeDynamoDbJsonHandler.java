@@ -3391,12 +3391,13 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleDescribeTableReplicaAutoScaling(JsonNode request, String region) {
-        requireTableNameParameter(request, "TableName");
+        dynamoDbService.requireTableCallAccount(requireTableNameParameter(request, "TableName"));
         return Response.ok(replicaAutoScaling.describe(request, region)).build();
     }
 
     private Response handleUpdateTableReplicaAutoScaling(JsonNode request, String region, Caller caller) {
-        requireTableNameParameter(request, "TableName");
+        // Before what the settings of the update lack.
+        dynamoDbService.requireTableCallAccount(requireTableNameParameter(request, "TableName"));
         return Response.ok(replicaAutoScaling.update(request, region, caller)).build();
     }
 
