@@ -259,7 +259,7 @@ public class PipesPoller implements Resettable {
         }
 
         if (isLambdaTarget(pipe)) {
-            String eventJson = wrapRecords(filtered);
+            String eventJson = bareArray(filtered);
             if (invokeWithDlq(pipe, eventJson, region)) {
                 deleteMatchedMessages(pipe, queueUrl, messages, matchedMessageIds, region);
             }
@@ -709,7 +709,7 @@ public class PipesPoller implements Resettable {
                 return true;
             }
             if (isLambdaTarget(pipe)) {
-                targetInvoker.invoke(pipe, wrapRecords(records), region);
+                targetInvoker.invoke(pipe, bareArray(records), region);
                 return true;
             }
         } catch (Exception e) {
@@ -876,7 +876,7 @@ public class PipesPoller implements Resettable {
             String identity = kafkaRecordIdentity(record);
             if (!matchedIdentities.contains(identity)) {
                 if (!pendingBatch.isEmpty()) {
-                    if (!invokeWithDlq(pipe, wrapRecords(pendingBatch), region)) {
+                    if (!invokeWithDlq(pipe, bareArray(pendingBatch), region)) {
                         return pendingBatch.size();
                     }
                     offsetsToCommit.put(partition, pendingOffset);
@@ -894,7 +894,7 @@ public class PipesPoller implements Resettable {
         }
 
         if (!pendingBatch.isEmpty()) {
-            if (!invokeWithDlq(pipe, wrapRecords(pendingBatch), region)) {
+            if (!invokeWithDlq(pipe, bareArray(pendingBatch), region)) {
                 return pendingBatch.size();
             }
             offsetsToCommit.put(partition, pendingOffset);
@@ -948,7 +948,7 @@ public class PipesPoller implements Resettable {
         // Kafka sources deliver the filtered records straight to the target, so a pipe that configures an
         // enrichment on those sources bypasses it; see docs/services/pipes.md.
         if (isLambdaTarget(pipe)) {
-            return invokeWithDlq(pipe, wrapRecords(records), region) ? 0 : records.size();
+            return invokeWithDlq(pipe, bareArray(records), region) ? 0 : records.size();
         }
         int failed = 0;
         for (JsonNode record : records) {
@@ -1106,18 +1106,6 @@ public class PipesPoller implements Resettable {
             return JsonNodes.asInt(sp.path(sourceParamKey).path("BatchSize"), DEFAULT_BATCH_SIZE);
         }
         return DEFAULT_BATCH_SIZE;
-    }
-
-    private String wrapRecords(List<JsonNode> records) {
-        try {
-            ArrayNode recordsArray = objectMapper.createArrayNode();
-            records.forEach(recordsArray::add);
-            ObjectNode root = objectMapper.createObjectNode();
-            root.set("Records", recordsArray);
-            return objectMapper.writeValueAsString(root);
-        } catch (Exception e) {
-            return "{\"Records\":[]}";
-        }
     }
 
     // ──────────────────────────── Record Builders ────────────────────────────

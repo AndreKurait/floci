@@ -24,7 +24,9 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -105,7 +107,9 @@ public class PipesTargetInvoker {
         // A target's dynamic parameters read the event as it arrived, never what the template renders.
         String event = payload;
         if (tp != null && tp.has("InputTemplate")) {
-            payload = applyInputTemplate(JsonNodes.asText(tp.get("InputTemplate")), payload);
+            String template = JsonNodes.asText(tp.get("InputTemplate"));
+            payload = AwsArnUtils.isArnFor(targetArn, "lambda")
+                    ? applyInputTemplateToEach(template, payload) : applyInputTemplate(template, payload);
         }
 
         if (AwsArnUtils.isArnFor(targetArn, "lambda")) {
@@ -139,7 +143,7 @@ public class PipesTargetInvoker {
         }
         JsonNode ep = pipe.getEnrichmentParameters();
         if (ep != null && ep.path("InputTemplate").isString()) {
-            payload = applyInputTemplate(JsonNodes.asText(ep.get("InputTemplate")), payload);
+            payload = applyInputTemplateToEach(JsonNodes.asText(ep.get("InputTemplate")), payload);
         }
         if (AwsArnUtils.isArnFor(enrichment, "lambda")) {
             InvokeResult result = invokePipeFunction(enrichment, payload, region);
@@ -350,6 +354,30 @@ public class PipesTargetInvoker {
             return node.isString() ? JsonNodes.asText(node) : node.toString();
         } catch (JacksonException e) {
             return extracted;
+        }
+    }
+
+    /**
+     * The template rendered on each event of {@code batch}, a JSON array, as the array of what it gives: a function
+     * takes a batch in one request, and AWS applies the template to each record in it, not to the array.
+     *
+     * @see <a href="https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-batching-concurrency.html">Amazon
+     *     EventBridge Pipes batching and concurrency</a>
+     */
+    private String applyInputTemplateToEach(String template, String batch) {
+        ArrayNode rendered = objectMapper.createArrayNode();
+        for (JsonNode event : objectMapper.readTree(batch)) {
+            rendered.add(jsonOrText(applyInputTemplate(template, event.toString())));
+        }
+        return rendered.toString();
+    }
+
+    private JsonNode jsonOrText(String rendered) {
+        try {
+            JsonNode node = objectMapper.readTree(rendered);
+            return node.isMissingNode() ? StringNode.valueOf(rendered) : node;
+        } catch (JacksonException e) {
+            return StringNode.valueOf(rendered);
         }
     }
 
