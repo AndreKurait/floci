@@ -15,11 +15,13 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -513,6 +515,35 @@ class CfnPropertyTypesTest {
                 .read("AWS::EMR::Studio", json(studio.formatted("!!!"))));
         assertEquals("Model validation failed (#/Name: failed validation constraint for keyword [pattern])",
                 failure.getMessage());
+    }
+
+    /** The credential's pattern splits a run of blanks in every way before it gives up at the line break. */
+    @Test
+    void handlerReaderRefusesAValueItsPatternDoesNotDecideInTime() {
+        String properties = """
+                {"AuthorizationType": "API_KEY", "AuthParameters": {"ApiKeyAuthParameters": {
+                 "ApiKeyName": "x-api-key", "ApiKeyValue": "%s"}}}
+                """.formatted(" ".repeat(400) + "\\nkey");
+
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> assertHandlerReaderFailure("AWS::Events::Connection",
+                properties, "Model validation failed (#/AuthParameters/ApiKeyAuthParameters/ApiKeyValue: "
+                        + "failed validation constraint for keyword [pattern])"));
+    }
+
+    /** The endpoint's pattern takes a stack frame for each character, also where the value is too long already. */
+    @Test
+    void handlerReaderRefusesAValueItsPatternHasNoStackFor() {
+        String properties = """
+                {"AuthorizationType": "OAUTH_CLIENT_CREDENTIALS", "AuthParameters": {"OAuthParameters": {
+                 "AuthorizationEndpoint": "%s", "HttpMethod": "POST",
+                 "ClientParameters": {"ClientID": "app", "ClientSecret": "secret"}}}}
+                """.formatted("https://login.example.com/" + "a".repeat(200_000));
+        String path = "#/AuthParameters/OAuthParameters/AuthorizationEndpoint";
+
+        assertHandlerReaderFailure("AWS::Events::Connection", properties,
+                "Model validation failed (" + path + ": 2 schema violations found)\n"
+                        + path + ": expected maxLength: 2048, actual: 200026 (" + path + ")\n"
+                        + path + ": failed validation constraint for keyword [pattern] (" + path + ")");
     }
 
     @ParameterizedTest(name = "{0}")

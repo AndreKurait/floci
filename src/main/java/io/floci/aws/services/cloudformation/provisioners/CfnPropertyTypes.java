@@ -2,11 +2,13 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.DeadlineCharSequence;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.core.common.RequestShapeModel.Shape;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectWriter;
 import tools.jackson.databind.cfg.JsonNodeFeature;
@@ -25,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
@@ -53,6 +56,8 @@ final class CfnPropertyTypes {
 
     static final String RESOURCE_NAME = "aws/cfn-property-types.json";
 
+    private static final Logger LOG = Logger.getLogger(CfnPropertyTypes.class);
+    private static final long PATTERN_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(1);
     private static final String LIST = "JSONArray";
     private static final Pattern WHOLE_NUMBER = Pattern.compile("-?\\d+");
     private static final Pattern SIGNED_WHOLE_NUMBER = Pattern.compile("[+-]?\\d+");
@@ -591,8 +596,22 @@ final class CfnPropertyTypes {
             }
             // A schema pattern is not anchored: the validator CloudFormation runs looks for it in the value, as the
             // Studio schema's Name pattern [a-zA-Z0-9_-]+ takes "notebooks for etl".
-            if (shape.pattern() != null && !Pattern.compile(shape.pattern()).matcher(value).find()) {
+            if (shape.pattern() != null && !found(shape.pattern(), path, value)) {
                 record(new Violation(path, "failed validation constraint for keyword [pattern]", true), true);
+            }
+        }
+
+        /**
+         * Whether {@code pattern} is in {@code value}. The patterns are the schemas' and the value the template's, so
+         * the backtracking of the two is bounded: a value it cannot be decided for counts as one without the pattern.
+         */
+        private static boolean found(String pattern, String path, String value) {
+            try {
+                return Pattern.compile(pattern).matcher(new DeadlineCharSequence(value,
+                        System.nanoTime() + PATTERN_TIMEOUT_NANOS, "The pattern took too long to match.")).find();
+            } catch (IllegalStateException | StackOverflowError e) {
+                LOG.warnv("The value of {0} is refused, it could not be matched against {1}", path, pattern);
+                return false;
             }
         }
 
