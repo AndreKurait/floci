@@ -86,10 +86,13 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2VpcCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcEndpointCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcGatewayAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcrCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.EcrRegistryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCapacityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EfsCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.EksAddonCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EksCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.EksFargateProfileCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElastiCacheCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElastiCacheServerlessCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElbV2CfnProvisioner;
@@ -179,11 +182,14 @@ import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.FlowLogService;
+import io.floci.aws.services.ecr.EcrJsonHandler;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
 import io.floci.aws.services.efs.EfsService;
+import io.floci.aws.services.eks.EksAddonInstaller;
+import io.floci.aws.services.eks.EksAddonService;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
 import io.floci.aws.services.elasticache.ElastiCacheServerlessService;
@@ -476,6 +482,7 @@ final class CfnProvisionerFixture {
             }
             if (ecrService != null) {
                 discovered.add(new EcrCfnProvisioner(ecrService));
+                discovered.add(new EcrRegistryCfnProvisioner(Mockito.mock(EcrJsonHandler.class), ecrService));
             }
             if (pipesService != null) {
                 discovered.add(new PipesCfnProvisioner(pipesService, objectMapper));
@@ -532,6 +539,9 @@ final class CfnProvisionerFixture {
             }
             if (eksService != null) {
                 discovered.add(new EksCfnProvisioner(eksService));
+                discovered.add(new EksAddonCfnProvisioner(eksService, mock(EksAddonService.class),
+                        mock(EksAddonInstaller.class)));
+                discovered.add(new EksFargateProfileCfnProvisioner(eksService));
             }
             if (elbV2Service != null) {
                 discovered.add(new ElbV2CfnProvisioner(elbV2Service));

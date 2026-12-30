@@ -124,6 +124,9 @@
   "AWS::EC2::KeyPair": [
     "KeyName"
   ],
+  "AWS::ECR::PullTimeUpdateExclusion": [
+    "PrincipalArn"
+  ],
   "AWS::ECR::Repository": [
     "RepositoryName"
   ],
@@ -136,8 +139,16 @@
   "AWS::ECS::ClusterCapacityProviderAssociations": [
     "Cluster"
   ],
+  "AWS::EKS::Addon": [
+    "ClusterName",
+    "AddonName"
+  ],
   "AWS::EKS::Cluster": [
     "Name"
+  ],
+  "AWS::EKS::FargateProfile": [
+    "ClusterName",
+    "FargateProfileName"
   ],
   "AWS::EMR::SecurityConfiguration": [
     "Name"

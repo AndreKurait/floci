@@ -126,6 +126,9 @@ AWS::EC2::SubnetRouteTableAssociation	Ec2NetworkCfnProvisioner
 AWS::EC2::VPC	Ec2VpcCfnProvisioner
 AWS::EC2::VPCEndpoint	Ec2VpcEndpointCfnProvisioner
 AWS::EC2::VPCGatewayAttachment	Ec2VpcGatewayAttachmentCfnProvisioner
+AWS::ECR::PullTimeUpdateExclusion	EcrRegistryCfnProvisioner
+AWS::ECR::RegistryScanningConfiguration	EcrRegistryCfnProvisioner
+AWS::ECR::ReplicationConfiguration	EcrRegistryCfnProvisioner
 AWS::ECR::Repository	EcrCfnProvisioner
 AWS::ECS::CapacityProvider	EcsCapacityCfnProvisioner
 AWS::ECS::Cluster	EcsCfnProvisioner
@@ -135,7 +138,9 @@ AWS::ECS::TaskDefinition	EcsCfnProvisioner
 AWS::EFS::AccessPoint	EfsCfnProvisioner
 AWS::EFS::FileSystem	EfsCfnProvisioner
 AWS::EFS::MountTarget	EfsCfnProvisioner
+AWS::EKS::Addon	EksAddonCfnProvisioner
 AWS::EKS::Cluster	EksCfnProvisioner
+AWS::EKS::FargateProfile	EksFargateProfileCfnProvisioner
 AWS::EKS::Nodegroup	EksCfnProvisioner
 AWS::EMR::Cluster	EmrCfnProvisioner
 AWS::EMR::InstanceFleetConfig	EmrCfnProvisioner
