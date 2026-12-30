@@ -3,9 +3,12 @@ package io.floci.aws.services.cloudcontrol;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.Refusal;
+import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.UpdateAuthorization;
 import io.floci.aws.services.cloudcontrol.CloudControlService.PersistedRequest;
 import io.floci.aws.services.cloudcontrol.CloudControlService.ProgressEvent;
 import io.floci.aws.services.cloudcontrol.CloudControlService.RequestPage;
+import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
@@ -15,6 +18,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -31,6 +35,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -55,6 +60,8 @@ class CloudControlRequestTrackingTest {
     private static final String REGION = "us-east-1";
     private static final String TYPE = "AWS::SQS::Queue";
     private static final String CANCELLED = "User Initialized the Cancellation";
+    private static final Function<JsonNode, Optional<Refusal>> READS = model -> Optional.empty();
+    private static final UpdateAuthorization ALLOWED = (model, before, after) -> Optional.empty();
 
     private final ManualClock clock = new ManualClock(Instant.parse("2026-12-27T10:00:00Z"));
     private final AccountAwareStorageBackend<PersistedRequest> requests =
@@ -370,8 +377,7 @@ class CloudControlRequestTrackingTest {
 
     private static ProgressEvent delay(CloudControlService service, int seconds) {
         return service.updateResource(REGION, ACCOUNT, TYPE, "queue",
-                "[{\"op\":\"add\",\"path\":\"/DelaySeconds\",\"value\":" + seconds + "}]",
-                (model, before, after) -> Optional.empty());
+                "[{\"op\":\"add\",\"path\":\"/DelaySeconds\",\"value\":" + seconds + "}]", READS, ALLOWED);
     }
 
     private String persistedState() {
@@ -404,6 +410,30 @@ class CloudControlRequestTrackingTest {
         CloudControlService restarted = start();
         assertEquals("SUCCESS", awaitEnd(restarted, ACCOUNT, delay(restarted, 6).requestToken()).operationStatus());
         assertEquals("{\"DelaySeconds\":6}", persistedState());
+    }
+
+    /** AWS reads the resource first, so who may not read it is told nothing of it by the answer or the patch. */
+    @Test
+    void anUpdateWhoseReadIsRefusedTellsNothingAndChangesNothing() {
+        provisionsAtOnce();
+        updates(new CountDownLatch(1), new CountDownLatch(0), "CREATE_COMPLETE");
+        CloudControlService service = start();
+        finishedCreate(service, ACCOUNT, REGION);
+        assertEquals("SUCCESS", awaitEnd(service, ACCOUNT, delay(service, 5).requestToken()).operationStatus());
+        Refusal unread = new Refusal(CloudControlHandlerRequests.of("AWS::Logs::LogGroup", Handler.READ).orElseThrow(),
+                "not authorized");
+
+        for (String patch : List.of("[]", "[{\"op\":\"test\",\"path\":\"/DelaySeconds\",\"value\":4}]",
+                "[{\"op\":\"add\",\"path\":\"/DelaySeconds\",\"value\":6}]")) {
+            AwsException refused = assertThrows(AwsException.class, () -> service.updateResource(REGION, ACCOUNT, TYPE,
+                    "queue", patch, model -> Optional.of(unread), ALLOWED));
+            assertEquals("AccessDeniedException", refused.getErrorCode());
+            assertEquals(403, refused.getHttpStatus());
+            assertTrue(refused.getMessage().contains("logs:DescribeLogGroups"), refused.getMessage());
+        }
+
+        assertEquals("{\"DelaySeconds\":5}", persistedState());
+        assertEquals("SUCCESS", awaitEnd(service, ACCOUNT, delay(service, 6).requestToken()).operationStatus());
     }
 
     @Test
@@ -520,11 +550,11 @@ class CloudControlRequestTrackingTest {
                 + "'AWS::SQS::Queue' with identifier 'queue' was not found. (HandlerErrorCode: NotFound, "),
                 unknown.getMessage());
         assertEquals("UnsupportedActionException", assertThrows(AwsException.class, () -> restarted.updateResource(
-                REGION, ACCOUNT, TYPE, "old", "[]", (model, before, after) -> Optional.empty())).getErrorCode());
+                REGION, ACCOUNT, TYPE, "old", "[]", READS, ALLOWED)).getErrorCode());
         AwsException noHandler = assertThrows(AwsException.class, () -> service.updateResource(REGION, ACCOUNT,
-                "AWS::EC2::VPCGatewayAttachment", "a", "[]", (model, before, after) -> Optional.empty()));
+                "AWS::EC2::VPCGatewayAttachment", "a", "[]", READS, ALLOWED));
         assertEquals("UnsupportedActionException", noHandler.getErrorCode());
         assertEquals("TypeNotFoundException", assertThrows(AwsException.class, () -> service.updateResource(REGION,
-                ACCOUNT, "AWS::Nope::Nothing", "a", "[]", (model, before, after) -> Optional.empty())).getErrorCode());
+                ACCOUNT, "AWS::Nope::Nothing", "a", "[]", READS, ALLOWED)).getErrorCode());
     }
 }

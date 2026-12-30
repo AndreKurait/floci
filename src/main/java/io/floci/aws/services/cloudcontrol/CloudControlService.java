@@ -507,13 +507,19 @@ public class CloudControlService {
      *
      * <p>Only a resource {@code CreateResource} made can be updated: the provisioner is given every property, and Floci
      * does not know all of those of a resource made another way.
+     *
+     * @param reads         decides the call the type's read handler makes, as in {@code GetResource}: AWS "first
+     *                      retrieves the current state of the resource", and the answer and the patch tell of it
+     * @param authorization decides the call the type's update handler makes for the resource
      */
     ProgressEvent updateResource(String region, String accountId, String typeName, String identifier,
-                                 String patchDocument, UpdateAuthorization authorization) {
+                                 String patchDocument, Function<JsonNode, Optional<Refusal>> reads,
+                                 UpdateAuthorization authorization) {
         requireUpdatable(typeName);
         CloudControlPatch patch = CloudControlPatch.parse(patchDocument);
         String key = createdKey(accountId, region, typeName, identifier);
         CreatedResource state = created.get(key);
+        requireRead(typeName, state, reads);
         String reported = requireHeld(region, accountId, typeName, identifier, state);
         ObjectNode before = (ObjectNode) mapper.readTree(state.desiredState());
         ObjectNode after = patch.desiredState(typeName, before,
@@ -1101,10 +1107,7 @@ public class CloudControlService {
      */
     ResourceDescription getResource(String region, String accountId, String typeName, String identifier,
                                     Function<JsonNode, Optional<Refusal>> authorization) {
-        authorization.apply(modelOf(created.get(createdKey(accountId, region, typeName, identifier))))
-                .ifPresent(refusal -> {
-                    throw CloudControlHandlerRefusals.deniedRead(typeName, refusal.request().call());
-                });
+        requireRead(typeName, created.get(createdKey(accountId, region, typeName, identifier)), authorization);
         List<ResourceDescription> listed = RequestScopes.callAs(accountId,
                 () -> resourcesForType(region, typeName));
         if (listed != null) {
@@ -1122,6 +1125,12 @@ public class CloudControlService {
         }
         throw new AwsException("ResourceNotFoundException",
                 "Resource " + identifier + " of type " + typeName + " was not found.", 404);
+    }
+
+    private void requireRead(String typeName, CreatedResource state, Function<JsonNode, Optional<Refusal>> reads) {
+        reads.apply(modelOf(state)).ifPresent(refusal -> {
+            throw CloudControlHandlerRefusals.deniedRead(typeName, refusal.request().call());
+        });
     }
 
     /**
