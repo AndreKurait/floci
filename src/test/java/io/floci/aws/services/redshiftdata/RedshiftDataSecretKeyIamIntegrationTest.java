@@ -93,7 +93,8 @@ class RedshiftDataSecretKeyIamIntegrationTest {
     @BeforeEach
     void setUp() throws Exception {
         Driver.load();
-        String url = "jdbc:h2:mem:" + UUID.randomUUID();
+        // In this mode H2 knows PostgreSQL's search_path, which ListSchemas sets.
+        String url = "jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=PostgreSQL";
         factory = StubbedMocks.installThrowing(RedshiftDataConnectionFactory.class,
                 mock -> when(mock.open(any())).thenAnswer(invocation -> JdbcConnections.open(url)));
         runtime = StubbedMocks.install(RedshiftServerlessRuntime.class,
