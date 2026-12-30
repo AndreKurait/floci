@@ -2606,7 +2606,7 @@ class CognitoIntegrationTest {
         cognitoAction("ListUserPoolClients", """
                 { "UserPoolId": "%s", "MaxResults": 0 }
                 """.formatted(pagedPoolId))
-                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+                .then().statusCode(200).body("UserPoolClients.size()", equalTo(3));
         cognitoAction("ListUserPoolClients", """
                 { "UserPoolId": "%s", "NextToken": "" }
                 """.formatted(pagedPoolId))

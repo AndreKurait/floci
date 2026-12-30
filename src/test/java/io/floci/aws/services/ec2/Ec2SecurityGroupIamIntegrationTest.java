@@ -1,188 +1,127 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testing.SignedRestRequests;
+import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
-import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.IpPermission;
 import software.amazon.awssdk.services.ec2.model.SecurityGroup;
 
 import java.net.URI;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
-import static io.restassured.RestAssured.given;
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
-class Ec2SecurityGroupIamIntegrationTest {
+class Ec2SecurityGroupIamIntegrationTest extends Ec2IamFixture {
 
-    private static final String ADMIN = """
-            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}""";
-
-    @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    private static final String NAME = "named";
+    private static final String PROTECTED = "aws:ResourceTag/Protected";
+    private static final IpPermission SSH = described(22, null);
 
     @TestHTTPResource
     URI endpoint;
 
     @Test
-    void scopedPrincipalChangesRulesAndTagsOnlyOnItsTargetGroup() throws Exception {
-        Ec2Client admin = client(ADMIN);
-        String vpc = vpc(admin);
-        String target = group(admin, vpc);
-        String peer = group(admin, vpc);
-        String prefix = admin.createManagedPrefixList(request -> request.prefixListName("sdk-" + UUID.randomUUID())
-                .addressFamily("IPv4").maxEntries(1)
-                .entries(entry -> entry.cidr("192.0.2.0/24"))).prefixList().prefixListId();
-        cleanup.register(() -> admin.deleteManagedPrefixList(request -> request.prefixListId(prefix)));
-        Ec2Client actor = client("""
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                  "Action":["ec2:AuthorizeSecurityGroupIngress","ec2:RevokeSecurityGroupIngress",
-                            "ec2:AuthorizeSecurityGroupEgress","ec2:RevokeSecurityGroupEgress",
-                            "ec2:CreateTags","ec2:DeleteTags"],
-                  "Resource":"%s"}]}""".formatted(arn(admin, target)));
+    void scopedPrincipalChangesRulesAndTagsOnlyOnItsTargetGroup() {
+        String vpc = vpc();
+        String target = securityGroup("target", vpc);
+        String peer = securityGroup("peer", vpc);
+        String prefix = admin.createManagedPrefixList(request -> request.prefixListName("list").addressFamily("IPv4")
+                .maxEntries(1).entries(entry -> entry.cidr("192.0.2.0/24"))).prefixList().prefixListId();
+        Ec2Client actor = user(allow(each("ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress",
+                "ec2:AuthorizeSecurityGroupEgress", "ec2:RevokeSecurityGroupEgress", "ec2:CreateTags",
+                "ec2:DeleteTags"), arn(target)));
         IpPermission incoming = IpPermission.builder().ipProtocol("tcp").fromPort(22).toPort(22)
                 .prefixListIds(item -> item.prefixListId(prefix)).build();
         actor.authorizeSecurityGroupIngress(request -> request.groupId(target).ipPermissions(incoming));
-        assertEquals(prefix, describe(admin, target).ipPermissions().getFirst().prefixListIds().getFirst().prefixListId());
-        denied(() -> actor.authorizeSecurityGroupIngress(request -> request.groupId(peer).ipPermissions(incoming)));
-        assertTrue(describe(admin, peer).ipPermissions().isEmpty());
+        assertEquals(prefix, describe(target).ipPermissions().getFirst().prefixListIds().getFirst().prefixListId());
+        refused(() -> actor.authorizeSecurityGroupIngress(request -> request.groupId(peer).ipPermissions(incoming)));
+        assertTrue(describe(peer).ipPermissions().isEmpty());
         actor.revokeSecurityGroupIngress(request -> request.groupId(target).ipPermissions(incoming));
         IpPermission referencedPeer = IpPermission.builder().ipProtocol("tcp").fromPort(443).toPort(443)
                 .userIdGroupPairs(item -> item.groupId(peer)).build();
         actor.authorizeSecurityGroupIngress(request -> request.groupId(target).ipPermissions(referencedPeer));
         actor.revokeSecurityGroupIngress(request -> request.groupId(target).ipPermissions(referencedPeer));
-        IpPermission outgoing = IpPermission.builder().ipProtocol("tcp").fromPort(443).toPort(443)
-                .ipRanges(item -> item.cidrIp("192.0.2.0/24")).build();
+        IpPermission outgoing = described(443, null);
         actor.authorizeSecurityGroupEgress(request -> request.groupId(target).ipPermissions(outgoing));
         actor.revokeSecurityGroupEgress(request -> request.groupId(target).ipPermissions(outgoing));
-        actor.createTags(request -> request.resources(target).tags(tag -> tag.key("Managed").value("yes")));
-        assertTrue(describe(admin, target).tags().stream().anyMatch(tag -> tag.key().equals("Managed")));
+        tag(actor, "Managed", target);
+        assertTrue(hasTag(target, "Managed"));
         actor.deleteTags(request -> request.resources(target).tags(tag -> tag.key("Managed")));
-        assertTrue(describe(admin, target).tags().stream().noneMatch(tag -> tag.key().equals("Managed")));
-        assertTrue(describe(admin, target).ipPermissions().isEmpty());
+        assertFalse(hasTag(target, "Managed"));
+        assertTrue(describe(target).ipPermissions().isEmpty());
     }
 
     @Test
-    void anExplicitGroupDenyOverridesAnUnscopedAllow() throws Exception {
-        Ec2Client admin = client(ADMIN);
-        String vpc = vpc(admin);
-        String target = group(admin, vpc);
-        Ec2Client actor = client("""
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"ec2:*","Resource":"*"},
-                  {"Effect":"Deny","Action":"ec2:*","Resource":"%s"}]}""".formatted(arn(admin, target)));
-        IpPermission rule = IpPermission.builder().ipProtocol("tcp").fromPort(22).toPort(22)
-                .ipRanges(item -> item.cidrIp("192.0.2.0/24")).build();
-        denied(() -> actor.authorizeSecurityGroupIngress(request -> request.groupId(target).ipPermissions(rule)));
-        denied(() -> actor.createTags(request -> request.resources(target).tags(tag -> tag.key("Denied").value("yes"))));
-        assertTrue(describe(admin, target).ipPermissions().isEmpty());
-        assertTrue(describe(admin, target).tags().stream().noneMatch(tag -> tag.key().equals("Denied")));
+    void anExplicitGroupDenyOverridesAnUnscopedAllow() {
+        String target = securityGroup("target", vpc());
+        Ec2Client actor = user(allow("ec2:*"), deny("ec2:*", arn(target)));
+        refused(() -> actor.authorizeSecurityGroupIngress(request -> request.groupId(target).ipPermissions(SSH)));
+        refused(() -> tag(actor, "Denied", target));
+        assertTrue(describe(target).ipPermissions().isEmpty());
+        assertFalse(hasTag(target, "Denied"));
     }
 
     @Test
-    void aGroupNamedByNameAloneIsAuthorizedAsTheGroupItNames() throws Exception {
-        Ec2Client admin = client(ADMIN);
-        String name = "sdk-" + UUID.randomUUID();
-        String target = admin.createSecurityGroup(request -> request.groupName(name)
-                .description("Named in the default VPC")).groupId();
-        cleanup.register(() -> admin.deleteSecurityGroup(request -> request.groupId(target)));
-        Ec2Client actor = client("""
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"ec2:*","Resource":"*"},
-                  {"Effect":"Deny","Action":"ec2:*","Resource":"%s"}]}""".formatted(arn(admin, target)));
-        IpPermission rule = IpPermission.builder().ipProtocol("tcp").fromPort(22).toPort(22)
-                .ipRanges(item -> item.cidrIp("192.0.2.0/24")).build();
-        denied(() -> actor.authorizeSecurityGroupIngress(request -> request.groupName(name).ipPermissions(rule)));
-        denied(() -> actor.deleteSecurityGroup(request -> request.groupName(name)));
-        assertTrue(describe(admin, target).ipPermissions().isEmpty());
+    void aGroupNamedByNameAloneIsAuthorizedAsTheGroupItNames() {
+        String target = group(NAME);
+        Ec2Client actor = user(allow("ec2:*"), deny("ec2:*", arn(target)));
+        refused(() -> actor.authorizeSecurityGroupIngress(request -> request.groupName(NAME).ipPermissions(SSH)));
+        refused(() -> actor.deleteSecurityGroup(request -> request.groupName(NAME)));
+        assertTrue(describe(target).ipPermissions().isEmpty());
     }
 
     @Test
-    void aResourceTagDenyAppliesToAGroupNamedByNameAlone() throws Exception {
-        Ec2Client admin = client(ADMIN);
-        String name = "sdk-" + UUID.randomUUID();
-        String target = admin.createSecurityGroup(request -> request.groupName(name)
-                .description("Tagged in the default VPC")).groupId();
-        cleanup.register(() -> admin.deleteSecurityGroup(request -> request.groupId(target)));
-        admin.createTags(request -> request.resources(target).tags(tag -> tag.key("Protected").value("yes")));
-        Ec2Client actor = client("""
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"ec2:*","Resource":"*"},
-                  {"Effect":"Deny","Action":["ec2:AuthorizeSecurityGroupIngress","ec2:DeleteSecurityGroup"],
-                   "Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/Protected":"yes"}}}]}""");
-        IpPermission rule = IpPermission.builder().ipProtocol("tcp").fromPort(22).toPort(22)
-                .ipRanges(item -> item.cidrIp("192.0.2.0/24")).build();
-        denied(() -> actor.authorizeSecurityGroupIngress(request -> request.groupName(name).ipPermissions(rule)));
-        denied(() -> actor.deleteSecurityGroup(request -> request.groupName(name)));
-        assertTrue(describe(admin, target).ipPermissions().isEmpty());
+    void aResourceTagDenyAppliesToAGroupNamedByNameAlone() {
+        String target = group(NAME);
+        tag(admin, "Protected", target);
+        Ec2Client actor = user(allow("ec2:*"),
+                denyProtected(each("ec2:AuthorizeSecurityGroupIngress", "ec2:DeleteSecurityGroup")));
+        refused(() -> actor.authorizeSecurityGroupIngress(request -> request.groupName(NAME).ipPermissions(SSH)));
+        refused(() -> actor.deleteSecurityGroup(request -> request.groupName(NAME)));
+        assertTrue(describe(target).ipPermissions().isEmpty());
     }
 
     @Test
-    void aGroupNamedByNameAloneIsAuthorizedByAnAllowScopedToItsArn() throws Exception {
-        Ec2Client admin = client(ADMIN);
-        String name = "sdk-" + UUID.randomUUID();
-        String target = admin.createSecurityGroup(request -> request.groupName(name)
-                .description("Named in the default VPC")).groupId();
-        cleanup.register(() -> admin.deleteSecurityGroup(request -> request.groupId(target)));
-        String other = admin.createSecurityGroup(request -> request.groupName("sdk-" + UUID.randomUUID())
-                .description("Another group of the default VPC")).groupId();
-        cleanup.register(() -> admin.deleteSecurityGroup(request -> request.groupId(other)));
-        Ec2Client actor = client("""
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                  "Action":"ec2:AuthorizeSecurityGroupIngress","Resource":"%s"}]}""".formatted(arn(admin, target)));
-        IpPermission rule = IpPermission.builder().ipProtocol("tcp").fromPort(22).toPort(22)
-                .ipRanges(item -> item.cidrIp("192.0.2.0/24")).build();
+    void aGroupNamedByNameAloneIsAuthorizedByAnAllowScopedToItsArn() {
+        String target = group(NAME);
+        String other = group("other");
+        Ec2Client actor = user(allow("ec2:AuthorizeSecurityGroupIngress", arn(target)));
 
-        actor.authorizeSecurityGroupIngress(request -> request.groupName(name).ipPermissions(rule));
+        actor.authorizeSecurityGroupIngress(request -> request.groupName(NAME).ipPermissions(SSH));
 
-        assertEquals("192.0.2.0/24", describe(admin, target).ipPermissions().getFirst().ipRanges().getFirst().cidrIp());
-        denied(() -> actor.authorizeSecurityGroupIngress(request -> request.groupId(other).ipPermissions(rule)));
-        assertTrue(describe(admin, other).ipPermissions().isEmpty());
+        assertEquals("192.0.2.0/24", describe(target).ipPermissions().getFirst().ipRanges().getFirst().cidrIp());
+        refused(() -> actor.authorizeSecurityGroupIngress(request -> request.groupId(other).ipPermissions(SSH)));
+        assertTrue(describe(other).ipPermissions().isEmpty());
     }
 
     @Test
-    void aDeleteNamingAGroupByNameAloneIsAuthorizedByAnAllowScopedToItsArn() throws Exception {
-        Ec2Client admin = client(ADMIN);
-        String name = "sdk-" + UUID.randomUUID();
-        String target = admin.createSecurityGroup(request -> request.groupName(name)
-                .description("Deleted by name")).groupId();
-        String other = admin.createSecurityGroup(request -> request.groupName("sdk-" + UUID.randomUUID())
-                .description("Another group of the default VPC")).groupId();
-        cleanup.register(() -> admin.deleteSecurityGroup(request -> request.groupId(other)));
-        Ec2Client actor = client("""
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                  "Action":"ec2:DeleteSecurityGroup","Resource":"%s"}]}""".formatted(arn(admin, target)));
+    void aDeleteNamingAGroupByNameAloneIsAuthorizedByAnAllowScopedToItsArn() {
+        String target = group(NAME);
+        String other = group("other");
+        Ec2Client actor = user(allow("ec2:DeleteSecurityGroup", arn(target)));
 
-        denied(() -> actor.deleteSecurityGroup(request -> request.groupId(other)));
-        actor.deleteSecurityGroup(request -> request.groupName(name));
+        refused(() -> actor.deleteSecurityGroup(request -> request.groupId(other)));
+        actor.deleteSecurityGroup(request -> request.groupName(NAME));
 
         assertTrue(admin.describeSecurityGroups(request -> request.filters(filter -> filter.name("group-id")
                 .values(target))).securityGroups().isEmpty());
-        assertEquals(other, describe(admin, other).groupId());
+        assertEquals(other, describe(other).groupId());
     }
 
     /**
@@ -191,22 +130,16 @@ class Ec2SecurityGroupIamIntegrationTest {
      * default VPC holds under the name; a call naming another group by id is refused, and that group keeps its rule.
      */
     @Test
-    void aRevokeNamingAGroupByNameAloneIsAuthorizedByAnAllowScopedToItsArn() throws Exception {
-        Ec2Client admin = client(ADMIN);
-        String name = "sdk-" + UUID.randomUUID();
-        String target = describedGroup(admin, name);
-        String other = describedGroup(admin, "sdk-" + UUID.randomUUID());
-        Ec2Client actor = client("""
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                  "Action":"ec2:RevokeSecurityGroupIngress","Resource":"%s"}]}""".formatted(arn(admin, target)));
+    void aRevokeNamingAGroupByNameAloneIsAuthorizedByAnAllowScopedToItsArn() {
+        String target = describedGroup(NAME);
+        String other = describedGroup("other");
+        Ec2Client actor = user(allow("ec2:RevokeSecurityGroupIngress", arn(target)));
 
-        denied(() -> actor.revokeSecurityGroupIngress(request -> request.groupId(other)
-                .ipPermissions(described(22, null))));
-        actor.revokeSecurityGroupIngress(request -> request.groupName(name).ipPermissions(described(22, null)));
+        refused(() -> actor.revokeSecurityGroupIngress(request -> request.groupId(other).ipPermissions(SSH)));
+        actor.revokeSecurityGroupIngress(request -> request.groupName(NAME).ipPermissions(SSH));
 
-        assertTrue(describe(admin, target).ipPermissions().stream()
-                .noneMatch(permission -> Integer.valueOf(22).equals(permission.fromPort())));
-        assertEquals("original", description(describe(admin, other).ipPermissions(), 22));
+        assertTrue(hasNoRuleFor(target, 22));
+        assertEquals("original", description(describe(other).ipPermissions(), 22));
     }
 
     /**
@@ -216,23 +149,15 @@ class Ec2SecurityGroupIamIntegrationTest {
      */
     @Test
     void aResourceTagDenyAppliesToARevokeNamingItsGroupByName() throws Exception {
-        Ec2Client admin = client(ADMIN);
-        String name = "sdk-" + UUID.randomUUID();
-        String target = describedGroup(admin, name);
-        admin.createTags(request -> request.resources(target).tags(tag -> tag.key("Protected").value("yes")));
-        SignedIamUsers.User actor = user("""
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"ec2:*","Resource":"*"},
-                  {"Effect":"Deny","Action":"ec2:RevokeSecurityGroupIngress","Resource":"*",
-                   "Condition":{"StringEquals":{"aws:ResourceTag/Protected":"yes"}}}]}""");
-        Map<String, String> byName = new LinkedHashMap<>();
-        byName.put("GroupName", name);
-        byName.putAll(rule("IpPermissions.1.", 22, null));
+        String target = describedGroup(NAME);
+        tag(admin, "Protected", target);
+        AwsRequestSigner actor = signer(allow("ec2:*"), denyProtected("ec2:RevokeSecurityGroupIngress"));
+        Map<String, String> byName = rule(22, null);
+        byName.put("GroupName", NAME);
 
         assertEquals(403, ec2(actor, "RevokeSecurityGroupIngress", byName).statusCode());
-        assertEquals(403, ec2(actor, "RevokeSecurityGroupIngress",
-                emptyIdBeside(name, rule("IpPermissions.1.", 22, null))).statusCode());
-        assertEquals("original", description(describe(admin, target).ipPermissions(), 22));
+        assertEquals(403, ec2(actor, "RevokeSecurityGroupIngress", emptyIdBesideName(rule(22, null))).statusCode());
+        assertEquals("original", description(describe(target).ipPermissions(), 22));
     }
 
     /**
@@ -241,53 +166,35 @@ class Ec2SecurityGroupIamIntegrationTest {
      * through to the handler, which answers that the default VPC holds no such group. No group gets the rule.
      */
     @Test
-    void aNameNamingNoGroupIsNotAuthorizedAsAnotherGroup() throws Exception {
-        Ec2Client admin = client(ADMIN);
-        String target = describedGroup(admin, "sdk-" + UUID.randomUUID());
-        String missing = "sdk-missing-" + UUID.randomUUID();
+    void aNameNamingNoGroupIsNotAuthorizedAsAnotherGroup() {
+        String target = describedGroup(NAME);
         IpPermission rule = IpPermission.builder().ipProtocol("tcp").fromPort(8080).toPort(8080)
                 .ipRanges(item -> item.cidrIp("198.51.100.0/24")).build();
-        Ec2Client scoped = client("""
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                  "Action":"ec2:AuthorizeSecurityGroupIngress","Resource":"%s"}]}""".formatted(arn(admin, target)));
-        Ec2Client open = client("""
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                  "Action":"ec2:AuthorizeSecurityGroupIngress","Resource":"arn:aws:ec2:*:*:security-group/*"}]}""");
+        Ec2Client scoped = user(allow("ec2:AuthorizeSecurityGroupIngress", arn(target)));
+        Ec2Client open = user(allow("ec2:AuthorizeSecurityGroupIngress", "security-group/*"));
 
-        denied(() -> scoped.authorizeSecurityGroupIngress(request -> request.groupName(missing).ipPermissions(rule)));
-        Ec2Exception notFound = assertThrows(Ec2Exception.class, () -> open.authorizeSecurityGroupIngress(request ->
-                request.groupName(missing).ipPermissions(rule)));
+        refused(() -> scoped.authorizeSecurityGroupIngress(request -> request.groupName("missing")
+                .ipPermissions(rule)));
+        assertAwsError("InvalidGroup.NotFound", 400, () -> open.authorizeSecurityGroupIngress(request -> request
+                .groupName("missing").ipPermissions(rule)));
 
-        assertEquals(400, notFound.statusCode());
-        assertEquals("InvalidGroup.NotFound", notFound.awsErrorDetails().errorCode());
-        assertTrue(describe(admin, target).ipPermissions().stream()
-                .noneMatch(permission -> Integer.valueOf(8080).equals(permission.fromPort())));
+        assertTrue(hasNoRuleFor(target, 8080));
     }
 
     @Test
-    void aCreateNamingAGroupNameTheDefaultVpcHoldsIsCheckedOnTheNewGroupNotTheExistingOne() throws Exception {
-        Ec2Client admin = client(ADMIN);
-        String name = "sdk-" + UUID.randomUUID();
-        String existing = admin.createSecurityGroup(request -> request.groupName(name)
-                .description("Named in the default VPC")).groupId();
-        cleanup.register(() -> admin.deleteSecurityGroup(request -> request.groupId(existing)));
-        admin.createTags(request -> request.resources(existing).tags(tag -> tag.key("Protected").value("yes")));
-        String vpc = vpc(admin);
+    void aCreateNamingAGroupNameTheDefaultVpcHoldsIsCheckedOnTheNewGroupNotTheExistingOne() {
+        String existing = group(NAME);
+        tag(admin, "Protected", existing);
+        String vpc = vpc();
         // Denied on the existing group's ARN and on its tags: neither is the group a create into another VPC makes.
-        String existingArn = arn(admin, existing);
-        Ec2Client actor = client("""
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"ec2:*","Resource":"*"},
-                  {"Effect":"Deny","Action":"ec2:CreateSecurityGroup","Resource":"%s"},
-                  {"Effect":"Deny","Action":"ec2:CreateSecurityGroup","Resource":"*",
-                   "Condition":{"StringEquals":{"aws:ResourceTag/Protected":"yes"}}}]}""".formatted(existingArn));
+        Ec2Client actor = user(allow("ec2:*"), deny("ec2:CreateSecurityGroup", arn(existing)),
+                denyProtected("ec2:CreateSecurityGroup"));
 
-        String created = actor.createSecurityGroup(request -> request.vpcId(vpc).groupName(name)
+        String created = actor.createSecurityGroup(request -> request.vpcId(vpc).groupName(NAME)
                 .description("The same name in another VPC")).groupId();
-        cleanup.register(() -> admin.deleteSecurityGroup(request -> request.groupId(created)));
 
-        assertEquals(vpc, describe(admin, created).vpcId());
-        assertEquals(name, describe(admin, created).groupName());
+        assertEquals(vpc, describe(created).vpcId());
+        assertEquals(NAME, describe(created).groupName());
     }
 
     /**
@@ -297,109 +204,103 @@ class Ec2SecurityGroupIamIntegrationTest {
      */
     @Test
     void aGroupIdSentBlankBesideAGroupNameIsRefusedAsAwsRefusesIt() throws Exception {
-        Ec2Client admin = client(ADMIN);
-        String name = "sdk-" + UUID.randomUUID();
-        String target = describedGroup(admin, name);
-        SignedIamUsers.User actor = user("""
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:*","Resource":"*"}]}""");
-        String malformed = "The security-group ID &apos;&apos; is malformed";
-        String combination = "The parameter &apos;groupId&apos; may not be used in combination with &apos;groupName&apos;.";
+        String target = describedGroup(NAME);
+        AwsRequestSigner actor = signer(allow("ec2:*"));
+        String malformed = "The security-group ID '' is malformed";
+        String combination = "The parameter 'groupId' may not be used in combination with 'groupName'.";
 
-        refusedWith(ec2(actor, "AuthorizeSecurityGroupIngress", emptyIdBeside(name, rule("IpPermissions.1.", 3389,
-                null))), "InvalidGroupId.Malformed", malformed);
-        refusedWith(ec2(actor, "RevokeSecurityGroupIngress", emptyIdBeside(name, rule("IpPermissions.1.", 22, null))),
+        refusedWith(ec2(actor, "AuthorizeSecurityGroupIngress", emptyIdBesideName(rule(3389, null))),
                 "InvalidGroupId.Malformed", malformed);
-        refusedWith(ec2(actor, "DeleteSecurityGroup", emptyIdBeside(name, Map.of())), "InvalidGroupId.Malformed",
+        refusedWith(ec2(actor, "RevokeSecurityGroupIngress", emptyIdBesideName(rule(22, null))),
+                "InvalidGroupId.Malformed", malformed);
+        refusedWith(ec2(actor, "DeleteSecurityGroup", emptyIdBesideName(Map.of())), "InvalidGroupId.Malformed",
                 malformed);
-        refusedWith(ec2(actor, "UpdateSecurityGroupRuleDescriptionsIngress",
-                emptyIdBeside(name, rule("IpPermissions.1.", 22, "changed"))), "InvalidParameterCombination",
-                combination);
-        refusedWith(ec2(actor, "UpdateSecurityGroupRuleDescriptionsEgress",
-                emptyIdBeside(name, rule("IpPermissions.1.", 443, "changed"))), "InvalidParameterCombination",
-                combination);
+        refusedWith(ec2(actor, "UpdateSecurityGroupRuleDescriptionsIngress", emptyIdBesideName(rule(22, "changed"))),
+                "InvalidParameterCombination", combination);
+        refusedWith(ec2(actor, "UpdateSecurityGroupRuleDescriptionsEgress", emptyIdBesideName(rule(443, "changed"))),
+                "InvalidParameterCombination", combination);
 
-        SecurityGroup after = describe(admin, target);
-        assertEquals(1, after.ipPermissions().size());
-        assertEquals("original", description(after.ipPermissions(), 22));
-        assertEquals("original", description(after.ipPermissionsEgress(), 443));
+        assertRulesAsMade(target);
     }
 
     private static void refusedWith(Response response, String code, String message) {
-        assertEquals(400, response.statusCode(), response.asString());
-        assertTrue(response.asString().contains("<Code>" + code + "</Code>"), response.asString());
-        assertTrue(response.asString().contains(message) || response.asString().contains(message
-                .replace("&apos;", "'")), response.asString());
+        String body = response.asString();
+        assertEquals(400, response.statusCode(), body);
+        assertTrue(body.contains("<Code>" + code + "</Code>"), body);
+        assertTrue(body.replace("&apos;", "'").contains(message), body);
     }
 
     @Test
     void aGroupIdSentEmptyBesideAGroupNameIsAuthorizedAsTheGroupItNames() throws Exception {
-        Ec2Client admin = client(ADMIN);
-        String name = "sdk-" + UUID.randomUUID();
-        String target = describedGroup(admin, name);
-        SignedIamUsers.User actor = user("""
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"ec2:*","Resource":"*"},
-                  {"Effect":"Deny","Action":"ec2:*","Resource":"%s"}]}""".formatted(arn(admin, target)));
-        everyNameFormIsRefusedAndNothingChanges(admin, actor, name, target);
+        String target = describedGroup(NAME);
+        everyNameFormIsRefusedAndNothingChanges(signer(allow("ec2:*"), deny("ec2:*", arn(target))), target);
     }
 
     @Test
     void aResourceTagDenyAppliesToAGroupIdSentEmptyBesideAGroupName() throws Exception {
-        Ec2Client admin = client(ADMIN);
-        String name = "sdk-" + UUID.randomUUID();
-        String target = describedGroup(admin, name);
-        admin.createTags(request -> request.resources(target).tags(tag -> tag.key("Protected").value("yes")));
-        SignedIamUsers.User actor = user("""
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"ec2:*","Resource":"*"},
-                  {"Effect":"Deny","Action":["ec2:AuthorizeSecurityGroupIngress","ec2:DeleteSecurityGroup",
-                     "ec2:UpdateSecurityGroupRuleDescriptionsIngress","ec2:UpdateSecurityGroupRuleDescriptionsEgress"],
-                   "Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/Protected":"yes"}}}]}""");
-        everyNameFormIsRefusedAndNothingChanges(admin, actor, name, target);
+        String target = describedGroup(NAME);
+        tag(admin, "Protected", target);
+        everyNameFormIsRefusedAndNothingChanges(signer(allow("ec2:*"), denyProtected(each(
+                "ec2:AuthorizeSecurityGroupIngress", "ec2:DeleteSecurityGroup",
+                "ec2:UpdateSecurityGroupRuleDescriptionsIngress",
+                "ec2:UpdateSecurityGroupRuleDescriptionsEgress"))), target);
     }
 
     @Test
-    void aRuleDescriptionUpdateNamingAGroupByNameAloneIsAuthorizedAsTheGroupItNames() throws Exception {
-        Ec2Client admin = client(ADMIN);
-        String name = "sdk-" + UUID.randomUUID();
-        String target = describedGroup(admin, name);
-        Ec2Client scoped = client("""
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                  "Action":["ec2:UpdateSecurityGroupRuleDescriptionsIngress",
-                            "ec2:UpdateSecurityGroupRuleDescriptionsEgress"],
-                  "Resource":"%s"}]}""".formatted(arn(admin, target)));
+    void aRuleDescriptionUpdateNamingAGroupByNameAloneIsAuthorizedAsTheGroupItNames() {
+        String target = describedGroup(NAME);
         // Allowed only on the group's own ARN, so each call by name is authorized as that group, not as "*".
-        scoped.updateSecurityGroupRuleDescriptionsIngress(request -> request.groupName(name)
+        Ec2Client scoped = user(allow(each("ec2:UpdateSecurityGroupRuleDescriptionsIngress",
+                "ec2:UpdateSecurityGroupRuleDescriptionsEgress"), arn(target)));
+        scoped.updateSecurityGroupRuleDescriptionsIngress(request -> request.groupName(NAME)
                 .ipPermissions(described(22, "ingress by name")));
-        scoped.updateSecurityGroupRuleDescriptionsEgress(request -> request.groupName(name)
+        scoped.updateSecurityGroupRuleDescriptionsEgress(request -> request.groupName(NAME)
                 .ipPermissions(described(443, "egress by name")));
-        assertEquals("ingress by name", description(describe(admin, target).ipPermissions(), 22));
-        assertEquals("egress by name", description(describe(admin, target).ipPermissionsEgress(), 443));
-        Ec2Client denied = client("""
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"ec2:*","Resource":"*"},
-                  {"Effect":"Deny","Action":"ec2:*","Resource":"%s"}]}""".formatted(arn(admin, target)));
-        denied(() -> denied.updateSecurityGroupRuleDescriptionsIngress(request -> request.groupName(name)
+        assertDescriptions("ingress by name", "egress by name", target);
+        Ec2Client denied = user(allow("ec2:*"), deny("ec2:*", arn(target)));
+        refused(() -> denied.updateSecurityGroupRuleDescriptionsIngress(request -> request.groupName(NAME)
                 .ipPermissions(described(22, "changed"))));
-        denied(() -> denied.updateSecurityGroupRuleDescriptionsEgress(request -> request.groupName(name)
+        refused(() -> denied.updateSecurityGroupRuleDescriptionsEgress(request -> request.groupName(NAME)
                 .ipPermissions(described(443, "changed"))));
-        assertEquals("ingress by name", description(describe(admin, target).ipPermissions(), 22));
-        assertEquals("egress by name", description(describe(admin, target).ipPermissionsEgress(), 443));
+        assertDescriptions("ingress by name", "egress by name", target);
     }
 
     @Test
-    void aMixedTagRequestNeedsPermissionForEveryGroupBeforeAnyMutation() throws Exception {
-        Ec2Client admin = client(ADMIN);
-        String vpc = vpc(admin);
-        String target = group(admin, vpc);
-        String denied = group(admin, vpc);
-        Ec2Client actor = client("""
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                  "Action":"ec2:CreateTags","Resource":"%s"}]}""".formatted(arn(admin, target)));
-        denied(() -> actor.createTags(request -> request.resources(target, denied)
-                .tags(tag -> tag.key("Batch").value("yes"))));
-        assertTrue(describe(admin, target).tags().stream().noneMatch(tag -> tag.key().equals("Batch")));
-        assertTrue(describe(admin, denied).tags().stream().noneMatch(tag -> tag.key().equals("Batch")));
+    void aMixedTagRequestNeedsPermissionForEveryGroupBeforeAnyMutation() {
+        String vpc = vpc();
+        String target = securityGroup("target", vpc);
+        String denied = securityGroup("denied", vpc);
+        Ec2Client actor = user(allow("ec2:CreateTags", arn(target)));
+        refused(() -> tag(actor, "Batch", target, denied));
+        assertFalse(hasTag(target, "Batch"));
+        assertFalse(hasTag(denied, "Batch"));
+    }
+
+    @Test
+    void modifyingMaxRulesNeedsItsOwnActionAndTheGroupsCallerIsDeniedWithout() throws Exception {
+        String target = securityGroup("target", vpc());
+        AwsRequestSigner rulesOnly = signer(allow("ec2:AuthorizeSecurityGroupIngress"),
+                allow("ec2:AuthorizeSecurityGroupEgress"));
+        assertEquals(403, setMaxRules(rulesOnly, target));
+        assertNull(maxRulesAsDescribed(target));
+
+        assertEquals(200, setMaxRules(signer(allow("ec2:ModifySecurityGroupAttribute")), target));
+        assertEquals("5", maxRulesAsDescribed(target));
+    }
+
+    @Test
+    void resettingMaxRulesNeedsItsOwnActionAndTheGroupsCallerIsDeniedWithout() throws Exception {
+        String target = securityGroup("target", vpc());
+        Map<String, String> reset = Map.of("GroupId", target, "Attribute", "maxRules");
+        AwsRequestSigner modifyOnly = signer(allow("ec2:ModifySecurityGroupAttribute"));
+        assertEquals(200, setMaxRules(modifyOnly, target));
+
+        assertEquals(403, ec2(modifyOnly, "ResetSecurityGroupAttribute", reset).statusCode());
+        assertEquals("5", maxRulesAsDescribed(target));
+
+        assertEquals(200, ec2(signer(allow("ec2:ResetSecurityGroupAttribute")), "ResetSecurityGroupAttribute", reset)
+                .statusCode());
+        assertNull(maxRulesAsDescribed(target));
     }
 
     /**
@@ -407,26 +308,36 @@ class Ec2SecurityGroupIamIntegrationTest {
      * {@code GroupId} present but empty beside {@code GroupName}; the handlers read the empty id as absent and act
      * on the name, so IAM must evaluate the named group. Each is refused, and the group keeps its rules.
      */
-    private void everyNameFormIsRefusedAndNothingChanges(Ec2Client admin, SignedIamUsers.User actor, String name,
-                                                         String target) throws Exception {
-        Map<String, String> ingress = rule("IpPermissions.1.", 3389, null);
-        assertEquals(403, ec2(actor, "AuthorizeSecurityGroupIngress", emptyIdBeside(name, ingress)).statusCode());
+    private void everyNameFormIsRefusedAndNothingChanges(AwsRequestSigner actor, String target) throws Exception {
+        assertEquals(403, ec2(actor, "AuthorizeSecurityGroupIngress", emptyIdBesideName(rule(3389, null)))
+                .statusCode());
         assertEquals(403, ec2(actor, "UpdateSecurityGroupRuleDescriptionsIngress",
-                emptyIdBeside(name, rule("IpPermissions.1.", 22, "changed"))).statusCode());
+                emptyIdBesideName(rule(22, "changed"))).statusCode());
         assertEquals(403, ec2(actor, "UpdateSecurityGroupRuleDescriptionsEgress",
-                emptyIdBeside(name, rule("IpPermissions.1.", 443, "changed"))).statusCode());
-        assertEquals(403, ec2(actor, "DeleteSecurityGroup", emptyIdBeside(name, Map.of())).statusCode());
-        SecurityGroup after = describe(admin, target);
-        assertEquals(1, after.ipPermissions().size());
-        assertEquals("original", description(after.ipPermissions(), 22));
-        assertEquals("original", description(after.ipPermissionsEgress(), 443));
+                emptyIdBesideName(rule(443, "changed"))).statusCode());
+        assertEquals(403, ec2(actor, "DeleteSecurityGroup", emptyIdBesideName(Map.of())).statusCode());
+        assertRulesAsMade(target);
+    }
+
+    private void assertRulesAsMade(String target) {
+        assertEquals(1, describe(target).ipPermissions().size());
+        assertDescriptions("original", "original", target);
+    }
+
+    private void assertDescriptions(String ingress, String egress, String target) {
+        SecurityGroup group = describe(target);
+        assertEquals(ingress, description(group.ipPermissions(), 22));
+        assertEquals(egress, description(group.ipPermissionsEgress(), 443));
+    }
+
+    /** A group in the default VPC, where alone a group can be named by its name. */
+    private String group(String name) {
+        return securityGroup(name, null);
     }
 
     /** A group in the default VPC named {@code name}, with a described ingress rule on 22 and egress rule on 443. */
-    private String describedGroup(Ec2Client admin, String name) {
-        String target = admin.createSecurityGroup(request -> request.groupName(name)
-                .description("Named in the default VPC")).groupId();
-        cleanup.register(() -> admin.deleteSecurityGroup(request -> request.groupId(target)));
+    private String describedGroup(String name) {
+        String target = group(name);
         admin.authorizeSecurityGroupIngress(request -> request.groupId(target)
                 .ipPermissions(described(22, "original")));
         admin.authorizeSecurityGroupEgress(request -> request.groupId(target)
@@ -444,137 +355,70 @@ class Ec2SecurityGroupIamIntegrationTest {
                 .findFirst().orElseThrow().ipRanges().getFirst().description();
     }
 
-    private static Map<String, String> rule(String prefix, int port, String description) {
-        Map<String, String> members = new LinkedHashMap<>();
-        members.put(prefix + "IpProtocol", "tcp");
-        members.put(prefix + "FromPort", String.valueOf(port));
-        members.put(prefix + "ToPort", String.valueOf(port));
-        members.put(prefix + "IpRanges.1.CidrIp", "192.0.2.0/24");
+    private boolean hasNoRuleFor(String group, int port) {
+        return describe(group).ipPermissions().stream()
+                .noneMatch(permission -> Integer.valueOf(port).equals(permission.fromPort()));
+    }
+
+    private static Map<String, String> rule(int port, String description) {
+        Map<String, String> members = new LinkedHashMap<>(Map.of("IpPermissions.1.IpProtocol", "tcp",
+                "IpPermissions.1.FromPort", String.valueOf(port), "IpPermissions.1.ToPort", String.valueOf(port),
+                "IpPermissions.1.IpRanges.1.CidrIp", "192.0.2.0/24"));
         if (description != null) {
-            members.put(prefix + "IpRanges.1.Description", description);
+            members.put("IpPermissions.1.IpRanges.1.Description", description);
         }
         return members;
     }
 
-    private static Map<String, String> emptyIdBeside(String name, Map<String, String> members) {
-        Map<String, String> form = new LinkedHashMap<>();
+    private static Map<String, String> emptyIdBesideName(Map<String, String> members) {
+        Map<String, String> form = new LinkedHashMap<>(members);
         form.put("GroupId", "");
-        form.put("GroupName", name);
-        form.putAll(members);
+        form.put("GroupName", NAME);
         return form;
     }
 
-    @Test
-    void modifyingMaxRulesNeedsItsOwnActionAndTheGroupsCallerIsDeniedWithout() throws Exception {
-        SignedIamUsers.User root = user(ADMIN);
-        Ec2Client admin = client(ADMIN);
-        String target = group(admin, vpc(admin));
-        SignedIamUsers.User rulesOnly = user(RULES_ONLY);
-        assertEquals(403, ec2(rulesOnly, "ModifySecurityGroupAttribute",
-                Map.of("GroupId", target, "MaxRules", "5")).statusCode());
-        assertNull(maxRulesAsDescribed(root, target));
-
-        SignedIamUsers.User modifyOnly = user(MODIFY_ONLY);
-        assertEquals(200, ec2(modifyOnly, "ModifySecurityGroupAttribute",
-                Map.of("GroupId", target, "MaxRules", "5")).statusCode());
-        assertEquals("5", maxRulesAsDescribed(root, target));
-    }
-
-    @Test
-    void resettingMaxRulesNeedsItsOwnActionAndTheGroupsCallerIsDeniedWithout() throws Exception {
-        SignedIamUsers.User root = user(ADMIN);
-        Ec2Client admin = client(ADMIN);
-        String target = group(admin, vpc(admin));
-        SignedIamUsers.User modifyOnly = user(MODIFY_ONLY);
-        assertEquals(200, ec2(modifyOnly, "ModifySecurityGroupAttribute",
-                Map.of("GroupId", target, "MaxRules", "5")).statusCode());
-
-        assertEquals(403, ec2(modifyOnly, "ResetSecurityGroupAttribute",
-                Map.of("GroupId", target, "Attribute", "maxRules")).statusCode());
-        assertEquals("5", maxRulesAsDescribed(root, target));
-
-        SignedIamUsers.User resetOnly = user(RESET_ONLY);
-        assertEquals(200, ec2(resetOnly, "ResetSecurityGroupAttribute",
-                Map.of("GroupId", target, "Attribute", "maxRules")).statusCode());
-        assertNull(maxRulesAsDescribed(root, target));
+    private int setMaxRules(AwsRequestSigner user, String group) throws Exception {
+        return ec2(user, "ModifySecurityGroupAttribute", Map.of("GroupId", group, "MaxRules", "5")).statusCode();
     }
 
     /** The group's MaxRules as DescribeSecurityGroups reports it, or null when the group has none. */
-    private String maxRulesAsDescribed(SignedIamUsers.User admin, String group) throws Exception {
-        Response response = ec2(admin, "DescribeSecurityGroups", Map.of("GroupId.1", group));
+    private String maxRulesAsDescribed(String group) throws Exception {
+        Response response = ec2(account.signer("ec2"), "DescribeSecurityGroups", Map.of("GroupId.1", group));
         assertEquals(200, response.statusCode());
         Matcher matcher = Pattern.compile("<maxRules>(\\d+)</maxRules>").matcher(response.asString());
         return matcher.find() ? matcher.group(1) : null;
     }
 
-    private static final String RULES_ONLY = """
-            {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-              "Action":["ec2:AuthorizeSecurityGroupIngress","ec2:AuthorizeSecurityGroupEgress"],
-              "Resource":"*"}]}""";
-
-    private static final String MODIFY_ONLY = """
-            {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-              "Action":["ec2:ModifySecurityGroupAttribute"],"Resource":"*"}]}""";
-
-    private static final String RESET_ONLY = """
-            {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-              "Action":["ec2:ResetSecurityGroupAttribute"],"Resource":"*"}]}""";
-
-    /** One EC2 Query action, signed as {@code user}, with {@code parameters} sent as given, empty values too. */
-    private Response ec2(SignedIamUsers.User user, String action, Map<String, String> parameters) throws Exception {
-        String body = "Action=" + action + "&Version=2016-11-15&" + parameters.entrySet().stream()
-                .map(entry -> URLEncoder.encode(entry.getKey(), StandardCharsets.UTF_8) + "="
-                        + URLEncoder.encode(entry.getValue(), StandardCharsets.UTF_8))
-                .collect(Collectors.joining("&"));
-        return given().headers(user.signer("ec2")
-                        .headersFor("POST", endpoint, Map.of(), body.getBytes(StandardCharsets.UTF_8)))
-                .contentType("application/x-www-form-urlencoded; charset=UTF-8").body(body).post(endpoint);
+    /** One EC2 Query action, signed by {@code user}, with {@code parameters} sent as given, empty values too. */
+    private Response ec2(AwsRequestSigner user, String action, Map<String, String> parameters) throws Exception {
+        return SignedRestRequests.query(endpoint, user, action, "2016-11-15", parameters);
     }
 
-    private SignedIamUsers.User user(String policy) throws Exception {
-        SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "sg-iam-", "test", policy);
-        cleanup.register(() -> {
-            try {
-                user.close();
-            } catch (Exception error) {
-                throw new IllegalStateException("Cannot retire the owned IAM test user", error);
-            }
-        });
-        return user;
+    private AwsRequestSigner signer(String... statements) {
+        return account.userSigner("ec2", policy(statements));
     }
 
-    private Ec2Client client(String policy) throws Exception {
-        SignedIamUsers.User user = user(policy);
-        Ec2Client client = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()))).build();
-        cleanup.register(client::close);
-        return client;
+    private static String denyProtected(String action) {
+        return deny(action, "*", "StringEquals", PROTECTED, "yes");
     }
 
-    private String vpc(Ec2Client client) {
-        String id = client.createVpc(request -> request.cidrBlock("10.41.0.0/16")).vpc().vpcId();
-        cleanup.register(() -> client.deleteVpc(request -> request.vpcId(id)));
-        return id;
+    private String vpc() {
+        return admin.createVpc(request -> request.cidrBlock("10.41.0.0/16")).vpc().vpcId();
     }
 
-    private String group(Ec2Client client, String vpc) {
-        String id = client.createSecurityGroup(request -> request.vpcId(vpc).groupName("sdk-" + UUID.randomUUID())
-                .description("Scoped SDK authorization")).groupId();
-        cleanup.register(() -> client.deleteSecurityGroup(request -> request.groupId(id)));
-        return id;
+    private static void tag(Ec2Client user, String key, String... groups) {
+        user.createTags(request -> request.resources(groups).tags(tag -> tag.key(key).value("yes")));
     }
 
-    private SecurityGroup describe(Ec2Client client, String group) {
-        return client.describeSecurityGroups(request -> request.groupIds(group)).securityGroups().getFirst();
+    private boolean hasTag(String group, String key) {
+        return describe(group).tags().stream().anyMatch(tag -> tag.key().equals(key));
     }
 
-    private String arn(Ec2Client client, String group) {
-        return "arn:aws:ec2:us-east-1:" + describe(client, group).ownerId() + ":security-group/" + group;
+    private SecurityGroup describe(String group) {
+        return admin.describeSecurityGroups(request -> request.groupIds(group)).securityGroups().getFirst();
     }
 
-    private void denied(Runnable action) {
-        assertEquals(403, assertThrows(Ec2Exception.class, action::run).statusCode());
+    private String arn(String group) {
+        return "arn:aws:ec2:us-east-1:" + account.id() + ":security-group/" + group;
     }
 }

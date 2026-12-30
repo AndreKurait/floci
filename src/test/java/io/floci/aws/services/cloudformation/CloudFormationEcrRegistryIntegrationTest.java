@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ecr.EcrClient;
 import software.amazon.awssdk.services.ecr.model.EncryptionType;
 import software.amazon.awssdk.services.ecr.model.ImageTagMutability;
+import software.amazon.awssdk.services.ecr.model.ImageTagMutabilityExclusionFilter;
 import software.amazon.awssdk.services.ecr.model.PullThroughCacheRule;
 import software.amazon.awssdk.services.ecr.model.PullThroughCacheRuleNotFoundException;
 import software.amazon.awssdk.services.ecr.model.RCTAppliedFor;
@@ -126,14 +127,19 @@ class CloudFormationEcrRegistryIntegrationTest {
     @Test
     void aCreationTemplateIsMadeChangedReplacedAndRemovedWithTheStack() {
         String before = "\"AppliedFor\": [\"REPLICATION\"], \"Description\": \"before\","
-                + "\"ImageTagMutability\": \"IMMUTABLE\", \"RepositoryPolicy\": \"{}\", \"LifecyclePolicy\": \"{}\","
+                + "\"ImageTagMutability\": \"IMMUTABLE_WITH_EXCLUSION\", \"ImageTagMutabilityExclusionFilters\": ["
+                + "{\"ImageTagMutabilityExclusionFilterType\": \"WILDCARD\","
+                + " \"ImageTagMutabilityExclusionFilterValue\": \"dev-*\"}],"
+                + "\"RepositoryPolicy\": \"{}\", \"LifecyclePolicy\": \"{}\","
                 + "\"CustomRoleArn\": \"arn:aws:iam::000000000000:role/ecr\","
                 + "\"EncryptionConfiguration\": {\"EncryptionType\": \"KMS\"},"
                 + "\"ResourceTags\": [{\"Key\": \"stage\", \"Value\": \"old\"}]";
         CfnStackWaits.createStack(cfn, stackName, template(creationTemplate(id, before), ""), "CREATE_COMPLETE");
         RepositoryCreationTemplate made = creationTemplates(id).getFirst();
         assertEquals("before", made.description());
-        assertEquals(ImageTagMutability.IMMUTABLE, made.imageTagMutability());
+        assertEquals(ImageTagMutability.IMMUTABLE_WITH_EXCLUSION, made.imageTagMutability());
+        assertEquals(List.of(ImageTagMutabilityExclusionFilter.builder().filterType("WILDCARD").filter("dev-*").build()),
+                made.imageTagMutabilityExclusionFilters());
         assertEquals(EncryptionType.KMS, made.encryptionConfiguration().encryptionType());
         assertEquals("arn:aws:iam::000000000000:role/ecr", made.customRoleArn());
         assertEquals("stage", made.resourceTags().getFirst().key());
@@ -151,6 +157,7 @@ class CloudFormationEcrRegistryIntegrationTest {
         assertNull(updated.repositoryPolicy());
         assertNull(updated.lifecyclePolicy());
         assertEquals(ImageTagMutability.MUTABLE, updated.imageTagMutability());
+        assertEquals(List.of(), updated.imageTagMutabilityExclusionFilters());
         assertEquals(EncryptionType.AES256, updated.encryptionConfiguration().encryptionType());
         assertEquals(List.of(), updated.resourceTags());
 

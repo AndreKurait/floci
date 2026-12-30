@@ -1140,6 +1140,72 @@ class VpcPublicPeerRoutingTest {
     }
 
     @Test
+    void theRestOfInterfacesThatHaveLeftIsGivenUpInOnePassOrInNone() {
+        frontend("zone-a", 2);
+        frontend("zone-b", 3);
+        frontend("peer", 9);
+        manager.prepareNamespaceRemovals(Set.of("zone-a", "zone-b"));
+        missing("zone-a");
+        missing("zone-b");
+        clearInvocations(ec2);
+
+        manager.unregisterRest(ACCOUNT, REGION, List.of("zone-a", "zone-b"));
+
+        assertEquals(1, passes());
+        assertTrue(manager.publicAddress(ACCOUNT, REGION, "zone-a").isEmpty());
+        assertTrue(manager.publicAddress(ACCOUNT, REGION, "zone-b").isEmpty());
+        manager.unregisterRest(ACCOUNT, REGION, List.of("zone-a", "zone-b"));
+        assertEquals(1, passes(), "nothing is left to give up");
+    }
+
+    @Test
+    void anInterfaceWithNothingLeftDoesNotWaitForThePassInProgress() throws Exception {
+        frontend("zone-a", 2);
+        admit("peer", 9, true);
+        manager.prepareNamespaceRemovals(Set.of("zone-a"));
+        missing("zone-a");
+        manager.unregisterAll(List.of("zone-a"));
+        gateway.setAttachments(List.of());
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecCreateCmd exec = docker.execCreateCmd("peer");
+        when(docker.execCreateCmd("peer")).thenAnswer(invocation -> {
+            writing.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return exec;
+        });
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread writer = reconcileInBackground(failure);
+        try {
+            assertTrue(writing.await(5, TimeUnit.SECONDS));
+            CompletableFuture.runAsync(() -> manager.unregisterRest(ACCOUNT, REGION, List.of("zone-a")),
+                    Thread::startVirtualThread).get(2, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            writer.join(5000);
+        }
+        assertFalse(writer.isAlive());
+        assertNull(failure.get());
+    }
+
+    @Test
+    void theRestOfAnInterfaceWaitsForAPassAfterTheOneThatWasToTakeItsRoutesAwayFailed() {
+        frontend("zone-a", 2);
+        frontend("peer", 9);
+        manager.prepareNamespaceRemovals(Set.of("zone-a"));
+        missing("zone-a");
+        when(ec2.describeInternetGateways(REGION, List.of(), Map.of()))
+                .thenThrow(new IllegalStateException("topology unavailable")).thenReturn(List.of(gateway));
+        assertThrows(IllegalStateException.class, () -> manager.unregisterAll(List.of("zone-a")));
+        assertFalse(latest("peer").contains("accept"));
+
+        manager.unregisterRest(ACCOUNT, REGION, List.of("zone-a"));
+
+        assertTrue(latest("peer").contains("accept"), "the next pass is written before the interface is free");
+        assertFalse(latest("peer").contains("198.51.100.1 "));
+    }
+
+    @Test
     void oneFrontendThatIsStillThereKeepsItsAddressWhileTheOthersLeave() {
         frontend("zone-a", 2);
         frontend("zone-b", 3);

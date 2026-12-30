@@ -3,17 +3,13 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.ec2.model.SecurityGroup;
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.AddPrefixListEntry;
-import software.amazon.awssdk.services.ec2.model.Filter;
 import software.amazon.awssdk.services.ec2.model.IpPermission;
 import software.amazon.awssdk.services.ec2.model.IpRange;
 import software.amazon.awssdk.services.ec2.model.ManagedPrefixList;
@@ -43,52 +39,38 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class Ec2RamSharedPrefixListIntegrationTest {
 
     private static final String REGION = "us-east-1";
-    /** None of these is in an organization: a list is shared with any account, unlike a subnet. */
-    private static final String OWNER = "919191919101";
-    private static final String CONSUMER = "919191919102";
-    private static final String STRANGER = "919191919103";
     private static final String NOT_FOUND = "InvalidPrefixListID.NotFound";
 
     @Inject
     Ec2Service service;
 
+    /** None of these is in an organization: a list is shared with any account, unlike a subnet. */
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount owner = new TestAccount();
 
-    private Ec2Client ownerEc2;
-    private Ec2Client consumerEc2;
-    private Ec2Client strangerEc2;
-    private RamClient ownerRam;
-    private RamClient consumerRam;
+    @RegisterExtension
+    final TestAccount consumer = new TestAccount();
 
-    @BeforeEach
-    void clients() {
-        ownerEc2 = AwsTestClients.create(Ec2Client.builder(), OWNER, Region.US_EAST_1);
-        consumerEc2 = AwsTestClients.create(Ec2Client.builder(), CONSUMER, Region.US_EAST_1);
-        strangerEc2 = AwsTestClients.create(Ec2Client.builder(), STRANGER, Region.US_EAST_1);
-        ownerRam = AwsTestClients.create(RamClient.builder(), OWNER, Region.US_EAST_1);
-        consumerRam = AwsTestClients.create(RamClient.builder(), CONSUMER, Region.US_EAST_1);
-        cleanup.register(() -> {
-            ownerEc2.close();
-            consumerEc2.close();
-            strangerEc2.close();
-            ownerRam.close();
-            consumerRam.close();
-        });
-    }
+    @RegisterExtension
+    final TestAccount stranger = new TestAccount();
+
+    private final Ec2Client ownerEc2 = owner.client(Ec2Client.builder());
+    private final Ec2Client consumerEc2 = consumer.client(Ec2Client.builder());
+    private final Ec2Client strangerEc2 = stranger.client(Ec2Client.builder());
+    private final RamClient ownerRam = owner.client(RamClient.builder());
+    private final RamClient consumerRam = consumer.client(RamClient.builder());
 
     @Test
     void anAcceptedShareShowsTheListAsItsOwnersWithItsRangesAndWithoutItsTags() {
         String list = ownersList();
         assertAwsError(NOT_FOUND, 400, () -> describe(consumerEc2, list));
         String share = shareWithConsumer(list);
-        cleanup.register(() -> ownerRam.deleteResourceShare(request -> request.resourceShareArn(share)));
         accept(share);
 
         ManagedPrefixList seen = describe(consumerEc2, list);
 
-        assertEquals(OWNER, seen.ownerId());
-        assertEquals(AwsArnUtils.Arn.of("ec2", REGION, OWNER, "prefix-list/" + list).toString(),
+        assertEquals(owner.id(), seen.ownerId());
+        assertEquals(AwsArnUtils.Arn.of("ec2", REGION, owner.id(), "prefix-list/" + list).toString(),
                 seen.prefixListArn());
         assertEquals("shared-ranges", seen.prefixListName());
         assertEquals("IPv4", seen.addressFamily());
@@ -100,26 +82,23 @@ class Ec2RamSharedPrefixListIntegrationTest {
         assertEquals(1, consumerEc2.describeManagedPrefixLists(request -> request.maxResults(100)).prefixLists()
                 .stream().filter(each -> list.equals(each.prefixListId())).count());
         assertEquals(List.of(list), ids(consumerEc2.describeManagedPrefixLists(request -> request
-                .filters(Filter.builder().name("owner-id").values(OWNER).build())).prefixLists()));
+                .filters(filter -> filter.name("owner-id").values(owner.id()))).prefixLists()));
         assertEquals(List.of(), ids(consumerEc2.describeManagedPrefixLists(request -> request
-                .filters(Filter.builder().name("owner-id").values(CONSUMER).build())).prefixLists()));
+                .filters(filter -> filter.name("owner-id").values(consumer.id()))).prefixLists()));
         assertEquals(List.of(), ids(consumerEc2.describeManagedPrefixLists(request -> request
-                .filters(Filter.builder().name("tag:env").values("prod").build())).prefixLists()));
+                .filters(filter -> filter.name("tag:env").values("prod"))).prefixLists()));
         assertEquals(List.of(list), ids(ownerEc2.describeManagedPrefixLists(request -> request
-                .filters(Filter.builder().name("tag:env").values("prod").build())).prefixLists()));
+                .filters(filter -> filter.name("tag:env").values("prod"))).prefixLists()));
     }
 
     @Test
     void anAccountTheShareDoesNotNameSeesNothingOfIt() {
-        String list = ownersList();
-        String share = shareWithConsumer(list);
-        cleanup.register(() -> ownerRam.deleteResourceShare(request -> request.resourceShareArn(share)));
-        accept(share);
+        String list = sharedList();
 
         assertAwsError(NOT_FOUND, 400, () -> describe(strangerEc2, list));
         assertAwsError(NOT_FOUND, 400, () -> entries(strangerEc2, list));
         assertEquals(List.of(), ids(strangerEc2.describeManagedPrefixLists(request -> request
-                .filters(Filter.builder().name("owner-id").values(OWNER).build())).prefixLists()));
+                .filters(filter -> filter.name("owner-id").values(owner.id()))).prefixLists()));
     }
 
     @Test
@@ -140,10 +119,7 @@ class Ec2RamSharedPrefixListIntegrationTest {
 
     @Test
     void aChangeOfTheOwnerShowsToTheAccountItIsSharedWith() {
-        String list = ownersList();
-        String share = shareWithConsumer(list);
-        cleanup.register(() -> ownerRam.deleteResourceShare(request -> request.resourceShareArn(share)));
-        accept(share);
+        String list = sharedList();
 
         ownerEc2.modifyManagedPrefixList(request -> request.prefixListId(list).currentVersion(1L)
                 .addEntries(AddPrefixListEntry.builder().cidr("172.16.0.0/12").description("vpn").build())
@@ -155,10 +131,7 @@ class Ec2RamSharedPrefixListIntegrationTest {
 
     @Test
     void anAccountTheListIsSharedWithNeverChangesDeletesOrTagsIt() {
-        String list = ownersList();
-        String share = shareWithConsumer(list);
-        cleanup.register(() -> ownerRam.deleteResourceShare(request -> request.resourceShareArn(share)));
-        accept(share);
+        String list = sharedList();
 
         assertAwsError(NOT_FOUND, 400, () -> consumerEc2.modifyManagedPrefixList(request -> request
                 .prefixListId(list).addEntries(AddPrefixListEntry.builder().cidr("172.16.0.0/12").build())));
@@ -175,16 +148,15 @@ class Ec2RamSharedPrefixListIntegrationTest {
         assertEquals(List.of("env=prod"), tagsOf(kept));
         assertEquals(List.of("10.0.0.0/8 corporate", "192.168.0.0/16 lab"), entries(ownerEc2, list));
         // What the account was refused left no copy of the list in its own account.
-        assertEquals(OWNER, describe(consumerEc2, list).ownerId());
+        assertEquals(owner.id(), describe(consumerEc2, list).ownerId());
         assertEquals(List.of(), ids(consumerEc2.describeManagedPrefixLists(request -> request
-                .filters(Filter.builder().name("owner-id").values(CONSUMER).build())).prefixLists()));
+                .filters(filter -> filter.name("owner-id").values(consumer.id()))).prefixLists()));
     }
 
     @Test
     void aRuleOfTheAccountsGroupNamesTheListOnlyWhileItIsSharedWithTheAccount() {
         String list = ownersList();
         String share = shareWithConsumer(list);
-        cleanup.register(() -> ownerRam.deleteResourceShare(request -> request.resourceShareArn(share)));
         String group = groupOf(consumerEc2);
         String strangersGroup = groupOf(strangerEc2);
 
@@ -203,7 +175,6 @@ class Ec2RamSharedPrefixListIntegrationTest {
     void aRuleKeepsNamingTheListWhenTheShareEnded() {
         String list = ownersList();
         String share = shareWithConsumer(list);
-        cleanup.register(() -> ownerRam.deleteResourceShare(request -> request.resourceShareArn(share)));
         accept(share);
         String group = groupOf(consumerEc2);
         consumerEc2.authorizeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(httpsFrom(list)));
@@ -227,26 +198,24 @@ class Ec2RamSharedPrefixListIntegrationTest {
     void theFirewallOfTheAccountReadsTheLatestRangesOfTheListAndAfterTheShareEnded() {
         String list = ownersList();
         String share = shareWithConsumer(list);
-        cleanup.register(() -> ownerRam.deleteResourceShare(request -> request.resourceShareArn(share)));
         accept(share);
         String group = groupOf(consumerEc2);
         consumerEc2.authorizeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(httpsFrom(list)));
-        assertEquals(Map.of(list, List.of("10.0.0.0/8", "192.168.0.0/16")), rangesTheFirewallOf(CONSUMER, group));
+        assertEquals(Map.of(list, List.of("10.0.0.0/8", "192.168.0.0/16")), rangesTheFirewallOf(consumer.id(), group));
 
         ownerEc2.modifyManagedPrefixList(request -> request.prefixListId(list).currentVersion(1L)
                 .addEntries(AddPrefixListEntry.builder().cidr("172.16.0.0/12").description("vpn").build())
                 .removeEntries(RemovePrefixListEntry.builder().cidr("192.168.0.0/16").build()));
-        assertEquals(Map.of(list, List.of("10.0.0.0/8", "172.16.0.0/12")), rangesTheFirewallOf(CONSUMER, group));
+        assertEquals(Map.of(list, List.of("10.0.0.0/8", "172.16.0.0/12")), rangesTheFirewallOf(consumer.id(), group));
 
         ownerRam.deleteResourceShare(request -> request.resourceShareArn(share));
-        assertEquals(Map.of(list, List.of("10.0.0.0/8", "172.16.0.0/12")), rangesTheFirewallOf(CONSUMER, group));
+        assertEquals(Map.of(list, List.of("10.0.0.0/8", "172.16.0.0/12")), rangesTheFirewallOf(consumer.id(), group));
     }
 
     @Test
     void theOwnerCannotDeleteAListThatAGroupOfAnotherAccountNames() {
         String list = ownersList();
         String share = shareWithConsumer(list);
-        cleanup.register(() -> ownerRam.deleteResourceShare(request -> request.resourceShareArn(share)));
         accept(share);
         String group = groupOf(consumerEc2);
         consumerEc2.authorizeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(httpsFrom(list)));
@@ -265,10 +234,7 @@ class Ec2RamSharedPrefixListIntegrationTest {
 
     @Test
     void theOwnerCannotGrowAListPastTheRuleQuotaOfAGroupOfAnotherAccount() {
-        String list = ownersList();
-        String share = shareWithConsumer(list);
-        cleanup.register(() -> ownerRam.deleteResourceShare(request -> request.resourceShareArn(share)));
-        accept(share);
+        String list = sharedList();
         String group = groupOf(consumerEc2);
         consumerEc2.authorizeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(httpsFrom(list)));
 
@@ -281,24 +247,30 @@ class Ec2RamSharedPrefixListIntegrationTest {
         assertEquals(100, describe(ownerEc2, list).maxEntries());
     }
 
-    /** The owner's list, tagged, with two ranges, and the delete that goes with it. */
+    /** The owner's list, tagged, with two ranges. */
     private String ownersList() {
-        String list = ownerEc2.createManagedPrefixList(request -> request.prefixListName("shared-ranges")
+        return ownerEc2.createManagedPrefixList(request -> request.prefixListName("shared-ranges")
                 .addressFamily("IPv4").maxEntries(5)
                 .entries(AddPrefixListEntry.builder().cidr("10.0.0.0/8").description("corporate").build(),
                         AddPrefixListEntry.builder().cidr("192.168.0.0/16").description("lab").build())
                 .tagSpecifications(TagSpecification.builder().resourceType(ResourceType.PREFIX_LIST)
                         .tags(Tag.builder().key("env").value("prod").build()).build()))
                 .prefixList().prefixListId();
-        cleanup.register(() -> ownerEc2.deleteManagedPrefixList(request -> request.prefixListId(list)));
-        return list;
     }
 
     /** A share of the list with the consumer's account, which is outside the owner's organization: an invitation. */
     private String shareWithConsumer(String list) {
         return ownerRam.createResourceShare(request -> request.name("pl-" + UUID.randomUUID())
-                .principals(CONSUMER).resourceArns(AwsArnUtils.Arn.of("ec2", REGION, OWNER, "prefix-list/" + list)
-                        .toString()).allowExternalPrincipals(true)).resourceShare().resourceShareArn();
+                .principals(consumer.id()).resourceArns(AwsArnUtils.Arn.of("ec2", REGION, owner.id(),
+                        "prefix-list/" + list).toString()).allowExternalPrincipals(true))
+                .resourceShare().resourceShareArn();
+    }
+
+    /** A list of the owner's that the consumer has accepted the share of. */
+    private String sharedList() {
+        String list = ownersList();
+        accept(shareWithConsumer(list));
+        return list;
     }
 
     private void accept(String share) {
@@ -308,12 +280,10 @@ class Ec2RamSharedPrefixListIntegrationTest {
                 .clientToken(UUID.randomUUID().toString()));
     }
 
-    /** A group of the client's account in its default VPC, which goes with the test. */
+    /** A group of the client's account in its default VPC. */
     private String groupOf(Ec2Client client) {
-        String group = client.createSecurityGroup(request -> request.groupName("uses-" + UUID.randomUUID())
+        return client.createSecurityGroup(request -> request.groupName("uses-" + UUID.randomUUID())
                 .description("uses the list")).groupId();
-        cleanup.register(() -> client.deleteSecurityGroup(request -> request.groupId(group)));
-        return group;
     }
 
     private static IpPermission httpsFrom(String list) {

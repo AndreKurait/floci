@@ -47,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
@@ -159,19 +160,27 @@ class Gen3BackendControllerTest {
     void theSignInServerIsToldTheCheckedAddressAlone(String query) {
         settings("{\"platform\":{\"hostedUi\":{\"enabled\":true}}}");
         hosts("shop.amplify.app", "preview");
-        when(auth.answer(any(), any(), any(), any())).thenAnswer(call -> Response.ok());
+        when(auth.answer(any(), any(), any(), any(), anyBoolean())).thenAnswer(call -> Response.ok());
         String site = inLink("https://shop.amplify.app/a");
 
         ask("GET", "/auth/ui/return?key=current&error=a%26to%3Db&" + query.replace("SITE", site)
                 .replace("OTHER", inLink("https://other.test/")), Map.of());
 
         ArgumentCaptor<Call> asked = ArgumentCaptor.captor();
-        verify(auth).answer(any(), asked.capture(), any(), eq(List.of("https://shop.amplify.app")));
+        verify(auth).answer(any(), asked.capture(), any(), eq(List.of("https://shop.amplify.app")), eq(false));
         assertTrue(asked.getValue().uri().startsWith("/auth/ui/return?key=current&"));
         Map<String, List<String>> told = new QueryStringDecoder(asked.getValue().uri()).parameters();
         assertEquals(List.of("to"), told.keySet().stream().filter("to"::equalsIgnoreCase).toList());
         assertEquals(List.of(site), told.get("to"));
         assertEquals(List.of("a&to=b"), told.get("error"));
+    }
+
+    @Test
+    void aSignatureActsForAnAdmin() {
+        when(auth.answer(any(), any(), any(), any(), anyBoolean())).thenAnswer(call -> Response.ok());
+
+        ask("GET", "/auth/admin/list-users", Map.of("Authorization", SIGNED));
+        verify(auth).answer(any(), any(), any(), any(), eq(true));
     }
 
     private static String inLink(String address) {
@@ -214,14 +223,14 @@ class Gen3BackendControllerTest {
     void theSignInLearnsWhichOriginsAreSitesOfTheEnvironment() {
         hosts("shop.amplify.app", "preview");
         hosts("prod.amplify.app", "production");
-        when(auth.answer(any(), any(), any(), any())).thenAnswer(call -> Response.ok());
+        when(auth.answer(any(), any(), any(), any(), anyBoolean())).thenAnswer(call -> Response.ok());
 
         ask("POST", "/auth/sign-in/email", Map.of("apikey", "current", "Origin", "https://prod.amplify.app"),
                 "{\"callbackURL\":\"https://shop.amplify.app/in?a=b\",\"redirectTo\":\"/here\"}");
-        verify(auth).answer(any(), any(), any(), eq(List.of("https://shop.amplify.app")));
+        verify(auth).answer(any(), any(), any(), eq(List.of("https://shop.amplify.app")), eq(false));
 
         ask("POST", "/auth/sign-out", Map.of("apikey", "current", "Origin", "https://example.com"), "no JSON");
-        verify(auth).answer(any(), any(), any(), eq(List.of()));
+        verify(auth).answer(any(), any(), any(), eq(List.of()), eq(false));
     }
 
     @ParameterizedTest
@@ -230,7 +239,7 @@ class Gen3BackendControllerTest {
         "GET, /auth/callback/google?code=c, 200", "POST, /auth/callback/apple, 200", "POST, /auth/opened, 401",
         "POST, /auth/reset-password/t, 401", "GET, /auth/get-session, 401"})
     void whatABrowserIsSentToNeedsNoKey(String method, String uri, int status) {
-        when(auth.answer(any(), any(), any(), any())).thenAnswer(call -> Response.ok());
+        when(auth.answer(any(), any(), any(), any(), anyBoolean())).thenAnswer(call -> Response.ok());
 
         assertEquals(status, ask(method, uri, Map.of()).getStatus());
     }
@@ -271,23 +280,24 @@ class Gen3BackendControllerTest {
         assertEquals(404, ask("GET", "/other", Map.of("Authorization", SIGNED)).getStatus());
 
         when(requestContext.getAccountId()).thenReturn("111111111111");
-        forbidden("The identity that signed the request is not of the account of the backend.");
+        forbidden("/rest/notes", "The identity that signed the request is not of the account of the backend.");
     }
 
-    @Test
-    void aSignerThatMayNotConnectToTheBranchIsForbidden() {
+    @ParameterizedTest
+    @ValueSource(strings = {"/rest/notes", "/auth/admin/list-users"})
+    void aSignerThatMayNotConnectToTheBranchIsForbidden(String path) {
         when(iamEnforcement.signedCallerRefusal(SIGNED, "amplifygen3:Connect", "arn", Map.of()))
                 .thenReturn(Optional.of(new IamEnforcementFilter.CallerRefusal("caller", null, "not authorized")))
                 .thenThrow(new AwsException("UnrecognizedClientException", "invalid token", 403))
                 .thenThrow(new AwsException("InternalFailure", "storage", 500));
 
-        forbidden("not authorized");
-        forbidden("invalid token");
-        assertThrows(AwsException.class, () -> ask("GET", "/rest/notes", Map.of("Authorization", SIGNED)));
+        forbidden(path, "not authorized");
+        forbidden(path, "invalid token");
+        assertThrows(AwsException.class, () -> ask("GET", path, Map.of("Authorization", SIGNED)));
     }
 
-    private void forbidden(String message) {
-        Response refused = ask("GET", "/rest/notes", Map.of("Authorization", SIGNED));
+    private void forbidden(String path, String message) {
+        Response refused = ask("GET", path, Map.of("Authorization", SIGNED));
         assertEquals(403, refused.getStatus());
         assertEquals("{\"code\":\"FORBIDDEN\",\"message\":\"" + message
                 + "\",\"details\":null,\"hint\":null}", refused.getEntity());

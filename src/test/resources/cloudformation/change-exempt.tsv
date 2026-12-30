@@ -114,9 +114,7 @@ AWS::Logs::LogStream	update not yet on the engine's changes (#6606)
 AWS::Logs::MetricFilter	update not yet on the engine's changes (#6606)
 AWS::Logs::SubscriptionFilter	compares group/name identity and tracks owned mutations; replacement deletes the old filter before creation
 AWS::RDS::DBCluster	update not yet on the engine's changes (#6606)
-AWS::RDS::DBClusterParameterGroup	update not yet on the engine's changes (#6606)
 AWS::RDS::DBInstance	update not yet on the engine's changes (#6606)
-AWS::RDS::DBParameterGroup	update not yet on the engine's changes (#6606)
 AWS::RDS::DBSubnetGroup	update not yet on the engine's changes (#6606)
 AWS::Redshift::Cluster	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Redshift::ClusterParameterGroup	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work

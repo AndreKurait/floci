@@ -100,6 +100,43 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertEquals(2, done.size(), done.toString());
     }
 
+    /** The request that makes a resource is decided on its name, so there is one name and it has one spelling. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"Name\": \"one\", \"name\": \"two\", \"Scope\": \"REGIONAL\"}",
+            "{\"name\": \"two\", \"Name\": \"one\", \"Scope\": \"REGIONAL\"}",
+            "{\"NAME\": \"two\", \"Scope\": \"REGIONAL\"}"})
+    void aPropertyInAnotherSpellingIsNotTakenForADecision(String properties) {
+        String refused = "The type has no property " + (properties.contains("NAME") ? "NAME" : "name");
+        assertRefused(create(allowed("*"), properties), refused);
+        assertRefused(update(allowed("*"), properties), refused);
+        gone = true;
+        assertRefused(update(allowed("*"), properties), refused);
+        assertEquals(List.of(), done);
+        gone = false;
+        assertAllowed(create(CfnResourceAccesses.unchecked(), properties));
+        assertAllowed(update(CfnResourceAccesses.unchecked(), properties));
+    }
+
+    /** What a stack holds from before stays: an update leaves it, a rollback puts it back and a delete takes it. */
+    @Test
+    void aStoredPropertyInAnotherSpellingIsLeftPutBackAndDeleted() {
+        String stored = PRIOR.replace("}", ", \"description\": \"a\", \"scope\": \"REGIONAL\"}");
+        assertAllowed(update(allowed("sts:GetCallerIdentity"), stored, stored));
+        assertEquals(List.of(), done);
+        assertRefused(update(allowed("*"), stored, stored.replace("\"a\"", "\"b\"")), "no property");
+        assertEquals(List.of(), done);
+
+        StackResource corrected = update(allowed(UPDATE), stored, DESCRIBED);
+        assertAllowed(corrected);
+        rollback(allowed(UPDATE), corrected);
+        done.clear();
+        assertAllowed(dispatcher(allowed(UPDATE)).provisionPreviousProperties(corrected, mapper.readTree(stored),
+                engine(), REGION, ACCOUNT, "stack", event -> { }, mapper.readTree(DESCRIBED), null, null, engine()));
+        assertEquals(List.of("provision one"), done);
+        dispatcher(allowed(DELETE)).delete(corrected, REGION);
+        assertEquals(List.of("provision one", "delete one"), done);
+    }
+
     private static CfnResourceAccess creatingGroups(String name) {
         return CfnResourceAccesses.enforcing("""
                 {"Statement": [{"Effect": "Allow", "Action": "wafv2:CreateRuleGroup", "Resource": "%s"},

@@ -22,15 +22,20 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.iam.StsPolicyArnRefusalsIntegrationTest.NOT_A_POLICY;
+import static io.floci.aws.services.iam.StsPolicyArnRefusalsIntegrationTest.NO_SUCH_POLICY;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class StsSessionPoliciesTest {
     private static final String ACCOUNT = "111122223333";
+    private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/example";
     private static final String ARN = "arn:aws:iam::" + ACCOUNT + ":policy/path/limited";
+    private static final String FOREIGN = "arn:aws:iam::999988887777:policy/foreign";
     private static final String ALLOW = "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"iam:ListRoles\",\"Resource\":\"*\"}}";
     private static final String NO_STATEMENT = "Syntax error at position (-1,-1)";
     private static final String UNEXPECTED_T = "Unexpected IOException: Unexpected character ('t' (code 116)): was "
@@ -52,50 +57,50 @@ class StsSessionPoliciesTest {
         params.putSingle("Policy", ALLOW);
         params.putSingle("PolicyArns.member.1.arn", ARN);
         params.putSingle("PolicyArns.member.3.arn", ARN + "2");
-        when(iam.sessionPolicyDocument(ACCOUNT, ARN)).thenReturn(
-                "{\"Statement\":[{\"Effect\":\"Deny\",\"Action\":\"iam:ListRoles\",\"Resource\":\"*\"}]}");
-        when(iam.sessionPolicyDocument(ACCOUNT, ARN + "2")).thenReturn(ALLOW);
+        when(iam.sessionPolicyDocument(ROLE, ARN)).thenReturn(Optional.of(
+                "{\"Statement\":[{\"Effect\":\"Deny\",\"Action\":\"iam:ListRoles\",\"Resource\":\"*\"}]}"));
+        when(iam.sessionPolicyDocument(ROLE, ARN + "2")).thenReturn(Optional.of(ALLOW));
         StsSessionPolicies.Resolved combined = resolve();
         assertEquals(ALLOW, combined.inline());
         assertEquals(2, combined.managedArns().size());
         assertEquals(List.of(ARN, ARN + "2"), combined.managedArns());
-        verify(iam).sessionPolicyDocument(ACCOUNT, ARN);
-        verify(iam).sessionPolicyDocument(ACCOUNT, ARN + "2");
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"", "not-an-arn", "arn:aws:iam::999988887777:policy/foreign",
-            "arn:aws-cn:iam::111122223333:policy/foreign", "arn:aws:iam:us-east-1:111122223333:policy/regional",
-            "arn:aws:iam::111122223333:role/wrong", "arn:aws:s3::111122223333:policy/wrong"})
-    void invalidOwnerPartitionOrShapeNeverResolvesPolicy(String arn) {
-        params.putSingle("PolicyArns.member.1.arn", arn);
-        assertEquals("ValidationError", assertThrows(AwsException.class, this::resolve).getErrorCode());
-        verifyNoInteractions(iam);
+        verify(iam).sessionPolicyDocument(ROLE, ARN);
+        verify(iam).sessionPolicyDocument(ROLE, ARN + "2");
     }
 
     /**
      * AWS's own answers, as its evaluation suite records them in wire/sts/assume-role-policy-arn-length-bounds.json
-     * and wire/sts/assume-role-policy-arns-arn-character-pattern.json.
+     * and wire/sts/assume-role-policy-arns-arn-character-pattern.json. A policy another account has is none to the role.
      */
     @ParameterizedTest
-    @CsvSource({
-            "arn:aws:iam::aws:pol, At least one ARN in the request is not an IAM Managed Policy ARN.",
-            "arn:aws:iam::111122223333:policy/limited\u0084, At least one Policy ARN in the PolicyArns parameter does "
-                    + "not match an existing IAM Managed Policy ARN."})
-    void anArnOfNoPolicyIsRefusedAsAwsRefusesIt(String arn, String message) {
-        params.putSingle("PolicyArns.member.1.arn", arn);
+    @CsvSource({"'', " + NOT_A_POLICY, "not-an-arn, " + NOT_A_POLICY, "arn:aws:iam::aws:pol, " + NOT_A_POLICY,
+            "arn:aws:iam:us-east-1:111122223333:policy/regional, " + NOT_A_POLICY,
+            "arn:aws:iam::111122223333:role/wrong, " + NOT_A_POLICY,
+            "arn:aws:s3::111122223333:policy/wrong, " + NOT_A_POLICY,
+            FOREIGN + ", " + NO_SUCH_POLICY, "arn:aws-cn:iam::111122223333:policy/foreign, " + NO_SUCH_POLICY,
+            "arn:aws:iam::111122223333:policy/limited\u0084, " + NO_SUCH_POLICY})
+    void anArnOfNoPolicyTheRoleCanBeGivenIsRefusedAsAwsRefusesIt(String arn, String message) {
+        AccountAwareStorageBackend<IamPolicy> policies = AccountAwareStorageBackend.inMemory(ACCOUNT);
+        policies.putForAccount("999988887777", FOREIGN, new IamPolicy());
+        IamService service = service(policies);
 
-        AwsException refused = assertThrows(AwsException.class,
-                () -> StsSessionPolicies.resolve(params, ACCOUNT, "aws", service(AccountAwareStorageBackend.inMemory(ACCOUNT))));
+        assertEquals(Optional.of(new StsPolicyArnAnswers.Refusal(400, "ValidationError", message)),
+                StsPolicyArnAnswers.refusal("AssumeRole", List.of(arn), 10,
+                        named -> service.managedSessionPolicyExists(ROLE, named)));
+    }
 
-        assertEquals("ValidationError", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
-        assertEquals(message, refused.getMessage());
+    /** An operation AWS records no refusal of it for makes the session, which the ARN then allows nothing. */
+    @Test
+    void anArnOfNoPolicyStaysWithTheSession() {
+        params.putSingle("PolicyArns.member.1.arn", ARN);
+
+        assertEquals(List.of(ARN), resolve().managedArns());
+        verify(iam).sessionPolicyDocument(ROLE, ARN);
     }
 
     @Test
     void maximumTenPoliciesIsAcceptedAndElevenRejected() {
-        when(iam.sessionPolicyDocument(ACCOUNT, ARN)).thenReturn(ALLOW);
+        when(iam.sessionPolicyDocument(ROLE, ARN)).thenReturn(Optional.of(ALLOW));
         IntStream.rangeClosed(1, 10).forEach(i -> params.putSingle("PolicyArns.member." + i + ".arn", ARN));
         assertDoesNotThrow(this::resolve);
         clearInvocations(iam);
@@ -108,7 +113,7 @@ class StsSessionPoliciesTest {
     void combinedTextLengthIsValidatedBeforeLookup() {
         params.putSingle("PolicyArns.member.1.arn", ARN);
         params.putSingle("Policy", " ".repeat(2048 - ARN.length() - ALLOW.length()) + ALLOW);
-        when(iam.sessionPolicyDocument(ACCOUNT, ARN)).thenReturn(ALLOW);
+        when(iam.sessionPolicyDocument(ROLE, ARN)).thenReturn(Optional.of(ALLOW));
         assertDoesNotThrow(this::resolve);
         clearInvocations(iam);
         params.putSingle("Policy", params.getFirst("Policy") + " ");
@@ -120,7 +125,7 @@ class StsSessionPoliciesTest {
     @ValueSource(strings = {"{", "null", "{}", "{\"Statement\":false}", "{\"Statement\":[1]}"})
     void malformedDocumentCannotBecomeUnrestrictedSession(String document) {
         params.putSingle("PolicyArns.member.1.arn", ARN);
-        when(iam.sessionPolicyDocument(ACCOUNT, ARN)).thenReturn(document);
+        when(iam.sessionPolicyDocument(ROLE, ARN)).thenReturn(Optional.of(document));
         assertEquals("MalformedPolicyDocument", assertThrows(AwsException.class, this::resolve).getErrorCode());
     }
 
@@ -184,7 +189,7 @@ class StsSessionPoliciesTest {
     }
 
     private StsSessionPolicies.Resolved resolve() {
-        return StsSessionPolicies.resolve(params, ACCOUNT, "aws", iam);
+        return StsSessionPolicies.resolve(params, ROLE, iam);
     }
 
     @ParameterizedTest
@@ -194,11 +199,11 @@ class StsSessionPoliciesTest {
                 + "\"Action\":\"iam:ListRoles\",\"Resource\":\"*\","
                 + "\"Condition\":{\"StringEquals\":{\"aws:SourceIdentity\":\"${aws:username}\"}}}}";
         params.putSingle("PolicyArns.member.1.arn", ARN);
-        when(iam.sessionPolicyDocument(ACCOUNT, ARN)).thenReturn(variableAllow);
+        when(iam.sessionPolicyDocument(ROLE, ARN)).thenReturn(Optional.of(variableAllow));
         StsSessionPolicies.Resolved resolved = resolve();
         CallerContext caller = new CallerContext(List.of(ALLOW), resolved.inline(), null)
-                .withManagedSessionPolicies(List.of(iam.sessionPolicyDocument(ACCOUNT, resolved.managedArns().getFirst())))
-                .withPrincipalArn("arn:aws:iam::" + ACCOUNT + ":role/example")
+                .withManagedSessionPolicies(List.of(variableAllow))
+                .withPrincipalArn(ROLE)
                 .withScpLevels(null);
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
         assertEquals("2012-10-17".equals(version) ? IamPolicyEvaluator.Decision.ALLOW : IamPolicyEvaluator.Decision.DENY,
@@ -214,8 +219,9 @@ class StsSessionPoliciesTest {
         IamPolicy policy = service.createPolicy("limited", "/path/", null, ALLOW, null);
         policies.delete(policy.getArn());
         policies.putForAccount("999988887777", policy.getArn(), policy);
-        assertEquals(ALLOW, service.sessionPolicyDocument("999988887777", policy.getArn()));
-        assertThrows(AwsException.class, () -> service.sessionPolicyDocument(ACCOUNT, policy.getArn()));
+        assertEquals(Optional.of(ALLOW),
+                service.sessionPolicyDocument("arn:aws:iam::999988887777:role/example", policy.getArn()));
+        assertEquals(Optional.empty(), service.sessionPolicyDocument(ROLE, policy.getArn()));
     }
 
     @Test
@@ -255,7 +261,7 @@ class StsSessionPoliciesTest {
         CallerContext caller = CallerContext.of(List.of(ALLOW))
                 .withManagedSessionPolicies(policies)
                 .withIdentityPolicy(users)
-                .withPrincipalArn("arn:aws:iam::" + ACCOUNT + ":role/example")
+                .withPrincipalArn(ROLE)
                 .withScpLevels(null);
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
         assertEquals(IamPolicyEvaluator.Decision.ALLOW,

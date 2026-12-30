@@ -2,8 +2,7 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.floci.core.dns.DnsRecord;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -32,7 +31,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class Ec2HostNamesIntegrationTest {
 
-    private static final String ACCOUNT = "555566668175";
     private static final String OTHER_ACCOUNT = "555566668176";
     private static final Region REGION = Region.US_WEST_2;
     private static final String DOMAIN = ".us-west-2.compute.internal";
@@ -40,27 +38,23 @@ class Ec2HostNamesIntegrationTest {
     private static final int AAAA = 28;
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
     @Inject
     Ec2ResourceNameDnsRecordSource names;
 
-    private Ec2Client ec2;
+    private final Ec2Client ec2 = account.client(Ec2Client.builder(), REGION);
     private String vpc;
     private String subnet;
 
     @BeforeEach
     void network() {
-        ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, REGION);
-        cleanup.register(ec2::close);
         vpc = ec2.createVpc(request -> request.cidrBlock("10.175.0.0/16").amazonProvidedIpv6CidrBlock(true))
                 .vpc().vpcId();
-        cleanup.register(() -> ec2.deleteVpc(request -> request.vpcId(vpc)));
         String vpcBlock = ec2.describeVpcs(request -> request.vpcIds(vpc)).vpcs().getFirst()
                 .ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock();
         subnet = ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock("10.175.0.0/24")
                 .ipv6CidrBlock(IpamCidrs.firstBlock(vpcBlock, 64))).subnet().subnetId();
-        cleanup.register(() -> ec2.deleteSubnet(request -> request.subnetId(subnet)));
     }
 
     @Test
@@ -100,7 +94,6 @@ class Ec2HostNamesIntegrationTest {
                         .privateDnsNameOptions(options -> options.enableResourceNameDnsAAAARecord(true)
                                 .hostnameType(HostnameType.IP_NAME))))
                 .launchTemplate().launchTemplateId();
-        cleanup.register(() -> ec2.deleteLaunchTemplate(request -> request.launchTemplateId(template)));
         assertOptions("ip-name", true, true, run(request -> request
                 .launchTemplate(from -> from.launchTemplateId(template))));
         assertOptions("resource-name", true, true, run(request -> request
@@ -114,7 +107,6 @@ class Ec2HostNamesIntegrationTest {
                         .launchTemplateSpecification(from -> from.launchTemplateId(template).version("1"))
                         .overrides(override -> override.subnetId(subnet))))
                 .instances().getFirst().instanceIds().getFirst();
-        cleanup.register(() -> ec2.terminateInstances(request -> request.instanceIds(launched)));
         assertOptions("ip-name", true, true, described(launched));
 
         // "Changing the subnet settings doesn't change the configuration of EC2 instances that are already launched".
@@ -169,19 +161,19 @@ class Ec2HostNamesIntegrationTest {
 
         // Its VPC's participants see it too; nobody else does.
         assertTrue(names.resolve(name, A, new ClientVpc(OTHER_ACCOUNT, REGION.id(), vpc)).isPresent());
-        assertEquals(Optional.empty(), names.resolve(name, A, new ClientVpc(ACCOUNT, REGION.id(), "vpc-other")));
+        assertEquals(Optional.empty(), names.resolve(name, A, new ClientVpc(account.id(), REGION.id(), "vpc-other")));
         assertEquals(Optional.empty(), names.resolve(name, A, null));
         assertEquals(Optional.empty(), names.resolve(launched.instanceId() + ".ec2.internal", A,
-                new ClientVpc(ACCOUNT, REGION.id(), vpc)));
+                new ClientVpc(account.id(), REGION.id(), vpc)));
         assertEquals(Optional.empty(), names.resolve(launched.privateDnsName(), A,
-                new ClientVpc(ACCOUNT, REGION.id(), vpc)));
+                new ClientVpc(account.id(), REGION.id(), vpc)));
 
         ec2.terminateInstances(request -> request.instanceIds(launched.instanceId()));
-        assertEquals(Optional.empty(), names.resolve(name, A, new ClientVpc(ACCOUNT, REGION.id(), vpc)));
+        assertEquals(Optional.empty(), names.resolve(name, A, new ClientVpc(account.id(), REGION.id(), vpc)));
     }
 
     private List<String> answered(String name, int type, String from) {
-        DnsAnswer answer = names.resolve(name, type, new ClientVpc(ACCOUNT, REGION.id(), from)).orElseThrow();
+        DnsAnswer answer = names.resolve(name, type, new ClientVpc(account.id(), REGION.id(), from)).orElseThrow();
         assertTrue(answer.nameExists());
         return answer.records().stream().map(record -> ((DnsRecord.Address) record).value()).toList();
     }
@@ -205,7 +197,6 @@ class Ec2HostNamesIntegrationTest {
                     .subnetId(subnet);
             specific.accept(request);
         }).instances().getFirst().instanceId();
-        cleanup.register(() -> ec2.terminateInstances(request -> request.instanceIds(id)));
         return described(id);
     }
 

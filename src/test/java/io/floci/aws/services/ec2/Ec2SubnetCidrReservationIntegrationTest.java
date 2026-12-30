@@ -1,8 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.CidrCanonicalizer;
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,22 +31,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class Ec2SubnetCidrReservationIntegrationTest {
 
-    private static final String ACCOUNT = "555566668133";
-
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
-    private Ec2Client ec2;
+    private final Ec2Client ec2 = account.client(Ec2Client.builder(), Region.US_WEST_2);
     private String vpc;
     private String prefix;
 
     @BeforeEach
     void aVpcWithAnIpv6Block() throws UnknownHostException {
-        ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_WEST_2);
-        cleanup.register(ec2::close);
         vpc = ec2.createVpc(request -> request.cidrBlock("10.95.0.0/16").amazonProvidedIpv6CidrBlock(true))
                 .vpc().vpcId();
-        cleanup.register(() -> ec2.deleteVpc(request -> request.vpcId(vpc)));
         prefix = subnetPrefix(ec2.describeVpcs(request -> request.vpcIds(vpc)).vpcs().getFirst()
                 .ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock());
     }
@@ -64,7 +58,7 @@ class Ec2SubnetCidrReservationIntegrationTest {
         assertEquals(subnet, made.subnetId());
         assertEquals("prefix", made.reservationTypeAsString());
         assertEquals("for prefixes", made.description());
-        assertEquals(ACCOUNT, made.ownerId());
+        assertEquals(account.id(), made.ownerId());
         assertEquals(List.of(Tag.builder().key("use").value("nodes").build()), made.tags());
         withIpv6(subnet);
         SubnetCidrReservation wide = reserve(subnet, prefix.toUpperCase() + ":ABCD:0:0:1/80", "explicit");
@@ -186,9 +180,8 @@ class Ec2SubnetCidrReservationIntegrationTest {
         reserve(subnet, "10.95.1.8/29", "explicit");
         reserve(subnet, "10.95.1.6/31", "prefix");
         reserve(subnet, "10.95.1.5/32", "explicit");
-        String endpoint = ec2.createVpcEndpoint(request -> request.vpcId(vpc).vpcEndpointType("Interface")
-                .serviceName("com.amazonaws.us-west-2.sqs").subnetIds(subnet)).vpcEndpoint().vpcEndpointId();
-        cleanup.register(() -> ec2.deleteVpcEndpoints(request -> request.vpcEndpointIds(endpoint)));
+        ec2.createVpcEndpoint(request -> request.vpcId(vpc).vpcEndpointType("Interface")
+                .serviceName("com.amazonaws.us-west-2.sqs").subnetIds(subnet));
         assertEquals("10.95.1.4", ec2.describeNetworkInterfaces(request -> request.filters(filter ->
                 filter.name("subnet-id").values(subnet))).networkInterfaces().getFirst().privateIpAddress());
     }
@@ -205,9 +198,7 @@ class Ec2SubnetCidrReservationIntegrationTest {
     }
 
     private String subnet(String cidrBlock) {
-        String subnet = ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock(cidrBlock)).subnet().subnetId();
-        cleanup.register(() -> ec2.deleteSubnet(request -> request.subnetId(subnet)));
-        return subnet;
+        return ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock(cidrBlock)).subnet().subnetId();
     }
 
     private String withIpv6(String subnet) {
@@ -216,11 +207,8 @@ class Ec2SubnetCidrReservationIntegrationTest {
     }
 
     private NetworkInterface network(String subnet, String address) {
-        NetworkInterface made = ec2.createNetworkInterface(request -> request.subnetId(subnet)
+        return ec2.createNetworkInterface(request -> request.subnetId(subnet)
                 .privateIpAddress(address)).networkInterface();
-        cleanup.register(() -> ec2.deleteNetworkInterface(request -> request
-                .networkInterfaceId(made.networkInterfaceId())));
-        return made;
     }
 
     private SubnetCidrReservation reserve(String subnet, String cidr, String type) {
