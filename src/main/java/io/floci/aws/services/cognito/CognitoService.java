@@ -100,6 +100,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -7403,6 +7404,28 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             LOG.debug("ID token not live in its user pool", e);
             return true;
         }
+    }
+
+    /**
+     * Runs {@code call} in the account that has the user pool another service names, by its ID and those of app clients
+     * but without an account: the account it runs in already when that has the user pool, else another one.
+     * AWS makes up all these IDs. Here tags let an account give its own user pool and app client the IDs of another
+     * account's. So a user pool of another account counts only when it has one of the {@code clientIds} and Floci made
+     * that ID up.
+     */
+    public <T> T inAccountOf(String userPoolId, Collection<String> clientIds, Supplier<T> call) {
+        if (poolStore.get(userPoolId).isPresent()) {
+            return call.get();
+        }
+        return AccountAwareStorageBackend.entriesOnceInEveryAccount(poolStore, regionResolver.getDefaultAccountId(),
+                        userPoolId::equals).stream()
+                .filter(owned -> owned.value().getClientIdOverride() == null)
+                .filter(owned -> clientIds.stream().anyMatch(clientId -> AccountAwareStorageBackend
+                        .readInAccount(clientStore, owned.accountId(), clientId)
+                        .filter(client -> userPoolId.equals(client.getUserPoolId())).isPresent()))
+                .findFirst()
+                .map(owned -> RequestScopes.callAs(owned.accountId(), call))
+                .orElseGet(call);
     }
 
     /**

@@ -14,7 +14,9 @@ import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.PreMatching;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.ext.Provider;
+import tools.jackson.databind.JsonNode;
 
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -24,8 +26,9 @@ import java.util.regex.Pattern;
  * can support either IAM SigV4 or JWT Bearer Token based inbound auth, but not both simultaneously", and a harness is
  * invoked "with a Bearer token instead of SigV4 credentials". Such a call carries no AWS credential, so it runs as the
  * account and in the Region the target's ARN names ({@link AccountContextFilter#PINNED_ACCOUNT_PROPERTY}), and IAM
- * enforcement leaves it to the target. Floci does not validate the token against the authorizer's discovery URL. A
- * bearer token on a target that takes SigV4 is left as it is, for enforcement to refuse.
+ * enforcement leaves it to the target, whose authorizer the operation then has check the token
+ * ({@link BedrockAgentCoreJwtAuthorizer}), off the event loop. A bearer token on a target that takes SigV4 is left as
+ * it is, for enforcement to refuse.
  */
 @Provider
 @PreMatching
@@ -57,17 +60,21 @@ public class BedrockAgentCoreInboundAuthFilter implements ContainerRequestFilter
         MultivaluedMap<String, String> query = ResteasyRequests.queryParameters(ctx);
         Matcher runtime = RUNTIME_INVOCATION.matcher(normalizedPath);
         String arn;
-        boolean takesJwt;
+        String qualifier = query.getFirst("qualifier");
+        Optional<JsonNode> authorizer;
         if (runtime.matches()) {
             arn = runtime.group(1);
-            takesJwt = runtimes.get().takesJwtBearerToken(arn, query.getFirst("qualifier"));
+            authorizer = runtimes.get().jwtAuthorizer(arn, qualifier);
         } else if (HARNESS_INVOCATION.equals(normalizedPath)) {
             arn = query.getFirst("harnessArn");
-            takesJwt = arn != null && harnesses.get().takesJwtBearerToken(arn, query.getFirst("qualifier"));
+            authorizer = arn == null ? Optional.empty()
+                    : harnesses.get().jwtAuthorizer(arn, qualifier);
         } else {
             return;
         }
-        if (takesJwt) {
+        if (authorizer.isPresent()) {
+            ctx.setProperty(BedrockAgentCoreJwtAuthorizer.AUTHORIZER_PROPERTY,
+                    new BedrockAgentCoreJwtAuthorizer.InboundAuthorizer(arn, qualifier, authorizer.get()));
             AwsArnUtils.Arn target = AwsArnUtils.parse(arn);
             ctx.setProperty(AccountContextFilter.PINNED_ACCOUNT_PROPERTY, target.accountId());
             ctx.setProperty(AccountContextFilter.PINNED_REGION_PROPERTY, target.region());

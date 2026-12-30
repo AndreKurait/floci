@@ -14,8 +14,9 @@ verification into an SSRF path.
 
 For an isolated development environment with a local fixture issuer, set
 `FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS=true`. This shared JWT policy also applies to AppSync
-OIDC providers, the OIDC providers `AssumeRoleWithWebIdentity` takes a token of, and the trusted token
-issuers of IAM Identity Center's JWT Bearer grant. The option permits private HTTPS targets and HTTP
+OIDC providers, the OIDC providers `AssumeRoleWithWebIdentity` takes a token of, the trusted token
+issuers of IAM Identity Center's JWT Bearer grant, and the `customJWTAuthorizer` of an AgentCore runtime or
+harness, but for a Floci user pool. The option permits private HTTPS targets and HTTP
 URLs that use a literal private or loopback address. It does not permit public HTTP targets, nor a
 link-local or cloud instance-metadata address (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`). Keep it
 disabled when Floci can receive untrusted API configuration.
@@ -38,7 +39,7 @@ An HTTP API JWT authorizer takes only a token whose `kid` names a key, as the HT
 "The token must have a header claim that matches the key in the jwks_uri that signed the token." An
 AppSync OIDC provider does the same, its guide requiring the JWKS "to contain JSON fields of kty and
 kid". The guides for `AssumeRoleWithWebIdentity` and for the JWT Bearer grant's trusted token issuers
-name no `kid` rule. For those two, Floci reads a token without a `kid` (or with a null one) as
+name no `kid` rule, nor does AgentCore's. For those three, Floci reads a token without a `kid` (or with a null one) as
 OpenID Connect Core 1.0 allows one: it is verified with the issuer's key when the key set holds
 exactly one key, and refused when it holds several of any kind, since the specification requires a
 `kid` "If there are multiple keys in the referenced JWK Set document". A `kid` that is no key id,
@@ -50,8 +51,9 @@ verifier knows to go back to the jwks_uri location to re-retrieve the keys when 
 kid value." A token naming no key, or naming a key the set publishes for another purpose, gives no
 such sign, so it is checked against the cached set.
 
-Floci does not compare the discovery document's `issuer` with the configured issuer URL. Every
-consumer except AppSync's OIDC-only mode already requires the token's `iss` to equal that URL. A Floci
+AgentCore's authorizer is configured with the discovery document's URL, so a token's `iss` has to be the `issuer` the
+document names. For the others Floci does not compare the document's `issuer` with the configured issuer URL. Every
+one of them except AppSync's OIDC-only mode already requires the token's `iss` to equal that URL. A Floci
 Cognito user pool's discovery document names the issuer from Floci's base URL, so the comparison
 would refuse that pool's tokens wherever it is reached under another host name.
 

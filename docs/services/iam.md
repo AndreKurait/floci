@@ -6609,8 +6609,9 @@ model does not give on a path it does, as IoT's `PUT /rules/{ruleName}`. These R
   left to that target, as the account and in the Region its ARN names: "An AgentCore Runtime can support
   either IAM SigV4 or JWT Bearer Token based inbound auth, but not both simultaneously". For a runtime,
   the authorizer is the one of the version the invocation's `qualifier` endpoint serves, the newest for
-  `DEFAULT`. Floci does not validate the token against the authorizer's discovery URL. A bearer token on a
-  target that takes SigV4 is refused as below.
+  `DEFAULT`. The target's authorizer then checks the token (see
+  [Inbound auth](bedrock-agentcore.md#inbound-auth)). A bearer token on a target that takes SigV4 is refused
+  as below.
 
 **A header with no readable credential does not get around this.** An `Authorization` header that
 names no access key (a Bearer token, SigV2, a credential without the SigV4 scheme or without its

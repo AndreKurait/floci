@@ -326,20 +326,20 @@ public class BedrockAgentCoreControlService {
     }
 
     /**
-     * Whether the runtime an invocation names takes a JWT bearer token in place of a SigV4 signature, read in the
-     * account and Region its ARN names: whether the version {@code qualifier}'s endpoint serves holds a
-     * {@code customJWTAuthorizer}. The developer guide: "An AgentCore Runtime can support either IAM SigV4 or JWT
-     * Bearer Token based inbound auth, but not both simultaneously". The {@code DEFAULT} endpoint, which an
-     * invocation without a qualifier reaches, "automatically updates to reference" each new version, so it serves
-     * the newest.
+     * The {@code customJWTAuthorizer} of the runtime an invocation names, with which it takes a JWT bearer token in
+     * place of a SigV4 signature, read in the account and Region its ARN names, of the version {@code qualifier}'s
+     * endpoint serves; empty for one that takes SigV4. The developer guide: "An AgentCore Runtime can support either
+     * IAM SigV4 or JWT Bearer Token based inbound auth, but not both simultaneously". The {@code DEFAULT} endpoint,
+     * which an invocation without a qualifier reaches, "automatically updates to reference" each new version, so it
+     * serves the newest.
      */
-    public boolean takesJwtBearerToken(String runtimeArn, String qualifier) {
+    public Optional<JsonNode> jwtAuthorizer(String runtimeArn, String qualifier) {
         return BedrockAgentCoreArns.named(runtimeArn, "runtime")
                 .flatMap(named -> AccountAwareStorageBackend.readInAccount(storage, named.accountId(),
                         key(named.region(), named.id())))
                 .map(runtime -> servedAuthorizer(runtime, qualifier))
                 .filter(authorizer -> authorizer.hasNonNull("customJWTAuthorizer"))
-                .isPresent();
+                .map(authorizer -> authorizer.get("customJWTAuthorizer"));
     }
 
     /** The inbound authorizer of the version {@code qualifier}'s endpoint serves; null when it names none. */
