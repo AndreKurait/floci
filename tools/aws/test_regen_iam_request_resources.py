@@ -6136,6 +6136,30 @@ def test_a_resource_one_optional_member_qualifies_is_named_only_when_the_request
     assert r.with_optional_qualifier(resources, {"ClusterIdentifier"}) == resources
 
 
+def test_an_id_the_service_makes_for_a_request_leaving_it_out_is_open():
+    # Amplify's StartJob retries the job of its jobId, or starts a new one, which its response names.
+    text = {"shape": "String"}
+    models = {"amplify": {"operations": {"StartJob": {"input": {"shape": "In"}, "output": {"shape": "Out"}}},
+                          "shapes": {
+        "String": {"type": "string"}, "In": {"type": "structure", "members": {"jobId": text, "branchName": text}},
+        "Out": {"type": "structure", "members": {"jobSummary": {"shape": "Job"}}},
+        "Job": {"type": "structure", "members": {"jobId": text}}}}}
+    answered = r.answered_members(models, "StartJob")
+    assert answered == {"jobId"}
+    job = {"type": "jobs", "fill": {"BranchName": "branchName", "JobId": "jobId"}}
+    assert r.with_optional_qualifier([job], {"jobId"}, answered) == [
+        {"type": "jobs", "fill": {"BranchName": "branchName"}, "when": {"jobId": [None]}},
+        dict(job, unless={"jobId": [None]})]
+    # Not where the response does not answer it, nor beside another resource, nor for what is no id of the type.
+    assert r.with_optional_qualifier([job], {"jobId"}) == [dict(job, unless={"jobId": [None]})]
+    branch = {"type": "branches", "fill": {"BranchName": "branchName"}}
+    assert r.with_optional_qualifier([job, branch], {"jobId"}, answered) == [
+        dict(job, unless={"jobId": [None]}), branch]
+    package = {"type": "package", "fill": {"PackageName": "package", "PackageNamespace": "namespace"}}
+    assert r.with_optional_qualifier([package], {"namespace"}, {"namespace"}) == [
+        dict(package, unless={"namespace": [None]})]
+
+
 CLUSTERS = {"cluster": "arn:${Partition}:svc:${Region}:${Account}:cluster/${ClusterName}",
             "service": "arn:${Partition}:svc:${Region}:${Account}:service/${ClusterName}/${ServiceName}",
             "task-definition": "arn:${Partition}:svc:${Region}:${Account}:task-definition/"
@@ -6756,6 +6780,36 @@ def test_an_operation_of_another_verb_makes_the_type_its_name_gives_where_it_ans
     queue = {"type": "job-queue", "fill": {"JobQueueName": "jobQueue"}}
     assert r.with_made([queue, job], f"batch:{operation}", formats, {"batch": batch}) == (
         [queue, dict(job, made=True)] if made else [queue, job])
+
+
+def test_a_made_resource_the_guides_policy_leaves_out_is_only_tagged(tmp_path, monkeypatch):
+    source = tmp_path / "policy.json"
+    source.write_text(json.dumps({"policy": {"action": "batch:SubmitJob", "types": ["job-definition", "job-queue"]}}))
+    monkeypatch.setattr(r, "SUBMISSION_SOURCES", {"batch": source})
+    queue = {"type": "job-queue", "fill": {"JobQueueName": "jobQueue"}}
+    resource = {"type": "consumable-resource", "fill": {"ConsumableResourceName": "needs[].resource"}}
+    job = {"type": "job", "fill": {}, "find": ["jobName"], "made": True}
+    types = ["consumable-resource", "job", "job-definition", "job-queue"]
+    # What the request names stays checked, though the policy doesn't show its type.
+    assert r.with_made_unasked([queue, job, resource], "batch:SubmitJob", types) == (
+        [queue, resource], [{"type": "job", "fill": {}}])
+    # A type the policy shows stays, made or not, and so does what any other operation makes.
+    made = dict(queue, made=True)
+    assert r.with_made_unasked([made, resource], "batch:SubmitJob", types) == ([made, resource], [])
+    assert r.with_made_unasked([queue, job], "batch:SubmitServiceJob", types) == ([queue, job], [])
+    assert r.with_made_unasked([queue, job], "glue:SubmitJob", types) == ([queue, job], [])
+    with pytest.raises(ValueError, match="not all of them types the Service Reference lists for it"):
+        r.with_made_unasked([queue, job], "batch:SubmitJob", ["job", "job-queue"])
+
+
+def test_the_vendored_table_checks_a_submission_on_its_queue_and_definition_and_its_tags_on_the_job():
+    operations = json.loads(r.OUTPUT.read_text())["operations"]
+    submit = operations["batch:SubmitJob"]
+    assert [resource["type"] for resource in submit["resources"]] == [
+        "job-queue", "job-definition-revision", "consumable-resource", "consumable-resource"]
+    assert submit["makes"] == [{"type": "job", "fill": {}}]
+    service = operations["batch:SubmitServiceJob"]
+    assert [resource["type"] for resource in service["resources"] if resource.get("made")] == ["service-job"]
 
 
 def test_ec2_query_names_follow_model_serialization_and_only_read_resource_members():
@@ -13882,3 +13936,21 @@ def test_an_operation_of_a_namespace_the_file_does_not_have_is_added_unless_it_s
                 for operation in ("left:Get", "new:Get", "svc:Get")}
 
     assert r.verify_against(vendored, upstream, {}) == ([], ["new:Get", "svc:Get"])
+
+
+@pytest.mark.parametrize("route, types, expected", [
+    ("/backend/{appId}/auth/{environment}/details", ["auth", "backend", "environment"],
+     [{"type": "auth", "fill": {"AppId": "AppId"}}]),
+    ("/backend/{appId}/job/{environment}/{jobId}", ["backend", "job"], [{"type": "job", "fill": {"AppId": "AppId"}}]),
+    ("/backend/{appId}/details", ["backend", "environment"], [{"type": "backend", "fill": {"AppId": "AppId"}}]),
+    ("/backend/{jobId}/details", ["backend"], None),
+    ("/other/{appId}/auth", ["auth", "backend"], None),
+])
+def test_an_operation_acts_on_the_type_whose_path_its_route_follows_furthest(route, types, expected):
+    formats = {kind: "arn:${Partition}:ab:${Region}:${Account}:/backend/${AppId}/" + path for kind, path in
+               {"auth": "auth/*", "backend": "*", "environment": "environments/*", "job": "job/*"}.items()}
+    members = {"AppId": {"shape": "S", "location": "uri", "locationName": "appId"},
+               "JobId": {"shape": "S", "location": "uri", "locationName": "jobId"}}
+    models = {"ab": {"operations": {"Get": {"http": {"requestUri": route}, "input": {"shape": "In"}}},
+                     "shapes": {"In": {"type": "structure", "members": members}, "S": {"type": "string"}}}}
+    assert r.routed_resource(models, "Get", types, formats) == expected

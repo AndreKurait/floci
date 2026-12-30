@@ -9,6 +9,8 @@ import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 
 import java.net.URI;
@@ -118,5 +120,23 @@ class RequestHostTest {
     @Test
     void answersNullForAVertxRequestWithoutAnAuthority() {
         assertNull(RequestHost.of(Mockito.mock(HttpServerRequest.class)));
+    }
+
+    // host [ ":" port ], RFC 3986, section 3.2. The RFC allows a port without digits and an empty host, which are
+    // left as they are here.
+    @ParameterizedTest
+    @CsvSource({
+            "a.test, a.test",
+            "a.test:4566, a.test",
+            "127.0.0.1:80, 127.0.0.1",
+            "[::1], [::1]",
+            "[::1]:4566, [::1]",
+            "a.test:, a.test:",
+            ":80, :80",
+            "a.test:x, a.test:x",
+            "a.test:45x6, a.test:45x6"
+    })
+    void cutsThePortOffAHost(String host, String expected) {
+        assertEquals(expected, RequestHost.withoutPort(host));
     }
 }

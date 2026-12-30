@@ -3384,6 +3384,9 @@ def test_the_vendored_table_reads_the_containers_of_a_batch_job_definition():
     # What a job takes from its definition where it overrides nothing is not in its request.
     assert document["actions"]["batch:SubmitJob"] == ["batch:ShareIdentifier"]
     assert document["members"]["batch:SubmitServiceJob"]["batch:ShareIdentifier"] == ["shareIdentifier"]
+    # The guide's policy needs the share on the queue and the definition a job is submitted with.
+    assert "batch:SubmitJob" not in document["keyResourceTypes"]
+    assert document["keyResourceTypes"]["batch:SubmitServiceJob"] == {"batch:ShareIdentifier": ["service-job"]}
 
     assert list(document["nestedEntries"]) == ["batch:RegisterJobDefinition"]
     pods = [pod.removesuffix("."), f"{pod}containers.*", f"{pod}initContainers.*"]

@@ -1666,6 +1666,11 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_codedeploy_deployment_permissions.py \
 	tools/aws/sources/rds-blue-green-permissions.json tools/aws/fetch_rds_blue_green_permissions.py \
 	tools/aws/test_fetch_rds_blue_green_permissions.py \
+	tools/aws/sources/wafv2-association-permissions.json tools/aws/fetch_wafv2_association_permissions.py \
+	tools/aws/test_fetch_wafv2_association_permissions.py \
+	tools/aws/sources/amplifygen3-integration-permissions.json \
+	tools/aws/fetch_amplifygen3_integration_permissions.py \
+	tools/aws/test_fetch_amplifygen3_integration_permissions.py \
 	tools/aws/sources/ssm-kms-permissions.json tools/aws/fetch_ssm_kms_permissions.py \
 	tools/aws/test_fetch_ssm_kms_permissions.py \
 	tools/aws/sources/aps-kms-permissions.json tools/aws/fetch_aps_kms_permissions.py \
@@ -2075,6 +2080,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/regen_iam_request_resources.py $(IAM_PASSED_ROLES_GENERATOR) \
 	tools/aws/test_regen_iam_request_resources.py tools/aws/sources/athena-glue-ddl-permissions.json \
 	tools/aws/fetch_athena_glue_ddl_permissions.py tools/aws/test_fetch_athena_glue_ddl_permissions.py \
+	tools/aws/sources/batch-submission-policy.json tools/aws/fetch_batch_submission_policy.py \
+	tools/aws/test_fetch_batch_submission_policy.py \
 	tools/aws/fetch_pi_iam.py tools/aws/test_fetch_pi_iam.py tools/aws/sources/pi-iam.json \
 	tools/aws/regen_iam_authorized_actions.py tools/aws/sources/s3-required-actions.json \
 	tools/aws/sources/bedrock-runtime-required-actions.json tools/aws/fetch_bedrock_runtime_required_actions.py \

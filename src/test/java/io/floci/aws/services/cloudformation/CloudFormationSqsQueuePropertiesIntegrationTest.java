@@ -5,10 +5,14 @@ import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.SqsQueueAssertions;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
@@ -56,6 +60,9 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     private static final String TAG_ROLLBACK_STACK = "cfn-sqs-queue-tag-rollback";
     private static final String POLICY_PARTIAL_STACK = "cfn-sqs-queue-policy-partial";
     private static final String REDRIVE_ROLLBACK_STACK = "cfn-sqs-queue-redrive-rollback";
+
+    @RegisterExtension
+    final CfnTestStack stack = new CfnTestStack("cfn-sqs-queue-goes-back");
 
     @Inject
     SqsService queues;
@@ -567,6 +574,41 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
             cloudFormation(REDRIVE_ROLLBACK_STACK, "DeleteStack", null);
             sqs.deleteQueue(r -> r.queueUrl(deadLetterUrl));
         }
+    }
+
+    /**
+     * RollbackStack gives a queue back a limit per message group without the deduplication scope that SQS asks for it
+     * today, one whose failed update made a standard queue in its place as well.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"\"FifoQueue\": true, \"FifoThroughputLimit\": \"perQueue\"", "\"DelaySeconds\": 1"})
+    void rollbackStackGivesAQueueBackAThroughputPairThatIsNoLongerTaken(String failed) {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue", "Properties": {%s}}%s
+                  },
+                  "Outputs": {"QueueUrl": {"Value": {"Ref": "Queue"}}}
+                }
+                """;
+        String later = """
+                ,
+                    "Later": {
+                      "Type": "AWS::SQS::Queue",
+                      "DependsOn": "Queue",
+                      "Properties": {"FifoQueue": false}
+                    }""";
+        String stable = "\"FifoQueue\": true, \"FifoThroughputLimit\": \"perMessageGroupId\"";
+        stack.create(template.formatted(stable + ", \"DeduplicationScope\": \"messageGroup\"", ""));
+        stack.update(template.formatted(stable, ""), "UPDATE_COMPLETE");
+        queues.restoreQueueAttributes(stack.output("QueueUrl"), Map.of("DeduplicationScope", "queue"), "us-east-1");
+        stack.updateWithoutRollback(template.formatted(failed, later), "UPDATE_FAILED");
+
+        stack.rollBack();
+
+        Map<String, String> attributes = queueAttributes(stack.output("QueueUrl"));
+        assertEquals("perMessageGroupId", attributes.get("FifoThroughputLimit"));
+        assertEquals("queue", attributes.get("DeduplicationScope"));
     }
 
     @Test

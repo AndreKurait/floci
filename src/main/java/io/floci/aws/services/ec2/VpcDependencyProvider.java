@@ -7,9 +7,9 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * Implemented by services whose resources reference EC2 subnets, VPCs or Elastic IPs, so DeleteSubnet,
- * DeleteVpc and ReleaseAddress refuse to remove one that is still in use. Answers come from the owning service's
- * current, account-scoped state, as plain reads that take no lock of that service.
+ * Implemented by services whose resources reference EC2 subnets, VPCs, security groups or Elastic IPs, so
+ * DeleteSubnet, DeleteVpc, DeleteSecurityGroup and ReleaseAddress refuse to remove one that is still in use. Answers
+ * come from the owning service's current, account-scoped state, as plain reads that take no lock of that service.
  *
  * <p>A service records a reference inside {@link Ec2Service#supplyWithSubnetReferencesHeld}, which
  * holds the lock EC2 holds while it asks these questions and deletes, so a delete cannot pass its
@@ -19,6 +19,11 @@ public interface VpcDependencyProvider {
     boolean hasSubnetDependency(String region, String subnetId);
 
     boolean hasVpcDependency(String region, String vpcId);
+
+    /** Whether a network interface of one of the service's resources has the security group. */
+    default boolean hasSecurityGroupDependency(String region, String groupId) {
+        return false;
+    }
 
     /**
      * Whether a resource of an account other than the caller's names the subnet, which that account made in a subnet

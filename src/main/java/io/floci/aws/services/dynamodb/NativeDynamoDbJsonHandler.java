@@ -80,7 +80,6 @@ import static io.floci.aws.services.dynamodb.DynamoDbTimestamps.epochSeconds;
 public class NativeDynamoDbJsonHandler {
 
     private static final String SSE_TYPE_KMS = "KMS";
-    private static final Pattern INDEX_NAME_CHARS = Pattern.compile("[a-zA-Z0-9_.\\-]+");
     // The order AWS prints the enum constraint in.
     private static final List<String> BACKUP_TYPE_FILTERS = List.of("ALL", "AWS_BACKUP", "USER", "SYSTEM");
     private static final int MAX_LIST_BACKUPS_LIMIT = 100;
@@ -761,7 +760,7 @@ public class NativeDynamoDbJsonHandler {
         if (exclusiveStart != null) {
             addIfPresent(violations,
                     SmithyValidationErrors.lengthOutOfRange("exclusiveStartTableName", exclusiveStart, 3, 255));
-            if (!INDEX_NAME_CHARS.matcher(exclusiveStart).matches()) {
+            if (!DynamoDbTableNames.hasOnlyNameChars(exclusiveStart)) {
                 violations.add(SmithyValidationErrors.pattern("exclusiveStartTableName", exclusiveStart,
                         "[a-zA-Z0-9_.-]+"));
             }
@@ -1002,6 +1001,10 @@ public class NativeDynamoDbJsonHandler {
         if (returnValues != null && !VALID_RETURN_VALUES_ITEM_WRITE.contains(returnValues)) {
             throw new AwsException("ValidationException", "ReturnValues can only be ALL_OLD or NONE", 400);
         }
+        requireValidOlderItemAndCondition(request, target);
+    }
+
+    private void requireValidOlderItemAndCondition(JsonNode request, String target) {
         rejectMixedParameters(request, List.of("Expected"), List.of("ConditionExpression"));
         // Only the ExpressionAttributeValues message names the missing expression.
         if (!request.hasNonNull("ConditionExpression")) {
@@ -1576,15 +1579,6 @@ public class NativeDynamoDbJsonHandler {
         return buildItemCollectionMetrics(keysByTable, region, false);
     }
 
-    private static final String VALIDATION_ENVELOPE = "1 validation error detected: ";
-
-    // DynamoDB reads the values of each request member at its own stage.
-    private static void requireReadableValues(JsonNode values, String prefix) {
-        if (values != null) {
-            DynamoDbAttributeValueValidator.requireStorable(values, prefix);
-        }
-    }
-
     private static void requireReadableStartKey(JsonNode startKey, boolean older) {
         if (startKey == null) {
             return;
@@ -2095,8 +2089,7 @@ public class NativeDynamoDbJsonHandler {
             Map.Entry<String, JsonNode> entry = tables.next();
             List<JsonNode> writes = new ArrayList<>();
             for (JsonNode writeReq : entry.getValue()) {
-                DynamoDbAttributeValueValidator.requireNestingWithinLimit(
-                        writeReq.path("PutRequest").get("Item"), false);
+                DynamoDbAttributeValueValidator.requireNestingWithinLimit(writeReq.path("PutRequest").get("Item"));
                 writes.add(writeReq);
             }
             items.put(entry.getKey(), writes);
@@ -3447,7 +3440,7 @@ public class NativeDynamoDbJsonHandler {
         if (lengthViolation != null) {
             violations.add(lengthViolation);
         }
-        if (!INDEX_NAME_CHARS.matcher(JsonNodes.asText(indexName)).matches()) {
+        if (!DynamoDbTableNames.hasOnlyNameChars(JsonNodes.asText(indexName))) {
             violations.add(value + "Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+");
         }
         return violations;
@@ -5174,8 +5167,10 @@ public class NativeDynamoDbJsonHandler {
                 ? JsonNodes.asText(record.get("ConditionExpression")) : null;
         JsonNode exprAttrNames = record.get("ExpressionAttributeNames");
         JsonNode exprAttrValues = record.get("ExpressionAttributeValues");
-        requireReadableValues(item, VALIDATION_ENVELOPE);
-        DynamoDbAttributeValueValidator.requireNestingWithinLimit(item);
+        if (switchToOlderValidator(record, List.of("Item", "ExpressionAttributeValues"), List.of())) {
+            requireValidOlderItemAndCondition(record, "Item");
+        }
+        requireStorableInEnvelope(item);
         item.forEach(DynamoDbAttributeValueValidator::validate);
         requireValidConditionMembers(record, conditionExpression, exprAttrNames, exprAttrValues);
     }

@@ -3,16 +3,23 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
 import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
+import io.floci.aws.services.cloudformation.provisioners.CfnResourceProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -95,5 +102,52 @@ class CloudFormationChangeSetCreationTest {
         assertEquals("ServiceUnavailable", error.getErrorCode());
         assertEquals(503, error.getHttpStatus());
         assertEquals(3, attempts.get());
+    }
+
+    /** The change set decides which update launches another instance, whose volumes then go with the former one. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"VolumeSize": 8, "DeleteOnTermination": false} | False
+            {"VolumeSize": 8, "DeleteOnTermination": {"Ref": "Delete"}} | False
+            {"VolumeSize": "8", "DeleteOnTermination": true} | False
+            {"VolumeSize": 9, "DeleteOnTermination": true} | True
+            {"VolumeSize": 8, "DeleteOnTermination": true, "KmsKeyId": {"Ref": "Delete"}} | True
+            """)
+    void anInstanceIsNotReplacedForDeleteOnTermination(String ebs, String replacement) throws Exception {
+        CloudFormationService service = CloudFormationServiceFixture.create(new CfnResourceProvisioner() {
+            @Override
+            public Set<String> resourceTypes() {
+                return Set.of("AWS::EC2::Instance");
+            }
+
+            @Override
+            public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+                resource.setPhysicalId("i-1");
+            }
+
+            @Override
+            public void delete(String resourceType, String physicalId, String region) {
+            }
+        });
+        String other = "{\"DeviceName\": \"/dev/sdg\", \"Ebs\": {\"VolumeSize\": 1}}";
+        String device = "{\"DeviceName\": \"/dev/sdf\", \"Ebs\": %s}";
+        String template = """
+                {"Parameters": {"Delete": {"Type": "String", "Default": "%s"}},
+                 "Resources": {"Server": {"Type": "AWS::EC2::Instance", "Properties": {
+                   "ImageId": "ami-12345678", "BlockDeviceMappings": [%s, %s]}}}}
+                """;
+        String before = device.formatted("{\"VolumeSize\": 8, \"DeleteOnTermination\": true}");
+        try {
+            CloudFormationServiceFixture.deploy(service, "devices", "CREATE",
+                    template.formatted("true", before, other));
+            ChangeSet update = service.createChangeSet("devices", "update", "UPDATE",
+                    template.formatted("false", other, device.formatted(ebs)), null, Map.of(), List.of(), Map.of(),
+                    "us-east-1", "000000000000");
+
+            assertEquals(List.of(replacement), service.computeChangeSetChanges(update, "us-east-1").stream()
+                    .map(CloudFormationService.ResourceChange::replacement).toList());
+        } finally {
+            service.stop();
+        }
     }
 }

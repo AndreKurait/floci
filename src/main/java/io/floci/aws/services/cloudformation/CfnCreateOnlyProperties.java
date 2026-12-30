@@ -5,6 +5,8 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -104,24 +106,48 @@ public final class CfnCreateOnlyProperties {
     /** As above, only the pointers at and under {@code property}; null means every property. */
     public static boolean createOnlyValueChanged(String resourceType, JsonNode oldProps, JsonNode newProps,
                                                  String property) {
+        JsonNode oldCompared = comparable(resourceType, oldProps);
+        JsonNode newCompared = comparable(resourceType, newProps);
         for (String pointer : replacementPointers(resourceType)) {
-            if (isUnder(pointer, property) && createOnlyPointerChanged(pointer, oldProps, newProps)) {
+            if (isUnder(pointer, property) && pointerChanged(oldCompared, newCompared, pointer.split("/"), 0)) {
                 return true;
             }
         }
         return false;
     }
 
-    /** {@link #createOnlyValueChanged} for one pointer of the type's table. */
-    public static boolean createOnlyPointerChanged(String pointer, JsonNode oldProps, JsonNode newProps) {
-        String[] segments = pointer.split("/");
-        return pointerChanged(oldProps, newProps, segments, 0);
+    /**
+     * The properties as {@link #createOnlyPointerChanged} and {@link #subtreesAt} read them: those of an instance hold
+     * of its block devices what replaces it, see {@link Ec2InstanceBlockDevices}, and those of any other type are as
+     * they were. What it returned once it leaves as it is.
+     */
+    static JsonNode comparable(String resourceType, JsonNode props) {
+        if (!Ec2InstanceBlockDevices.INSTANCE.equals(resourceType) || props == null
+                || !props.has(Ec2InstanceBlockDevices.PROPERTY)) {
+            return props;
+        }
+        ObjectNode compared = JsonNodeFactory.instance.objectNode();
+        props.properties().iterator().forEachRemaining(member -> compared.set(member.getKey(), member.getValue()));
+        JsonNode devices = Ec2InstanceBlockDevices.replacing(props.get(Ec2InstanceBlockDevices.PROPERTY));
+        if (devices.isEmpty()) {
+            compared.remove(Ec2InstanceBlockDevices.PROPERTY);
+        } else {
+            compared.set(Ec2InstanceBlockDevices.PROPERTY, devices);
+        }
+        return compared;
     }
 
-    /** The subtrees of the properties that sit under one create-only pointer. */
-    public static List<JsonNode> subtreesAt(String pointer, JsonNode props) {
+    /** {@link #createOnlyValueChanged} for one pointer of the type's table. */
+    public static boolean createOnlyPointerChanged(String resourceType, String pointer, JsonNode oldProps,
+                                                   JsonNode newProps) {
+        return pointerChanged(comparable(resourceType, oldProps), comparable(resourceType, newProps),
+                pointer.split("/"), 0);
+    }
+
+    /** The subtrees of the properties that sit under one create-only pointer of the type. */
+    public static List<JsonNode> subtreesAt(String resourceType, String pointer, JsonNode props) {
         List<JsonNode> out = new ArrayList<>();
-        collect(props, pointer.split("/"), 0, out);
+        collect(comparable(resourceType, props), pointer.split("/"), 0, out);
         return out;
     }
 
@@ -133,9 +159,10 @@ public final class CfnCreateOnlyProperties {
     /** As above, only the pointers at and under {@code property}; null means every property. */
     public static List<JsonNode> createOnlySubtrees(String resourceType, JsonNode props, String property) {
         List<JsonNode> out = new ArrayList<>();
+        JsonNode compared = comparable(resourceType, props);
         for (String pointer : replacementPointers(resourceType)) {
             if (isUnder(pointer, property)) {
-                collect(props, pointer.split("/"), 0, out);
+                collect(compared, pointer.split("/"), 0, out);
             }
         }
         return out;

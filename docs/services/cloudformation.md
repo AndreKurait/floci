@@ -1966,8 +1966,13 @@ Deleting a resource that is already gone is tolerated.
 
 When CloudFormation launches an `AWS::EC2::Instance`, it passes `BlockDeviceMappings`
 to EC2. You can inspect the attached EBS volumes with `DescribeInstances` and
-`DescribeVolumes`. Floci does not apply mapping changes to a running instance
-during an in-place stack update.
+`DescribeVolumes`.
+
+An update that changes only `DeleteOnTermination` gives it to the volumes of the running instance. A device
+that no longer names it keeps the one its volume has. Any other change, also of a device that is added or
+taken out, replaces the instance: the new one gets the volumes of the new template, and those of the old one
+go with it unless their `DeleteOnTermination` is false. The order of the list is no change. The devices are
+compared with the previous template, so a volume attached or changed outside the stack replaces nothing.
 
 ## Auto Scaling Launch Configurations
 

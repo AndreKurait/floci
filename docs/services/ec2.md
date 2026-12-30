@@ -1844,7 +1844,7 @@ associated; it is not found by this call (see
 |--------|-------------|
 | CreateSecurityGroup | Creates a security group in a VPC, the default VPC when `VpcId` is absent or empty. `DryRun=true` is answered with `DryRunOperation` and creates nothing. A tag specification error or a missing `GroupName`, `GroupDescription` or VPC keeps its own error; a taken group name is checked only without `DryRun`, and in any case of its letters. `default`, a name that starts with `sg-` (but not one a stack made up), one of more than 255 characters and characters that AWS doesn't take in a name or description are `InvalidParameterValue`. `MaxRules` sets the group's own rule limit, which the quota checks use in place of the configured rules-per-group quota; it must be an integer from 1 to 1000, the maximum the CloudFormation schema gives it, and anything else is refused before the group is created. The asynchronous `MaxRulesUpdate` status that AWS reports while a limit changes is not emulated. |
 | DescribeSecurityGroups | Lists or returns stored security groups, each with its `securityGroupArn` and, where the group has one, its `maxRules`. Every documented filter name is answered from the group: `owner-id`, and the nine `ip-permission.*` and nine `egress.ip-permission.*` names, which match a group when any one of its inbound or outbound rules matches. A name DescribeSecurityGroups does not document is refused with `InvalidParameterValue`. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
-| DeleteSecurityGroup | Deletes a group and its rules by ID, or by name within the account and region's default VPC. Name lookup reports `VPCIdNotSpecified` when no default VPC exists. Default groups cannot be deleted. Existing network-interface, active-instance and other same-VPC group references report `DependencyViolation`, and so does an association with another VPC; self-references do not prevent deletion. `DryRun` reports `DryRunOperation` without deleting the group or rules. Blank or malformed boolean values are rejected before deletion. |
+| DeleteSecurityGroup | Deletes a group and its rules by ID, or by name within the account and region's default VPC. Name lookup reports `VPCIdNotSpecified` when no default VPC exists. Default groups cannot be deleted. Existing network-interface, active-instance and other same-VPC group references report `DependencyViolation`, and so do an association with another VPC, the groups of a Client VPN endpoint with an associated subnet and those of a DocumentDB cluster; self-references do not prevent deletion. `DryRun` reports `DryRunOperation` without deleting the group or rules. Blank or malformed boolean values are rejected before deletion. |
 | AuthorizeSecurityGroupIngress | Adds inbound permissions for IPv4/IPv6 ranges, referenced groups or prefix lists. Stores one rule per source and canonicalizes CIDRs. An equivalent existing rule returns `InvalidPermission.Duplicate`, and a rule named twice within the request `InvalidParameterValue`, before any rule is written. The same code refuses a TCP or UDP port that is missing or not from 0 to 65535, a range in reverse, and an ICMP or ICMPv6 type or code that is missing or not from 0 to 255 (`-1` is every one; ICMPv6 with neither is every type and code). The legacy top-level form reads as AWS does: `IpProtocol`, `FromPort`, `ToPort` and `CidrIp` name one permission; a protocol without a block changes nothing and succeeds; a block without a protocol is `InvalidParameterValue`; `SourceSecurityGroupName` alone, with or without `SourceSecurityGroupOwnerId`, is TCP and UDP 1-65535 and all ICMP from that group; and `IpProtocol` together with `IpPermissions` is `InvalidParameterCombination`. The target is `GroupId`, or `GroupName` for a group in the default VPC (a `GroupId` wins); an unknown name is `InvalidGroup.NotFound`, and a DryRun naming a group only is answered with `DryRunOperation` before the name is looked up. Descriptions do not distinguish permissions. |
 | AuthorizeSecurityGroupEgress | Adds outbound permissions, with the same source types as the inbound call. The legacy top-level `CidrIp` is refused with `UnknownParameter`, as AWS refuses it, and so is `GroupName`: only `GroupId` names the target of an egress rule. |
 | RevokeSecurityGroupIngress | Removes only the named sources at the selected protocol and ports. Equivalent CIDRs and protocol numbers/names match (`6` is `tcp`); all-traffic (`-1`) ignores ports. For a group in the default VPC, a permission that names a held source and an unknown one revokes the held source and lists only the unknown one in `UnknownIpPermissions`. For a group in another VPC, a request naming a source the group lacks is refused with `InvalidPermission.NotFound` and revokes nothing, the rules it names by ID included. A permission without a source removes nothing and answers 200 with no `UnknownIpPermissions`; a request with neither `IpPermissions` nor `SecurityGroupRuleId` is `MissingParameter`. The legacy top-level form reads as AWS does: `IpProtocol`, `FromPort`, `ToPort` and `CidrIp` name one permission; a protocol without a block changes nothing and succeeds; a block without a protocol is `InvalidParameterValue`; `SourceSecurityGroupName` alone, with or without `SourceSecurityGroupOwnerId`, is TCP and UDP 1-65535 and all ICMP from that group; and `IpProtocol` together with `IpPermissions` is `InvalidParameterCombination`. |
@@ -2881,7 +2881,7 @@ primary private address under `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES=fixed`, 
 the configured address. This is a deliberate deviation from AWS, where an EIP's public IP is fixed
 from allocation: without it, `aws_eip.x.public_ip` hands every caller a dead address. The
 allocation ID, association ID and domain are unaffected, and disassociating restores the
-allocated address.
+allocated address. So does the end of the instance where the address stays on a retained interface.
 
 #### Elastic IP transfers
 
@@ -3698,8 +3698,9 @@ groups, the VPC's default security group.
   `Default Route` to the VPC's CIDR through the subnet (`origin` `associate`, `type` `Nat`), which
   goes with the association. An endpoint created without a VPC takes the first subnet's VPC and its
   default security group.
-- An association pins its subnet and VPC, as the network interface AWS places in the subnet does:
-  `DeleteSubnet` and `DeleteVpc` answer `DependencyViolation` until it is disassociated.
+- An association pins its subnet and VPC and the endpoint's security groups, as the network interface
+  AWS places in the subnet does: `DeleteSubnet`, `DeleteVpc` and `DeleteSecurityGroup` answer
+  `DependencyViolation` until it is disassociated.
 - An endpoint with associated target networks cannot be deleted (`IncorrectState`).
 - Security groups named on create, modify or `ApplySecurityGroupsToClientVpnTargetNetwork` must
   exist (`InvalidGroup.NotFound`) and be in the endpoint's VPC.
@@ -4644,8 +4645,8 @@ For an address that reaches the instance itself, run it with a container (`FLOCI
   automatic address and is kept across a stop. Disassociating it from a running instance assigns
   a new automatic address when the rule above allows one.
 - An Elastic IP that a retained interface carries becomes the public address of the next instance
-  launched on that interface, although DescribeAddresses does not report that instance as its
-  `InstanceId`.
+  launched on that interface. DescribeAddresses reports that instance as its `InstanceId`, and so it does
+  an instance the interface is attached to beside its primary one, whose own public address stays as it is.
 
 Under `none` the rule still runs, but a mock instance has only the Elastic IP, if any, to show.
 Otherwise a mock instance's address appears whether DescribeInstances or DescribeInstanceStatus

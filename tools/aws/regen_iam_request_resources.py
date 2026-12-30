@@ -97,7 +97,9 @@ acts on its connection type and the catalog, and its tags go on `connection/<Con
 service mints, which no request names, stays open there as in every resource a create makes: EFS's
 `CreateAccessPoint` acts on its file system, and its tags go on `access-point/*`. One whose name or request gives no
 type makes the one its response answers the ARN of: DataSync's `CreateLocationS3` acts on its agents, and its tags go
-on `location/*` (`made_and_answered_alone`).
+on `location/*` (`made_and_answered_alone`). So do the tags of what an operation makes of a type that a vendored
+guide's policy for it leaves out: Batch's `SubmitJob` acts on a job queue and a job definition, and its tags go on
+`job/*` (`with_made_unasked`).
 
 A type whose format names its last variable by its own label, after an id its service mints, is named by the request
 member of that label alone, its id left for its service to find: Auto Scaling's
@@ -578,6 +580,7 @@ import fetch_apigateway_arn_formats
 import fetch_apigateway_tag_inheritance
 import fetch_athena_glue_ddl_permissions
 import fetch_backup_arn_formats
+import fetch_batch_submission_policy
 import fetch_bedrock_runtime_required_actions
 import fetch_cloudwatch_dataset_events
 import fetch_codeartifact_permissions
@@ -1048,6 +1051,17 @@ NEW_NAME_SOURCES: dict[str, Path] = {
 }
 NEW_NAME_FETCHERS = {
     "codedeploy": fetch_codedeploy_deployment_permissions,
+}
+# SUBMISSION_SOURCES: the namespaces whose vendored guide shows a policy that is enough for an operation, with the types
+# of the resources it is allowed on ("you must provide both job queue and job definition resource types"). A resource
+# the operation makes of a type the policy leaves out is one the operation is not checked on (`with_made_unasked`).
+# Granted for AWS Batch (tools/aws/fetch_batch_submission_policy.py), whose SubmitJob the Service Reference lists on
+# the job it makes too.
+SUBMISSION_SOURCES: dict[str, Path] = {
+    "batch": fetch_batch_submission_policy.OUTPUT,
+}
+SUBMISSION_FETCHERS = {
+    "batch": fetch_batch_submission_policy,
 }
 # botocore's words on the member giving a resource another name ("The new name to give the application"; "The new name
 # of the deployment group, if you want to change it"), in `_lead_text`'s small letters.
@@ -4225,6 +4239,39 @@ def _spelled_pairs(segments: list[str], template: list[str], labelled: dict[str,
     return pairs or None
 
 
+def routed_resource(models: dict[str, dict], operation: str, types: list[str],
+                    formats: dict[str, str]) -> list[dict] | None:
+    """The one of the action's types whose ARN format is the operation's REST route up to a trailing `/*`, literal for
+    literal, each variable the label in its place of the same name, or None where no format is. Of several it is the
+    one the route follows furthest: the reference gives Amplify Backend's `GetBackendAuth` the types `backend`,
+    `/backend/${AppId}/*`, `auth`, `/backend/${AppId}/auth/*`, and `environment`, `/backend/${AppId}/environments/*`,
+    and its route, `/backend/{appId}/auth/{backendEnvironmentName}/details`, is under the `auth` one alone."""
+    found: dict[str, tuple[int, dict[str, str]]] = {}
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or "http" not in spec:
+            continue
+        segments = _route_path(spec)
+        labelled = _path_members(model, spec)
+        for kind in types:
+            template = _format_path(formats.get(kind, "")) or []
+            if len(template) < 2 or template[-1] != "*" or len(template) - 1 > len(segments):
+                continue
+            fill: dict[str, str] = {}
+            for part, segment in zip(template[:-1], segments):
+                variable = ONE_VARIABLE_SEGMENT_RE.fullmatch(part)
+                member = labelled.get(_route_label(segment) or "")
+                if variable is not None and member is not None and member.lower() == variable.group("variable").lower():
+                    fill[variable.group("variable")] = member
+                elif part != segment:
+                    break
+            else:
+                found[kind] = (len(template), fill)
+    furthest = max((length for length, _ in found.values()), default=0)
+    kinds = [kind for kind, (length, _) in found.items() if length == furthest]
+    return [{"type": kinds[0], "fill": found[kinds[0]][1]}] if len(kinds) == 1 else None
+
+
 def _spellings(word: str) -> set[str]:
     """A format's literal word as a route may write it: itself, or its plural (`s`, `es`, or `ies` for a `y`)."""
     return {word, word + "s", word + "es"} | ({word[:-1] + "ies"} if word.endswith("y") else set())
@@ -6823,6 +6870,25 @@ def minted_subject(name: str, formats: dict[str, str], models: dict[str, dict]) 
     return None
 
 
+def with_made_unasked(resources: list[dict], operation: str, types: list[str]) -> tuple[list[dict], list[dict]]:
+    """The resources the operation is checked on, and those it makes that it is not: of a type the vendored guide's
+    policy for it leaves out (`SUBMISSION_SOURCES`). The actions tagging such a one are still checked on it, as for any
+    resource a create makes that its own action isn't checked on. So Batch's SubmitJob is checked on the job queue and
+    the job definition the guide's policy allows it on, and `batch:TagResource` on the `job/*` it makes. A resource the
+    request names stays checked, whether the policy shows its type (a consumable resource) or not."""
+    source = SUBMISSION_SOURCES.get(namespace_of(operation))
+    shown = json.loads(source.read_text(encoding="utf-8"))["policy"] if source is not None else {}
+    if shown.get("action") != operation:
+        return resources, []
+    if not set(shown["types"]) <= set(types):
+        raise ValueError(f"{operation}: the guide's policy allows it on {shown['types']}, not all of them types the "
+                         f"Service Reference lists for it: {types}")
+    unasked = [resource for resource in resources
+               if resource.get("made") and not set(_kinds(resource)) & set(shown["types"])]
+    return ([resource for resource in resources if resource not in unasked],
+            [{"type": resource["type"], "fill": resource["fill"]} for resource in unasked])
+
+
 def created_kind(subject: str, formats: dict[str, str]) -> Callable[[str], bool]:
     """Whether a create whose name gives `subject` past its verb makes a type of `formats`, as `with_made` says."""
     created = stem(subject)
@@ -8159,6 +8225,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     # instance's volumes whatever snapshot a mapping names.
     resources = with_map_fields(resources, types, formats, held_fields(models, operation.split(":", 1)[1]))
     resources = with_new_names(resources, operation, models)
+    resources, unasked = with_made_unasked(resources, operation, types)
     entry = {"action": upstream["action"], "types": types, **({"actions": actions} if actions else {}),
              "resources": resources, **({"recorded": True} if recorded else {})}
     unread = body_only_identifiers(types, formats, resources, models, operation.split(":", 1)[1])
@@ -8173,6 +8240,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         operation, types, routed, formats, models, upstream["action"]) if routed is not None else makes_for(
         operation, types, formats, members, arn_members, path_labels(models, operation.split(":", 1)[1]),
         alias_members(models, operation.split(":", 1)[1]), models, upstream["action"]), operation), operation)
+    makes = makes or unasked
     makes = makes or made_for_companions(operation, types, formats, models, companions_of(operation))
     makes = makes or (made_and_answered_alone(operation, types, formats, models) if not creates else [])
     makes = makes or (made_and_named(operation, types, formats, models) if not creates else [])
@@ -12255,6 +12323,8 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     labels = path_labels(models, name)
     resources = picked_by_enum(operation, types, formats, members, enum_members(models, name), models, arn_members, labels)
     if resources is None:
+        resources = routed_resource(models, name, types, formats)
+    if resources is None:
         resources = with_through(with_found(with_parent_ids(resources_for(operation, types, formats, members,
                                                                           arn_members, labels,
                                                                           member_shapes(models, name),
@@ -12315,7 +12385,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_documented_defaults(resources, formats, defaulted_members(models, name))
     resources = with_service_defaults(operation, resources)
     resources = with_structure_defaults(resources, types, models, name)
-    resources = with_optional_qualifier(resources, optional)
+    resources = with_optional_qualifier(resources, optional, answered_members(models, name))
     resources = with_qualifier(resources, types, formats, members, models, name)
     resources = with_partial_arns(resources, partial_arn_members(models, name, formats))
     resources = with_partial_arns(resources, prefixed_members(models, operation, formats))
@@ -13520,11 +13590,34 @@ def service_default_problems(operations: dict) -> list[str]:
     return problems
 
 
-def with_optional_qualifier(resources: list[dict], optional: set[str]) -> list[dict]:
+def answered_members(models: dict[str, dict], name: str) -> set[str]:
+    """The string members of an operation's request that its response answers under the same name and of the same
+    shape, at its top or in a structure there: Amplify's StartJob takes a `jobId` and answers a `jobSummary` with
+    one."""
+    found: set[str] = set()
+    for model in models.values():
+        spec = model["operations"].get(name, {})
+        if "input" not in spec or "output" not in spec:
+            continue
+        shapes = model["shapes"]
+        answer = shapes[spec["output"]["shape"]].get("members", {})
+        answered = {(member, held["shape"]) for member, held in answer.items()}
+        for held in answer.values():
+            answered |= {(member, inner["shape"]) for member, inner in shapes[held["shape"]].get("members", {}).items()}
+        found |= {member for member, held in shapes[spec["input"]["shape"]].get("members", {}).items()
+                  if (member, held["shape"]) in answered and shapes[held["shape"]].get("type") == "string"}
+    return found
+
+
+def with_optional_qualifier(resources: list[dict], optional: set[str],
+                            answered: set[str] | frozenset[str] = frozenset()) -> list[dict]:
     """The resources, one filling a variable from an optional member no other resource reads, beside another it
     fills from a member that is, named only when the request gives that member: Redshift's `GetClusterCredentials`
     checks the database it names only 'If the DbName parameter is specified'. A member naming its service's default
-    when left out (`defaults`) names one then."""
+    when left out (`defaults`) names one then. Where the operation acts on that resource alone, the variable is the id
+    named after its type and the response answers the member (`answered`, `answered_members`), a request leaving it out
+    acts on one its service makes, its id open: an Amplify StartJob without a `jobId` starts a new job of the branch,
+    `jobs/*`."""
     read = [path for resource in resources for path in resource.get("fill", {}).values()]
     found = []
     for resource in resources:
@@ -13533,6 +13626,11 @@ def with_optional_qualifier(resources: list[dict], optional: set[str]) -> list[d
                and path not in resource.get("defaults", {})]
         if len(fill) >= 2 and len(own) == 1 and len(own) < len(fill) \
                 and not {"when", "unless", "find", "whenDefault", "unlessDefault"} & set(resource):
+            variable = next(variable for variable, path in fill.items() if path == own[0])
+            if len(resources) == 1 and own[0] in answered and variable.endswith("Id") \
+                    and stem(variable[:-2]) == stem(resource.get("type", "")):
+                found.append(dict(resource, fill={variable: path for variable, path in fill.items() if path != own[0]},
+                                  when={own[0]: [None]}))
             resource = dict(resource, unless={own[0]: [None]})
         found.append(resource)
     return found
@@ -16719,6 +16817,7 @@ def main(argv: list[str] | None = None) -> int:
             # A call of its own: Secrets Manager has a permission source too.
             untrue += verify_sources(STEP_SOURCES, STEP_FETCHERS)
             untrue += verify_sources(NEW_NAME_SOURCES, NEW_NAME_FETCHERS)
+            untrue += verify_sources(SUBMISSION_SOURCES, SUBMISSION_FETCHERS)
             # Keyed by namespace like the sources above, and EC2 has both, so verified apart.
             untrue += verify_sources(SAMPLE_SOURCES, SAMPLE_FETCHERS)
             # A call of its own: DMS has an ARN format source too, which one dict of both would lose.
