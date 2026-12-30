@@ -2062,6 +2062,7 @@ unsupported resource.
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_STEPFUNCTIONS_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_STEPFUNCTIONS_ALLOW_PLAINTEXT_HTTP` | `false` | Let HTTP Tasks call plain `http://` endpoints; AWS allows only HTTPS |
 | `FLOCI_SERVICES_STEPFUNCTIONS_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/States` execution metrics of the state machines that ran an execution to CloudWatch once a minute, see [CloudWatch metrics](#cloudwatch-metrics) |
 | `FLOCI_SERVICES_STEPFUNCTIONS_MAX_WAIT_SECONDS` | `30` | Ceiling in seconds on a `Wait` state pause and a `Retry` backoff when `max-wait-millis` is non-positive |
 | `FLOCI_SERVICES_STEPFUNCTIONS_MAX_WAIT_MILLIS` | `0` | Positive values replace the seconds ceiling for `Wait` states and `Retry` backoff; non-positive values retain it |

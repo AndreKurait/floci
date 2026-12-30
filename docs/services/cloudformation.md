@@ -1908,7 +1908,7 @@ Supported target types are:
 - `AWS::DocDB::DBCluster`
 
 Redshift clusters, Redshift Serverless namespaces, and DocumentDB Elastic clusters are not supported
-because their backing services are not implemented. A `SecretId` change is applied in place rather
+as targets. A `SecretId` change is applied in place rather
 than reproducing CloudFormation's replacement event sequence, so it needs the right to write both
 secrets. A change that fails, or that is rolled back because a later resource failed, restores the
 connection data of both secrets and attachment ownership.
