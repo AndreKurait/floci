@@ -1492,6 +1492,7 @@ public class ApiGatewayV2Service {
     public RouteResponse createRouteResponse(String region, String apiId, String routeId, Map<String, Object> request) {
         getApi(region, apiId);
         getRoute(region, apiId, routeId);
+        refuseRouteResponseParameters(request);
 
         RouteResponse rr = new RouteResponse();
         rr.setRouteResponseId(shortId(8));
@@ -1502,10 +1503,6 @@ public class ApiGatewayV2Service {
         @SuppressWarnings("unchecked")
         Map<String, String> responseModels = (Map<String, String>) request.get("responseModels");
         rr.setResponseModels(responseModels);
-
-        @SuppressWarnings("unchecked")
-        Map<String, String> responseParameters = (Map<String, String>) request.get("responseParameters");
-        rr.setResponseParameters(responseParameters);
 
         routeResponseStore.put(routeResponseKey(region, apiId, routeId, rr.getRouteResponseId()), rr);
         return rr;
@@ -1524,6 +1521,7 @@ public class ApiGatewayV2Service {
 
     public RouteResponse updateRouteResponse(String region, String apiId, String routeId, String routeResponseId, Map<String, Object> request) {
         RouteResponse rr = getRouteResponse(region, apiId, routeId, routeResponseId);
+        refuseRouteResponseParameters(request);
 
         if (request.containsKey("routeResponseKey") && request.get("routeResponseKey") != null) {
             rr.setRouteResponseKey((String) request.get("routeResponseKey"));
@@ -1536,19 +1534,49 @@ public class ApiGatewayV2Service {
             Map<String, String> responseModels = (Map<String, String>) request.get("responseModels");
             rr.setResponseModels(responseModels);
         }
-        if (request.containsKey("responseParameters") && request.get("responseParameters") != null) {
-            @SuppressWarnings("unchecked")
-            Map<String, String> responseParameters = (Map<String, String>) request.get("responseParameters");
-            rr.setResponseParameters(responseParameters);
-        }
 
         routeResponseStore.put(routeResponseKey(region, apiId, routeId, routeResponseId), rr);
         return rr;
     }
 
+    /** Only a WebSocket API has route responses, and API Gateway takes no parameter mappings for it. */
+    private static void refuseRouteResponseParameters(Map<String, Object> request) {
+        if (request.get("responseParameters") instanceof Map<?, ?> mappings && !mappings.isEmpty()) {
+            throw new AwsException("BadRequestException",
+                    "Parameter mappings are only applicable to HTTP-protocol APIs", 400);
+        }
+    }
+
     public void deleteRouteResponse(String region, String apiId, String routeId, String routeResponseId) {
         getRouteResponse(region, apiId, routeId, routeResponseId);
         routeResponseStore.delete(routeResponseKey(region, apiId, routeId, routeResponseId));
+    }
+
+    /** Where the route response is that a stack knows by its ID alone. */
+    public ResponseAddress routeResponseAddress(String region, String routeResponseId) {
+        return responseAddress(routeResponseStore, region, routeResponseId, "Route response not found");
+    }
+
+    /** Puts back a route response as it was, with the fields that {@link #updateRouteResponse} can't take away. */
+    public void restoreRouteResponse(String region, String apiId, RouteResponse held) {
+        getRouteResponse(region, apiId, held.getRouteId(), held.getRouteResponseId());
+        routeResponseStore.put(routeResponseKey(region, apiId, held.getRouteId(), held.getRouteResponseId()), held);
+    }
+
+    /** The API of a response, and its route or integration. */
+    public record ResponseAddress(String apiId, String parentId) {}
+
+    private static ResponseAddress responseAddress(StorageBackend<String, ?> store, String region, String id,
+                                                   String missing) {
+        List<String[]> found = store.keys().stream().map(key -> key.split("::"))
+                .filter(key -> key.length == 4 && key[0].equals(region) && key[3].equals(id)).toList();
+        if (found.size() > 1) {
+            throw new AwsException("ConflictException", "More than one API has the response " + id, 409);
+        }
+        if (found.isEmpty()) {
+            throw new AwsException("NotFoundException", missing, 404);
+        }
+        return new ResponseAddress(found.getFirst()[1], found.getFirst()[2]);
     }
 
     // ──────────────────────────── Integration Response CRUD ────────────────────────────
@@ -1617,6 +1645,19 @@ public class ApiGatewayV2Service {
     public void deleteIntegrationResponse(String region, String apiId, String integrationId, String integrationResponseId) {
         getIntegrationResponse(region, apiId, integrationId, integrationResponseId);
         integrationResponseStore.delete(integrationResponseKey(region, apiId, integrationId, integrationResponseId));
+    }
+
+    /** Where the integration response is that a stack knows by its ID alone. */
+    public ResponseAddress integrationResponseAddress(String region, String integrationResponseId) {
+        return responseAddress(integrationResponseStore, region, integrationResponseId,
+                "Integration response not found");
+    }
+
+    /** Puts back an integration response as it was, as {@link #restoreRouteResponse} does. */
+    public void restoreIntegrationResponse(String region, String apiId, IntegrationResponse held) {
+        getIntegrationResponse(region, apiId, held.getIntegrationId(), held.getIntegrationResponseId());
+        integrationResponseStore.put(integrationResponseKey(region, apiId, held.getIntegrationId(),
+                held.getIntegrationResponseId()), held);
     }
 
     // ──────────────────────────── Model CRUD ────────────────────────────

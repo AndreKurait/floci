@@ -35,7 +35,9 @@ AWS::ApiGatewayV2::Authorizer	ApiGatewayV2CfnProvisioner
 AWS::ApiGatewayV2::Deployment	ApiGatewayV2CfnProvisioner
 AWS::ApiGatewayV2::DomainName	ApiGatewayV2DomainCfnProvisioner
 AWS::ApiGatewayV2::Integration	ApiGatewayV2CfnProvisioner
+AWS::ApiGatewayV2::IntegrationResponse	ApiGatewayV2ResponseCfnProvisioner
 AWS::ApiGatewayV2::Route	ApiGatewayV2CfnProvisioner
+AWS::ApiGatewayV2::RouteResponse	ApiGatewayV2ResponseCfnProvisioner
 AWS::ApiGatewayV2::Stage	ApiGatewayV2CfnProvisioner
 AWS::ApiGatewayV2::VpcLink	ApiGatewayV2CfnProvisioner
 AWS::AppConfig::Application	AppConfigCfnProvisioner
@@ -126,6 +128,9 @@ AWS::EC2::SubnetRouteTableAssociation	Ec2NetworkCfnProvisioner
 AWS::EC2::VPC	Ec2VpcCfnProvisioner
 AWS::EC2::VPCEndpoint	Ec2VpcEndpointCfnProvisioner
 AWS::EC2::VPCGatewayAttachment	Ec2VpcGatewayAttachmentCfnProvisioner
+AWS::ECR::PullTimeUpdateExclusion	EcrRegistryCfnProvisioner
+AWS::ECR::RegistryScanningConfiguration	EcrRegistryCfnProvisioner
+AWS::ECR::ReplicationConfiguration	EcrRegistryCfnProvisioner
 AWS::ECR::Repository	EcrCfnProvisioner
 AWS::ECS::CapacityProvider	EcsCapacityCfnProvisioner
 AWS::ECS::Cluster	EcsCfnProvisioner

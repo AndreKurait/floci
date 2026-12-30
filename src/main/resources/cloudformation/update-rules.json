@@ -219,12 +219,24 @@
     "required": ["ApiId", "IntegrationType"],
     "types": {"ApiId": "string", "ConnectionId": "string", "ConnectionType": "string", "ContentHandlingStrategy": "string", "CredentialsArn": "string", "Description": "string", "IntegrationId": "string", "IntegrationMethod": "string", "IntegrationSubtype": "string", "IntegrationType": "string", "IntegrationUri": "string", "PassthroughBehavior": "string", "PayloadFormatVersion": "string", "RequestParameters": "object", "RequestTemplates": "object", "ResponseParameters": "object", "TemplateSelectionExpression": "string", "TimeoutInMillis": "integer", "TlsConfig": "object"}
   },
+  "AWS::ApiGatewayV2::IntegrationResponse": {
+    "primaryIdentifier": ["ApiId", "IntegrationId", "IntegrationResponseId"],
+    "readOnly": ["IntegrationResponseId"],
+    "required": ["ApiId", "IntegrationId", "IntegrationResponseKey"],
+    "types": {"ApiId": "string", "ContentHandlingStrategy": "string", "IntegrationId": "string", "IntegrationResponseId": "string", "IntegrationResponseKey": "string", "ResponseParameters": "object", "ResponseTemplates": "object", "TemplateSelectionExpression": "string"}
+  },
   "AWS::ApiGatewayV2::Route": {
     "primaryIdentifier": ["ApiId", "RouteId"],
     "readOnly": ["RouteId"],
     "writeOnly": ["AuthorizerId", "RequestParameters"],
     "required": ["RouteKey", "ApiId"],
     "types": {"ApiId": "string", "ApiKeyRequired": "boolean", "AuthorizationScopes": "array", "AuthorizationType": "string", "AuthorizerId": "string", "ModelSelectionExpression": "string", "OperationName": "string", "RequestModels": "object", "RequestParameters": "object", "RouteId": "string", "RouteKey": "string", "RouteResponseSelectionExpression": "string", "Target": "string"}
+  },
+  "AWS::ApiGatewayV2::RouteResponse": {
+    "primaryIdentifier": ["ApiId", "RouteId", "RouteResponseId"],
+    "readOnly": ["RouteResponseId"],
+    "required": ["RouteResponseKey", "RouteId", "ApiId"],
+    "types": {"ApiId": "string", "ModelSelectionExpression": "string", "ResponseModels": "object", "RouteId": "string", "RouteResponseId": "string", "RouteResponseKey": "string"}
   },
   "AWS::ApiGatewayV2::Stage": {
     "primaryIdentifier": ["ApiId", "StageName"],
@@ -771,6 +783,23 @@
     "readOnly": ["AttachmentType"],
     "required": ["VpcId"],
     "types": {"AttachmentType": "string", "InternetGatewayId": "string", "VpcId": "string", "VpnGatewayId": "string"}
+  },
+  "AWS::ECR::PullTimeUpdateExclusion": {
+    "primaryIdentifier": ["PrincipalArn"],
+    "required": ["PrincipalArn"],
+    "types": {"PrincipalArn": "string"}
+  },
+  "AWS::ECR::RegistryScanningConfiguration": {
+    "primaryIdentifier": ["RegistryId"],
+    "readOnly": ["RegistryId"],
+    "required": ["Rules", "ScanType"],
+    "types": {"RegistryId": "string", "Rules": "array", "ScanType": "string"}
+  },
+  "AWS::ECR::ReplicationConfiguration": {
+    "primaryIdentifier": ["RegistryId"],
+    "readOnly": ["RegistryId"],
+    "required": ["ReplicationConfiguration"],
+    "types": {"RegistryId": "string", "ReplicationConfiguration": "object"}
   },
   "AWS::ECR::Repository": {
     "primaryIdentifier": ["RepositoryName"],
