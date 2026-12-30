@@ -1425,9 +1425,12 @@ final class RequestResourceMembers {
             List<Resource> made = new ArrayList<>();
             for (JsonNode resource : operation.getValue().path("makes")) {
                 if (!resource.isObject() || resource.size() != (resource.has("apis") ? 3 : 2) || !resource.has("type")
-                        || !resource.has("fill") || types.contains(JsonNodes.asText(resource.get("type")))) {
+                        || !resource.has("fill") || types.contains(JsonNodes.asText(resource.get("type")))
+                        && (!resource.get("fill").isEmpty()
+                        || namesAlone(operation.getValue(), resource.get("type")))) {
                     throw new IllegalStateException(RESOURCE_NAME + " makes " + resource + " for " + operation.getKey()
-                            + ", no type's variables of a create acting on none or on other types alone");
+                            + ", no type's variables of a create acting on none or on other types alone,"
+                            + " or of one naming none of them");
                 }
                 made.add(readRow(operation.getKey(), resource, formats.getOrDefault(namespace, Map.of())));
             }
@@ -1675,6 +1678,12 @@ final class RequestResourceMembers {
                     + "a placeholder as " + parts + ", not the parts of its name around its placeholders");
         }
         return Pattern.compile(String.join(".+", around), Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    }
+
+    /** Whether one of an operation's resources is of {@code type} and of no other. */
+    private static boolean namesAlone(JsonNode operation, JsonNode type) {
+        return operation.path("resources").valueStream().anyMatch(resource -> type.equals(resource.get("type"))
+                || resource.path("types").size() == 1 && type.equals(resource.path("types").get(0)));
     }
 
     /**

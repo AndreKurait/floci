@@ -3256,7 +3256,12 @@ calls on the file system or access point EFS answers their `MountTargetId` or `R
 routes are checked the same way: a compute environment, a job queue or a job definition by its name or its ARN, the
 compute environments a job queue's `computeEnvironmentOrder` names, the job definition revision a `name:revision`
 names, and for a job submitted from a definition's name alone the latest active revision it runs ("the request ARN
-includes the revision"), each as Batch resolves it, and a job by its id. Amazon MSK's routes are checked the same way:
+includes the revision"), each as Batch resolves it, and a job by its id. The job a `SubmitJob` makes is not one of the
+resources it is checked on, as the [AWS Batch user
+guide](https://docs.aws.amazon.com/batch/latest/userguide/iam-example-restrict-job-queue.html) says "you must provide
+both job queue and job definition resource types" and its policy allows it on those two alone
+(`tools/aws/sources/batch-submission-policy.json`, written by `tools/aws/fetch_batch_submission_policy.py`); its tags
+are checked on `job/*`. Amazon MSK's routes are checked the same way:
 a cluster, a configuration, a replicator, a VPC connection or a topic by the ARN its path or body gives, and an
 `aws:ResourceTag` condition reads the tags MSK holds on a cluster. Amazon MWAA's routes are checked the same way: an
 environment by the name its path gives, and an `aws:ResourceTag` condition reads the tags MWAA holds on it.
@@ -4225,8 +4230,9 @@ one it makes alone, the resource of the type it is named after: Cloud Map's `Cre
 checked on its namespace and on `service/*`, and its tags on `service/*`; CodePipeline's
 `PutWebhook` on the webhook and the pipeline it connects to, and its tags on the webhook. An operation
 named with another verb is such a create where the rest of its name is a type's whole name and its response
-answers that type's id, which its request does not give: Batch's `SubmitJob` is checked on its queue, its job
-definition and `job/*`, and its tags on `job/*`, as `SubmitServiceJob`'s are on `service-job/*`. A create
+answers that type's id, which its request does not give: Batch's `SubmitServiceJob` is checked on its queue and
+`service-job/*`, and its tags on `service-job/*`. Its `SubmitJob` is checked on its queue and its job definition, the
+two the AWS Batch user guide's policy allows it on, and its tags on `job/*`. A create
 whose action acts on no resource type is checked on `*`, and its tags on the resource it makes, of the
 type it is named after with the ids its service mints open, where its tagging action acts on that type:
 Resource Explorer's `CreateView` on `view/<ViewName>/*`, OAM's `CreateSink` on `sink/*`, ACM's

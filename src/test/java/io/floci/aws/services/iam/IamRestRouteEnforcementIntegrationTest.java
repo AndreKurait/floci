@@ -3828,7 +3828,7 @@ class IamRestRouteEnforcementIntegrationTest {
         // A job submitted from a definition's name runs its latest active revision, the second.
         String job = "{\"jobName\":\"route-job\",\"jobQueue\":\"" + queue + "\",\"jobDefinition\":\""
                 + definition + "\"}";
-        String queues = allow("batch:SubmitJob", prefix + "job-queue/*") + "," + allow("batch:SubmitJob", prefix + "job/*");
+        String queues = allow("batch:SubmitJob", prefix + "job-queue/*");
         policy(user, queues + "," + allow("batch:SubmitJob", prefix + "job-definition/" + definition + ":1"));
         refused(as(user, "batch").body(job).post("/v1/submitjob").then(), "batch:SubmitJob");
         policy(user, queues + "," + allow("batch:SubmitJob", prefix + "job-definition/" + definition));
@@ -3836,15 +3836,29 @@ class IamRestRouteEnforcementIntegrationTest {
         policy(user, queues + "," + allow("batch:SubmitJob", prefix + "job-definition/" + definition + ":2"));
         as(user, "batch").body(job).post("/v1/submitjob").then().statusCode(not(403));
 
+        // The definition needs the queue beside it, for which the job it makes does not stand in.
+        policy(user, allow("batch:SubmitJob", prefix + "job/*") + ","
+                + allow("batch:SubmitJob", prefix + "job-definition/" + definition + ":2"));
+        refused(as(user, "batch").body(job).post("/v1/submitjob").then(), "batch:SubmitJob");
+
         // Its tags are checked on the job it makes alone, not on the queue and definition it names.
         String tagged = "{\"jobName\":\"route-tagged\",\"jobQueue\":\"" + queue + "\",\"jobDefinition\":\""
                 + definition + "\",\"tags\":{\"team\":\"data\"}}";
         String submits = queues + "," + allow("batch:SubmitJob", prefix + "job-definition/" + definition + ":2");
+        policy(user, submits);
+        refused(as(user, "batch").body(tagged).post("/v1/submitjob").then(), "batch:TagResource");
         policy(user, submits + "," + allow("batch:TagResource", prefix + "job/*"));
         as(user, "batch").body(tagged).post("/v1/submitjob").then().statusCode(not(403));
         policy(user, submits + "," + allow("batch:TagResource", "*") + ","
                 + deny("batch:TagResource", prefix + "job/*"));
         refused(as(user, "batch").body(tagged).post("/v1/submitjob").then(), "batch:TagResource");
+
+        // The submission's own checks have its tags too, so a condition on them holds for the queue and definition.
+        policy(user, submits + "," + allow("batch:TagResource", "*") + ",{\"Effect\":\"Deny\",\"Action\":\""
+                + "batch:SubmitJob\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:RequestTag/team\":\"data\"}}}");
+        refused(as(user, "batch").body(tagged).post("/v1/submitjob").then(), "batch:SubmitJob");
+        as(user, "batch").body(job).post("/v1/submitjob").then().statusCode(not(403));
 
         policy(user, allow("batch:DeregisterJobDefinition", prefix + "job-definition/" + definition + ":1"));
         refused(as(user, "batch").body("{\"jobDefinition\":\"" + definition + ":2\"}")

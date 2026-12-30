@@ -95,7 +95,9 @@ carries tags, whose action acts on other types alone, makes the resource of the 
 request names every variable of it, a field of a top-level structure included (`makes`): Glue's `CreateConnection`
 acts on its connection type and the catalog, and its tags go on `connection/<ConnectionInput.Name>`. A variable its
 service mints, which no request names, stays open there as in every resource a create makes: EFS's
-`CreateAccessPoint` acts on its file system, and its tags go on `access-point/*`.
+`CreateAccessPoint` acts on its file system, and its tags go on `access-point/*`. So do the tags of what an operation
+makes of a type that a vendored guide's policy for it leaves out: Batch's `SubmitJob` acts on a job queue and a job
+definition, and its tags go on `job/*` (`with_made_unasked`).
 
 A type of no variables of its own, the account's one (Glue's `catalog`), is named by every request, so it is no
 alternative to the unnamed type a create makes: `CreateDatabase` is checked on it and on the database its
@@ -475,6 +477,7 @@ import fetch_apigateway_arn_formats
 import fetch_apigateway_tag_inheritance
 import fetch_athena_glue_ddl_permissions
 import fetch_backup_arn_formats
+import fetch_batch_submission_policy
 import fetch_bedrock_runtime_required_actions
 import fetch_cloudwatch_dataset_events
 import fetch_codeartifact_permissions
@@ -829,6 +832,17 @@ STEP_SOURCES: dict[str, Path] = {
 }
 STEP_FETCHERS = {
     "secretsmanager": fetch_secretsmanager_cross_account_replication,
+}
+# SUBMISSION_SOURCES: the namespaces whose vendored guide shows a policy that is enough for an operation, with the types
+# of the resources it is allowed on ("you must provide both job queue and job definition resource types"). A resource
+# the operation makes of a type the policy leaves out is one the operation is not checked on (`with_made_unasked`).
+# Granted for AWS Batch (tools/aws/fetch_batch_submission_policy.py), whose SubmitJob the Service Reference lists on
+# the job it makes too.
+SUBMISSION_SOURCES: dict[str, Path] = {
+    "batch": fetch_batch_submission_policy.OUTPUT,
+}
+SUBMISSION_FETCHERS = {
+    "batch": fetch_batch_submission_policy,
 }
 # The script that writes each namespace's permission source, whose pages `verify_sources` reads it against.
 PERMISSION_FETCHERS = {
@@ -5465,6 +5479,25 @@ def minted_subject(name: str, formats: dict[str, str], models: dict[str, dict]) 
     return None
 
 
+def with_made_unasked(resources: list[dict], operation: str, types: list[str]) -> tuple[list[dict], list[dict]]:
+    """The resources the operation is checked on, and those it makes that it is not: of a type the vendored guide's
+    policy for it leaves out (`SUBMISSION_SOURCES`). The actions tagging such a one are still checked on it, as for any
+    resource a create makes that its own action isn't checked on. So Batch's SubmitJob is checked on the job queue and
+    the job definition the guide's policy allows it on, and `batch:TagResource` on the `job/*` it makes. A resource the
+    request names stays checked, whether the policy shows its type (a consumable resource) or not."""
+    source = SUBMISSION_SOURCES.get(namespace_of(operation))
+    shown = json.loads(source.read_text(encoding="utf-8"))["policy"] if source is not None else {}
+    if shown.get("action") != operation:
+        return resources, []
+    if not set(shown["types"]) <= set(types):
+        raise ValueError(f"{operation}: the guide's policy allows it on {shown['types']}, not all of them types the "
+                         f"Service Reference lists for it: {types}")
+    unasked = [resource for resource in resources
+               if resource.get("made") and not set(_kinds(resource)) & set(shown["types"])]
+    return ([resource for resource in resources if resource not in unasked],
+            [{"type": resource["type"], "fill": resource["fill"]} for resource in unasked])
+
+
 def _with_made(resources: list[dict], subject: str, formats: dict[str, str], roles: frozenset[str]) -> list[dict]:
     """`with_made` for the operation's subject, what its name gives past its verb; the resources themselves where none
     or all of them are made."""
@@ -6497,6 +6530,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     # Last, so a type the create makes, or a scenario uses, keeps that row: CreateImage makes the snapshots of its
     # instance's volumes whatever snapshot a mapping names.
     resources = with_map_fields(resources, types, formats, held_fields(models, operation.split(":", 1)[1]))
+    resources, unasked = with_made_unasked(resources, operation, types)
     entry = {"action": upstream["action"], "types": types, **({"actions": actions} if actions else {}),
              "resources": resources}
     unread = body_only_identifiers(types, formats, resources, models, operation.split(":", 1)[1])
@@ -6511,6 +6545,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         operation, types, routed, formats, models, upstream["action"]) if routed is not None else makes_for(
         operation, types, formats, members, arn_members, path_labels(models, operation.split(":", 1)[1]),
         alias_members(models, operation.split(":", 1)[1]), models, upstream["action"]), operation), operation)
+    makes = makes or unasked
     if makes:
         entry["makes"] = makes
     named = _named(resources) | _named(creates) | _named(makes)
@@ -12372,9 +12407,10 @@ def validate(document: dict) -> list[str]:
             problems += _created_problems(operation, created, set(types), formats.get(namespace, {}))
         for made in entry.get("makes", []) if isinstance(entry.get("makes", []), list) else [None]:
             if not isinstance(made, dict) or not {"type", "fill"} <= set(made) <= {"type", "fill", "apis"} \
-                    or made.get("type") in types:
+                    or made.get("type") in types and (made["fill"] or any(
+                        isinstance(row, dict) and _kinds(row) == [made["type"]] for row in entry["resources"] or [])):
                 problems.append(f"{operation} makes {made!r}, which is no type's variables of a create acting on "
-                                "none or on other types alone")
+                                "none or on other types alone, or of one naming none of them")
             else:
                 problems += _apis_problems(operation, made) if "apis" in made else []
                 made = {key: value for key, value in made.items() if key != "apis"}
@@ -13146,6 +13182,7 @@ def main(argv: list[str] | None = None) -> int:
                                       **TAG_INHERITANCE_FETCHERS, **CATALOG_FETCHERS})
             # A call of its own: Secrets Manager has a permission source too.
             untrue += verify_sources(STEP_SOURCES, STEP_FETCHERS)
+            untrue += verify_sources(SUBMISSION_SOURCES, SUBMISSION_FETCHERS)
             # Keyed by namespace like the sources above, and EC2 has both, so verified apart.
             untrue += verify_sources(SAMPLE_SOURCES, SAMPLE_FETCHERS)
             # A call of its own: DMS has an ARN format source too, which one dict of both would lose.
