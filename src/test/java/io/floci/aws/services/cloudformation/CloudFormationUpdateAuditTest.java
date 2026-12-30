@@ -569,7 +569,7 @@ class CloudFormationUpdateAuditTest {
         }
     }
 
-    /** The EMR instance groups and EC2 fleets that their service still works on. */
+    /** The scaling of EMR instance groups and the EC2 fleets that their service still works on. */
     private static Set<String> underWay(Map<String, String> stored) {
         Set<String> underWay = halfScaled(stored);
         stored.forEach((key, value) -> {
@@ -581,29 +581,46 @@ class CloudFormationUpdateAuditTest {
         return underWay;
     }
 
-    /** The EMR instance groups whose scaling is not what they have: a target and a policy with one, neither without. */
+    /**
+     * What EMR has not attached yet for the automatic scaling of its instance groups, or not taken down: a group with a
+     * policy has a target and, for each rule, a policy and an alarm, which is the last to come. One without has none.
+     */
     private static Set<String> halfScaled(Map<String, String> stored) {
-        Set<String> scaled = new HashSet<>();
-        Set<String> targets = new HashSet<>();
-        Set<String> policies = new HashSet<>();
+        Set<String> wanted = new HashSet<>();
+        Set<String> attached = new HashSet<>();
         stored.forEach((key, value) -> {
             if (key.startsWith("emr-clusters ")) {
                 JsonNode cluster = MAPPER.readTree(value);
                 if (!cluster.path("state").asString().startsWith("TERMINATED")) {
                     cluster.path("instanceGroups").valueStream().filter(group -> group.hasNonNull("autoScalingPolicy"))
-                            .forEach(group -> scaled.add(group.get("id").asString()));
+                            .forEach(group -> wanted.addAll(scalingOf(cluster.get("id").asString(), group)));
                 }
-            } else if (key.contains("::instancegroup/")) {
-                Set<String> groups = key.startsWith("application-autoscaling-targets ") ? targets
-                        : key.startsWith("application-autoscaling-policies ") ? policies : new HashSet<>();
-                groups.add(MAPPER.readTree(value).path("resourceId").asString().replaceFirst(".*/", ""));
+            } else if (key.startsWith("application-autoscaling-targets ") && key.contains("::instancegroup/")) {
+                attached.add("target " + MAPPER.readTree(value).get("resourceId").asString());
+            } else if (key.startsWith("application-autoscaling-policies ") && key.contains("::instancegroup/")) {
+                JsonNode policy = MAPPER.readTree(value);
+                attached.add("policy " + policy.get("resourceId").asString() + " "
+                        + policy.get("policyName").asString());
+            } else if (key.startsWith("cwalarms ") && key.endsWith("_EMR_Auto_Scaling")) {
+                attached.add("alarm " + MAPPER.readTree(value).get("alarmName").asString());
             }
         });
-        Set<String> half = new HashSet<>(scaled);
-        half.addAll(targets);
-        half.addAll(policies);
-        half.removeIf(group -> scaled.contains(group) && targets.contains(group) && policies.contains(group));
+        Set<String> half = new HashSet<>(wanted);
+        half.addAll(attached);
+        half.removeIf(one -> wanted.contains(one) && attached.contains(one));
         return half;
+    }
+
+    private static Set<String> scalingOf(String cluster, JsonNode group) {
+        String id = group.get("id").asString();
+        String resource = "instancegroup/" + cluster + "/" + id;
+        Set<String> scaling = new HashSet<>(Set.of("target " + resource));
+        MAPPER.readTree(group.get("autoScalingPolicy").asString()).get("Rules").valueStream()
+                .map(rule -> rule.get("Name").asString()).forEach(rule -> {
+                    scaling.add("policy " + resource + " " + rule);
+                    scaling.add("alarm " + cluster + "-" + id + "-" + rule + "_EMR_Auto_Scaling");
+                });
+        return scaling;
     }
 
     private Map<String, String> storedNow(Pattern others) throws IOException {

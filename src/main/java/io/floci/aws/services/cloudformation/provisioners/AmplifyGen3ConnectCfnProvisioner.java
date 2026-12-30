@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.amplifygen3.AmplifyGen3Service;
@@ -103,7 +104,7 @@ public class AmplifyGen3ConnectCfnProvisioner implements CfnResourceProvisioner 
         body.set("Tags", MAPPER.valueToTree(tags));
         AmplifyGen3CfnProvisioner.handled(type, name, () -> {
             if (CONNECTOR.equals(type)) {
-                describe(r, connectors.create(body, ctx.region()));
+                settled(r, connectors.create(body, ctx.region()));
             } else {
                 describe(r, integrations.create(body, ctx.region()));
             }
@@ -148,9 +149,15 @@ public class AmplifyGen3ConnectCfnProvisioner implements CfnResourceProvisioner 
         r.getAttributes().put(SNAPSHOT, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
             if (!ctx.changesTagsAlone(r)) {
-                AmplifyGen3CfnProvisioner.handled(type, id, () -> before instanceof Gen3Integration integration
-                        ? integrations.update(named.resourceId(), withDropped(integration, body), named.region())
-                        : connectors.update(named.resourceId(), ctx.written(type, props, body), named.region()));
+                AmplifyGen3CfnProvisioner.handled(type, id, () -> {
+                    if (before instanceof Gen3Integration integration) {
+                        integrations.update(named.resourceId(), withDropped(integration, body), named.region());
+                    } else {
+                        settled(r, connectors.update(named.resourceId(), ctx.written(type, props, body),
+                                named.region()));
+                    }
+                    return id;
+                });
             }
             MovedTags.move(r, tags, ctx, id, this::tagCalls);
         });
@@ -191,6 +198,14 @@ public class AmplifyGen3ConnectCfnProvisioner implements CfnResourceProvisioner 
             request.set("RemoveEnvironmentVariableKeys", removed);
         }
         return request;
+    }
+
+    /** Describes a connector that was created or changed, and fails the resource when that failed. */
+    private static void settled(StackResource r, Gen3NetworkConnector connector) {
+        describe(r, connector);
+        if (connector.failure() != null) {
+            throw new AwsException("NotStabilized", connector.failure(), 400);
+        }
     }
 
     private static void describe(StackResource r, Gen3NetworkConnector connector) {

@@ -1,12 +1,14 @@
 package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.elbv2.ElbV2Service;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -37,12 +39,47 @@ class AutoScalingForceDeleteTest {
         when(config.services().autoscaling().maxCapacityReservationIds()).thenReturn(1);
         when(config.services().autoscaling().multipleCapacityReservationScopes()).thenReturn(Optional.empty());
         when(config.services().autoscaling().forceDeleteAwaitsInstances()).thenReturn(awaitsInstances);
+        Ec2Service ec2 = mock(Ec2Service.class);
+        AutoScalingService service = service(config, ec2);
+        doAnswer(call -> {
+            assertEquals(List.of(), service.describeAutoScalingGroups(REGION, List.of(GROUP)), "The group goes first");
+            return null;
+        }).when(ec2).awaitFreedInterfaces(anyString(), any(), any());
+
+        service.deleteAutoScalingGroup(REGION, GROUP, true);
+
+        verify(ec2).terminateInstances(REGION, List.of("i-1", "i-2"));
+        verify(ec2, times(awaitsInstances ? 1 : 0))
+                .awaitFreedInterfaces(REGION, List.of("i-1", "i-2"), Duration.ofSeconds(25));
+    }
+
+    /** Catches: an instance that EC2 no longer has keeps the others of its group running. */
+    @Test
+    void theOthersEndWhenEc2NoLongerHasOneOfTheInstances() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().autoscaling().maxCapacityReservationIds()).thenReturn(1);
+        when(config.services().autoscaling().multipleCapacityReservationScopes()).thenReturn(Optional.empty());
+        when(config.services().autoscaling().forceDeleteAwaitsInstances()).thenReturn(true);
+        Ec2Service ec2 = mock(Ec2Service.class);
+        AutoScalingService service = service(config, ec2);
+        AwsException missing = new AwsException("InvalidInstanceID.NotFound", "No such instance", 400);
+        when(ec2.terminateInstances(REGION, List.of("i-1", "i-2"))).thenThrow(missing);
+        when(ec2.terminateInstances(REGION, List.of("i-1"))).thenThrow(missing);
+
+        service.deleteAutoScalingGroup(REGION, GROUP, true);
+
+        verify(ec2).terminateInstances(REGION, List.of("i-2"));
+        verify(ec2).awaitFreedInterfaces(REGION, List.of("i-2"), Duration.ofSeconds(25));
+        assertEquals(List.of(), service.describeAutoScalingGroups(REGION, List.of(GROUP)));
+    }
+
+    /** One with a group of the instances i-1 and i-2. */
+    private static AutoScalingService service(EmulatorConfig config, Ec2Service ec2) {
         AutoScalingService service = new AutoScalingService(null, mock(ElbV2Service.class), config, null);
         service.regionResolver = new RegionResolver(REGION, "000000000000");
         service.createAutoScalingGroup(REGION, GROUP, null, "lt-test", null, "1", null, 0, 3, 2, 300,
                 List.of(REGION + "a"), List.of(), List.of(), List.of(), "EC2", 0, List.of("Default"), Map.of(), Map.of(),
                 AsgOptionalFields.none());
-        Ec2Service ec2 = mock(Ec2Service.class);
         service.ec2Service = ec2;
         AutoScalingGroup group = service.describeAutoScalingGroups(REGION, List.of(GROUP)).getFirst();
         for (String id : List.of("i-1", "i-2")) {
@@ -52,16 +89,6 @@ class AutoScalingForceDeleteTest {
             group.getInstances().add(member);
         }
         service.saveAutoScalingGroupIfPresent(group);
-        doAnswer(call -> {
-            assertEquals(List.of(), service.describeAutoScalingGroups(REGION, List.of(GROUP)), "The group goes first");
-            return null;
-        }).when(ec2).awaitFreedInterfaces(anyString(), any(), any());
-
-        service.deleteAutoScalingGroup(REGION, GROUP, true);
-
-        verify(ec2).terminateInstances(REGION, List.of("i-1"));
-        verify(ec2).terminateInstances(REGION, List.of("i-2"));
-        verify(ec2, times(awaitsInstances ? 1 : 0))
-                .awaitFreedInterfaces(REGION, List.of("i-1", "i-2"), Duration.ofSeconds(25));
+        return service;
     }
 }

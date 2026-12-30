@@ -2660,7 +2660,8 @@ through `payment-pending`/`assessing`. `DescribeCapacityReservations` supports t
 `tag-value` filters.
 Future-dated requests store a `scheduled` reservation with `StartDate`,
 `DeliveryPreference: incremental` and `CommitmentInfo`. `StartDate` must be 5 to 120
-days ahead and requires `CommitmentDuration` (1 to 200000000 seconds). Scheduled
+days ahead and requires `CommitmentDuration`: at least 14 days, or 12 weeks for the U and X
+families, and at most 200000000 seconds. Scheduled
 capacity cannot satisfy instance launches. The existing capacity reconciliation
 activates it when its start time is reached. Repeating a `ClientToken` returns the
 same reservation; changed reservation parameters, including creation tags, are rejected.

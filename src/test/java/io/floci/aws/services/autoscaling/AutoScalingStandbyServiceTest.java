@@ -404,8 +404,8 @@ class AutoScalingStandbyServiceTest {
     @Test
     void enterRequiresAnExplicitValidCapacityFlag() {
         assertValidation(call("EnterStandby", List.of(INSTANCE), Map.of()));
-        assertValidation(call("EnterStandby", List.of(INSTANCE),
-                Map.of("ShouldDecrementDesiredCapacity", "invalid")));
+        assertEquals("MalformedInput", xml(call("EnterStandby", List.of(INSTANCE),
+                Map.of("ShouldDecrementDesiredCapacity", "invalid")), 400).getString("ErrorResponse.Error.Code"));
         assertEquals("InService", member().getLifecycleState());
     }
 

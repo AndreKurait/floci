@@ -446,13 +446,17 @@ class CloudWatchLogsMetricFilterRetryTest {
         }
     }
 
+    /** What the test's own thread logs: a class that runs beside this one and uses the service logs lines of its own. */
     private static class FailureLogs extends Handler implements AutoCloseable {
+        private final Thread test = Thread.currentThread();
         private final Logger logger = Logger.getLogger(CloudWatchLogsMetricFilterService.class.getName());
         private final List<LogRecord> warnings = new CopyOnWriteArrayList<>();
 
         FailureLogs() { logger.addHandler(this); }
         @Override public void publish(LogRecord record) {
-            if (record.getLevel().intValue() == Level.WARNING.intValue()) { warnings.add(record); }
+            if (Thread.currentThread() == test && record.getLevel().intValue() == Level.WARNING.intValue()) {
+                warnings.add(record);
+            }
         }
         long details() { return warnings.stream().filter(record -> record.getThrown() != null).count(); }
         long summaries() { return warnings.stream().filter(record -> record.getThrown() == null).count(); }

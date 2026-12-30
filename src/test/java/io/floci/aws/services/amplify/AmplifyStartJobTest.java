@@ -79,9 +79,11 @@ class AmplifyStartJobTest {
         amplify = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), jobs, new AmplifyVisits(),
-                mock(AmplifyDomainStore.class), regions, mock(TlsCertificateManager.class), mock(WafV2Service.class));
-        deployments = new AmplifyDeploymentService(amplify, jobs,
-                new AmplifySiteFiles(s3, new ZipExtractor(), sourceAccess), builder, urls, regions, Clock.systemUTC(), workers::add, "http://floci.example");
+                mock(AmplifyDomainStore.class), regions, mock(TlsCertificateManager.class), mock(WafV2Service.class),
+                mock(RoleCredentials.class));
+        AmplifySiteFiles files = new AmplifySiteFiles(s3, new ZipExtractor(), sourceAccess);
+        deployments = new AmplifyDeploymentService(amplify, jobs, files, builder,
+                urls, regions, Clock.systemUTC(), workers::add, "http://floci.example");
         when(s3.ownsBucket(anyString())).thenReturn(true);
         when(s3.headObject(anyString(), endsWith("/cache.tar"))).thenThrow(new AwsException("NoSuchKey", "none", 404));
         appId = app("{\"name\":\"site\",\"repository\":\"" + REPOSITORY + "\",\"oauthToken\":\"t\","
@@ -99,11 +101,31 @@ class AmplifyStartJobTest {
             workers.remove().run();
         }
 
-        HostedBranch hosted = amplify.hostedApp("main." + appId + ".amplifyapp.com").flatMap(amplify::hostedBranch)
-                .orElseThrow();
+        HostedBranch hosted = hosted();
         assertEquals(List.of(false, true), List.of(amplify.isDeployed(hosted, job("1")),
                 amplify.isDeployed(hosted, job("2"))));
         verify(compute).stopReplacedBy(argThat(job -> job.number() == 2));
+    }
+
+    @Test
+    void serverDoesNotStartWithAComputeRoleThatTheBranchNoLongerHas() {
+        deployments.startJob(appId, MAIN, json("{\"jobType\":\"RELEASE\"}"), REGION);
+        workers.remove().run();
+        String role = "{\"computeRoleArn\":\"arn:aws:iam::000000000000:role/";
+
+        for (Runnable change : List.<Runnable>of(
+                () -> amplify.updateApp(appId, json(role + "app\"}"), REGION),
+                () -> amplify.updateBranch(appId, MAIN, json(role + "branch\"}"), REGION))) {
+            HostedBranch before = hosted();
+            assertTrue(amplify.isDeployed(before, job("1")));
+            change.run();
+            assertFalse(amplify.isDeployed(before, job("1")));
+            assertTrue(amplify.isDeployed(hosted(), job("1")));
+        }
+    }
+
+    private HostedBranch hosted() {
+        return amplify.hostedApp("main." + appId + ".amplifyapp.com").flatMap(amplify::hostedBranch).orElseThrow();
     }
 
     @Test

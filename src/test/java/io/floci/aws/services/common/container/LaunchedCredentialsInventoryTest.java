@@ -33,6 +33,8 @@ class LaunchedCredentialsInventoryTest {
     private static final Map<String, String> ALLOWED = Map.of(
             "io/floci/aws/services/common/container/LaunchedContainerAwsEnv.java",
             "the rule's home: role sessions, and the placeholder keys only with IAM enforcement off",
+            "io/floci/aws/services/amplify/RoleCredentials.java",
+            "takes the placeholder keys out where the endpoint hands the role's session, and has the rule's home write it",
             "io/floci/aws/services/ecs/container/ContainerCredentialsEndpoint.java",
             "writes a role session it vended, never placeholder keys",
             "io/floci/aws/services/floci/ui/FlociUiManager.java",

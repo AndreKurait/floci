@@ -9,12 +9,17 @@ import io.floci.aws.services.amplifygen3.Gen3Integrations;
 import io.floci.aws.services.amplifygen3.Gen3NetworkConnectors;
 import io.floci.aws.services.amplifygen3.model.Gen3Integration;
 import io.floci.aws.services.amplifygen3.model.Gen3Integration.Variable;
+import io.floci.aws.services.amplifygen3.model.Gen3NetworkConnector;
 import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.dsql.DsqlService;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,12 +27,15 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -40,6 +48,10 @@ class AmplifyGen3ConnectCfnProvisionerTest {
     private static final String STACK = "site";
     private static final String INTEGRATION = "AWS::AmplifyGen3::IntegrationConfiguration";
     private static final String ARN = "arn:aws:amplifygen3:eu-west-1:000000000000:integration-configuration/%s";
+    private static final String CONNECTOR = "AWS::AmplifyGen3::NetworkConnector";
+    private static final String CONNECTOR_PROPERTIES = """
+            {"NetworkConnectorName":"vpc","SubnetIds":["subnet-aaaaaaaa"],"SecurityGroupIds":[%s],
+             "NetworkConnectorRoleArn":"arn:aws:iam::000000000000:role/operator","Tags":[{"Key":"%s","Value":"1"}]}""";
     private static final String CUSTOM = """
             {"IntegrationName":"queue","IntegrationTypeId":"custom","EnvironmentVariables":[%s],
              "Tags":[{"Key":"%s","Value":"1"}]}""";
@@ -50,8 +62,9 @@ class AmplifyGen3ConnectCfnProvisionerTest {
     private final RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
     private final Gen3Integrations integrations = services.integrations(s3, mock(DsqlService.class),
             mock(BedrockService.class), regions, new MutableClock());
-    private final Gen3NetworkConnectors connectors = services.connectors(mock(Ec2Service.class), regions,
-            new MutableClock());
+    private final Ec2Service ec2 = mock(Ec2Service.class);
+    private final ServiceRoleAuthorizer roles = mock(ServiceRoleAuthorizer.class);
+    private final Gen3NetworkConnectors connectors = services.connectors(ec2, roles, regions, new MutableClock());
     private final AmplifyGen3ConnectCfnProvisioner provisioner = new AmplifyGen3ConnectCfnProvisioner(
             services.gen3(), connectors, integrations, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
     private final CloudFormationTemplateEngine engine =
@@ -109,6 +122,46 @@ class AmplifyGen3ConnectCfnProvisionerTest {
     }
 
     @Test
+    void updateOfAConnectorsTagsAloneAsksNothingOfItsRole() {
+        resource.setResourceType(CONNECTOR);
+        giveEc2ItsNetwork();
+        provision(CONNECTOR_PROPERTIES.formatted("\"sg-aaaaaaaa\"", "a"), null);
+        String arn = resource.getPhysicalId();
+        when(roles.enforces()).thenReturn(true);
+        when(roles.refusal(any(), any(), any(), any())).thenReturn(Optional.of("untrusted"));
+
+        provision(CONNECTOR_PROPERTIES.formatted("\"sg-aaaaaaaa\"", "b"), arn);
+        Gen3NetworkConnector after = connectors.get("vpc", REGION);
+        assertEquals(Gen3NetworkConnector.ACTIVE, after.status());
+        assertEquals(Map.of("b", "1"), after.tags());
+
+        assertEquals("NotStabilized",
+                refused(CONNECTOR_PROPERTIES.formatted("\"sg-aaaaaaaa\",\"sg-bbbbbbbb\"", "b"), arn));
+    }
+
+    private void giveEc2ItsNetwork() {
+        when(ec2.describeSubnets(any(), any(), any())).thenAnswer(call -> call.<List<String>>getArgument(1).stream()
+                .map(id -> {
+                    Subnet subnet = new Subnet();
+                    subnet.setSubnetId(id);
+                    subnet.setVpcId("vpc-1");
+                    return subnet;
+                }).toList());
+        when(ec2.describeSecurityGroups(any(), any(), any(), any())).thenAnswer(call ->
+                call.<List<String>>getArgument(1).stream().map(id -> {
+                    SecurityGroup group = new SecurityGroup();
+                    group.setGroupId(id);
+                    group.setVpcId("vpc-1");
+                    return group;
+                }).toList());
+        when(ec2.createNetworkInterface(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            NetworkInterface made = new NetworkInterface();
+            made.setNetworkInterfaceId("eni-aaaaaaaa");
+            return made;
+        });
+    }
+
+    @Test
     void renamedVariableOfABucketGetsItsNameBackWhenTheTemplateDropsIt() {
         String bucket = """
                 {"IntegrationName":"files","IntegrationTypeId":"aws:s3:bucket",
@@ -134,7 +187,8 @@ class AmplifyGen3ConnectCfnProvisionerTest {
     private void provision(String properties, String priorPhysicalId) {
         JsonNode props = MAPPER.readTree(properties);
         provisioner.provision(resource, props, new ProvisionContext(engine, REGION, ACCOUNT, STACK, priorPhysicalId,
-                event -> { }, applied, PropertyChanges.between(INTEGRATION, priorPhysicalId != null, applied, props)));
+                event -> { }, applied, PropertyChanges.between(resource.getResourceType(), priorPhysicalId != null, applied,
+                        props)));
         applied = props;
     }
 }

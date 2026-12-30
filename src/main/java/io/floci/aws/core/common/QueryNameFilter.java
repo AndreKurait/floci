@@ -35,8 +35,9 @@ import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Lets a request's operation and the filters before it read the same query parameters, by their exact names. AWS
- * ignores a name it doesn't know, one that differs from a known name only in case included. Vert.x, which fills a
+ * Lets a request's operation and the filters before it read the same query parameters, by their exact names. The names
+ * in <a href="https://smithy.io/2.0/spec/http-bindings.html#httpquery-trait">AWS's models</a> are case-sensitive, so
+ * one that differs from a known name only in case is a parameter the operation doesn't know. Vert.x, which fills a
  * {@link QueryParam} argument, compares names without regard to case, and the map of
  * {@link UriInfo#getQueryParameters()} is built from its names, so it joins two that differ only in case. A request
  * with more parameters than the server decodes is refused where access is checked and gets them all where it isn't.
@@ -51,7 +52,8 @@ public class QueryNameFilter implements ContainerRequestFilter {
     @Context
     ResourceInfo resourceInfo;
 
-    // Looked up per request: the filter is built before the configuration mapping exists.
+    // Qualified inline, since the JAX-RS annotation of this name is imported. Read on a request, as JAX-RS providers
+    // are instantiated before runtime config mappings exist.
     private final jakarta.inject.Provider<EmulatorConfig> config;
     private final CallerErrorResponses errors;
     private final ProtocolClaimer claimer;
