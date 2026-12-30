@@ -162,6 +162,7 @@ described below.
 | `SetInstanceHealth` | Marks an instance. An `Unhealthy` one in service is terminated and replaced at once, also when it is protected from scale-in or `HealthCheck` is suspended; suspending `ReplaceUnhealthy` or `Terminate` keeps it until the process is resumed. Unless `ShouldRespectGracePeriod` is `false`, the call has no effect within the group's `HealthCheckGracePeriod` after the instance came into service |
 | `SetInstanceProtection` | Enables or disables scale-in protection for named instances in a group |
 | `SetDesiredCapacity` | Queues capacity reconciliation; Classic draining can postpone termination |
+| `LaunchInstances` | Launches `RequestedCapacity` instances at once in the zone or subnet the request names, returns their IDs and raises desired capacity by what was launched. A launch EC2 refuses is returned in `Errors` |
 | `AttachInstances` | Attaches existing EC2 instances to a group; waits for configured load-balancer registration before `InService`. Refuses the whole batch with `ValidationError` when an instance already belongs to a group |
 | `DetachInstances` | Detaches instances from a group; optionally decrements desired capacity |
 | `EnterStandby` | Preserves membership while removing traffic and excluding the instances from active capacity; optionally decrements desired capacity within the group's minimum |
@@ -198,6 +199,17 @@ behavior.
 `AttachInstances` adds the same group tags and `aws:autoscaling:groupName`,
 overwriting existing tags with the same keys. `DetachInstances` removes only
 `aws:autoscaling:groupName`, and only while it names the group being detached from.
+
+`LaunchInstances` follows the
+[user guide](https://docs.aws.amazon.com/autoscaling/ec2/userguide/launching-instances-synchronous-provisioning.html).
+The group needs a launch template and, with several zones, the request has to name one. A repeat of a
+`ClientToken` within 8 hours gets the first answer and launches nothing, and the same token with other
+parameters is refused with `IdempotentParameterMismatch`. A repeat of a request that was cut short takes over
+the instances it had launched. A group whose `OnDemandPercentageAboveBaseCapacity` is 0 gets Spot Instances
+from this call, while the instances Floci adds to reach desired capacity are always On-Demand. With `retry-with-group-configuration`, a launch
+that fails for lack of capacity raises desired capacity by the whole request, so the reconciler goes on
+trying. `RequestedCapacity` always counts instances, also in a group with a `WeightedCapacity`, because
+Floci does not weigh a group's capacity.
 
 Attachment checks EC2 existence, running state and the group's effective Availability
 Zones before changing tags or membership. A different subnet or VPC in a matching
