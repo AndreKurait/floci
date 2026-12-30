@@ -16,6 +16,7 @@ import com.github.dockerjava.api.command.InspectNetworkCmd;
 import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.command.RemoveNetworkCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
@@ -24,6 +25,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.ListedContainers;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
@@ -45,6 +47,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -341,6 +344,90 @@ class VpcNatStartTest {
         onRemove = helper -> { };
         manager.prepareNatDeletion(ACCOUNT, REGION, "nat-1");
         assertEquals(Set.of(), running);
+    }
+
+    // Catches: a gateway that can't start since its container of a killed run still holds the address, and a start that
+    // takes a container away that is not certainly that one.
+    @Test
+    void aStartRemovesOnlyWhatAnEarlierRunLeftOfTheSameGateway() throws Exception {
+        String own = ContainerStorageHelper.ownerIdentity(config);
+        dockerLists(left("left-1", "nat-1", ACCOUNT, own, null), left("other-gateway-1", "nat-2", ACCOUNT, own, null),
+                left("other-account-1", "nat-1", "222222222222", own, null),
+                left("other-owner-1", "nat-1", ACCOUNT, "elsewhere/1", null),
+                left("other-state-1", "nat-1", ACCOUNT, own, "another-directory"), plain("unlabelled-1"));
+        List<String> removed = new CopyOnWriteArrayList<>();
+        onRemove = removed::add;
+        onStart = gateway -> assertEquals(List.of("left-1"), removed, "the address must be free before the attachment");
+
+        create(1).get(15, TimeUnit.SECONDS);
+
+        assertEquals(List.of("left-1"), removed);
+        assertEquals(List.of("nat-1"), started);
+    }
+
+    // Catches: the address of a deleted gateway given out again while a killed run's container still holds it.
+    @Test
+    void theDeletionOfAGatewayWithoutARuntimeRemovesWhatAnEarlierRunLeft() {
+        String own = ContainerStorageHelper.ownerIdentity(config);
+        dockerLists(left("left-1", "nat-1", ACCOUNT, own, null), left("other-gateway-1", "nat-2", ACCOUNT, own, null));
+        List<String> removed = new CopyOnWriteArrayList<>();
+        onRemove = removed::add;
+
+        manager.prepareNatDeletion(ACCOUNT, REGION, "nat-1");
+
+        assertEquals(List.of("left-1"), removed);
+    }
+
+    // Catches: an address given out while a killed run's container may hold it.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aDeletionThatCannotRemoveALeftoverFailsAndCanBeRepeated(boolean listed) {
+        Container left = refuseDeletion(listed);
+        List<String> removed = dockerIsBackWith(left);
+
+        manager.prepareNatDeletion(ACCOUNT, REGION, "nat-1");
+
+        assertEquals(List.of("left-1"), removed);
+    }
+
+    // Catches: a gateway that stays declared since its deletion failed, but that no namespace can use any more.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aGatewayWhoseDeletionFailedServesTheNextNamespace(boolean listed) throws Exception {
+        Container left = refuseDeletion(listed);
+        List<String> removed = dockerIsBackWith(left);
+
+        register(1).get(15, TimeUnit.SECONDS);
+
+        assertEquals(List.of("left-1"), removed);
+        assertEquals(List.of("nat-1"), started);
+        assertTrue(routedThroughNat(1), latest(1));
+    }
+
+    /** Fails the deletion of an available gateway, as Docker lists nothing or does not remove what it lists. */
+    private Container refuseDeletion(boolean listed) {
+        Container left = left("left-1", "nat-1", ACCOUNT, ContainerStorageHelper.ownerIdentity(config), null);
+        IllegalStateException away = new IllegalStateException("Docker is away");
+        if (listed) {
+            dockerLists(left);
+            onRemove = helper -> {
+                throw away;
+            };
+        } else {
+            when(docker.listContainersCmd()).thenThrow(away);
+        }
+        declare(1, "nat-1").setState("available");
+        assertSame(away, assertThrows(IllegalStateException.class,
+                () -> manager.prepareNatDeletion(ACCOUNT, REGION, "nat-1")));
+        return left;
+    }
+
+    /** What is removed from now on. */
+    private List<String> dockerIsBackWith(Container left) {
+        dockerLists(left);
+        List<String> removed = new CopyOnWriteArrayList<>();
+        onRemove = removed::add;
+        return removed;
     }
 
     @ParameterizedTest
@@ -805,6 +892,42 @@ class VpcNatStartTest {
             return response;
         });
         return inspect;
+    }
+
+    /** Docker lists these containers, and of them those that carry the labels it is asked for. */
+    private void dockerLists(Container... present) {
+        doAnswer(call -> {
+            Map<String, String> wanted = new HashMap<>();
+            ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
+            when(list.withLabelFilter(anyMap())).thenAnswer(filter -> {
+                wanted.putAll(filter.getArgument(0));
+                return list;
+            });
+            when(list.exec()).thenAnswer(ignored -> List.of(present).stream()
+                    .filter(container -> container.getLabels().entrySet().containsAll(wanted.entrySet())).toList());
+            return list;
+        }).when(docker).listContainersCmd();
+    }
+
+    private static Container left(String id, String gateway, String account, String owner, String state) {
+        Map<String, String> labels = new HashMap<>(
+                ContainerStorageHelper.resourceIdentityLabels("vpc-nat", gateway, account, REGION));
+        labels.put(ContainerStorageHelper.OWNER_LABEL, owner);
+        if (state != null) {
+            labels.put(ContainerStorageHelper.STATE_LABEL, state);
+        }
+        Container container = plain(id);
+        when(container.getLabels()).thenReturn(labels);
+        return container;
+    }
+
+    private static Container plain(String id) {
+        Container container = mock(Container.class, RETURNS_DEEP_STUBS);
+        when(container.getId()).thenReturn(id);
+        when(container.getNames()).thenReturn(new String[]{"/" + id});
+        when(container.getLabels()).thenReturn(Map.of());
+        when(container.getHostConfig().getNetworkMode()).thenReturn("public");
+        return container;
     }
 
     private static String transport(String helper) {

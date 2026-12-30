@@ -136,6 +136,10 @@ class Ec2VpcRoutingFailureIntegrationTest {
             String table = client.createRouteTable(request -> request.vpcId(vpc)).routeTable().routeTableId();
             String association = client.describeAddresses(request -> request.allocationIds(allocation))
                     .addresses().getFirst().associationId();
+            String privateIp = client.describeNatGateways(request -> request.natGatewayIds(nat))
+                    .natGateways().getFirst().natGatewayAddresses().getFirst().privateIp();
+            int free = client.describeSubnets(request -> request.subnetIds(subnet)).subnets().getFirst()
+                    .availableIpAddressCount();
             try {
                 client.createRoute(request -> request.routeTableId(table)
                         .destinationCidrBlock("0.0.0.0/0").natGatewayId(nat));
@@ -152,6 +156,10 @@ class Ec2VpcRoutingFailureIntegrationTest {
                             .natGateways().getFirst().natGatewayAddresses().getFirst().allocationId());
                     assertEquals(association, client.describeAddresses(request -> request.allocationIds(allocation))
                             .addresses().getFirst().associationId());
+                    assertEquals(privateIp, client.describeNatGateways(request -> request.natGatewayIds(nat))
+                            .natGateways().getFirst().natGatewayAddresses().getFirst().privateIp());
+                    assertEquals(free, client.describeSubnets(request -> request.subnetIds(subnet)).subnets().getFirst()
+                            .availableIpAddressCount(), "its private address is not given back");
                     verify(routing, never()).natDeleted(account, region, nat);
                 }
                 doNothing().when(routing).prepareNatDeletion(account, region, nat);
@@ -159,6 +167,8 @@ class Ec2VpcRoutingFailureIntegrationTest {
                 client.deleteNatGateway(request -> request.natGatewayId(nat));
                 assertNull(client.describeAddresses(request -> request.allocationIds(allocation))
                         .addresses().getFirst().associationId());
+                assertEquals(free + 1, client.describeSubnets(request -> request.subnetIds(subnet)).subnets().getFirst()
+                        .availableIpAddressCount());
                 InOrder order = inOrder(routing);
                 if (enabled) {
                     order.verify(routing).prepareNatDeletion(account, region, nat);
