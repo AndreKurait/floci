@@ -882,6 +882,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             method.setAuthorizationScopes(scopes.stream().map(String::valueOf).toList());
         }
         method.setRequestValidatorId((String) request.get("requestValidatorId"));
+        requireMethodValidator(region, apiId, method.getRequestValidatorId(),
+                resource.getResourceMethods().get(method.getHttpMethod()));
         method.setApiKeyRequired(Boolean.TRUE.equals(request.get("apiKeyRequired")));
 
         @SuppressWarnings("unchecked")
@@ -896,6 +898,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         resource.getResourceMethods().put(httpMethod.toUpperCase(), method);
         resourceStore.put(resourceKey(region, apiId, resourceId), resource);
         return method;
+    }
+
+    /**
+     * Refuses a request validator the API doesn't have: no request of the method would be validated. A stack names
+     * the validator in each update of its method, so one that {@code held} has already is left.
+     */
+    private void requireMethodValidator(String region, String apiId, String validatorId, MethodConfig held) {
+        if (validatorId != null && (held == null || !validatorId.equals(held.getRequestValidatorId()))
+                && requestValidatorStore.get(requestValidatorKey(region, apiId, validatorId)).isEmpty()) {
+            throw new AwsException("BadRequestException", "Invalid Request Validator identifier specified", 400);
+        }
     }
 
     public MethodConfig getMethod(String region, String apiId, String resourceId, String httpMethod) {
@@ -5137,6 +5150,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                         && (value == null || value.isBlank())) {
                     throw new AwsException("BadRequestException",
                             "a " + opType + " of " + path + " requires a value", 400);
+                }
+                if (sets && "/requestValidatorId".equals(path) && value != null && !value.isEmpty()) {
+                    requireMethodValidator(region, apiId, value, method);
                 }
                 if ("/apiKeyRequired".equals(path)) {
                     if (value == null || (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value))) {

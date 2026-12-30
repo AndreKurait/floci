@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -92,6 +93,43 @@ class ApiGatewayPutMethodIntegrationTest {
         given().get(url(r)).then().statusCode(200)
                 .body("authorizationType", equalTo("NONE"))
                 .body("operationName", equalTo("first"));
+    }
+
+    @Test
+    void aRequestValidatorTheApiDoesNotHaveIsRefused() {
+        String[] r = newResource();
+        String unknown = "{\"authorizationType\":\"NONE\",\"requestValidatorId\":\"none\"}";
+        given().contentType(ContentType.JSON).body(unknown).put(url(r)).then().statusCode(400)
+                .body("__type", containsString("BadRequestException"))
+                .body("message", equalTo("Invalid Request Validator identifier specified"));
+        given().get(url(r)).then().statusCode(404);
+
+        String validator = given().contentType(ContentType.JSON).body("{\"name\":\"v\",\"validateRequestBody\":true}")
+                .post("/restapis/" + r[0] + "/requestvalidators").then().statusCode(201).extract().path("id");
+        given().contentType(ContentType.JSON).body(unknown.replace("none", validator)).put(url(r)).then()
+                .statusCode(201).body("requestValidatorId", equalTo(validator));
+        given().contentType(ContentType.JSON)
+                .body("{\"patchOperations\":[{\"op\":\"replace\",\"path\":\"/operationName\",\"value\":\"other\"},"
+                        + "{\"op\":\"replace\",\"path\":\"/requestValidatorId\",\"value\":\"none\"}]}")
+                .patch(url(r)).then().statusCode(400)
+                .body("message", equalTo("Invalid Request Validator identifier specified"));
+        given().get(url(r)).then().statusCode(200).body("requestValidatorId", equalTo(validator))
+                .body("operationName", nullValue());
+    }
+
+    /** A stack names every member in each update, also one an earlier version took. */
+    @Test
+    void aStacksMethodKeepsAnUnknownRequestValidatorItHas() {
+        String[] r = newResource();
+        service.putMethod("us-east-1", r[0], r[1], "GET", Map.of("authorizationType", "NONE"))
+                .setRequestValidatorId("gone");
+        service.putMethodReplacing("us-east-1", r[0], r[1], "GET", Map.of("authorizationType", "AWS_IAM",
+                "requestValidatorId", "gone"));
+        given().get(url(r)).then().statusCode(200).body("requestValidatorId", equalTo("gone"))
+                .body("authorizationType", equalTo("AWS_IAM"));
+        assertRefused("BadRequestException", "Invalid Request Validator identifier specified",
+                () -> service.putMethodReplacing("us-east-1", r[0], r[1], "GET",
+                        Map.of("authorizationType", "AWS_IAM", "requestValidatorId", "other")));
     }
 
     @Test
