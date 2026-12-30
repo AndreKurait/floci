@@ -1671,7 +1671,9 @@ the backup (a `pg_dumpall`, as for snapshots), so a point in time restore from i
 back. A stopped one is started for the copy alone. If the copy fails, as without Docker, the delete is
 refused with `InvalidDBInstanceState` or `InvalidDBClusterStateFault` and nothing is deleted;
 `DeleteAutomatedBackups` set to `true` deletes the database without a backup. A database that never
-started holds no data, and neither does its backup. A restore from a backup that holds no data, such
+started holds no data, and neither does its backup. One whose first start failed counts as never started
+until a later start fails for another reason than its parameter group: from then on its volume may hold
+data, so the copy is tried. A restore from a backup that holds no data, such
 as one kept in mock mode, fails outside mock mode. Floci does not expire retained backups: they stay until
 `DeleteDBInstanceAutomatedBackup` or `DeleteDBClusterAutomatedBackup` removes them, and a backup of a live
 resource cannot be deleted
