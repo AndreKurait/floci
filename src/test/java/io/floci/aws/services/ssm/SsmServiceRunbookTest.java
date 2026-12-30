@@ -30,13 +30,19 @@ class SsmServiceRunbookTest {
     }
 
     @Test
-    void aRunbookIsReadAtTheVersionTheRequestNamesOrElseItsCurrentOne() {
-        for (String version : new String[] {null, "$DEFAULT", "$LATEST", "2"}) {
+    void aRunbookIsReadAtTheVersionTheRequestNamesOrElseItsDefaultOne() {
+        String arn = "arn:aws:ssm:us-east-1:000000000000:document/restart";
+        for (String version : new String[] {null, "$DEFAULT", "1"}) {
+            assertEquals(Optional.of(FIRST), ssmService.runbook("restart", version, REGION), version);
+        }
+        assertEquals(Optional.of(FIRST), ssmService.runbook(arn, null, REGION));
+        for (String version : new String[] {"$LATEST", "2"}) {
             assertEquals(Optional.of(SECOND), ssmService.runbook("restart", version, REGION), version);
         }
-        assertEquals(Optional.of(SECOND), ssmService.runbook(
-                "arn:aws:ssm:us-east-1:000000000000:document/restart", null, REGION));
-        assertEquals(Optional.of(FIRST), ssmService.runbook("restart", "1", REGION));
+
+        ssmService.updateDocumentDefaultVersion("restart", "2", REGION);
+
+        assertEquals(Optional.of(SECOND), ssmService.runbook(arn, null, REGION));
         assertEquals(Optional.empty(), ssmService.runbook("restart", "9", REGION));
     }
 

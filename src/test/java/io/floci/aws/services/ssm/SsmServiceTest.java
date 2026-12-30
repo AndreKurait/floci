@@ -44,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -234,6 +235,23 @@ class SsmServiceTest {
                 List.of(), List.of("111111111111"), region);
         assertEquals(List.of("222222222222"),
                 ssmService.describeDocumentPermission("ShareDoc", region));
+    }
+
+    @Test
+    void aSharedDocumentIsNotDeletedUntilItIsSharedNoLonger() {
+        ssmService.createDocument("Doc", "first", "Command", "us-east-1");
+        ssmService.modifyDocumentPermission("Doc", List.of("111111111111"), List.of(), "us-east-1");
+        assertRefused("InvalidDocumentOperation", "You attempted to delete a document while it is still shared. "
+                        + "You must stop sharing the document before you can delete it.",
+                () -> ssmService.deleteDocument("Doc", "us-east-1"));
+        assertEquals("first", ssmService.getDocument("Doc", "us-east-1").getContent());
+        assertEquals(List.of("111111111111"), ssmService.describeDocumentPermission("Doc", "us-east-1"));
+
+        ssmService.modifyDocumentPermission("Doc", List.of(), List.of("111111111111"), "us-east-1");
+        ssmService.deleteDocument("Doc", "us-east-1");
+
+        assertRefused("InvalidDocument", "Document Doc does not exist.",
+                () -> ssmService.getDocument("Doc", "us-east-1"));
     }
 
     @Test
@@ -1071,6 +1089,20 @@ class SsmServiceTest {
     }
 
     @Test
+    void aDocumentStoredWithoutVersionsKeepsItsContentAsTheDefaultOne() {
+        String region = "us-east-1";
+        SsmDocument stored = ssmService.createDocument("Doc", "{\"a\":1}", "Command", region);
+        ssmService.updateDocument("Doc", "{\"a\":2}", region);
+        stored.setDefaultVersion(null);
+        stored.setVersions(null);
+        assertEquals(2, stored.getDefaultVersion());
+
+        SsmDocument updated = ssmService.updateDocument("Doc", "{\"a\":3}", region);
+        assertEquals(2, updated.getDefaultVersion());
+        assertEquals("{\"a\":2}", updated.getContentForVersion("2"));
+    }
+
+    @Test
     void updateDocumentSameContentThrowsDuplicateDocumentContent() {
         String region = "us-east-1";
         ssmService.createDocument("Doc", "{\"a\":1}", "Session", region);
@@ -1397,6 +1429,7 @@ class SsmServiceTest {
                 new InMemoryStorage<>(), 5, new RegionResolver(region, "000000000000"));
         service.createDocument(name, "{}", "Command", region);
         service.modifyDocumentPermission(name, List.of("111111111111"), List.of(), region);
+        service.modifyDocumentPermission(name, List.of(), List.of("111111111111"), region);
 
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {

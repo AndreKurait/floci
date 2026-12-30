@@ -8,6 +8,8 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -24,6 +26,10 @@ public class SsmDocument {
 
     @JsonProperty("DocumentVersion")
     private long documentVersion;
+
+    /** {@code null} in a document stored before Floci kept it, whose newest version was its default. */
+    @JsonProperty("DefaultVersion")
+    private Long defaultVersion;
 
     @JsonProperty("Status")
     private String status = "Active";
@@ -46,6 +52,10 @@ public class SsmDocument {
     @JsonProperty("Versions")
     private Map<String, String> versions = new LinkedHashMap<>();
 
+    /** The numbers of the versions that were deleted alone, which no later version takes again. */
+    @JsonProperty("DeletedVersions")
+    private Set<Long> deletedVersions = new TreeSet<>();
+
     @JsonProperty("Tags")
     private volatile Map<String, String> tags = new LinkedHashMap<>();
 
@@ -56,6 +66,7 @@ public class SsmDocument {
         this.content = content;
         this.documentType = documentType;
         this.documentVersion = 1;
+        this.defaultVersion = 1L;
         this.createdDate = Instant.now();
         if (content != null) {
             this.versions.put("1", content);
@@ -73,6 +84,9 @@ public class SsmDocument {
 
     public long getDocumentVersion() { return documentVersion; }
     public void setDocumentVersion(long documentVersion) { this.documentVersion = documentVersion; }
+
+    public long getDefaultVersion() { return defaultVersion == null ? documentVersion : defaultVersion; }
+    public void setDefaultVersion(Long defaultVersion) { this.defaultVersion = defaultVersion; }
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
@@ -139,7 +153,7 @@ public class SsmDocument {
         }
         try {
             long requested = Long.parseLong(version);
-            return requested >= 1 && requested <= documentVersion;
+            return requested >= 1 && requested <= documentVersion && !isDeletedVersion(version);
         } catch (NumberFormatException e) {
             return false;
         }
@@ -158,6 +172,44 @@ public class SsmDocument {
     /** Retained content for {@code version}, or {@code null} if it was never captured. */
     public String getContentForVersion(String version) {
         return getVersions().get(version);
+    }
+
+    public Set<Long> getDeletedVersions() {
+        return deletedVersions == null ? Set.of() : deletedVersions;
+    }
+
+    public void setDeletedVersions(Set<Long> deletedVersions) {
+        this.deletedVersions = deletedVersions == null ? new TreeSet<>() : new TreeSet<>(deletedVersions);
+    }
+
+    /** Whether {@code version} was deleted alone. */
+    public boolean isDeletedVersion(String version) {
+        return getDeletedVersions().stream().anyMatch(deleted -> String.valueOf(deleted).equals(version));
+    }
+
+    /** The number of the next version: one that no version had, a deleted one included. */
+    public long nextVersion() {
+        return getDeletedVersions().stream().reduce(documentVersion, Math::max) + 1;
+    }
+
+    /** Takes one version away; the newest one left is then the latest. The default version is not to be deleted. */
+    public void deleteVersion(long version) {
+        Map<String, String> left = new LinkedHashMap<>(getVersions());
+        left.remove(String.valueOf(version));
+        Set<Long> deleted = new TreeSet<>(getDeletedVersions());
+        deleted.add(version);
+        // A record stored without a default has its latest version as the default, and the latest may change here.
+        defaultVersion = getDefaultVersion();
+        versions = left;
+        deletedVersions = deleted;
+        if (version == documentVersion) {
+            long latest = version - 1;
+            while (deleted.contains(latest)) {
+                latest--;
+            }
+            documentVersion = latest;
+            content = left.get(String.valueOf(latest));
+        }
     }
 
     public Map<String, String> getTags() {

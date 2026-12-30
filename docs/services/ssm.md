@@ -119,8 +119,9 @@ without a label filter continue to return the latest version of each parameter.
 | `CreateDocument` | Create a document with its content, type and tags |
 | `GetDocument` | Get a document's content, the default version or the one `DocumentVersion` names |
 | `DescribeDocument` | Get a document's description, tags included |
-| `UpdateDocument` | Store new content as the next document version; unchanged content is refused with `DuplicateDocumentContent` |
-| `DeleteDocument` | Delete a document and the accounts it was shared with |
+| `UpdateDocument` | Store new content as the next document version, the default version staying as it is; unchanged content is refused with `DuplicateDocumentContent` |
+| `UpdateDocumentDefaultVersion` | Make another version the default one, which a request that names no version reads |
+| `DeleteDocument` | Delete a document with every version, or the one version `DocumentVersion` names, whose number no later version takes. The default version, and a document that is still shared, are refused with `InvalidDocumentOperation`. Floci keeps no version names, so a `VersionName` answers `InvalidDocument` |
 | `ListDocuments` | List documents, filtered by `Filters` or `DocumentFilterList` |
 | `ModifyDocumentPermission` | Share a document with other accounts, or stop sharing it |
 | `DescribeDocumentPermission` | List the accounts a document is shared with |
