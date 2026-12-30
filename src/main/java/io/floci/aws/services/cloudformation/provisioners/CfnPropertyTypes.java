@@ -15,6 +15,7 @@ import tools.jackson.databind.node.BooleanNode;
 import tools.jackson.databind.node.IntNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.JsonNodeType;
+import tools.jackson.databind.node.LongNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
@@ -240,9 +241,15 @@ final class CfnPropertyTypes {
         /** A value of another type than {@code expected} at {@code path}, whose last name is {@code property}. */
         abstract void mismatch(String path, String property, String expected, String found);
 
-        abstract JsonNode readInteger(String path, String property, JsonNode value);
+        /** An integer of 32 bits, or of 64 where the schema declares the format {@code int64}. */
+        abstract JsonNode readInteger(String path, String property, JsonNode value, boolean int64);
 
         abstract JsonNode readBoolean(String path, String property, JsonNode value);
+
+        /** As an int where it is one, so that a 64-bit member reads no other way for the numbers both can hold. */
+        static JsonNode wholeNumber(long number) {
+            return number == (int) number ? IntNode.valueOf((int) number) : LongNode.valueOf(number);
+        }
 
         void checkString(String path, Shape shape, String value) {
         }
@@ -290,7 +297,8 @@ final class CfnPropertyTypes {
                 case "map" -> readMap(path, property, value, shape.element());
                 case "list" -> readList(path, property, value, shape);
                 case "string" -> readString(path, property, value, shape);
-                case "integer" -> readInteger(path, property, value);
+                case "integer" -> readInteger(path, property, value, false);
+                case "long" -> readInteger(path, property, value, true);
                 case "boolean" -> readBoolean(path, property, value);
                 default -> value == raw ? engine.resolveNode(raw) : value;
             };
@@ -451,18 +459,18 @@ final class CfnPropertyTypes {
         }
 
         @Override
-        JsonNode readInteger(String path, String property, JsonNode value) {
+        JsonNode readInteger(String path, String property, JsonNode value, boolean int64) {
             String text = value.isIntegralNumber() ? value.bigIntegerValue().toString() : JsonNodes.asText(value);
             if (value.isContainer() || value.isBoolean() || !WHOLE_NUMBER.matcher(text).matches()) {
                 throw templateMismatch(property, "Integer", scalarName(value));
             }
             BigDecimal number = new BigDecimal(text);
-            if (number.compareTo(BigDecimal.valueOf(Integer.MIN_VALUE)) < 0
-                    || number.compareTo(BigDecimal.valueOf(Integer.MAX_VALUE)) > 0) {
-                recordModelFailure(path, "Integer", INTEGER_RANGE_HINT);
+            if (number.compareTo(BigDecimal.valueOf(int64 ? Long.MIN_VALUE : Integer.MIN_VALUE)) < 0
+                    || number.compareTo(BigDecimal.valueOf(int64 ? Long.MAX_VALUE : Integer.MAX_VALUE)) > 0) {
+                recordModelFailure(path, "Integer", int64 ? "" : INTEGER_RANGE_HINT);
                 return value;
             }
-            return IntNode.valueOf(number.intValue());
+            return wholeNumber(number.longValue());
         }
 
         @Override
@@ -544,23 +552,23 @@ final class CfnPropertyTypes {
         }
 
         @Override
-        JsonNode readInteger(String path, String property, JsonNode value) {
+        JsonNode readInteger(String path, String property, JsonNode value, boolean int64) {
             if (value.isContainer()) {
                 mismatch(path, property, "Integer", containerName(value));
                 return null;
             }
             String text = JsonNodes.asText(value).trim();
-            Integer number = null;
+            Long number = null;
             if (SIGNED_WHOLE_NUMBER.matcher(text).matches()) {
                 try {
-                    number = Integer.parseInt(text);
-                } catch (NumberFormatException beyond32Bits) {
+                    number = int64 ? Long.parseLong(text) : (long) Integer.parseInt(text);
+                } catch (NumberFormatException beyondItsBits) {
                     number = null;
                 }
             }
-            record(new Violation(path, "expected type: Integer, found: String" + INTEGER_RANGE_HINT, false),
-                    number != null);
-            return number == null ? value : IntNode.valueOf(number);
+            record(new Violation(path, "expected type: Integer, found: String" + (int64 ? "" : INTEGER_RANGE_HINT),
+                    false), number != null);
+            return number == null ? value : wholeNumber(number);
         }
 
         @Override

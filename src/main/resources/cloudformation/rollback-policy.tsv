@@ -29,6 +29,7 @@ AWS::ApiGateway::RestApi	own
 AWS::ApiGateway::Stage	own
 AWS::ApiGateway::UsagePlan	own
 AWS::ApiGateway::UsagePlanKey	none:no property is updated in place
+AWS::ApiGateway::VpcLink	own
 AWS::ApiGatewayV2::Api	none:the update keeps a property the template drops
 AWS::ApiGatewayV2::ApiMapping	own
 AWS::ApiGatewayV2::Authorizer	own
@@ -104,9 +105,14 @@ AWS::Config::ConfigRule	replay
 AWS::DSQL::Cluster	none:the update cannot clear every property
 AWS::DynamoDB::GlobalTable	own
 AWS::DynamoDB::Table	own
+AWS::EC2::CapacityReservation	own
+AWS::EC2::CustomerGateway	own
+AWS::EC2::DHCPOptions	own
 AWS::EC2::EIP	own
+AWS::EC2::EIPAssociation	own
 AWS::EC2::EgressOnlyInternetGateway	own
 AWS::EC2::FlowLog	own
+AWS::EC2::Host	own
 AWS::EC2::Instance	own
 AWS::EC2::InternetGateway	own
 AWS::EC2::KeyPair	own
@@ -114,16 +120,23 @@ AWS::EC2::LaunchTemplate	own
 AWS::EC2::NatGateway	own
 AWS::EC2::NetworkAcl	none:no property is updated in place
 AWS::EC2::NetworkAclEntry	unchecked:replaying the previous properties is not checked yet
+AWS::EC2::NetworkInterface	own
+AWS::EC2::NetworkInterfaceAttachment	own
 AWS::EC2::PrefixList	own
 AWS::EC2::Route	own
 AWS::EC2::RouteTable	own
 AWS::EC2::SecurityGroup	own
 AWS::EC2::SecurityGroupEgress	none:no property is updated in place
 AWS::EC2::SecurityGroupIngress	none:no property is updated in place
+AWS::EC2::Snapshot	own
 AWS::EC2::Subnet	own
 AWS::EC2::SubnetNetworkAclAssociation	unchecked:replaying the previous properties is not checked yet
 AWS::EC2::SubnetRouteTableAssociation	own
+AWS::EC2::TransitGateway	own
+AWS::EC2::TransitGatewayRouteTable	own
 AWS::EC2::VPC	own
+AWS::EC2::VPCCidrBlock	own
+AWS::EC2::VPCDHCPOptionsAssociation	own
 AWS::EC2::VPCEndpoint	none:no property is updated in place
 AWS::EC2::VPCGatewayAttachment	none:no property is updated in place
 AWS::ECR::Repository	own

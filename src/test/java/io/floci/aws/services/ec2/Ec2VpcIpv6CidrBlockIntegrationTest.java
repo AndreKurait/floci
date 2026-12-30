@@ -172,7 +172,11 @@ class Ec2VpcIpv6CidrBlockIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200);
+            .statusCode(200)
+            .body("DisassociateVpcCidrBlockResponse.vpcId", equalTo(vpcId))
+            .body("DisassociateVpcCidrBlockResponse.ipv6CidrBlockAssociation.associationId", equalTo(associationId))
+            .body("DisassociateVpcCidrBlockResponse.ipv6CidrBlockAssociation.ipv6CidrBlockState.state",
+                    equalTo("disassociating"));
 
         given()
             .formParam("Action", "DescribeVpcs")
@@ -184,6 +188,28 @@ class Ec2VpcIpv6CidrBlockIntegrationTest {
             .statusCode(200)
             .body(not(containsString("<ipv6CidrBlock>")))
             .body("DescribeVpcsResponse.vpcSet.item.cidrBlock", not(emptyOrNullString()));
+    }
+
+    @Test
+    void disassociatingASecondaryIpv4BlockAnswersWithIt() {
+        String vpcId = service.createVpc("us-east-1", "10.94.0.0/16", false).getVpcId();
+        String associationId = service.associateVpcCidrBlock("us-east-1", vpcId, "10.95.0.0/16").getAssociationId();
+
+        given()
+            .formParam("Action", "DisassociateVpcCidrBlock")
+            .formParam("AssociationId", associationId)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("DisassociateVpcCidrBlockResponse.vpcId", equalTo(vpcId))
+            .body("DisassociateVpcCidrBlockResponse.cidrBlockAssociation.associationId", equalTo(associationId))
+            .body("DisassociateVpcCidrBlockResponse.cidrBlockAssociation.cidrBlock", equalTo("10.95.0.0/16"))
+            .body("DisassociateVpcCidrBlockResponse.cidrBlockAssociation.cidrBlockState.state",
+                    equalTo("disassociating"));
+
+        service.deleteVpc("us-east-1", vpcId);
     }
 
     /**
