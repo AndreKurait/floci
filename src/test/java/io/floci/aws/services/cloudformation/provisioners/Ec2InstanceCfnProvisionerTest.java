@@ -345,6 +345,139 @@ class Ec2InstanceCfnProvisionerTest {
     }
 
     @Test
+    void instancePrivateIpConflictsWithNetworkInterfaces() {
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1","PrivateIpAddress":"10.0.1.50",
+                 "NetworkInterfaces":[{"DeviceIndex":"0","SubnetId":"subnet-1","PrivateIpAddress":"10.0.1.51"}]}
+                """), ctx()));
+
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("Network interfaces and an instance-level private IP address may not be specified on the same request",
+                error.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "'\"SubnetId\":\"subnet-1\"', '\"NetworkInterfaceId\":\"eni-1\"', subnet ID",
+            "'\"SecurityGroupIds\":[\"sg-1\"]', '\"NetworkInterfaceId\":\"eni-1\"', security groups",
+            "'\"SecurityGroupIds\":[\"sg-1\"]', '\"GroupSet\":[\"sg-2\"]', security groups",
+            "'\"SecurityGroupIds\":[\"sg-1\"]', '\"SubnetId\":\"subnet-1\"', security groups"
+    })
+    void primaryInterfaceConflictsWithInstancePlacement(String property, String networkInterface, String name) {
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1",%s,"NetworkInterfaces":[{"DeviceIndex":"0",%s}]}
+                """.formatted(property, networkInterface)), ctx()));
+
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("Network interfaces and an instance-level " + name + " may not be specified on the same request",
+                error.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "sg-own, interface, , sg-own",
+            "'', interface, '\"NetworkInterfaces\":[{\"DeviceIndex\":\"0\",\"GroupSet\":[\"sg-nic\"]}]', sg-nic"
+    })
+    void launchTakesTheGroupsThatDoNotConflict(String instanceGroup, String templateGroups, String interfaces,
+                                               String expected) throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+        StringBuilder properties = new StringBuilder("{\"ImageId\":\"ami-1\"");
+        if (instanceGroup != null) {
+            properties.append(",\"SecurityGroupIds\":[\"").append(instanceGroup).append("\"]");
+        }
+        if (templateGroups != null) {
+            LaunchTemplateData data = templateVersion("lt-1", "1");
+            if (templateGroups.equals("interface")) {
+                LaunchTemplateData.NetworkInterface primary = new LaunchTemplateData.NetworkInterface();
+                primary.setDeviceIndex(0);
+                primary.setGroups(List.of("sg-template"));
+                data.setNetworkInterfaces(List.of(primary));
+            } else {
+                data.setSecurityGroupIds(List.of("sg-template"));
+            }
+            properties.append(",\"LaunchTemplate\":{\"LaunchTemplateId\":\"lt-1\",\"Version\":\"1\"}");
+        }
+        if (interfaces != null) {
+            properties.append(',').append(interfaces);
+        }
+
+        provisioner.provision(resource("Server"), props(properties.append('}').toString()), ctx());
+
+        verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), eq(List.of(expected)),
+                any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
+                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), any());
+    }
+
+    /** An existing interface has groups of its own, whichever names it, so the instance's would be left out. */
+    @Test
+    void groupsBesideTheExistingInterfaceOfALaunchTemplateAreRefusedUnlessTheStackGoesBack() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+        LaunchTemplateData.NetworkInterface primary = new LaunchTemplateData.NetworkInterface();
+        primary.setDeviceIndex(0);
+        primary.setNetworkInterfaceId("eni-1");
+        templateVersion("lt-1", "1").setNetworkInterfaces(List.of(primary));
+        String template = """
+                {"ImageId":"ami-1",%s"LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"1"}}
+                """;
+        JsonNode withGroups = props(template.formatted("\"SecurityGroupIds\":[\"sg-1\"],"));
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("Server"), withGroups, ctx()));
+
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("Network interfaces and an instance-level security groups may not be specified on the same request",
+                error.getMessage());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+
+        provisioner.provision(resource("Server"), props(template.formatted("")), ctx());
+        provisioner.provision(resource("Server"), withGroups,
+                ProvisionContexts.goingBack("AWS::EC2::Instance", null, null, withGroups));
+
+        runInstancesWithAnyArguments(verify(ec2, times(2)));
+    }
+
+    @Test
+    void conflictingGroupsFailAnUpdateOnlyWhenItLaunchesAReplacement() throws Exception {
+        Instance prior = stubLaunches("i-1").getFirst();
+        prior.setSecurityGroups(new ArrayList<>(List.of(new GroupIdentifier("sg-1", "own"))));
+        StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
+        String template = """
+                {"ImageId":"%s","SecurityGroupIds":["sg-1"],
+                 "NetworkInterfaces":[{"DeviceIndex":"0","GroupSet":["sg-2"]}]}
+                """;
+
+        JsonNode before = props(template.formatted("ami-1"));
+        provisioner.provision(r, before, ctx("i-1", before));
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, props(template.formatted("ami-2")), ctx("i-1", before)));
+
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("i-1", r.getPhysicalId());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+        verify(ec2, never()).terminateInstances(any(), any());
+    }
+
+    @Test
+    void launchCannotDeleteAnExistingInterfaceOnTermination() {
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1","NetworkInterfaces":[
+                  {"DeviceIndex":"0","NetworkInterfaceId":"eni-1","DeleteOnTermination":true}]}
+                """), ctx()));
+
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("You can specify true for DeleteOnTermination only when creating a new network interface.",
+                error.getMessage());
+    }
+
+    @Test
     void launchAppliesTheDeclaredPrivateIpAddress() throws Exception {
         Instance instance = new Instance();
         instance.setInstanceId("i-1");
@@ -3036,6 +3169,13 @@ class Ec2InstanceCfnProvisionerTest {
             JsonNode node = inv.getArgument(0);
             return node == null ? null : JsonNodes.asText(node);
         });
+        when(engine.resolveStringList(any())).thenAnswer(inv -> {
+            List<String> values = new ArrayList<>();
+            inv.<JsonNode>getArgument(0).forEach(value -> values.add(JsonNodes.asText(value)));
+            values.removeIf(String::isBlank);
+            return values;
+        });
+        when(engine.resolvePropertyShape(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));

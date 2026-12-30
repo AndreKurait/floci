@@ -1,6 +1,7 @@
 package io.floci.aws.services.autoscaling.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -13,6 +14,8 @@ public class AsgInstance {
 
     private String instanceId;
     private String availabilityZone;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String replacedBy;
     // Pending | Pending:Wait | Pending:Proceed | InService | EnteringStandby | Standby | Terminating | Terminated | Detached
     private String lifecycleState;
     private String healthStatus;     // Healthy | Unhealthy
@@ -92,4 +95,8 @@ public class AsgInstance {
     public void setLaunchLifecycleActions(Map<String, LaunchLifecycleAction> v) {
         this.launchLifecycleActions = v == null ? new LinkedHashMap<>() : new LinkedHashMap<>(v);
     }
+
+    /** The member launched to take this one's place, which goes once that one is in service; null for most. */
+    public String getReplacedBy() { return replacedBy; }
+    public void setReplacedBy(String replacedBy) { this.replacedBy = replacedBy; }
 }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.services.ec2.model.IpPermission;
+import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.Ipv6Range;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import org.junit.jupiter.api.Test;
@@ -8,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -175,6 +177,59 @@ class SecurityGroupFirewallIpv6UpdateTest extends SecurityGroupFirewallPeerFixtu
         Map<String, String> now = Map.copyOf(installed);
         manager.reconcileAll();
         assertEquals(now, installed, "A pass that writes every policy changes nothing");
+    }
+
+    /**
+     * A rule for all of IPv6 means the VPC's addresses, so it must not reach a node by its address on Docker's network:
+     * each policy with such a rule names a node that has only that one. One without any IPv6 costs no such write.
+     */
+    @Test
+    void aNodeWithoutIpv6WritesNoOtherPolicyWhenItComesAndWhenItGoes() {
+        SecurityGroupFirewallManager manager = manager();
+        Set<String> others = new HashSet<>();
+        for (int index = 1; index <= 5; index++) {
+            manager.register(endpoint(index).withPolicy(Set.of("sg-open"), List.of(open())), helper(index), Map.of());
+            others.add(helper(index));
+        }
+        manager.refreshPeers();
+        installs.clear();
+
+        manager.registerAll(List.of(protectedNode(20, null)));
+        manager.refreshPeers();
+
+        assertEquals(Set.of(helper(20)), written());
+        installs.clear();
+
+        manager.unregister("eni-20");
+        manager.refreshPeers();
+
+        assertFalse(written().stream().anyMatch(others::contains), () -> "It goes: " + written());
+        installs.clear();
+
+        manager.registerAll(List.of(protectedNode(21, "2001:db8:1::21")));
+        manager.refreshPeers();
+
+        assertTrue(written().containsAll(others), () -> "With an address on Docker's network: " + written());
+    }
+
+    private SecurityGroupFirewallManager.Protection protectedNode(int index, String transportIpv6Address) {
+        SecurityGroupNftCompiler.Endpoint plain = endpoint(index);
+        return new SecurityGroupFirewallManager.Protection(new SecurityGroupNftCompiler.Endpoint(plain.accountId(),
+                plain.region(), plain.vpcId(), plain.eniId(), plain.logicalAddress(), List.of(),
+                plain.transportAddress(), transportIpv6Address, Set.of("sg-node"), List.of(open()), List.of(), false,
+                Set.of(), List.of(), Map.of()), helper(index), Map.of());
+    }
+
+    private static SecurityGroup open() {
+        SecurityGroup group = new SecurityGroup();
+        group.setGroupId("sg-open");
+        IpPermission all = new IpPermission();
+        all.setIpProtocol("-1");
+        all.setIpRanges(List.of(new IpRange("0.0.0.0/0")));
+        all.setIpv6Ranges(List.of(new Ipv6Range("::/0")));
+        group.setIpPermissions(List.of());
+        group.setIpPermissionsEgress(List.of(all));
+        return group;
     }
 
     @Test

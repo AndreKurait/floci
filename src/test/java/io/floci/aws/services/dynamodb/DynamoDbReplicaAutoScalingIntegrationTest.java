@@ -88,8 +88,8 @@ class DynamoDbReplicaAutoScalingIntegrationTest {
                 .body("TableAutoScalingDescription.Replicas[1].GlobalSecondaryIndexes[0]"
                         + ".ProvisionedWriteCapacityAutoScalingSettings.MinimumUnits", equalTo(2))
                 .body("TableAutoScalingDescription.Replicas[1].GlobalSecondaryIndexes[0]"
-                        + ".ProvisionedWriteCapacityAutoScalingSettings.ScalingPolicies.PolicyName",
-                        contains("DynamoDBWriteCapacityUtilization:table/" + table + "/index/byV"));
+                        + ".ProvisionedWriteCapacityAutoScalingSettings.ScalingPolicies[0].PolicyName",
+                        equalTo("DynamoDBWriteCapacityUtilization:table/" + table + "/index/byV"));
         }
 
         // Application Auto Scaling, asked in the replica's own region, holds what the update made.
@@ -146,19 +146,48 @@ class DynamoDbReplicaAutoScalingIntegrationTest {
     }
 
     @Test
-    void aTableWithNoReplicasIsNotAGlobalTable() {
+    void disablingAutoScalingWithoutATargetRegistersNone() {
+        String table = globalTable("ras-none", "eu-west-1");
+        ddb("UpdateTableReplicaAutoScaling", """
+                {
+                  "TableName": "%s",
+                  "ProvisionedWriteCapacityAutoScalingUpdate": {"AutoScalingDisabled": true},
+                  "GlobalSecondaryIndexUpdates": [
+                    {"IndexName": "byV", "ProvisionedWriteCapacityAutoScalingUpdate": {"AutoScalingDisabled": true}}
+                  ],
+                  "ReplicaUpdates": [{
+                    "RegionName": "eu-west-1",
+                    "ReplicaProvisionedReadCapacityAutoScalingUpdate": {"AutoScalingDisabled": true},
+                    "ReplicaGlobalSecondaryIndexUpdates": [
+                      {"IndexName": "byV", "ProvisionedReadCapacityAutoScalingUpdate": {"AutoScalingDisabled": true}}
+                    ]
+                  }]
+                }
+                """.formatted(table)).statusCode(200)
+            .body("TableAutoScalingDescription.Replicas.RegionName", contains("eu-west-1", "us-east-1"))
+            .body("TableAutoScalingDescription.Replicas.ReplicaProvisionedWriteCapacityAutoScalingSettings"
+                    + ".AutoScalingDisabled", contains(true, true));
+        for (String region : new String[] {"us-east-1", "eu-west-1"}) {
+            autoScaling(region, "DescribeScalableTargets",
+                    "{\"ServiceNamespace\": \"dynamodb\", \"ResourceIds\": [\"table/" + table + "\", \"table/"
+                            + table + "/index/byV\"]}")
+                .body("ScalableTargets", empty());
+        }
+    }
+
+    @Test
+    void aTableWithoutReplicasIsNoGlobalTable() {
         String table = name("ras-plain");
         createTable(table);
-        for (String action : new String[] {"DescribeTableReplicaAutoScaling", "UpdateTableReplicaAutoScaling"}) {
-            // An update with nothing to change is refused before the table is looked for, so it gives a write to apply.
-            String body = "UpdateTableReplicaAutoScaling".equals(action)
-                    ? "{\"TableName\": \"" + table + "\", \"ProvisionedWriteCapacityAutoScalingUpdate\": "
-                    + "{\"MinimumUnits\": 1, \"MaximumUnits\": 5, \"ScalingPolicyUpdate\": "
-                    + "{\"TargetTrackingScalingPolicyConfiguration\": {\"TargetValue\": 50}}}}"
-                    : "{\"TableName\": \"" + table + "\"}";
-            ddb(action, body).statusCode(400)
-                .body("__type", endsWith("ResourceNotFoundException"))
-                .body("message", equalTo("Global table with name: '" + table + "' does not exist."));
+        for (String name : new String[] {table, "ras-missing-table"}) {
+            for (String action : new String[] {"DescribeTableReplicaAutoScaling", "UpdateTableReplicaAutoScaling"}) {
+                ddb(action, """
+                        {"TableName": "%s", "ProvisionedWriteCapacityAutoScalingUpdate": {"AutoScalingDisabled": true}}
+                        """.formatted(name))
+                    .statusCode(400)
+                    .body("__type", endsWith("ResourceNotFoundException"))
+                    .body("message", equalTo("Global table with name: '" + name + "' does not exist."));
+            }
         }
     }
 
@@ -166,7 +195,8 @@ class DynamoDbReplicaAutoScalingIntegrationTest {
     void aRefusedUpdateChangesNoReplica() {
         String table = globalTable("ras-refused", "us-west-2");
         String policy = "\"ScalingPolicyUpdate\": {\"TargetTrackingScalingPolicyConfiguration\": {\"TargetValue\": 50}}";
-        String validWrite = "\"ProvisionedWriteCapacityAutoScalingUpdate\": {\"MinimumUnits\": 3, \"MaximumUnits\": 9, " + policy + "}";
+        String validWrite = "\"ProvisionedWriteCapacityAutoScalingUpdate\": {\"MinimumUnits\": 3, \"MaximumUnits\": 9, "
+                + policy + "}";
 
         ddb("UpdateTableReplicaAutoScaling", "{\"TableName\": \"" + table + "\", " + validWrite + ", "
                 + "\"ReplicaUpdates\": [{\"RegionName\": \"eu-west-3\", "
@@ -180,16 +210,14 @@ class DynamoDbReplicaAutoScalingIntegrationTest {
                 + "\"ProvisionedWriteCapacityAutoScalingUpdate\": {\"MinimumUnits\": 1, \"MaximumUnits\": 2, " + policy + "}}]}")
             .statusCode(400)
             .body("__type", endsWith("ResourceNotFoundException"))
-            .body("message", equalTo("Failed to update settings for global table with name: \u2018" + table
-                    + "\u2019 because the global secondary indexes with names: \u2018[noSuchIndex]\u2019 do not exist."));
-        // Every settings update needs its bounds and a scaling policy (AWS, measured), not only a new target.
+            .body("message", equalTo("Failed to update settings for global table with name: ‘" + table
+                    + "’ because the global secondary indexes with names: ‘[noSuchIndex]’ do not exist."));
         ddb("UpdateTableReplicaAutoScaling", "{\"TableName\": \"" + table + "\", "
                 + "\"ProvisionedWriteCapacityAutoScalingUpdate\": {\"MinimumUnits\": 3}}")
             .statusCode(400)
             .body("__type", endsWith("ValidationException"))
-            .body("message", equalTo("Failed to update settings for global table with name: \u2018" + table
-                    + "\u2019: Parameters 'MaximumUnits', 'ScalingPolicyUpdate' are required unless auto scaling is "
-                    + "being disabled."));
+            .body("message", equalTo("Failed to update settings for global table with name: ‘" + table + "’: Parameters "
+                    + "'MaximumUnits', 'ScalingPolicyUpdate' are required unless auto scaling is being disabled."));
 
         ddb("DescribeTableReplicaAutoScaling", "{\"TableName\": \"" + table + "\"}").statusCode(200)
             .body("TableAutoScalingDescription.Replicas.RegionName", contains("us-east-1", "us-west-2"))
@@ -239,7 +267,7 @@ class DynamoDbReplicaAutoScalingIntegrationTest {
             .statusCode(400)
             .body("__type", endsWith("AccessDeniedException"));
         ddb("UpdateTableReplicaAutoScaling", "{\"TableName\": \"" + foreignArn + "\", "
-                + "\"ProvisionedWriteCapacityAutoScalingUpdate\": {\"MinimumUnits\": 1, \"MaximumUnits\": 2}}")
+                + "\"ProvisionedWriteCapacityAutoScalingUpdate\": {\"AutoScalingDisabled\": true}}")
             .statusCode(400)
             .body("__type", endsWith("AccessDeniedException"));
 
@@ -274,16 +302,7 @@ class DynamoDbReplicaAutoScalingIntegrationTest {
     }
 
     @Test
-    void anUnknownTableIsNotFound() {
-        // Existence is checked after the semantic checks (AWS, measured), so the update carries a complete body.
-        String complete = "{\"TableName\": \"ras-missing-table\", \"ProvisionedWriteCapacityAutoScalingUpdate\": "
-                + "{\"MinimumUnits\": 1, \"MaximumUnits\": 2, \"ScalingPolicyUpdate\": "
-                + "{\"TargetTrackingScalingPolicyConfiguration\": {\"TargetValue\": 50}}}}";
-        for (String action : new String[] {"DescribeTableReplicaAutoScaling", "UpdateTableReplicaAutoScaling"}) {
-            ddb(action, "UpdateTableReplicaAutoScaling".equals(action) ? complete : "{\"TableName\": \"ras-missing-table\"}")
-                .statusCode(400)
-                .body("__type", endsWith("ResourceNotFoundException"));
-        }
+    void theTableNameIsRequired() {
         ddb("DescribeTableReplicaAutoScaling", "{}")
             .statusCode(400)
             .body("message", equalTo("The parameter 'TableName' is required but was not present in the request"));
