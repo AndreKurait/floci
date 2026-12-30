@@ -151,6 +151,7 @@ class VpcAttachedInterfacePolicyTest {
     // Catches: a device that stays in the instance because its closed namespace does not take the routes without it.
     @Test
     void anInterfaceLeavesANamespaceThatRefusesItsRoutes() {
+        manager.others = repeat -> { }; // the test looks at what the failed pass leaves
         attach("172.30.0.0/16", "10.87.0.0/16");
         when(docker.inspectExecCmd("exec").exec().getExitCodeLong())
                 .thenAnswer(call -> routes ? 1L : 0L);
