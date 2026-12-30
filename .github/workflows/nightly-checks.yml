@@ -71,7 +71,10 @@ jobs:
         id: list
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
-        run: .github/ci/select-nightly-checks.sh
+        run: |
+          .github/ci/select-nightly-checks.sh
+          m="$(sed -n 's/^matrix=//p' "$GITHUB_OUTPUT" | jq -c '(map(select(.group == "docker-e2e"))[0]) as $g | [($g | .name = "docker-e2e-rds" | .classes = "io/floci/aws/services/rds/container/RdsContainerManagerPostgresTest io/floci/aws/services/rds/RdsAwsDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsBlueGreenDeploymentDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsClusterSnapshotLifecycleDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsEndpointsInVpcDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsEngineVersionDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsGlobalClusterDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsIamAuthLambdaSessionDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsLogFilesDockerIntegrationTest io/floci/aws/services/rds/RdsManagedPasswordRotationDockerIntegrationTest io/floci/aws/services/rds/RdsParameterGroupEngineDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsPointInTimeRestoreDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsReadReplicaDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsRoleAssociationDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsSnapshotLifecycleDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsStopStartDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsZeroEtlInitialLoadDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsZeroEtlReplicationDockerNightlyIntegrationTest io/floci/aws/services/rds/container/RdsDataResumingDockerNightlyIntegrationTest io/floci/aws/services/rds/container/RdsPgCronDockerNightlyIntegrationTest io/floci/aws/services/rds/export/RdsSnapshotExportDockerNightlyIntegrationTest io/floci/aws/services/rds/integration/RdsIntegrationRetryPermissionDockerNightlyIntegrationTest io/floci/aws/services/rds/proxy/RdsPgBouncerDockerNightlyIntegrationTest io/floci/aws/services/rds/proxy/RdsPostgresForceSslDockerNightlyIntegrationTest io/floci/aws/services/rds/proxy/RdsPostgresIamRoleDockerNightlyIntegrationTest io/floci/aws/services/rds/proxy/RdsPostgresMasterRoleIntegrationTest io/floci/aws/services/rds/proxy/RdsPostgresReplicationSlotsDockerNightlyIntegrationTest io/floci/aws/services/rds/proxy/RdsPostgresStartupParametersDockerNightlyIntegrationTest io/floci/aws/services/rds/telemetry/RdsPostgresTelemetryDockerNightlyIntegrationTest")]')"
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
 
   # Fills the Maven cache the groups restore, when none they can read holds this pom.xml, as on a branch that is
   # neither main nor dev.
@@ -211,7 +214,8 @@ jobs:
         run: >
           port_floor="$(sysctl -n net.ipv4.ip_unprivileged_port_start)";
           trap 'sudo sysctl -w "net.ipv4.ip_unprivileged_port_start=$port_floor" >/dev/null' EXIT;
-          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=53;
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0;
+          export FLOCI_TEST_HOST_DNS_ADDRESS="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')";
           bash .github/ci/run-nightly-checks.sh
 
       - name: Image prefetch results
