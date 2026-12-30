@@ -130,7 +130,7 @@ back. A boundary the update set stays while a policy or group the update gave th
 | `ValidateTemplate` | Refuses a body that is no template (see [Template format](#template-format)), a template holding a `null` value (see [Null values](#null-values)), a template whose resources name a logical ID it does not declare in a `DependsOn`, a `Ref`, an `Fn::GetAtt` or an `Fn::Sub` variable, or whose `Outputs` name one in an `Fn::GetAtt`, and a template whose resources depend on each other in a cycle, with the error `CreateStack` gives. A cycle that a resource's `Condition` or an `Fn::If` may open is left to the stack operations, which are given the parameter values. Of a template with a `Transform` only the `DependsOn` targets and the cycles are checked, and of a SAM or `AWS::Include` template none. Otherwise returns success without validating further |
 | `ListStacks` | List stacks by status |
 | `ListExports` | - |
-| `SetStackPolicy` | Store a stack policy given as `StackPolicyBody` or `StackPolicyURL`; only its structure is checked, and the policy is not enforced. `CreateStack` stores its policy and `UpdateStack` applies its policy once the update completes |
+| `SetStackPolicy` | Store a stack policy given as `StackPolicyBody` or `StackPolicyURL`, whose structure is checked. `CreateStack` stores its policy and `UpdateStack` applies its policy once the update completes. See [Stack policies](#stack-policies) for what a policy does to an update. With IAM enforcement on, an `UpdateStack` giving a policy, by `StackPolicyDuringUpdateBody` or `StackPolicyDuringUpdateURL` too, needs `cloudformation:SetStackPolicy` on the stack beside its own action |
 | `GetStackPolicy` | Return the stored stack policy as submitted, including for a deleted stack by stack id |
 | `DescribeStackResource` | Get a specific stack resource |
 | `DescribeOrganizationsAccess` | - |
@@ -1683,6 +1683,28 @@ Floci compares the type's primary identifier in AWS's resource schema. It does n
   deployment
 - an entity an earlier update removed from the template and failed to delete
 - another stack
+
+## Stack policies
+
+A stack with a stack policy lets an update do only what the policy allows, as the CloudFormation User Guide describes
+under [Prevent updates to stack resources](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/protect-stack-resources.html).
+Each resource the update would change is asked for `Update:Modify`, or for `Update:Replace` where the change needs a new
+resource, and each resource the template no longer has for `Update:Delete`. That includes a resource updated only
+because one it refers to changed. A resource the update adds is not asked for.
+
+- A `Deny` statement overrides an `Allow` statement, and what no statement allows is refused. An `Allow` statement with
+  `NotResource` does not protect the resources it leaves out, since the resource type stays allowed.
+- `Resource` takes `LogicalResourceId/<logical ID>`, with wild cards, and `Condition` takes `StringEquals` and
+  `StringLike` on `ResourceType`. A condition on anything else allows nothing.
+- A refused change fails the resource with `UPDATE_FAILED` and the reason, before any work on it starts, and the update
+  rolls back, which reports the resource as `Resource skipped during UpdateRollback`. A refused removal fails the update
+  as a whole before anything is changed, with the reason on the stack's `UPDATE_ROLLBACK_IN_PROGRESS` event.
+- `UpdateStack` answers a `ValidationError` when its template lacks a logical ID that the stack's policy names.
+- `StackPolicyDuringUpdateBody` or `StackPolicyDuringUpdateURL` replaces the stack's policy for that one update, and the
+  stored policy stays. A new `StackPolicyBody` counts from the next update on. A change set runs under the stored
+  policy.
+
+A stack without a policy allows every update.
 
 ## Failed creates
 

@@ -247,6 +247,8 @@ public class CloudFormationQueryHandler {
         Map<String, String> tags = extractTags(params);
         String stackPolicy = cfnService.resolveStackPolicy(params.getFirst("StackPolicyBody"),
                 params.getFirst("StackPolicyURL"), " to be applied after stack update");
+        String stackPolicyDuringUpdate = cfnService.resolveStackPolicyDuringUpdate(
+                params.getFirst("StackPolicyDuringUpdateBody"), params.getFirst("StackPolicyDuringUpdateURL"));
 
         boolean disableRollback = booleanParam(params, "DisableRollback");
         cfnService.requireDisableRollbackWhenPaused(stackName, region, disableRollback);
@@ -254,9 +256,10 @@ public class CloudFormationQueryHandler {
         String changeSetName = "update-" + UUID.randomUUID().toString().substring(0, 8);
         ChangeSet cs = usePreviousTemplate
                 ? cfnService.createChangeSetFromPreviousTemplate(stackName, changeSetName,
-                        parameters, capabilities, resourceTypes, tags, region, stackPolicy)
+                        parameters, capabilities, resourceTypes, tags, region, stackPolicy, stackPolicyDuringUpdate)
                 : cfnService.createChangeSetForUpdateStack(stackName, changeSetName,
-                        templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region, stackPolicy);
+                        templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region, stackPolicy,
+                        stackPolicyDuringUpdate);
         // An update that submits what the stack already has is refused, and leaves no change set
         // behind, as UpdateStack does on AWS.
         if (CloudFormationService.NO_CHANGES_REASON.equals(cs.getStatusReason())) {

@@ -20337,7 +20337,6 @@
     "cloudformation:DescribeStacks": {"cloudformation:ListStacks": "listed"},
     "cloudformation:DetectStackDrift": {"cloudformation:DetectStackResourceDrift": "listed"},
     "cloudformation:ListHookResults": {"cloudformation:ListAllHookResults": "listed"},
-    "cloudformation:UpdateStack": {"cloudformation:SetStackPolicy": "listed"},
     "cloudfront:AssociateAlias": {"cloudfront:UpdateDistribution": "listed"},
     "cloudfront:AssociateDistributionWebACL": {"cloudfront:GetVpcOrigin": "listed"},
     "cloudfront:CopyDistribution": {"cloudfront:GetVpcOrigin": "listed"},

@@ -44,6 +44,12 @@ public final class CfnRollback {
     public static final String UPDATE_ROLLBACK_RESTORED_ATTR = "__FlociUpdateRollbackRestored";
 
     /**
+     * Marks, beside {@link #UPDATE_ROLLBACK_RESTORED_ATTR}, a resource whose update failed before any work on it
+     * started, as under a stack policy that does not allow it, so the rollback reports it as skipped.
+     */
+    public static final String UPDATE_NOT_STARTED_ATTR = "__FlociUpdateNotStarted";
+
+    /**
      * Carries the reason a provisioner's own restoration attempt did not complete after a failed
      * update. {@code CloudFormationService} copies it onto the committed resource so the rollback
      * walker reports UPDATE_ROLLBACK_FAILED with that reason instead of claiming the prior entity

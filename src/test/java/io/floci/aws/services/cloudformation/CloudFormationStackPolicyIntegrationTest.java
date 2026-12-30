@@ -17,8 +17,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * SetStackPolicy, GetStackPolicy, and the stack policy CreateStack and UpdateStack carry, as
- * measured on CloudFormation (eu-west-1). Floci stores the policy and checks its structure; it
- * does not enforce it during updates.
+ * measured on CloudFormation (eu-west-1). What a policy does to an update is in
+ * {@link CloudFormationStackPolicyUpdateIntegrationTest}.
  */
 @QuarkusTest
 class CloudFormationStackPolicyIntegrationTest {
@@ -231,11 +231,11 @@ class CloudFormationStackPolicyIntegrationTest {
     void aFailedUpdateKeepsThePreviousPolicy() {
         String stackName = createdStack();
         try {
-            cfn("SetStackPolicy", stackName, "StackPolicyBody", POLICY).then().statusCode(200);
-            cfn("UpdateStack", stackName, "TemplateBody", FAILING_TEMPLATE, "StackPolicyBody", OTHER_POLICY)
+            cfn("SetStackPolicy", stackName, "StackPolicyBody", OTHER_POLICY).then().statusCode(200);
+            cfn("UpdateStack", stackName, "TemplateBody", FAILING_TEMPLATE, "StackPolicyBody", POLICY)
                     .then().statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE", CFN_AUTH);
-            assertEquals(POLICY, storedPolicy(stackName));
+            assertEquals(OTHER_POLICY, storedPolicy(stackName));
         } finally {
             CfnStackWaits.deleteStack(stackName);
         }

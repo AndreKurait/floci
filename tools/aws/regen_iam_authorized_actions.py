@@ -524,6 +524,9 @@ SES_OVERRIDE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ses-override-permissio
 # value of its command is, what DEED needs and the policy allowing the replication:
 # tools/aws/fetch_ses_deed_permissions.py copies them.
 SES_DEED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ses-deed-permissions.json"
+# The AWS CloudFormation User Guide's sentences on the action giving an existing stack a policy needs, as
+# tools/aws/fetch_cloudformation_stack_policy_permissions.py copies them.
+STACK_POLICY_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cloudformation-stack-policy-permissions.json"
 # The EventBridge user guide's pages on a Custom Event Bus subscriber's targets, with what its delivery role needs on
 # each and the call a delivery makes, and on what it needs on the dead-letter queue:
 # tools/aws/fetch_eventbridgev2_target_permissions.py copies them.
@@ -2395,6 +2398,13 @@ def load_ses_override_permissions(source: Path = SES_OVERRIDE_PERMISSIONS) -> di
     """The vendored Amazon SES developer guide's sentences on what a send request carrying a configuration override
     needs beside its own action. The file is required: without it a request would override its tracking whatever its
     caller's policies say of the override's action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_stack_policy_permissions(source: Path = STACK_POLICY_PERMISSIONS) -> dict:
+    """The vendored AWS CloudFormation User Guide's sentences on the action giving an existing stack a policy needs. The
+    file is required: without it an update would replace or override a stack's policy whatever its caller's policies say
+    of that action."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -4753,6 +4763,52 @@ def ses_override_companions(documents: list[dict], source: dict | None,
                 "action": f"{namespace}:{listed['Name']}", "member": f"{parameter}.{category}.*", "anyResource": True,
                 "keys": {key: {"member": f"{parameter}.{category}.{key.split(':', 1)[1]}"} for key in keys},
                 "callerPolicyWhenChained": False})
+    return found
+
+
+def stack_policy_companions(documents: list[dict], source: dict | None,
+                            models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The action a request giving an existing stack a policy needs beside its own, from the AWS CloudFormation User
+    Guide's page on stack policies (`source`, `STACK_POLICY_PERMISSIONS`): "To add a policy to an existing stack, you
+    must have permission to the CloudFormation SetStackPolicy action", with those on replacing it and on overriding it
+    for one update. The operations are those the reference authorizes as that action beside their own, which leaves
+    CreateStack out, as it makes the stack. Each needs the action on the stack when its request gives one of the members
+    a policy is given in: the ones named after what the action sets, `StackPolicyBody` and `StackPolicyDuringUpdateURL`
+    among them (`models` by client, botocore's own unless given). A reference giving no document of the action's
+    namespace gives it none. An action the reference does not list or lists without a resource type, or an operation
+    whose request lacks a member the action's own request gives the policy in, fails the generation."""
+    if not source:
+        return {}
+    page = "the AWS CloudFormation User Guide's stack policy page"
+    found: dict[str, dict[str, list[dict]]] = {}
+    for named in sorted({requirement["action"] for requirement in source["requirements"]}):
+        namespace = named.split(":", 1)[0]
+        document = next((each for each in documents if each.get("Name") == namespace), None)
+        if document is None:
+            continue
+        listed = _listed_action(document, namespace, named, page)
+        action = f"{namespace}:{listed['Name']}"
+        types = sorted(resource["Name"] for resource in listed.get("Resources") or [])
+        if not types:
+            raise ValueError(f"{page} needs {action} on a stack, but the reference gives it no resource type")
+        what = _noun(listed["Name"])
+        words = " ".join(_name_words(what))
+        operations = {operation.get("Name"): operation for operation in document.get("Operations") or []}
+        given: dict[str, list[str]] = {}
+        for name, operation in operations.items():
+            if (namespace, listed["Name"]) not in _authorized_actions(namespace, operation):
+                continue
+            for client in sorted(_sdk_clients(namespace, operation)):
+                members = (_request_structure(_client_model(client, models), name, []) or {}).get("members") or {}
+                given[name] = [member for member in members if member.startswith(what)]
+        own = given.pop(listed["Name"], [])
+        for name, members in given.items():
+            if not own or not set(own) <= set(members):
+                raise ValueError(f"the reference authorizes {namespace}:{name} as {action}, but botocore gives its "
+                                 f"request {members}, not the {own} that action's own request gives a {words} in")
+            for member in members:
+                _companion_entry(found, namespace, name, {"action": action, "member": member, "types": types,
+                                                          "callerPolicyWhenChained": False})
     return found
 
 
@@ -8133,7 +8189,8 @@ def companions(documents: list[dict], page: dict | None,
                overrides: dict | None = None, deed: dict | None = None,
                vended: dict | None = None, web_acls: dict | None = None, secret_keys: dict | None = None,
                global_tables: dict | None = None, broker: dict | None = None,
-               cross_account: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               cross_account: dict | None = None,
+               stack_policies: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -8163,8 +8220,10 @@ def companions(documents: list[dict], page: dict | None,
     having (`refusals`, `INSTANCE_SCHEDULER_PERMISSIONS`, `refused_companions`). And the action an SES send request
     carrying a configuration override needs (`overrides`, `SES_OVERRIDE_PERMISSIONS`, `ses_override_companions`), and
     the one a request creating a replica identity with DEED needs (`deed`, `SES_DEED_PERMISSIONS`,
-    `ses_deed_companions`). And the read of a secret botocore says a structure of the request needs, with the request to
-    AWS KMS that read makes (`secret_keys`, `SECRETSMANAGER_KMS_PERMISSIONS`, `secret_and_key_companions`).
+    `ses_deed_companions`). And the one an update giving a stack a policy needs (`stack_policies`,
+    `STACK_POLICY_PERMISSIONS`, `stack_policy_companions`). And the read of a secret botocore says a structure of the
+    request needs, with the request to AWS KMS that read makes (`secret_keys`, `SECRETSMANAGER_KMS_PERMISSIONS`,
+    `secret_and_key_companions`).
     And what the operations of Secrets Manager's cross-account replication need (`cross_account`,
     `SECRETSMANAGER_CROSS_ACCOUNT`, `cross_account_replication`).
     And the actions a request needs in a Region a member of it names, from botocore's documentation of the action it
@@ -8206,6 +8265,7 @@ def companions(documents: list[dict], page: dict | None,
                                                              (models or {}).get("kms"))[0].items(),
                                   *ses_override_companions(documents, overrides, models).items(),
                                   *ses_deed_companions(documents, deed, None, models).items(),
+                                  *stack_policy_companions(documents, stack_policies, models).items(),
                                   *destination_region_companions(documents, global_tables, models).items(),
                                   *published_flag_companions(documents, broker, models).items()]:
         for operation, needed in operations.items():
@@ -8976,7 +9036,7 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         web_acls=load_wafv2_association_permissions(),
         secret_keys=load_secretsmanager_kms_permissions(),
         global_tables=load_dynamodb_global_tables_permissions(), broker=load_iot_broker_permissions(),
-        cross_account=load_secretsmanager_cross_account())
+        cross_account=load_secretsmanager_cross_account(), stack_policies=load_stack_policy_permissions())
 
 
 def _required_permission_companions(documents: list[dict], source: dict | None,
@@ -11171,6 +11231,13 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: {SES_OVERRIDE_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
                           f"{fetch_ses_override_permissions.PAGE} does (run "
                           f"tools/aws/fetch_ses_override_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
+                import fetch_cloudformation_stack_policy_permissions
+                if fetch_cloudformation_stack_policy_permissions.stale(load_stack_policy_permissions()):
+                    print(f"error: {STACK_POLICY_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_cloudformation_stack_policy_permissions.PAGE} does (run "
+                          f"tools/aws/fetch_cloudformation_stack_policy_permissions.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
                 import fetch_ses_deed_permissions

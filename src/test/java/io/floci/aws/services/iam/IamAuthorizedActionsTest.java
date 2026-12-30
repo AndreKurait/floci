@@ -1109,6 +1109,18 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of("azp", "aud"), claims.audience());
     }
 
+    /** "To add a policy to an existing stack, you must have permission to the CloudFormation SetStackPolicy action." */
+    @Test
+    void anUpdateGivingAStackPolicyNeedsTheActionThatSetsOne() {
+        List<IamAuthorizedActions.Companion> needed = IamAuthorizedActions.companions("cloudformation:UpdateStack");
+        assertEquals(Set.of("StackPolicyBody", "StackPolicyURL", "StackPolicyDuringUpdateBody",
+                "StackPolicyDuringUpdateURL"), needed.stream().map(IamAuthorizedActions.Companion::member)
+                .collect(Collectors.toSet()));
+        assertEquals(Set.of("cloudformation:SetStackPolicy"), needed.stream()
+                .map(IamAuthorizedActions.Companion::action).collect(Collectors.toSet()));
+        assertEquals(List.of(), IamAuthorizedActions.companions("cloudformation:CreateStack"));
+    }
+
     @Test
     void aMalformedWebIdentityClaimMappingIsRefused() throws IOException {
         String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "

@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -32,6 +33,9 @@ public class ChangeSet {
     // AWS change sets carry no stack policy; this is the policy a CreateStack or UpdateStack
     // applies with its change set.
     private String stackPolicyBody;
+    // The policy an UpdateStack asks for its own update alone, in place of the stack's.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String stackPolicyDuringUpdateBody;
     private String roleArn;
 
     /** The {@code RoleARN} the request creating this change set named, which its execution gives the stack. */
@@ -79,4 +83,8 @@ public class ChangeSet {
     public void setCreationTime(Instant creationTime) { this.creationTime = creationTime; }
     public String getStackPolicyBody() { return stackPolicyBody; }
     public void setStackPolicyBody(String stackPolicyBody) { this.stackPolicyBody = stackPolicyBody; }
+    public String getStackPolicyDuringUpdateBody() { return stackPolicyDuringUpdateBody; }
+    public void setStackPolicyDuringUpdateBody(String stackPolicyDuringUpdateBody) {
+        this.stackPolicyDuringUpdateBody = stackPolicyDuringUpdateBody;
+    }
 }
