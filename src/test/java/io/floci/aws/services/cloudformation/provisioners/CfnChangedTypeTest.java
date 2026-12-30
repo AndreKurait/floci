@@ -14,6 +14,7 @@ import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackInstance;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
+import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamUser;
@@ -168,6 +169,31 @@ class CfnChangedTypeTest {
         stackSets.deleteStackInstances(STACK, List.of(ACCOUNT), List.of(REGION), false);
         assertEquals(Set.of(), groups());
         assertEquals(Set.of("team"), users());
+    }
+
+    /** Only the stack of the first Region has the group. The tolerance decides whether the second one gets the user. */
+    @ParameterizedTest
+    @CsvSource({"0, FAILED, CANCELLED, 0", "1, SUCCEEDED, SUCCEEDED, 1"})
+    void theNextInstanceIsUpdatedWhereTheFailureIsTolerated(int tolerated, String ended, String second, int users) {
+        StackSetService stackSets = new StackSetService(service, new InMemoryStorageFactory(ACCOUNT), null,
+                new RegionResolver(REGION, ACCOUNT), AllowingAuthorizers.allowStackRoles(), Clock.systemUTC());
+        ObjectNode former = template(resources("Member", group("team").put("Condition", "First")));
+        former.withObject("/Conditions/First").putArray("Fn::Equals").add(REGION).addObject().put("Ref", "AWS::Region");
+        stackSets.createStackSet(STACK, former.toString(), Map.of(), List.of("CAPABILITY_NAMED_IAM"), Map.of(), null);
+        stackSets.createStackInstances(STACK, List.of(ACCOUNT), List.of(REGION, "us-west-2"));
+        StackSetOperationPreferences preferences = new StackSetOperationPreferences();
+        preferences.setRegionOrder(List.of(REGION, "us-west-2"));
+        preferences.setFailureToleranceCount(tolerated);
+
+        StackSetOperation operation = stackSets.updateStackSet(STACK,
+                template(resources("Member", user("ann"))).toString(), null, null, null, null, null, null, null, null,
+                null, null, preferences, untagged -> { });
+
+        assertEquals(ended, operation.getStatus());
+        assertEquals(REFUSED, stackSets.describeStackInstance(STACK, ACCOUNT, REGION).getStatusReason());
+        assertEquals(second, stackSets.describeStackInstance(STACK, ACCOUNT, "us-west-2").getDetailedStatus());
+        assertEquals(users, users().stream().filter("ann"::equals).count());
+        assertEquals(Set.of("team"), groups());
     }
 
     /** A change set can have been made before the check was, or before the stack had the resource. */
