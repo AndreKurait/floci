@@ -179,6 +179,16 @@ public final class ProvisionContexts {
         assertTrue(ReplacementCleanup.owedPhysicalIds(r).contains(physicalId));
     }
 
+    /** The resource {@code Thing} as a stack holds it, without a physical id before its create. */
+    static StackResource resource(String type, String physicalId, Map<String, String> attributes) {
+        StackResource r = new StackResource();
+        r.setLogicalId("Thing");
+        r.setResourceType(type);
+        r.setPhysicalId(physicalId);
+        r.setAttributes(new HashMap<>(attributes));
+        return r;
+    }
+
     /** Tags in the order given, as key and value pairs: {@code tags("team", "data", "stage", "prod")}. */
     public static Map<String, String> tags(String... keysAndValues) {
         Map<String, String> tags = new LinkedHashMap<>();
