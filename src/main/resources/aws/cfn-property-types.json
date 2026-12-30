@@ -32,6 +32,8 @@
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
     "AWS::EC2::NetworkInterface": "AWS::EC2::NetworkInterface",
     "AWS::EC2::NetworkInterfaceAttachment": "AWS::EC2::NetworkInterfaceAttachment",
+    "AWS::EC2::TransitGateway": "AWS::EC2::TransitGateway",
+    "AWS::EC2::TransitGatewayRouteTable": "AWS::EC2::TransitGatewayRouteTable",
     "AWS::EC2::VPCDHCPOptionsAssociation": "AWS::EC2::VPCDHCPOptionsAssociation",
     "AWS::ECS::TaskDefinition": "AWS::ECS::TaskDefinition",
     "AWS::EKS::Cluster": "AWS::EKS::Cluster",
@@ -2847,7 +2849,7 @@
     "AWS::DSQL::Cluster/Timespec": {
       "type": "structure",
       "members": {
-        "Seconds": "Integer",
+        "Seconds": "Long",
         "Nanoseconds": "Integer"
       },
       "required": [
@@ -3944,6 +3946,75 @@
       "members": {
         "EnaSrdUdpEnabled": "Boolean"
       }
+    },
+    "AWS::EC2::TransitGateway": {
+      "type": "structure",
+      "members": {
+        "DefaultRouteTablePropagation": "String",
+        "TransitGatewayArn": "String",
+        "Description": "String",
+        "AutoAcceptSharedAttachments": "String",
+        "DefaultRouteTableAssociation": "String",
+        "Id": "String",
+        "VpnEcmpSupport": "String",
+        "DnsSupport": "String",
+        "SecurityGroupReferencingSupport": "String",
+        "MulticastSupport": "String",
+        "AmazonSideAsn": "Long",
+        "TransitGatewayCidrBlocks": "AWS::EC2::TransitGateway.TransitGatewayCidrBlocks",
+        "Tags": "AWS::EC2::TransitGateway.Tags",
+        "AssociationDefaultRouteTableId": "String",
+        "PropagationDefaultRouteTableId": "String",
+        "EncryptionSupport": "String",
+        "EncryptionSupportState": "String"
+      }
+    },
+    "AWS::EC2::TransitGateway.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::TransitGateway/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::TransitGateway.TransitGatewayCidrBlocks": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::EC2::TransitGateway/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::TransitGatewayRouteTable": {
+      "type": "structure",
+      "members": {
+        "TransitGatewayRouteTableId": "String",
+        "TransitGatewayId": "String",
+        "Tags": "AWS::EC2::TransitGatewayRouteTable.Tags"
+      },
+      "required": [
+        "TransitGatewayId"
+      ]
+    },
+    "AWS::EC2::TransitGatewayRouteTable.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::TransitGatewayRouteTable/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::TransitGatewayRouteTable/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
     },
     "AWS::EC2::VPCDHCPOptionsAssociation": {
       "type": "structure",
@@ -6294,7 +6365,7 @@
     "AWS::EMRServerless::Application/InitialCapacityConfig": {
       "type": "structure",
       "members": {
-        "WorkerCount": "Integer",
+        "WorkerCount": "Long",
         "WorkerConfiguration": "AWS::EMRServerless::Application/WorkerConfiguration"
       },
       "required": [
@@ -7900,6 +7971,9 @@
     },
     "Json": {
       "type": "json"
+    },
+    "Long": {
+      "type": "long"
     },
     "String": {
       "type": "string"

@@ -3678,6 +3678,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (description != null) {
                 gateway.setDescription(description);
             }
+            unmarkDisplacedDefaultRouteTables(region, gateway.getOptions(), changes);
             applyTransitGatewayOptionChanges(gateway.getOptions(), changes);
             applyDefaultRouteTableChanges(region, gateway, changes);
             if (removeCidrBlocks != null && !removeCidrBlocks.isEmpty()) {
@@ -3731,6 +3732,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         } else if (changes.getPropagationDefaultRouteTableId() != null) {
             markDefaultRouteTable(region, changes.getPropagationDefaultRouteTableId(), false, true);
+        }
+    }
+
+    /** A gateway has one default route table of each kind, so the table that another one replaces is none any more. */
+    private void unmarkDisplacedDefaultRouteTables(String region, TransitGatewayOptions held,
+                                                   TransitGatewayOptions changes) {
+        if (changes == null) {
+            return;
+        }
+        if (changes.getAssociationDefaultRouteTableId() != null) {
+            markDefaultRouteTable(region, held.getAssociationDefaultRouteTableId(), true, false);
+        }
+        if (changes.getPropagationDefaultRouteTableId() != null) {
+            markDefaultRouteTable(region, held.getPropagationDefaultRouteTableId(), false, false);
         }
     }
 

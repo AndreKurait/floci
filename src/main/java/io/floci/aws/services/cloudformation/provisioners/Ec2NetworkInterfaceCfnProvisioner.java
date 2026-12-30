@@ -64,8 +64,7 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnSnapshotUndo {
         }
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         if (kept) {
-            updateInterface(r, new Update(CfnPropertyTypes.readValidated(type, ctx.priorProperties(),
-                    ctx.priorEngine()), given, changes), tags, ctx);
+            updateInterface(r, UpdatedProperties.of(type, given, changes, ctx), tags, ctx);
         } else {
             createInterface(r, given, tags, ctx);
         }
@@ -101,21 +100,8 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnSnapshotUndo {
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
     }
 
-    /** What an update gives another value than the stack gave it before, both as the schema types them. */
-    private record Update(JsonNode before, JsonNode given, PropertyChanges changes) {
-
-        boolean moves(String name) {
-            return !before.path(name).equals(given.path(name));
-        }
-
-        /** Also what the change record says is to be written again. */
-        boolean writes(String name) {
-            PropertyChanges.Kind kind = changes.kindOf(name);
-            return moves(name) || kind != null && kind != PropertyChanges.Kind.UNCHANGED;
-        }
-    }
-
-    private void updateInterface(StackResource r, Update update, Map<String, String> tags, ProvisionContext ctx) {
+    private void updateInterface(StackResource r, UpdatedProperties update, Map<String, String> tags,
+                                 ProvisionContext ctx) {
         for (String name : List.of("PrivateIpAddresses", "SecondaryPrivateIpAddressCount")) {
             if (update.moves(name)) {
                 throw new AwsException("UnsupportedOperation",

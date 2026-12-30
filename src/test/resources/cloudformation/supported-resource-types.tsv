@@ -128,6 +128,8 @@ AWS::EC2::SecurityGroupIngress	Ec2SecurityGroupRuleCfnProvisioner
 AWS::EC2::Subnet	Ec2NetworkCfnProvisioner
 AWS::EC2::SubnetNetworkAclAssociation	Ec2NetworkAclCfnProvisioner
 AWS::EC2::SubnetRouteTableAssociation	Ec2NetworkCfnProvisioner
+AWS::EC2::TransitGateway	Ec2TransitGatewayCfnProvisioner
+AWS::EC2::TransitGatewayRouteTable	Ec2TransitGatewayCfnProvisioner
 AWS::EC2::VPC	Ec2VpcCfnProvisioner
 AWS::EC2::VPCDHCPOptionsAssociation	Ec2DhcpCfnProvisioner
 AWS::EC2::VPCEndpoint	Ec2VpcEndpointCfnProvisioner

@@ -64,6 +64,7 @@ RESOURCE_TYPES = ["AWS::Amplify::App", "AWS::Amplify::Branch", "AWS::Amplify::Do
                   "AWS::CloudWatch::ResourceMetricsConfiguration", "AWS::DSQL::Cluster", "AWS::EC2::DHCPOptions",
                   "AWS::EC2::EIPAssociation", "AWS::EC2::Instance", "AWS::EC2::LaunchTemplate",
                   "AWS::EC2::NetworkInterface", "AWS::EC2::NetworkInterfaceAttachment",
+                  "AWS::EC2::TransitGateway", "AWS::EC2::TransitGatewayRouteTable",
                   "AWS::EC2::VPCDHCPOptionsAssociation",
                   "AWS::ECS::TaskDefinition", "AWS::EKS::Cluster",
                   "AWS::EMR::Cluster", "AWS::EMR::InstanceFleetConfig", "AWS::EMR::InstanceGroupConfig",
@@ -77,7 +78,8 @@ RESOURCE_TYPES = ["AWS::Amplify::App", "AWS::Amplify::Branch", "AWS::Amplify::Do
                   "AWS::SQS::QueuePolicy"]
 
 # The shared shape each unconstrained scalar body is written as, inline; a definition keeps its own name.
-SCALAR_SHAPES = {"string": "String", "integer": "Integer", "boolean": "Boolean", "double": "Double", "json": "Json"}
+SCALAR_SHAPES = {"string": "String", "integer": "Integer", "long": "Long", "boolean": "Boolean", "double": "Double",
+                 "json": "Json"}
 SCHEMA_SCALARS = {"string": "string", "integer": "integer", "boolean": "boolean", "number": "double"}
 SHAPE_TYPES = {"structure", "list", "map", *SCALAR_SHAPES}
 
@@ -215,6 +217,8 @@ def body_of(schema: dict, resource_type: str, name: str, node: dict, shapes: dic
                 body[constraint] = node[constraint]
         return body
     body = {"type": SCHEMA_SCALARS.get(kind, "json")}
+    if kind == "integer" and node.get("format") == "int64":
+        body["type"] = "long"
     if kind == "string":
         for constraint in ("minLength", "maxLength", "pattern"):
             if constraint in node:

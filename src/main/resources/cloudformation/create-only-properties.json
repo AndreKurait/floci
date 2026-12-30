@@ -548,6 +548,13 @@
     "SubnetId",
     "RouteTableId"
   ],
+  "AWS::EC2::TransitGateway": [
+    "AmazonSideAsn",
+    "MulticastSupport"
+  ],
+  "AWS::EC2::TransitGatewayRouteTable": [
+    "TransitGatewayId"
+  ],
   "AWS::EC2::VPC": [
     "CidrBlock",
     "Ipv4IpamPoolId",

@@ -86,6 +86,7 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkCfnProvisione
 import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkInterfaceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2SecurityGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2SecurityGroupRuleCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2TransitGatewayCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcEndpointCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcGatewayAttachmentCfnProvisioner;
@@ -653,6 +654,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2DhcpCfnProvisioner(ec2Service));
                 discovered.add(new Ec2EipAssociationCfnProvisioner(ec2Service));
                 discovered.add(new Ec2NetworkInterfaceCfnProvisioner(ec2Service));
+                discovered.add(new Ec2TransitGatewayCfnProvisioner(ec2Service));
                 discovered.add(new Ec2VpcEndpointCfnProvisioner(ec2Service));
                 discovered.add(new Ec2VpcGatewayAttachmentCfnProvisioner(ec2Service));
                 discovered.add(new Ec2NetworkAclCfnProvisioner(ec2Service));
