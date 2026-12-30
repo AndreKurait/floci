@@ -20,6 +20,7 @@ import io.floci.aws.services.memorydb.proxy.MemoryDbProxyManager;
 import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.NamedVpcs;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -37,6 +38,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -44,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -123,6 +126,68 @@ class MemoryDbServiceTest {
                 eq(first.getVolumeId()), eq("000000000000"), eq("us-east-1"), eq("durable"));
         verify(containerManager).tryStart(eq("000000000000-us-east-1-durable"), eq("valkey/valkey:8"),
                 eq(replacement.getVolumeId()), eq("000000000000"), eq("us-east-1"), eq("durable"));
+    }
+
+    /** Two deletes of one cluster can overlap: the slower one ends when the name may be another cluster's. */
+    @Test
+    void aDeleteThatEndsLateLeavesAClusterCreatedSinceUnderTheName() {
+        service.createCluster(openCluster("orders"), "us-east-1");
+        AtomicReference<Cluster> since = new AtomicReference<>();
+        AtomicInteger stops = new AtomicInteger();
+        doAnswer(inv -> {
+            if (stops.incrementAndGet() == 1) {
+                service.deleteCluster("orders", "us-east-1");
+                since.set(service.createCluster(openCluster("orders"), "us-east-1"));
+            }
+            return null;
+        }).when(containerManager).stop(any());
+
+        service.deleteCluster("orders", "us-east-1");
+
+        assertSame(since.get(), service.getCluster("orders", "us-east-1"));
+        assertEquals(ClusterStatus.AVAILABLE, since.get().getStatus());
+        assertNotEquals(since.get().getProxyPort(),
+                service.createCluster(openCluster("other"), "us-east-1").getProxyPort(),
+                "The port of the cluster that runs must stay taken");
+    }
+
+    @Test
+    void anUpdateThatWaitedForTheDeleteDoesNotStoreTheClusterAgain() throws InterruptedException {
+        AtomicReference<RuntimeException> refusal = new AtomicReference<>();
+        Thread update = new Thread(() -> {
+            try {
+                service.updateCluster("orders", "changed", "us-east-1");
+            } catch (RuntimeException e) {
+                refusal.set(e);
+            }
+        });
+        InMemoryStorage<String, Cluster> clusters = new InMemoryStorage<>() {
+            @Override
+            public void delete(String key) {
+                update.start();
+                while (update.isAlive() && update.getState() != Thread.State.BLOCKED) {
+                    Thread.onSpinWait();
+                }
+                super.delete(key);
+            }
+        };
+        service = new MemoryDbService(containerManager, proxyManager, sigV4Validator,
+                new InMemoryStorageFactory("000000000000").withStore("memorydb-clusters.json", clusters),
+                config, regionResolver, groups);
+        service.createCluster(openCluster("orders"), "us-east-1");
+
+        service.deleteCluster("orders", "us-east-1");
+        update.join();
+
+        assertEquals("ClusterNotFoundFault", assertInstanceOf(AwsException.class, refusal.get()).getErrorCode());
+        assertEquals(List.of(), List.copyOf(service.describeClusters(null, "us-east-1")));
+    }
+
+    private static Cluster openCluster(String name) {
+        Cluster spec = new Cluster();
+        spec.setName(name);
+        spec.setAclName("open-access");
+        return spec;
     }
 
     @Test

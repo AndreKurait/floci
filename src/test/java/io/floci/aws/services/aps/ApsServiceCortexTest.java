@@ -16,6 +16,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
@@ -652,6 +654,54 @@ class ApsServiceCortexTest {
         verify(cortex, never()).deleteTenant(CORTEX, tenant);
         verify(cortex, never()).deleteTenant(CORTEX, otherTenant);
         verify(cortex, never()).deleteNamespace(CORTEX, gone, "records");
+    }
+
+    @Test
+    void aCortexThatHoldsOthersTenantsDeletesOnlyTheWorkspacesDeletedHere() {
+        when(cortex.keepsData()).thenReturn(true);
+        when(cortex.holdsOthersTenants()).thenReturn(true);
+        when(cortex.isStarted()).thenReturn(false);
+        String deleted = service.createWorkspace(REGION, "deleted", null, null).getWorkspaceId();
+        service.deleteWorkspace(REGION, deleted);
+        String anothers = "222222222222_ws-of-another-state-directory";
+        String anothersDefinition = "222222222222_ws-of-another-with-only-a-definition";
+        when(cortex.ruleNamespaces(CORTEX)).thenReturn(Map.of(
+                tenant, Set.of("deleted"),
+                anothers, Set.of("records")));
+        when(cortex.alertManagerTenants(CORTEX)).thenReturn(Set.of(anothersDefinition));
+
+        cortexStarted(2);
+        service.syncedCortex();
+
+        verify(cortex).deleteTenant(CORTEX, ACCOUNT + "_" + deleted);
+        verify(cortex).deleteNamespace(CORTEX, tenant, "deleted");
+        verify(cortex, never()).deleteTenant(CORTEX, anothers);
+        verify(cortex, never()).deleteTenant(CORTEX, anothersDefinition);
+        verify(cortex, never()).deleteNamespace(CORTEX, anothers, "records");
+    }
+
+    /** The volume outlives the reset, and the rules in it would go on being evaluated. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aCortexThatHoldsOthersTenantsDeletesTheWorkspacesOfBeforeAReset(boolean holdsOthers) {
+        when(cortex.keepsData()).thenReturn(true);
+        when(cortex.holdsOthersTenants()).thenReturn(holdsOthers);
+        when(cortex.isStarted()).thenReturn(false);
+        String deleted = service.createWorkspace(REGION, "deleted", null, null).getWorkspaceId();
+        service.deleteWorkspace(REGION, deleted);
+
+        service.beforeReset();
+        accountStores.values().forEach(AccountAwareStorageBackend::clear);
+        tenantsToDelete.clear();
+        service.clear();
+
+        assertEquals(holdsOthers ? Set.of(tenant, ACCOUNT + "_" + deleted) : Set.of(), tenantsToDelete.keys());
+        String anothers = "222222222222_ws-of-another-state-directory";
+        when(cortex.ruleNamespaces(CORTEX)).thenReturn(Map.of(anothers, Set.of("records")));
+        cortexStarted(2);
+        service.syncedCortex();
+        verify(cortex, times(holdsOthers ? 1 : 0)).deleteTenant(CORTEX, tenant);
+        verify(cortex, times(holdsOthers ? 0 : 1)).deleteTenant(CORTEX, anothers);
     }
 
     @Test

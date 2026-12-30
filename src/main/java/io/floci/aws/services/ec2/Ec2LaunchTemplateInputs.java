@@ -81,6 +81,7 @@ public final class Ec2LaunchTemplateInputs {
         if (templateInterface) {
             LaunchTemplateData.NetworkInterface placed = new LaunchTemplateData.NetworkInterface();
             placed.setDeviceIndex(0);
+            placed.setDescription(primary.getDescription());
             placed.setDeleteOnTermination(primary.getDeleteOnTermination());
             placed.setSubnetId(existingInterface ? null : primary.getSubnetId());
             placed.setPrivateIpAddress(primary.getPrivateIpAddress());

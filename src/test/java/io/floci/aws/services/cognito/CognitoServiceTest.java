@@ -3117,16 +3117,69 @@ class CognitoServiceTest {
                 service.adminCreateUser(other.getId(), "bob", Map.of("sub", sub), "TempPass1!")));
     }
 
+    /** An identity is that of one user of the pool, as AdminLinkProviderForUser has it. */
+    @Test
+    void aNewUserCannotTakeAnIdentityOfAUserOfThePool() {
+        UserPool pool = CognitoUserFixtures.declareIdentities(createPoolAndUser());
+        service.adminLinkProviderForUser(pool.getId(), "alice", "Google", "alices-subject");
+        Map<String, String> taken = Map.of("identities", """
+                [{"providerName":"Google","userId":"bobs-subject"},{"providerName":"Google","userId":"alices-subject"}]
+                """);
+
+        assertRefused("identities", () -> service.adminCreateUser(pool.getId(), "bob", taken, "TempPass1!"));
+        assertRefused("identities", () -> service.adminCreateMigratedUser(pool.getId(), "carol", "Passw0rd!",
+                taken, null, false));
+        assertEquals(1, service.listUsers(pool.getId(), null).size());
+
+        service.adminCreateUser(pool.getId(), "bob", Map.of("identities", """
+                [{"providerName":"Google","userId":"bobs-subject"},{"providerName":"Facebook","userId":"alices-subject"}]
+                """), "TempPass1!");
+        UserPool other = CognitoUserFixtures.declareIdentities(
+                service.createUserPool(Map.of("PoolName", "OtherPool"), "us-east-1"));
+        service.adminCreateUser(other.getId(), "bob", taken, "TempPass1!");
+        assertEquals("bob", service.findFederatedUser(other.getId(), "Google", "alices-subject")
+                .orElseThrow().getUsername());
+    }
+
+    /** A value that names no identity, as a provider and a subject together do, may be that of several users. */
+    @ParameterizedTest
+    @ValueSource(strings = {"[{\"providerName\":\"Google\"}]", "[{\"providerName\":null,\"userId\":null}]", "[{}]",
+            "[\"Google\"]", "[]", "{}", "", "not-json"})
+    void newUsersMayHaveTheSameIdentitiesWhenTheyNameNone(String identities) {
+        UserPool pool = CognitoUserFixtures.declareIdentities(createPoolAndUser());
+
+        for (String username : List.of("bob", "carol")) {
+            service.adminCreateUser(pool.getId(), username, Map.of("identities", identities), "TempPass1!");
+            assertEquals(identities,
+                    service.adminGetUser(pool.getId(), username).getAttributes().get("identities"));
+        }
+    }
+
+    /** A migration trigger that answers for a user the pool has may name the identity that user has. */
+    @Test
+    void aMigratedUserThatExistsMayNameItsOwnIdentity() {
+        UserPool pool = CognitoUserFixtures.declareIdentities(createPoolAndUser());
+        service.adminLinkProviderForUser(pool.getId(), "alice", "Google", "alices-subject");
+        String identities = service.adminGetUser(pool.getId(), "alice").getAttributes().get("identities");
+
+        service.adminCreateMigratedUser(pool.getId(), "alice", "Passw0rd!",
+                Map.of("identities", identities, "name", "Alice"), null, false);
+
+        assertEquals("Alice", service.adminGetUser(pool.getId(), "alice").getAttributes().get("name"));
+    }
+
     /** The user bar::alice of the pool foo is stored under the same prefix as the users of the pool foo::bar. */
     @Test
-    void theSubOfAUserOfAPoolWhoseIdStartsTheSameIsUnused() {
-        UserPool foo = service.createUserPool(Map.of("PoolName", "Foo",
-                "UserPoolTags", new HashMap<>(Map.of("floci:override-id", "foo"))), "us-east-1");
-        UserPool fooBar = poolStoredBeforeItsIdWasRefused("foo::bar");
-        service.adminCreateUser(foo.getId(), "bar::alice", Map.of("sub", "shared"), "TempPass1!");
+    void theSubAndIdentityOfAUserOfAPoolWhoseIdStartsTheSameAreUnused() {
+        UserPool foo = CognitoUserFixtures.declareIdentities(service.createUserPool(Map.of("PoolName", "Foo",
+                "UserPoolTags", new HashMap<>(Map.of("floci:override-id", "foo"))), "us-east-1"));
+        UserPool fooBar = CognitoUserFixtures.declareIdentities(poolStoredBeforeItsIdWasRefused("foo::bar"));
+        Map<String, String> attributes = Map.of("sub", "shared",
+                "identities", "[{\"providerName\":\"Google\",\"userId\":\"shared\"}]");
+        service.adminCreateUser(foo.getId(), "bar::alice", attributes, "TempPass1!");
 
         assertEquals("shared", CognitoService.subjectOf(
-                service.adminCreateUser(fooBar.getId(), "bob", Map.of("sub", "shared"), "TempPass1!")));
+                service.adminCreateUser(fooBar.getId(), "bob", attributes, "TempPass1!")));
     }
 
     /** The resource servers of both pools are stored under the first one's ID and "::". */
@@ -4660,6 +4713,55 @@ class CognitoServiceTest {
         AwsRefusals.assertRefused("NotAuthorizedException", 400, "Session does not match user",
                 () -> service.respondToAuthChallenge(client.getClientId(), challenge, session,
                         Map.of("USERNAME", "bob", "PASSWORD", "Perm1234!", "SRP_A", "ABCDEF1234567890")));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"SELECT_CHALLENGE,ANSWER,PASSWORD", "PASSWORD,PASSWORD,Perm1234!",
+            "PASSWORD_SRP,SRP_A,ABCDEF1234567890"})
+    void aChallengeAnswerRefusedForItsHashLeavesTheSessionForTheRightOne(String challenge, String name, String answer) {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "c", true);
+        String clientId = client.getClientId();
+        String hash = secretHash(clientId, client.getClientSecret(), "alice");
+        Map<String, String> start = new HashMap<>(Map.of("USERNAME", "alice", "SECRET_HASH", hash));
+        if (!"SELECT_CHALLENGE".equals(challenge)) {
+            start.put("PREFERRED_CHALLENGE", challenge);
+        }
+        Map<String, Object> started = service.initiateAuth(clientId, "USER_AUTH", start);
+        assertEquals(challenge, started.get("ChallengeName"));
+        String session = (String) started.get("Session");
+
+        AwsRefusals.assertRefused("NotAuthorizedException",
+                "Client " + clientId + " is configured with secret but SECRET_HASH was not received",
+                () -> service.respondToAuthChallenge(clientId, challenge, session,
+                        Map.of("USERNAME", "alice", name, answer)));
+        AwsRefusals.assertRefused("NotAuthorizedException", "Unable to verify secret hash for client " + clientId,
+                () -> service.adminRespondToAuthChallenge(pool.getId(), clientId, challenge, session,
+                        Map.of("USERNAME", "alice", name, answer,
+                                "SECRET_HASH", secretHash(clientId, "wrong", "alice"))));
+
+        Map<String, String> right = Map.of("USERNAME", "alice", name, answer, "SECRET_HASH", hash);
+        assertNotNull(service.respondToAuthChallenge(clientId, challenge, session, right));
+        AwsRefusals.assertRefused("NotAuthorizedException", "Session not found",
+                () -> service.respondToAuthChallenge(clientId, challenge, session, right));
+    }
+
+    @Test
+    void aChallengeAnswerForAnUnknownUserIsRefusedForItsHashFirst() {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "c", true);
+        client.setPreventUserExistenceErrors("ENABLED");
+        String clientId = client.getClientId();
+        String hash = secretHash(clientId, client.getClientSecret(), "missing");
+        String session = (String) service.initiateAuth(clientId, "USER_AUTH", Map.of("USERNAME", "missing",
+                "PREFERRED_CHALLENGE", "PASSWORD", "SECRET_HASH", hash)).get("Session");
+
+        AwsRefusals.assertRefused("NotAuthorizedException", "Unable to verify secret hash for client " + clientId,
+                () -> service.respondToAuthChallenge(clientId, "PASSWORD", session, Map.of("USERNAME", "missing",
+                        "PASSWORD", "Perm1234!", "SECRET_HASH", secretHash(clientId, "wrong", "missing"))));
+        AwsRefusals.assertRefused("NotAuthorizedException", "Incorrect username or password.",
+                () -> service.respondToAuthChallenge(clientId, "PASSWORD", session, Map.of("USERNAME", "missing",
+                        "PASSWORD", "Perm1234!", "SECRET_HASH", hash)));
     }
 
     @Test
@@ -7422,6 +7524,33 @@ class CognitoServiceTest {
         Map<String, Object> auth = (Map<String, Object>) result.get("AuthenticationResult");
         assertNotNull(auth);
         assertNotNull(auth.get("AccessToken"));
+    }
+
+    /** A user of an identity provider has a username that is not the {@code sub}, whatever the pool signs in with. */
+    @ParameterizedTest
+    @CsvSource({"UsernameAttributes, true", "AliasAttributes, false"})
+    void aFederatedUsersRefreshTakesTheHashOfTheSubWhereNobodySignsInWithAUsername(String emailIn, boolean ofTheSub) {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "TestPool", emailIn, List.of("email")), "us-east-1");
+        UserPoolClient client = openClient(service, pool.getId(), "c", true);
+        IdentityProvider google = service.createIdentityProvider(pool.getId(), "Google", "Google",
+                Map.of("client_id", "google-client"), Map.of(), List.of());
+        CognitoUser user = service.provisionFederatedUser(pool.getId(), client.getClientId(), google, "subject", null,
+                Map.of("email", "dana@example.com"));
+        String sub = user.getAttributes().get("sub");
+        assertNotEquals(sub, user.getUsername());
+        long now = System.currentTimeMillis();
+        String token = service.buildRefreshToken(pool, user.getUsername(), client.getClientId(), now, null, null,
+                now / 1000);
+
+        AwsRefusals.assertRefused("NotAuthorizedException",
+                "Unable to verify secret hash for client " + client.getClientId(),
+                () -> refresh(client, token, ofTheSub ? user.getUsername() : sub));
+        assertNotNull(refresh(client, token, ofTheSub ? sub : user.getUsername()).get("AuthenticationResult"));
+    }
+
+    private Map<String, Object> refresh(UserPoolClient client, String token, String hashedName) {
+        return service.initiateAuth(client.getClientId(), "REFRESH_TOKEN_AUTH", Map.of("REFRESH_TOKEN", token,
+                "SECRET_HASH", secretHash(client.getClientId(), client.getClientSecret(), hashedName)));
     }
 
     // =========================================================================

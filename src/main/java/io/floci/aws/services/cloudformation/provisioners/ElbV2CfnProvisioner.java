@@ -345,7 +345,6 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             return restorePriorLoadBalancer(resource);
         }
         if (TARGET_GROUP.equals(resource.getResourceType())) {
-            restorePriorAttributes(resource);
             restorePriorTargetGroup(resource);
             return true;
         }
@@ -365,22 +364,20 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts back what an update changed on a kept load balancer: the attributes, the IP address type, and
-     * the subnets and security groups it was moved off. All are tried, and a failure of one propagates once
+     * Puts back what an update changed on a kept load balancer: the tags, the attributes, the IP address type,
+     * and the subnets and security groups it was moved off. All are tried, and a failure of one propagates once
      * the others have run, as for a target group.
      */
     private boolean restorePriorLoadBalancer(StackResource resource) {
-        restoreEach(() -> {
-            restorePriorTags(resource);
-            loadBalancerSourceNat.restore(resource);
-            loadBalancerAttributes.restore(resource);
-            restorePriorAttributes(resource);
-        }, () -> loadBalancerSettings.restore(resource), () -> restorePriorNetwork(resource));
+        restoreEach(() -> restorePriorTags(resource), () -> loadBalancerSourceNat.restore(resource),
+                () -> loadBalancerAttributes.restore(resource), () -> restorePriorAttributes(resource),
+                () -> loadBalancerSettings.restore(resource), () -> restorePriorNetwork(resource));
         return true;
     }
 
     private void restorePriorTargetGroup(StackResource resource) {
-        restoreEach(() -> restorePriorTags(resource), () -> targetGroupAttributes.restore(resource),
+        restoreEach(() -> restorePriorAttributes(resource), () -> restorePriorTags(resource),
+                () -> targetGroupAttributes.restore(resource),
                 () -> targetGroupControlPort.restore(resource),
                 () -> restorePriorRegistrations(resource), () -> restorePriorHealth(resource));
     }
@@ -836,10 +833,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         Predicate<String> left = property -> !created && ctx.leaves(TARGET_GROUP, props, property);
         CfnRollback.guarded(r, ctx, created,
                 () -> elbV2Service.deleteTargetGroup(ctx.region(), group.getTargetGroupArn()),
-                () -> {
-                    restorePriorAttributes(r);
-                    restorePriorTargetGroup(r);
-                },
+                () -> restorePriorTargetGroup(r),
                 () -> {
                     ElbV2CfnHealthCheck health = declaredHealth.withDefaultsForDropped(group, ctx);
                     if (ctx.reusesPriorEntity(group.getTargetGroupArn()) && !health.isEmpty()

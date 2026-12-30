@@ -42,8 +42,9 @@ import java.util.regex.Pattern;
  *
  * <p>The ID is a random one, kept in the directory with where its file is: path, device, inode and birth time. A copied
  * or restored directory has its file elsewhere, so it gets an ID of its own and never takes what the original created.
- * So does a directory whose device was renumbered, which costs no more than being known by the port alone, as without
- * an ID. A Floci that keeps its state in memory, or cannot write the file, has none.
+ * So does a directory whose device was renumbered: what its records name is still found by the port, as without an ID,
+ * and what they do not name stays until it is removed by hand, see {@link FlociOwnership#keptByAnotherState}. A Floci
+ * that keeps its state in memory, or cannot write the file, has none.
  *
  * <p>What a Floci created before its port changed still names the old port, on which another Floci may run by now. For
  * each port the directory was used on before, an empty volume says so, and the other Floci leaves what carries this ID
@@ -158,6 +159,12 @@ public class StateDirectoryId {
                 .anyMatch(moved -> moved.substring(moved.indexOf('@') + 1).equals(owner));
     }
 
+    /** Whether this run leaves alone for the first time what the state directory {@code state} names created. */
+    static boolean firstLeftAlone(EmulatorConfig config, String state) {
+        Run run = run(config);
+        return run != null && run.leftAlone().add(state);
+    }
+
     /** What {@link FlociOwnership#namePort} answers: the port itself without a file. */
     static String namePort(EmulatorConfig config) {
         Run run = run(config);
@@ -243,8 +250,15 @@ public class StateDirectoryId {
         return kept;
     }
 
-    /** What this process found at its start: both are null without a file, the ID alone when Docker failed. */
-    private record Run(String id, String namePort, DockerClient docker) {
+    /**
+     * What this process found at its start: ID and port are null without a file, the ID alone when Docker failed.
+     * {@code leftAlone} are the other state directories whose containers and volumes it has left alone since.
+     */
+    private record Run(String id, String namePort, DockerClient docker, Set<String> leftAlone) {
+
+        Run(String id, String namePort, DockerClient docker) {
+            this(id, namePort, docker, ConcurrentHashMap.newKeySet());
+        }
     }
 
     /** What the file holds; {@code owners} are the {@link ContainerStorageHelper#ownerIdentity} of each run so far. */

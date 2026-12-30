@@ -351,6 +351,12 @@ A push or pull sent straight to the backing registry's own port (`FLOCI_SERVICES
 default), even with an ECR token, is refused with `401`. Address images by the `repositoryUri` ECR returns, and log
 in to the `proxyEndpoint` that `GetAuthorizationToken` returns: both are on Floci's own port.
 
+A Floci on another port or in another resource namespace never uses, restarts or removes this registry. One that finds
+it under the container name it would give its own fails the start of its registry with an error that says so, and leaves
+it as it is; its calls that need no image go on. Give each Floci on one Docker a `FLOCI_DOCKER_RESOURCE_NAMESPACE` of its
+own to run a registry for each. See [Changing the API port](../configuration/docker.md#changing-the-api-port) for what
+the port decides.
+
 Floci uses the registry only once it refuses a request without the credential. A registry image that ignores the
 authentication settings is not used, and the ECR start fails with an error that says so.
 

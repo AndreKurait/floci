@@ -7,7 +7,6 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
-import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamAuthorizedActions;
@@ -56,7 +55,6 @@ public class RedshiftEventService {
     static final Duration RETENTION = Duration.ofDays(14);
     private static final long DEFAULT_WINDOW_MINUTES = 60;
     private static final int MAX_SUBSCRIPTIONS = 20;
-    private static final int MAX_TAGS = 50;
     private static final int PRUNE_EVERY = 200;
     private static final String SNS_SUBJECT = "Amazon Redshift Notification";
     private static final Pattern SUBSCRIPTION_NAME = Pattern.compile("[A-Za-z](?:-?[A-Za-z0-9])*");
@@ -338,7 +336,7 @@ public class RedshiftEventService {
             throw new AwsException("EventSubscriptionQuotaExceeded",
                     "The request would exceed the allowed number of event subscriptions for this account.", 400);
         }
-        validateTags(tags);
+        RedshiftTags.validate(tags);
         validateFilters(sourceType, sourceIds, categories, severity, sourceExists);
         requireTopic(snsTopicArn);
         EventSubscription subscription = new EventSubscription();
@@ -522,31 +520,11 @@ public class RedshiftEventService {
                 .contains(error.getErrorCode());
     }
 
-    private static void requireTagCount(Map<String, String> tags) {
-        if (SystemTags.counted(tags) > MAX_TAGS) {
-            throw new AwsException("TagLimitExceededFault", "You have exceeded the number of tags allowed.", 400);
-        }
-    }
-
-    private static void validateTags(Map<String, String> tags) {
-        if (tags == null) {
-            return;
-        }
-        requireTagCount(tags);
-        for (Map.Entry<String, String> tag : tags.entrySet()) {
-            if (tag.getKey() == null || tag.getKey().isBlank() || tag.getKey().length() > 128
-                    || tag.getKey().toLowerCase(Locale.ROOT).startsWith("aws:") && !SystemTags.given(tag.getKey())
-                    || tag.getValue() == null || tag.getValue().length() > 256) {
-                throw new AwsException("InvalidTagFault", "Invalid event subscription tag.", 400);
-            }
-        }
-    }
-
     public synchronized void addSubscriptionTags(String name, Map<String, String> tags) {
         Map<String, String> updated = new LinkedHashMap<>(requireSubscription(name).getTags());
-        validateTags(tags);
+        RedshiftTags.validate(tags);
         updated.putAll(tags);
-        requireTagCount(updated);
+        RedshiftTags.requireCount(updated);
         storeTags(name, updated);
     }
 
@@ -575,7 +553,7 @@ public class RedshiftEventService {
 
     public synchronized void replaceSubscriptionTags(String name, Map<String, String> tags) {
         requireSubscription(name);
-        validateTags(tags);
+        RedshiftTags.validate(tags);
         storeTags(name, tags);
     }
 
@@ -591,7 +569,7 @@ public class RedshiftEventService {
                                                    Boolean enabled, Map<String, String> tags,
                                                    BiPredicate<String, String> sourceExists, String restoredStatus) {
         EventSubscription prior = requireSubscription(name);
-        validateTags(tags);
+        RedshiftTags.validate(tags);
         validateFilters(sourceType, sourceIds, categories, severity, (type, id) ->
                 Objects.equals(type, prior.getSourceType()) && prior.getSourceIdsList().contains(id)
                         || sourceExists.test(type, id));

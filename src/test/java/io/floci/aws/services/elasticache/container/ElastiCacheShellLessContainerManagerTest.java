@@ -74,7 +74,7 @@ class ElastiCacheShellLessContainerManagerTest {
         when(elasticache.dockerNetwork()).thenReturn(Optional.empty());
         when(elasticache.shellLessBackend()).thenReturn(shellLess);
         RegionResolver regionResolver = mock(RegionResolver.class);
-        when(regionResolver.getAccountId()).thenReturn("000000000000");
+        when(regionResolver.getDefaultAccountId()).thenReturn("000000000000");
         return new ElastiCacheContainerManager(containerBuilder, lifecycleManager,
                 mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config, regionResolver,
                 mock(BackendNetworks.class));

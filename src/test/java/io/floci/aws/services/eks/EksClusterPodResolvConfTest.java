@@ -109,21 +109,24 @@ class EksClusterPodResolvConfTest {
 
     @Test
     void podsGetAResolverFileNamingOnlyFlocisDnsServer() {
-        manager.startCluster(cluster(Map.of()));
+        Cluster cluster = cluster(Map.of());
+        manager.startCluster(cluster);
 
         assertTrue(serverArgs().contains(RESOLV_CONF_ARG), serverArgs().toString());
         assertEquals("nameserver " + FLOCI_DNS + "\n", copiedFiles.get(EksClusterManager.POD_RESOLV_CONF_PATH));
         assertFalse(copiedAfterStart.contains(EksClusterManager.POD_RESOLV_CONF_PATH),
                 "k3s reads the file as it starts, so it must be there first");
+        assertTrue(manager.podsResolveThroughFloci(cluster));
     }
 
     @Test
     void podsKeepK3sResolverWhenEmbeddedDnsIsNotRunning() {
         when(containerBuilder.embeddedDnsServerIpReachableOn(any())).thenReturn(Optional.empty());
 
-        manager.startCluster(cluster(Map.of()));
+        Cluster cluster = cluster(Map.of());
+        manager.startCluster(cluster);
 
-        assertNoResolverFile();
+        assertNoResolverFile(cluster);
     }
 
     @Test
@@ -132,27 +135,30 @@ class EksClusterPodResolvConfTest {
         when(config.services().eks().dockerNetwork()).thenReturn(Optional.of("cluster-net"));
         when(containerBuilder.embeddedDnsServerIpReachableOn(Optional.of("cluster-net"))).thenReturn(Optional.empty());
 
-        manager.startCluster(cluster(Map.of()));
+        Cluster cluster = cluster(Map.of());
+        manager.startCluster(cluster);
 
-        assertNoResolverFile();
+        assertNoResolverFile(cluster);
     }
 
     @Test
     void podsKeepK3sResolverWhenEmbeddedDnsIsOff() {
         when(config.services().eks().embeddedDns()).thenReturn(false);
 
-        manager.startCluster(cluster(Map.of()));
+        Cluster cluster = cluster(Map.of());
+        manager.startCluster(cluster);
 
         verify(builder, never()).withEmbeddedDns();
-        assertNoResolverFile();
+        assertNoResolverFile(cluster);
     }
 
     @Test
     void aClusterThatSetsTheKubeletsResolverFileKeepsItsOwn() {
-        manager.startCluster(cluster(Map.of("floci:kubelet-arg:resolv-conf", "/etc/own-resolv.conf")));
+        Cluster cluster = cluster(Map.of("floci:kubelet-arg:resolv-conf", "/etc/own-resolv.conf"));
+        manager.startCluster(cluster);
 
         assertTrue(serverArgs().contains("--kubelet-arg=resolv-conf=/etc/own-resolv.conf"), serverArgs().toString());
-        assertNoResolverFile();
+        assertNoResolverFile(cluster);
     }
 
     @Test
@@ -173,6 +179,12 @@ class EksClusterPodResolvConfTest {
         cleanup.verify(lifecycleManager).create(any());
         cleanup.verify(lifecycleManager).removeIfExistsStrict("container-id", true);
         verify(lifecycleManager, never()).removeIfExistsStrict(cluster.getDockerName(), true);
+    }
+
+    /** The cluster's pods keep k3s's resolver, and the pod identity webhook is told they don't resolve via Floci. */
+    private void assertNoResolverFile(Cluster cluster) {
+        assertNoResolverFile();
+        assertFalse(manager.podsResolveThroughFloci(cluster));
     }
 
     private void assertNoResolverFile() {

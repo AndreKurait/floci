@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.elasticache.container.CacheRuntimeIds;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerHandle;
 import io.floci.aws.services.elasticache.container.ElastiCacheMemcachedContainerManager;
 import io.floci.aws.services.elasticache.model.CacheCluster;
@@ -112,14 +113,14 @@ public class ElastiCacheMemcachedService implements AccountPurgeable {
         // that passes is no promise the id is still free by the time this one writes. The claim
         // is the same set the redis paths take, so of two concurrent creates for one id only the
         // one that claims it reaches the stores at all.
-        if (!provisioningIds.claim(clusterId)) {
+        if (!provisioningIds.claim(runtimeId(clusters.accountId(), clusterId))) {
             throw new AwsException("CacheClusterAlreadyExists",
                     "Cache cluster " + clusterId + " is already being created.", 400);
         }
         try {
             return provisionCacheCluster(request, cacheName, accountId);
         } finally {
-            provisioningIds.release(clusterId);
+            provisioningIds.release(runtimeId(clusters.accountId(), clusterId));
         }
     }
 
@@ -147,7 +148,8 @@ public class ElastiCacheMemcachedService implements AccountPurgeable {
         // an id would have one describe report it twice, each with a different engine.
         if (clusters.get(clusterId).isPresent()
                 || redisClusters.get(clusterId).isPresent()
-                || groups.get(clusterId).isPresent()) {
+                || groups.get(clusterId).isPresent()
+                || ElastiCacheService.isClusterNode(groups, clusterId)) {
             throw new AwsException("CacheClusterAlreadyExists",
                     "Cache cluster " + clusterId + " already exists.", 400);
         }
@@ -158,7 +160,8 @@ public class ElastiCacheMemcachedService implements AccountPurgeable {
         // A cache cluster record is metadata: its id and endpoint are derived from configuration,
         // so the cluster is created and reaches 'available' even when no Docker daemon is
         // reachable. Only connecting to the cache needs the container.
-        ElastiCacheContainerHandle handle = containerManager.tryStart(clusterId, image, request.region());
+        ElastiCacheContainerHandle handle = containerManager.tryStart(runtimeId(clusters.accountId(), clusterId), image,
+                request.region());
         try {
             String endpointHost = resolveEndpointHost(handle);
             int endpointPort = handle != null ? handle.getPort() : BACKEND_PORT;
@@ -284,7 +287,8 @@ public class ElastiCacheMemcachedService implements AccountPurgeable {
         try {
             // The region the cluster was created in; a record from before it was kept has none and logs
             // to the default region.
-            ElastiCacheContainerHandle handle = containerManager.tryStart(clusterId, image, cluster.getRegion());
+            ElastiCacheContainerHandle handle = containerManager.tryStart(
+                    runtimeId(cluster.getOwnerAccountId(), clusterId), image, cluster.getRegion());
             synchronized (lockFor(clusterId)) {
                 if (restoreTargetLost(cluster)) {
                     abandonRestoredContainer(clusterId, handle);
@@ -358,6 +362,11 @@ public class ElastiCacheMemcachedService implements AccountPurgeable {
                 .orElse(true);
     }
 
+    /** The runtime id of a cluster of {@code accountId}, or of the default account when that is null. */
+    private String runtimeId(String accountId, String clusterId) {
+        return CacheRuntimeIds.of(regionResolver, accountId, clusterId);
+    }
+
     /** Drops the container a restore started for a cluster that was deleted while it ran. */
     private void abandonRestoredContainer(String clusterId, ElastiCacheContainerHandle handle) {
         if (handle != null) {
@@ -429,7 +438,7 @@ public class ElastiCacheMemcachedService implements AccountPurgeable {
 
             if (cluster.getContainerId() != null) {
                 containerManager.stop(new ElastiCacheContainerHandle(
-                        cluster.getContainerId(), clusterId,
+                        cluster.getContainerId(), runtimeId(clusters.accountId(), clusterId),
                         cluster.getContainerHost(), cluster.getContainerPort()));
             }
 
@@ -448,9 +457,10 @@ public class ElastiCacheMemcachedService implements AccountPurgeable {
                 // Has a restore that is still starting the cluster drop what it started, as a delete does.
                 cluster.setCacheClusterStatus(CacheClusterStatus.DELETING);
                 clusters.putForAccount(accountId, clusterId, cluster);
-                // An id is unique only within an account: another account's cluster may run under it since.
-                if (containerManager.runs(clusterId, cluster.getContainerId())) {
-                    containerManager.stopConfirmed(clusterId);
+                // A cluster created since under the same id keeps its container.
+                String runtimeId = runtimeId(accountId, clusterId);
+                if (containerManager.runs(runtimeId, cluster.getContainerId())) {
+                    containerManager.stopConfirmed(runtimeId);
                 }
             }
         });
