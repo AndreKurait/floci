@@ -315,7 +315,7 @@ Blueprints are not emulated.
 | CreateClassifier | Creates a Grok, XML, JSON, or CSV classifier. |
 | GetClassifier | Retrieves a classifier by name. |
 | GetClassifiers | Lists classifiers, paged by `MaxResults` and `NextToken`. |
-| UpdateClassifier | Partially updates a classifier without changing its type. |
+| UpdateClassifier | Updates a classifier without changing its type. A CSV classifier loses the settings that the request leaves out; the other types keep them. |
 | DeleteClassifier | Deletes a classifier by name. |
 
 #### Custom sensitive-data patterns
@@ -384,7 +384,7 @@ ARN `arn:aws:glue:<region>:<account>:dataQualityRuleset/<name>`.
 | GetSchemaByDefinition | Finds a schema version that matches a supplied definition. |
 | GetSchemaVersion | Returns a stored schema version. |
 | ListSchemaVersions | Lists versions for a schema. |
-| DeleteSchemaVersions | Deletes schema versions from a schema. |
+| DeleteSchemaVersions | Deletes schema versions from a schema, the latest one too. The checkpoint version stays. |
 | GetSchemaVersionsDiff | Returns the diff between two schema version numbers. |
 | CheckSchemaVersionValidity | Validates a schema definition for the supplied data format. |
 

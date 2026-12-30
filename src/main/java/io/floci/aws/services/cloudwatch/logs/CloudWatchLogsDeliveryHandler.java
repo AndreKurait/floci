@@ -111,7 +111,9 @@ class CloudWatchLogsDeliveryHandler {
         ArrayNode resourceArns = node.putArray("resourceArns");
         source.getResourceArns().forEach(resourceArns::add);
         node.put("service", source.getService());
-        node.put("logType", source.getLogType());
+        if (source.getLogType() != null) {
+            node.put("logType", source.getLogType());
+        }
         if (!source.getDeliverySourceConfiguration().isEmpty()) {
             node.set("deliverySourceConfiguration", objectMapper.valueToTree(source.getDeliverySourceConfiguration()));
         }

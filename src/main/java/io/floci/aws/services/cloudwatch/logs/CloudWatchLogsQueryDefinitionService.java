@@ -13,11 +13,13 @@ import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 @ApplicationScoped
@@ -44,6 +46,12 @@ public class CloudWatchLogsQueryDefinitionService implements Resettable {
         this.clientTokens = clientTokens;
         this.regionResolver = regionResolver;
         this.clock = clock;
+    }
+
+    /** Puts what a PutQueryDefinition request asks for, once it is within the bounds of the operation's model. */
+    public String putQueryDefinition(JsonNode request, String region) {
+        CloudWatchLogsRequestShapes.check("PutQueryDefinition", request);
+        return putQueryDefinition(CloudWatchLogsQueryDefinitionHandler.requested(request), region);
     }
 
     public synchronized String putQueryDefinition(QueryDefinition request, String region) {
@@ -75,6 +83,16 @@ public class CloudWatchLogsQueryDefinitionService implements Resettable {
             clientTokens.put(key(region, request.clientToken()), new QueryDefinitionToken(original, id));
         }
         return id;
+    }
+
+    public Optional<QueryDefinition> findQueryDefinition(String id, String region) {
+        return definitions.get(key(region, id));
+    }
+
+    /** Gives back the settings a definition had before a change, such as a stack update that rolls back. */
+    public synchronized void restoreQueryDefinition(QueryDefinition before, String region) {
+        requireWritable();
+        definitions.put(key(region, before.queryDefinitionId()), before);
     }
 
     public PaginatedResult<QueryDefinition> describeQueryDefinitions(String namePrefix, String queryLanguage,

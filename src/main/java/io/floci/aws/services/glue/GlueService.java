@@ -327,6 +327,10 @@ public class GlueService {
         return customEntities;
     }
 
+    public String customEntityTypeArn(String region, String name) {
+        return customEntities.arn(region, name);
+    }
+
     public SecurityConfiguration createSecurityConfiguration(String name, JsonNode encryptionConfiguration,
                                                               String region) {
         validateSecurityConfigurationName(name);
@@ -1801,7 +1805,7 @@ public class GlueService {
         return regionResolver.buildArn("glue", region, "userDefinedFunction/" + databaseName + "/" + functionName);
     }
 
-    private String jobArn(String region, String jobName) {
+    public String jobArn(String region, String jobName) {
         return regionResolver.buildArn("glue", region, "job/" + jobName);
     }
 
@@ -1809,15 +1813,15 @@ public class GlueService {
         return regionResolver.buildArn("glue", region, "connection/" + connectionName);
     }
 
-    private String crawlerArn(String region, String crawlerName) {
+    public String crawlerArn(String region, String crawlerName) {
         return regionResolver.buildArn("glue", region, "crawler/" + crawlerName);
     }
 
-    private String triggerArn(String region, String triggerName) {
+    public String triggerArn(String region, String triggerName) {
         return regionResolver.buildArn("glue", region, "trigger/" + triggerName);
     }
 
-    private String workflowArn(String region, String workflowName) {
+    public String workflowArn(String region, String workflowName) {
         return regionResolver.buildArn("glue", region, "workflow/" + workflowName);
     }
 
@@ -2270,6 +2274,11 @@ public class GlueService {
         LOG.infov("Updated Glue Job: {0}", normalizedName);
     }
 
+    /** Stores {@code job} as it is, in the place of the one of its name. */
+    public void putJob(Job job) {
+        jobStore.put(job.getName(), job);
+    }
+
     public void deleteJob(String name, String region) {
         validateRequired(name, "JobName");
         // Jobs and crawlers skip normalizeName because AWS preserves their case
@@ -2318,7 +2327,9 @@ public class GlueService {
             throw new AwsException("InvalidInputException", "Classifier type cannot be changed.", 400);
         }
 
-        Map<String, Object> details = new LinkedHashMap<>(existing.selectedDetails());
+        // AWS is recorded dropping the settings of a CSV classifier that the request leaves out.
+        Map<String, Object> details = existing.getCsvClassifier() != null ? new LinkedHashMap<>()
+                : new LinkedHashMap<>(existing.selectedDetails());
         update.selectedDetails().forEach((key, value) -> {
             if (!"CreationTime".equals(key) && !"LastUpdated".equals(key) && !"Version".equals(key)) {
                 details.put(key, value);
@@ -2331,6 +2342,11 @@ public class GlueService {
         details.put("Version", (version == null ? 1L : version.longValue()) + 1L);
         classifierStore.put(name, existing.copyWithDetails(details));
         LOG.infov("Updated Glue Classifier: {0}", name);
+    }
+
+    /** Stores {@code classifier} as it is, where UpdateClassifier may keep a member that the request leaves out. */
+    public void putClassifier(Classifier classifier) {
+        classifierStore.put(classifier.name(), classifier);
     }
 
     public void deleteClassifier(String name) {
@@ -2676,6 +2692,11 @@ public class GlueService {
         workflowStore.put(name, workflow);
     }
 
+    /** Stores {@code workflow} as it is, which UpdateWorkflow cannot: it keeps a member it is given no value for. */
+    public void putWorkflow(Workflow workflow) {
+        workflowStore.put(workflow.getName(), workflow);
+    }
+
     /**
      * DeleteWorkflow declares no EntityNotFoundException: deleting a missing workflow succeeds. The
      * workflow's triggers are left in place, as the API does not say they are removed.
@@ -2940,6 +2961,11 @@ public class GlueService {
 
         crawlerStore.put(name, updated);
         LOG.infov("Updated Glue Crawler: {0}", name);
+    }
+
+    /** Stores {@code crawler} as it is, which UpdateCrawler cannot: it keeps every member it is given no value for. */
+    public void putCrawler(Crawler crawler) {
+        crawlerStore.put(crawler.getName(), crawler);
     }
 
     public void deleteCrawler(String name, String region) {
@@ -3635,7 +3661,7 @@ public class GlueService {
                                         table.catalogId() != null ? table.catalogId() : accountId))));
     }
 
-    private String dataQualityRulesetArn(String region, String name) {
+    public String dataQualityRulesetArn(String region, String name) {
         return regionResolver.buildArn("glue", region, "dataQualityRuleset/" + name);
     }
 

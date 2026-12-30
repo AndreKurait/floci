@@ -715,6 +715,28 @@ class GlueJsonHandlerTest {
     }
 
     @Test
+    void anUpdateOfACsvClassifierDropsTheSettingsItLeavesOut() throws Exception {
+        ObjectNode create = mapper.createObjectNode();
+        create.putObject("CsvClassifier").put("Name", "rows").put("Delimiter", ",").put("QuoteSymbol", "\"")
+                .put("ContainsHeader", "PRESENT").putArray("Header").add("id").add("name");
+        assertEquals(200, handler.handle("CreateClassifier", create, REGION).getStatus());
+
+        ObjectNode update = mapper.createObjectNode();
+        update.putObject("CsvClassifier").put("Name", "rows").put("Delimiter", "|").put("ContainsHeader", "ABSENT");
+        assertEquals(200, handler.handle("UpdateClassifier", update, REGION).getStatus());
+
+        JsonNode updated = mapper.valueToTree(body(handler.handle(
+                "GetClassifier", mapper.createObjectNode().put("Name", "rows"), REGION)))
+                .path("Classifier").path("CsvClassifier");
+        assertEquals("|", updated.path("Delimiter").asString());
+        assertEquals("ABSENT", updated.path("ContainsHeader").asString());
+        assertFalse(updated.has("QuoteSymbol"));
+        assertFalse(updated.has("Header"));
+        assertEquals(2, updated.path("Version").asLong());
+        assertTrue(updated.has("CreationTime"));
+    }
+
+    @Test
     void allClassifierKindsRoundTripAndListsArePaginatedByName() throws Exception {
         ObjectNode grok = mapper.createObjectNode();
         grok.putObject("GrokClassifier")

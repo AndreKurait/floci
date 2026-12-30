@@ -119,6 +119,7 @@ AWS::Lambda::WebFunctionEndpoint	wholesale request builder: the whole property n
 AWS::Lambda::WebFunctionRevision	wholesale request builder: the whole property node goes to the service
 AWS::Logs::LogStream	update not yet on the engine's changes (#6606)
 AWS::Logs::MetricFilter	update not yet on the engine's changes (#6606)
+AWS::Logs::QueryDefinition	no create-only property: every update sends the whole definition to PutQueryDefinition
 AWS::Organizations::Account	update not yet on the engine's changes (#6606)
 AWS::Organizations::Organization	update not yet on the engine's changes (#6606)
 AWS::Organizations::OrganizationalUnit	update not yet on the engine's changes (#6606)

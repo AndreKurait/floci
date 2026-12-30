@@ -71,6 +71,22 @@ class CognitoRiskConfigurationIntegrationTest {
     }
 
     @Test
+    void allNamesTheUserPoolItself() throws Exception {
+        String poolId = createPool("");
+        String clientId = createClient(poolId, "");
+
+        set(poolId, "ALL", BLOCK_TEST_NET);
+
+        JsonNode asked = describe(poolId, "ALL").path("RiskConfiguration");
+        assertEquals("ALL", asked.path("ClientId").asString());
+        assertEquals("203.0.113.0/24", asked.at("/RiskExceptionConfiguration/BlockedIPRangeList/0").asString());
+        JsonNode own = describe(poolId, null).path("RiskConfiguration");
+        assertFalse(own.has("ClientId"));
+        assertEquals(asked.path("RiskExceptionConfiguration"), own.path("RiskExceptionConfiguration"));
+        assertFalse(describe(poolId, clientId).has("RiskConfiguration"));
+    }
+
+    @Test
     void badRangesAndForeignOrUnverifiedSendersAreRefusedAndChangeNothing() throws Exception {
         String poolId = createPool("");
         set(poolId, null, BLOCK_TEST_NET);

@@ -87,6 +87,10 @@
   "AWS::CodePipeline::Pipeline": [
     "Name"
   ],
+  "AWS::Cognito::IdentityPoolPrincipalTag": [
+    "IdentityPoolId",
+    "IdentityProviderName"
+  ],
   "AWS::Cognito::UserPoolDomain": [
     "UserPoolId",
     "Domain"
@@ -102,6 +106,14 @@
   "AWS::Cognito::UserPoolResourceServer": [
     "UserPoolId",
     "Identifier"
+  ],
+  "AWS::Cognito::UserPoolRiskConfigurationAttachment": [
+    "UserPoolId",
+    "ClientId"
+  ],
+  "AWS::Cognito::UserPoolUICustomizationAttachment": [
+    "UserPoolId",
+    "ClientId"
   ],
   "AWS::Cognito::UserPoolUser": [
     "UserPoolId",
@@ -124,11 +136,17 @@
   "AWS::EC2::KeyPair": [
     "KeyName"
   ],
+  "AWS::ECR::PullThroughCacheRule": [
+    "EcrRepositoryPrefix"
+  ],
   "AWS::ECR::PullTimeUpdateExclusion": [
     "PrincipalArn"
   ],
   "AWS::ECR::Repository": [
     "RepositoryName"
+  ],
+  "AWS::ECR::RepositoryCreationTemplate": [
+    "Prefix"
   ],
   "AWS::ECS::CapacityProvider": [
     "Name"
@@ -187,6 +205,35 @@
   "AWS::EventsV2::ResourcePolicy": [
     "EventBusArn"
   ],
+  "AWS::Glue::Crawler": [
+    "Name"
+  ],
+  "AWS::Glue::CustomEntityType": [
+    "Name"
+  ],
+  "AWS::Glue::DataCatalogEncryptionSettings": [
+    "CatalogId"
+  ],
+  "AWS::Glue::DataQualityRuleset": [
+    "Name"
+  ],
+  "AWS::Glue::Job": [
+    "Name"
+  ],
+  "AWS::Glue::SchemaVersionMetadata": [
+    "SchemaVersionId",
+    "Key",
+    "Value"
+  ],
+  "AWS::Glue::SecurityConfiguration": [
+    "Name"
+  ],
+  "AWS::Glue::Trigger": [
+    "Name"
+  ],
+  "AWS::Glue::Workflow": [
+    "Name"
+  ],
   "AWS::IAM::InstanceProfile": [
     "InstanceProfileName"
   ],
@@ -227,6 +274,12 @@
   "AWS::Lambda::ResourcePolicy": [
     "ResourceArn"
   ],
+  "AWS::Logs::DeliveryDestination": [
+    "Name"
+  ],
+  "AWS::Logs::DeliverySource": [
+    "Name"
+  ],
   "AWS::Logs::LogGroup": [
     "LogGroupName"
   ],
@@ -262,8 +315,20 @@
   "AWS::RDS::DBProxy": [
     "DBProxyName"
   ],
+  "AWS::RDS::DBProxyEndpoint": [
+    "DBProxyEndpointName"
+  ],
   "AWS::RDS::DBSubnetGroup": [
     "DBSubnetGroupName"
+  ],
+  "AWS::RDS::EventSubscription": [
+    "SubscriptionName"
+  ],
+  "AWS::RDS::GlobalCluster": [
+    "GlobalClusterIdentifier"
+  ],
+  "AWS::RDS::OptionGroup": [
+    "OptionGroupName"
   ],
   "AWS::Redshift::Cluster": [
     "ClusterIdentifier"

@@ -208,19 +208,22 @@ public class CloudWatchLogsDeliveryService {
     public synchronized void updateDeliveryConfiguration(String id, List<String> recordFields, String fieldDelimiter,
                                                          Boolean enableHiveCompatiblePath, String suffixPath,
                                                          String region) {
+        Delivery held = getDelivery(id, region);
+        restoreDeliveryConfiguration(id, recordFields == null ? held.getRecordFields() : recordFields,
+                fieldDelimiter == null ? held.getFieldDelimiter() : fieldDelimiter,
+                enableHiveCompatiblePath == null ? held.getEnableHiveCompatiblePath() : enableHiveCompatiblePath,
+                suffixPath == null ? held.getSuffixPath() : suffixPath, region);
+    }
+
+    /** Gives the delivery exactly these settings, null for one it has none of: undoes an update. */
+    public synchronized void restoreDeliveryConfiguration(String id, List<String> recordFields, String fieldDelimiter,
+                                                          Boolean enableHiveCompatiblePath, String suffixPath,
+                                                          String region) {
         Delivery delivery = getDelivery(id, region);
-        if (recordFields != null) {
-            delivery.setRecordFields(new ArrayList<>(recordFields));
-        }
-        if (fieldDelimiter != null) {
-            delivery.setFieldDelimiter(fieldDelimiter);
-        }
-        if (enableHiveCompatiblePath != null) {
-            delivery.setEnableHiveCompatiblePath(enableHiveCompatiblePath);
-        }
-        if (suffixPath != null) {
-            delivery.setSuffixPath(suffixPath);
-        }
+        delivery.setRecordFields(new ArrayList<>(recordFields));
+        delivery.setFieldDelimiter(fieldDelimiter);
+        delivery.setEnableHiveCompatiblePath(enableHiveCompatiblePath);
+        delivery.setSuffixPath(suffixPath);
         deliveries.put(key(region, id), delivery);
     }
 
@@ -364,7 +367,9 @@ public class CloudWatchLogsDeliveryService {
 
     /** An EventBridge event bus sending one of the log types its templates define. */
     private static boolean isEventBus(DeliverySource source) {
-        return "events".equals(source.getService()) && EVENT_BUS_LOG_TYPES.contains(source.getLogType())
+        // A stack's source may name no log type, which a PutDeliverySource request has to.
+        return "events".equals(source.getService()) && source.getLogType() != null
+                && EVENT_BUS_LOG_TYPES.contains(source.getLogType())
                 && source.getResourceArns().stream()
                         .anyMatch(arn -> AwsArnUtils.parse(arn).resource().startsWith("event-bus/"));
     }

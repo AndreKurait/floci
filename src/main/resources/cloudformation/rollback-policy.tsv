@@ -35,7 +35,9 @@ AWS::ApiGatewayV2::Authorizer	own
 AWS::ApiGatewayV2::Deployment	none:an update changes nothing
 AWS::ApiGatewayV2::DomainName	own
 AWS::ApiGatewayV2::Integration	own
+AWS::ApiGatewayV2::IntegrationResponse	own
 AWS::ApiGatewayV2::Route	unchecked:replaying the previous properties is not checked yet
+AWS::ApiGatewayV2::RouteResponse	own
 AWS::ApiGatewayV2::Stage	unchecked:replaying the previous properties is not checked yet
 AWS::ApiGatewayV2::VpcLink	own
 AWS::AppConfig::Application	own
@@ -92,12 +94,18 @@ AWS::CodeDeploy::DeploymentGroup	own
 AWS::CodePipeline::CustomActionType	none:no property is updated in place
 AWS::CodePipeline::Pipeline	unchecked:replaying the previous properties is not checked yet
 AWS::CodePipeline::Webhook	unchecked:replaying the previous properties is not checked yet
+AWS::Cognito::IdentityPool	own
+AWS::Cognito::IdentityPoolPrincipalTag	own
+AWS::Cognito::LogDeliveryConfiguration	own
+AWS::Cognito::ManagedLoginBranding	own
 AWS::Cognito::UserPool	own
 AWS::Cognito::UserPoolClient	own
 AWS::Cognito::UserPoolDomain	none:the update keeps a property the template drops
 AWS::Cognito::UserPoolGroup	none:the update cannot clear every property
 AWS::Cognito::UserPoolIdentityProvider	own
 AWS::Cognito::UserPoolResourceServer	own
+AWS::Cognito::UserPoolRiskConfigurationAttachment	own
+AWS::Cognito::UserPoolUICustomizationAttachment	own
 AWS::Cognito::UserPoolUser	own
 AWS::Cognito::UserPoolUserToGroupAttachment	own
 AWS::Config::ConfigRule	replay
@@ -126,10 +134,12 @@ AWS::EC2::SubnetRouteTableAssociation	own
 AWS::EC2::VPC	own
 AWS::EC2::VPCEndpoint	none:no property is updated in place
 AWS::EC2::VPCGatewayAttachment	none:no property is updated in place
+AWS::ECR::PullThroughCacheRule	own
 AWS::ECR::PullTimeUpdateExclusion	none:no property is updated in place
 AWS::ECR::RegistryScanningConfiguration	own
 AWS::ECR::ReplicationConfiguration	own
 AWS::ECR::Repository	own
+AWS::ECR::RepositoryCreationTemplate	own
 AWS::ECS::CapacityProvider	unchecked:replaying the previous properties is not checked yet
 AWS::ECS::Cluster	own
 AWS::ECS::ClusterCapacityProviderAssociations	unchecked:replaying the previous properties is not checked yet
@@ -169,6 +179,19 @@ AWS::Events::Rule	own
 AWS::EventsV2::EventBus	own
 AWS::EventsV2::ResourcePolicy	own
 AWS::EventsV2::Subscriber	own
+AWS::Glue::Classifier	own
+AWS::Glue::Crawler	own
+AWS::Glue::CustomEntityType	own
+AWS::Glue::DataCatalogEncryptionSettings	own
+AWS::Glue::DataQualityRuleset	own
+AWS::Glue::Job	own
+AWS::Glue::Registry	own
+AWS::Glue::Schema	own
+AWS::Glue::SchemaVersion	own
+AWS::Glue::SchemaVersionMetadata	own
+AWS::Glue::SecurityConfiguration	own
+AWS::Glue::Trigger	own
+AWS::Glue::Workflow	own
 AWS::GuardDuty::MalwareProtectionPlan	own
 AWS::IAM::AccessKey	none:the update keeps a property the template drops
 AWS::IAM::InstanceProfile	unchecked:replaying the previous properties is not checked yet
@@ -201,9 +224,14 @@ AWS::Lambda::Version	none:an update changes nothing
 AWS::Lambda::WebFunction	own
 AWS::Lambda::WebFunctionEndpoint	own
 AWS::Lambda::WebFunctionRevision	none:no property is updated in place
+AWS::Logs::AccountPolicy	own
+AWS::Logs::Delivery	own
+AWS::Logs::DeliveryDestination	own
+AWS::Logs::DeliverySource	own
 AWS::Logs::LogGroup	own
 AWS::Logs::LogStream	own
 AWS::Logs::MetricFilter	own
+AWS::Logs::QueryDefinition	own
 AWS::MWAA::Environment	own
 AWS::ObservabilityAdmin::TelemetryEnrichment	own
 AWS::Organizations::Account	none:the update keeps a property the template drops
@@ -212,13 +240,20 @@ AWS::Organizations::OrganizationalUnit	none:the update cannot clear every proper
 AWS::Organizations::Policy	none:the update cannot clear every property
 AWS::Organizations::ResourcePolicy	none:the update cannot clear every property
 AWS::Pipes::Pipe	own
+AWS::RDS::ClusterSnapshot	own
 AWS::RDS::DBCluster	unchecked:replaying the previous properties is not checked yet
+AWS::RDS::DBClusterEndpoint	own
 AWS::RDS::DBClusterParameterGroup	own
 AWS::RDS::DBInstance	own
 AWS::RDS::DBParameterGroup	own
 AWS::RDS::DBProxy	unchecked:replaying the previous properties is not checked yet
+AWS::RDS::DBProxyEndpoint	own
 AWS::RDS::DBProxyTargetGroup	unchecked:replaying the previous properties is not checked yet
+AWS::RDS::DBSnapshot	own
 AWS::RDS::DBSubnetGroup	unchecked:replaying the previous properties is not checked yet
+AWS::RDS::EventSubscription	own
+AWS::RDS::GlobalCluster	own
+AWS::RDS::OptionGroup	own
 AWS::Redshift::Cluster	none:the update cannot clear every property
 AWS::Redshift::ClusterParameterGroup	none:the update cannot clear every property
 AWS::Redshift::ClusterSecurityGroup	none:an update changes nothing

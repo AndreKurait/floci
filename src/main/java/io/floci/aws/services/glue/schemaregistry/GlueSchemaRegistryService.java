@@ -424,15 +424,8 @@ public class GlueSchemaRegistryService {
         }
         List<Long> versions = parseVersionsExpression(versionsExpression);
         List<VersionDeletionResult> results = new ArrayList<>(versions.size());
-        Long latestRemaining = byNumber.isEmpty() ? null : byNumber.lastKey();
 
         for (Long v : versions) {
-            // Glue forbids deleting the latest version while older versions exist.
-            if (latestRemaining != null && v.equals(latestRemaining) && byNumber.size() > 1) {
-                results.add(new VersionDeletionResult(v, "InvalidInputException",
-                        "Cannot delete the latest version while older versions remain"));
-                continue;
-            }
             if (schema.getSchemaCheckpoint() != null && v.equals(schema.getSchemaCheckpoint())) {
                 results.add(new VersionDeletionResult(v, "InvalidInputException",
                         "Cannot delete the checkpoint version"));
@@ -462,9 +455,6 @@ public class GlueSchemaRegistryService {
                         }
                     }
                 }
-            }
-            if (v.equals(latestRemaining)) {
-                latestRemaining = byNumber.isEmpty() ? null : byNumber.lastKey();
             }
             results.add(new VersionDeletionResult(v, null, null));
         }

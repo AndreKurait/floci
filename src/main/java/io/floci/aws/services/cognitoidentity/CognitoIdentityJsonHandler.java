@@ -2,6 +2,7 @@ package io.floci.aws.services.cognitoidentity;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentityProvider;
@@ -30,6 +31,8 @@ import java.util.Map;
  */
 @ApplicationScoped
 public class CognitoIdentityJsonHandler {
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final CognitoIdentityService cognitoIdentityService;
     private final ObjectMapper objectMapper;
@@ -239,7 +242,8 @@ public class CognitoIdentityJsonHandler {
         }
     }
 
-    private IdentityPool parsePool(JsonNode request) {
+    /** The pool a request with the members of the {@code IdentityPool} shape gives. */
+    public static IdentityPool parsePool(JsonNode request) {
         IdentityPool pool = new IdentityPool();
         pool.setIdentityPoolId(text(request, "IdentityPoolId"));
         pool.setIdentityPoolName(text(request, "IdentityPoolName"));
@@ -266,19 +270,20 @@ public class CognitoIdentityJsonHandler {
         return pool;
     }
 
-    private ObjectNode identityPoolNode(IdentityPool pool) {
-        ObjectNode node = objectMapper.createObjectNode();
+    /** The {@code IdentityPool} shape of {@code pool}, which {@link #parsePool} reads. */
+    public static ObjectNode identityPoolNode(IdentityPool pool) {
+        ObjectNode node = MAPPER.createObjectNode();
         node.put("IdentityPoolId", pool.getIdentityPoolId());
         node.put("IdentityPoolName", pool.getIdentityPoolName());
         node.put("AllowUnauthenticatedIdentities", pool.isAllowUnauthenticatedIdentities());
         node.put("AllowClassicFlow", pool.isAllowClassicFlow());
-        node.set("SupportedLoginProviders", objectMapper.valueToTree(pool.getSupportedLoginProviders()));
+        node.set("SupportedLoginProviders", MAPPER.valueToTree(pool.getSupportedLoginProviders()));
         if (pool.getDeveloperProviderName() != null) {
             node.put("DeveloperProviderName", pool.getDeveloperProviderName());
         }
-        node.set("OpenIdConnectProviderARNs", objectMapper.valueToTree(pool.getOpenIdConnectProviderArns()));
-        node.set("SamlProviderARNs", objectMapper.valueToTree(pool.getSamlProviderArns()));
-        node.set("IdentityPoolTags", objectMapper.valueToTree(pool.getIdentityPoolTags()));
+        node.set("OpenIdConnectProviderARNs", MAPPER.valueToTree(pool.getOpenIdConnectProviderArns()));
+        node.set("SamlProviderARNs", MAPPER.valueToTree(pool.getSamlProviderArns()));
+        node.set("IdentityPoolTags", MAPPER.valueToTree(pool.getIdentityPoolTags()));
 
         ArrayNode providers = node.putArray("CognitoIdentityProviders");
         for (CognitoIdentityProvider provider : pool.getCognitoIdentityProviders()) {
@@ -299,7 +304,7 @@ public class CognitoIdentityJsonHandler {
         return node;
     }
 
-    private String text(JsonNode node, String field) {
+    private static String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
         if (value == null || value.isNull()) {
             return null;
@@ -326,7 +331,7 @@ public class CognitoIdentityJsonHandler {
         return value.longValue();
     }
 
-    private Boolean bool(JsonNode node, String field) {
+    private static Boolean bool(JsonNode node, String field) {
         JsonNode value = node.get(field);
         if (value == null || value.isNull()) {
             return null;
@@ -337,7 +342,7 @@ public class CognitoIdentityJsonHandler {
         return JsonNodes.asBoolean(value, false);
     }
 
-    private boolean requiredBool(JsonNode node, String field) {
+    private static boolean requiredBool(JsonNode node, String field) {
         Boolean value = bool(node, field);
         if (value == null) {
             throw SmithyValidationErrors.validationException(
@@ -346,7 +351,8 @@ public class CognitoIdentityJsonHandler {
         return value;
     }
 
-    private Map<String, String> strictStringMap(JsonNode node, String field) {
+    /** The map of strings {@code node} holds, or null for none. A refusal of another value names {@code field}. */
+    public static Map<String, String> strictStringMap(JsonNode node, String field) {
         if (node == null || node.isNull()) {
             return null;
         }
@@ -363,7 +369,7 @@ public class CognitoIdentityJsonHandler {
         return values;
     }
 
-    private Map<String, String> stringMap(JsonNode node) {
+    private static Map<String, String> stringMap(JsonNode node) {
         Map<String, String> values = new LinkedHashMap<>();
         if (node != null && node.isObject()) {
             node.properties().iterator().forEachRemaining(entry -> values.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
@@ -371,7 +377,7 @@ public class CognitoIdentityJsonHandler {
         return values;
     }
 
-    private List<String> stringList(JsonNode node) {
+    private static List<String> stringList(JsonNode node) {
         List<String> values = new ArrayList<>();
         if (node != null && node.isArray()) {
             node.forEach(element -> values.add(JsonNodes.asText(element)));

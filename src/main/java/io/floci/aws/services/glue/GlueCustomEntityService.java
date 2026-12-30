@@ -182,7 +182,7 @@ final class GlueCustomEntityService {
         get(regions.getAccountId(), region, name);
     }
 
-    private String arn(String region, String name) {
+    String arn(String region, String name) {
         return regions.buildArn("glue", region, ARN_PREFIX + name);
     }
 

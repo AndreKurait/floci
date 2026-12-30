@@ -13,12 +13,13 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.Optional;
+import java.util.function.UnaryOperator;
 
 /**
  * Classic hosted UI branding: the CSS and logo of a user pool ({@code ClientId} {@code ALL}, or none) and of single
  * app clients. A client without branding of its own takes the user pool's.
  */
-final class CognitoUiCustomizations {
+public final class CognitoUiCustomizations {
 
     /** The {@code ClientId} that names the user pool's own branding. */
     static final String ALL_CLIENTS = "ALL";
@@ -36,7 +37,7 @@ final class CognitoUiCustomizations {
     }
 
     /** A customization with the {@code ClientId} it was set for. */
-    record Applied(String clientId, UiCustomization customization) {
+    public record Applied(String clientId, UiCustomization customization) {
     }
 
     /** A stored logo: its bytes and the media type its first bytes show. */
@@ -44,25 +45,39 @@ final class CognitoUiCustomizations {
     }
 
     /** Replaces the branding whole: AWS does not set the CSS and the logo apart from each other. */
-    Applied set(JsonNode request) {
+    public Applied set(JsonNode request) {
         CognitoRequestShapes.check("SetUICustomization", request);
         String poolId = JsonNodes.asText(request.path("UserPoolId"));
         String clientId = JsonNodes.asText(request.path("ClientId"), ALL_CLIENTS);
         requireTarget(poolId, clientId);
         String css = emptyToNull(JsonNodes.asText(request.path("CSS"), null));
         String image = image(request.path("ImageFile"));
+        return new Applied(clientId, change(poolId, clientId, stored -> replacing(stored, css, image)));
+    }
+
+    /** Gives the app client or the user pool {@code customization}, null for none. */
+    public void put(String poolId, String clientId, UiCustomization customization) {
+        change(poolId, clientId, stored -> customization);
+    }
+
+    private UiCustomization change(String poolId, String clientId, UnaryOperator<UiCustomization> change) {
         if (ALL_CLIENTS.equals(clientId)) {
             return service.changeUserPool(poolId, pool -> {
-                UiCustomization set = replacing(pool.getUiCustomization(), css, image);
-                pool.setUiCustomization(set);
-                return new Applied(ALL_CLIENTS, set);
+                pool.setUiCustomization(change.apply(pool.getUiCustomization()));
+                return pool.getUiCustomization();
             });
         }
         return service.changeUserPoolClient(poolId, clientId, client -> {
-            UiCustomization set = replacing(client.getUiCustomization(), css, image);
-            client.setUiCustomization(set);
-            return new Applied(clientId, set);
+            client.setUiCustomization(change.apply(client.getUiCustomization()));
+            return client.getUiCustomization();
         });
+    }
+
+    /** What the app client itself has or, for {@link #ALL_CLIENTS}, the user pool. */
+    public Optional<UiCustomization> find(String poolId, String clientId) {
+        return Optional.ofNullable(ALL_CLIENTS.equals(clientId)
+                ? service.describeUserPool(poolId).getUiCustomization()
+                : service.describeUserPoolClient(poolId, clientId).getUiCustomization());
     }
 
     /** The branding in effect for the request's client or user pool, empty when none was ever set. */
@@ -89,9 +104,7 @@ final class CognitoUiCustomizations {
 
     /** The logo at the {@code ImageUrl} of {@code version}, empty once another customization replaced it. */
     Optional<Logo> logo(String poolId, String clientId, String version) {
-        UiCustomization stored = ALL_CLIENTS.equals(clientId)
-                ? service.describeUserPool(poolId).getUiCustomization()
-                : service.describeUserPoolClient(poolId, clientId).getUiCustomization();
+        UiCustomization stored = find(poolId, clientId).orElse(null);
         if (stored == null || stored.image() == null || !stored.cssVersion().equals(version)) {
             return Optional.empty();
         }

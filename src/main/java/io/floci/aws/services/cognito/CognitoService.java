@@ -3870,11 +3870,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return termsDocuments;
     }
 
-    CognitoUiCustomizations uiCustomizations() {
+    public CognitoUiCustomizations uiCustomizations() {
         return uiCustomizations;
     }
 
-    CognitoRiskConfigurations riskConfigurations() {
+    public CognitoRiskConfigurations riskConfigurations() {
         return riskConfigurations;
     }
 
@@ -3943,8 +3943,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
-     * Members the request omits are left as they were, matching the identity provider update
-     * semantics; an explicitly empty list or map is what clears them.
+     * The source the request names, {@code settings} or Cognito's own values, replaces the other. Cognito's own values
+     * leave no assets either. With settings, {@code assets} that the request omits are left as they were; an explicitly
+     * empty list is what clears them.
      */
     public ManagedLoginBranding updateManagedLoginBranding(String userPoolId, String brandingId,
                                                            Boolean useCognitoProvidedValues,
@@ -3961,13 +3962,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             UserPoolClient client = copyOf(findBrandingClient(userPoolId, brandingId));
             ManagedLoginBranding branding = client.getManagedLoginBranding();
 
-            if (useCognitoProvidedValues != null) {
-                branding.setUseCognitoProvidedValues(useCognitoProvidedValues);
-            }
-            if (settings != null) {
-                branding.setSettings(settings);
-            }
-            if (assets != null) {
+            boolean cognitoValues = Boolean.TRUE.equals(useCognitoProvidedValues);
+            branding.setUseCognitoProvidedValues(cognitoValues);
+            branding.setSettings(settings);
+            if (cognitoValues || assets != null) {
                 branding.setAssets(assets);
             }
             branding.setLastModifiedDate(System.currentTimeMillis() / 1000L);
@@ -4060,6 +4058,16 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         synchronized (poolLock(userPoolId)) {
             UserPoolClient client = copyOf(findBrandingClient(userPoolId, brandingId));
             client.setManagedLoginBranding(null);
+            clientStore.put(client.getClientId(), client);
+        }
+    }
+
+    /** Puts a branding back as it was, with what {@link #updateManagedLoginBranding} can't take away. */
+    public void restoreManagedLoginBranding(ManagedLoginBranding held) {
+        synchronized (poolLock(held.getUserPoolId())) {
+            UserPoolClient client =
+                    copyOf(findBrandingClient(held.getUserPoolId(), held.getManagedLoginBrandingId()));
+            client.setManagedLoginBranding(held);
             clientStore.put(client.getClientId(), client);
         }
     }

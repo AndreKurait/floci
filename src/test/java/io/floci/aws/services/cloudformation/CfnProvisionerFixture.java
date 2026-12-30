@@ -38,6 +38,7 @@ import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRestApiCfnPro
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayUsagePlanCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2DomainCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2ResponseCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppSyncCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApplicationAutoScalingCfnProvisioner;
@@ -65,7 +66,11 @@ import io.floci.aws.services.cloudformation.provisioners.CodeBuildSourceCredenti
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployDeploymentGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolPrincipalTagCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityProviderCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CognitoManagedLoginBrandingCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CognitoPoolAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoResourceServerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolUserCfnProvisioner;
@@ -86,6 +91,7 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2VpcCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcEndpointCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcGatewayAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcrCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.EcrPrefixCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcrRegistryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCapacityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCfnProvisioner;
@@ -103,6 +109,10 @@ import io.floci.aws.services.cloudformation.provisioners.EventsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EventsV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EventsV2ResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.FirehoseCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.GlueClassifierCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.GluePipelineCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.GlueSchemaRegistryCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.GlueSecurityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GuardDutyMalwareProtectionPlanCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamAccessKeyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamInstanceProfileCfnProvisioner;
@@ -125,14 +135,24 @@ import io.floci.aws.services.cloudformation.provisioners.LambdaMicrovmsCfnProvis
 import io.floci.aws.services.cloudformation.provisioners.LambdaResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaVersionAliasCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaWebCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.LogsAccountPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.LogsDeliveryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsLogStreamCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsMetricFilterCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.LogsQueryDefinitionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.MwaaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ObservabilityAdminTelemetryEnrichmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.OrganizationsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.PipesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RdsDbClusterEndpointCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RdsDbClusterSnapshotCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RdsDbProxyEndpointCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RdsDbSnapshotCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RdsEventSubscriptionCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RdsGlobalClusterCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RdsOptionGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftClusterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftEventSubscriptionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftIntegrationCfnProvisioner;
@@ -164,7 +184,10 @@ import io.floci.aws.services.cloudfront.CloudFrontService;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsCrossAccountService;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsDeliveryService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsMetricFilterService;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsQueryDefinitionService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.OTelEnrichmentService;
@@ -172,6 +195,7 @@ import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationServ
 import io.floci.aws.services.codebuild.CodeBuildService;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import io.floci.aws.services.cognito.CognitoService;
+import io.floci.aws.services.cognitoidentity.CognitoIdentityService;
 import io.floci.aws.services.configservice.AwsConfigService;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.dsql.DsqlService;
@@ -200,6 +224,9 @@ import io.floci.aws.services.emrserverless.EmrServerlessService;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.firehose.FirehoseService;
+import io.floci.aws.services.glue.GlueJsonHandler;
+import io.floci.aws.services.glue.GlueService;
+import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
 import io.floci.aws.services.guardduty.GuardDutyService;
 import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import io.floci.aws.services.iam.IamService;
@@ -311,6 +338,7 @@ final class CfnProvisionerFixture {
         private EcrService ecrService;
         private PipesService pipesService;
         private CognitoService cognitoService;
+        private CognitoIdentityService cognitoIdentityService;
         private LambdaLayerService lambdaLayerService;
         private ObjectMapper objectMapper;
         private CustomResourceResponseStore customResourceResponseStore;
@@ -351,6 +379,9 @@ final class CfnProvisionerFixture {
         private ResourceMetricsConfigurationService resourceMetricsConfigurationService;
         private ObservabilityAdminService observabilityAdminService;
         private CloudWatchLogsMetricFilterService logsMetricFilterService;
+        private CloudWatchLogsDeliveryService logsDeliveryService;
+        private CloudWatchLogsCrossAccountService logsCrossAccountService;
+        private CloudWatchLogsQueryDefinitionService logsQueryDefinitionService;
         private IotAuthorizerService iotAuthorizerService;
         private IotDomainConfigurationService iotDomainConfigurationService;
         private IotService iotService;
@@ -378,6 +409,8 @@ final class CfnProvisionerFixture {
         private CloudMapService cloudMapService;
         private CodeBuildService codeBuildService;
         private EventBridgeV2Service eventBridgeV2Service;
+        private GlueSchemaRegistryService glueSchemaRegistryService;
+        private GlueService glueService;
         private GuardDutyService guardDutyService;
         private BedrockService bedrockService;
         private BedrockAgentCoreControlService bedrockAgentCoreControlService;
@@ -478,6 +511,7 @@ final class CfnProvisionerFixture {
             }
             if (ecrService != null) {
                 discovered.add(new EcrCfnProvisioner(ecrService));
+                discovered.add(new EcrPrefixCfnProvisioner(Mockito.mock(EcrJsonHandler.class), ecrService));
                 discovered.add(new EcrRegistryCfnProvisioner(Mockito.mock(EcrJsonHandler.class), ecrService));
             }
             if (pipesService != null) {
@@ -486,10 +520,16 @@ final class CfnProvisionerFixture {
             if (cognitoService != null) {
                 discovered.add(new CognitoCfnProvisioner(cognitoService));
                 discovered.add(new CognitoIdentityProviderCfnProvisioner(cognitoService));
+                discovered.add(new CognitoManagedLoginBrandingCfnProvisioner(cognitoService));
+                discovered.add(new CognitoPoolAttachmentCfnProvisioner(cognitoService));
                 discovered.add(new CognitoResourceServerCfnProvisioner(cognitoService));
                 discovered.add(new CognitoUserPoolGroupCfnProvisioner(cognitoService));
                 discovered.add(new CognitoUserPoolUserCfnProvisioner(cognitoService));
                 discovered.add(new CognitoUserPoolUserToGroupAttachmentCfnProvisioner(cognitoService));
+            }
+            if (cognitoIdentityService != null) {
+                discovered.add(new CognitoIdentityPoolCfnProvisioner(cognitoIdentityService));
+                discovered.add(new CognitoIdentityPoolPrincipalTagCfnProvisioner(cognitoIdentityService));
             }
             if (cloudFrontService != null) {
                 discovered.add(new CloudFrontCfnProvisioner(cloudFrontService));
@@ -503,6 +543,15 @@ final class CfnProvisionerFixture {
             }
             if (logsMetricFilterService != null) {
                 discovered.add(new LogsMetricFilterCfnProvisioner(logsMetricFilterService));
+            }
+            if (logsCrossAccountService != null) {
+                discovered.add(new LogsAccountPolicyCfnProvisioner(logsCrossAccountService));
+            }
+            if (logsDeliveryService != null) {
+                discovered.add(new LogsDeliveryCfnProvisioner(logsDeliveryService));
+            }
+            if (logsQueryDefinitionService != null) {
+                discovered.add(new LogsQueryDefinitionCfnProvisioner(logsQueryDefinitionService));
             }
             if (kinesisService != null) {
                 discovered.add(new KinesisCfnProvisioner(kinesisService));
@@ -556,6 +605,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new ApiGatewayUsagePlanCfnProvisioner(apiGatewayService));
                 discovered.add(new ApiGatewayDomainCfnProvisioner(apiGatewayService));
                 discovered.add(new ApiGatewayV2DomainCfnProvisioner(apiGatewayService));
+                discovered.add(new ApiGatewayV2ResponseCfnProvisioner(apiGatewayV2Service));
                 discovered.add(new ApiGatewayGatewayResponseCfnProvisioner(apiGatewayService));
                 discovered.add(new ApiGatewayRestApiCfnProvisioner(apiGatewayService, s3Service, objectMapper));
             }
@@ -637,6 +687,13 @@ final class CfnProvisionerFixture {
             }
             if (rdsService != null) {
                 discovered.add(new RdsCfnProvisioner(rdsService, dynamicReferences));
+                discovered.add(new RdsDbClusterEndpointCfnProvisioner(rdsService));
+                discovered.add(new RdsDbProxyEndpointCfnProvisioner(rdsService));
+                discovered.add(new RdsDbClusterSnapshotCfnProvisioner(rdsService));
+                discovered.add(new RdsDbSnapshotCfnProvisioner(rdsService));
+                discovered.add(new RdsOptionGroupCfnProvisioner(rdsService));
+                discovered.add(new RdsEventSubscriptionCfnProvisioner(rdsService));
+                discovered.add(new RdsGlobalClusterCfnProvisioner(rdsService));
             }
             if (secretsManagerService != null) {
                 discovered.add(new SecretsManagerCfnProvisioner(secretsManagerService));
@@ -732,6 +789,14 @@ final class CfnProvisionerFixture {
             if (eventBridgeV2Service != null) {
                 discovered.add(new EventsV2CfnProvisioner(eventBridgeV2Service));
                 discovered.add(new EventsV2ResourcePolicyCfnProvisioner(eventBridgeV2Service));
+            }
+            if (glueSchemaRegistryService != null) {
+                discovered.add(new GlueSchemaRegistryCfnProvisioner(glueSchemaRegistryService));
+            }
+            if (glueService != null) {
+                discovered.add(new GlueClassifierCfnProvisioner(glueService, mock(GlueJsonHandler.class)));
+                discovered.add(new GluePipelineCfnProvisioner(glueService, mock(GlueJsonHandler.class)));
+                discovered.add(new GlueSecurityCfnProvisioner(glueService, mock(GlueJsonHandler.class)));
             }
             if (guardDutyService != null) {
                 discovered.add(new GuardDutyMalwareProtectionPlanCfnProvisioner(guardDutyService));
@@ -873,6 +938,11 @@ final class CfnProvisionerFixture {
 
         public Builder cognito(CognitoService v) {
             this.cognitoService = v;
+            return this;
+        }
+
+        public Builder cognitoIdentity(CognitoIdentityService v) {
+            this.cognitoIdentityService = v;
             return this;
         }
 
@@ -1061,6 +1131,21 @@ final class CfnProvisionerFixture {
             return this;
         }
 
+        public Builder logsCrossAccount(CloudWatchLogsCrossAccountService v) {
+            this.logsCrossAccountService = v;
+            return this;
+        }
+
+        public Builder logsDeliveries(CloudWatchLogsDeliveryService v) {
+            this.logsDeliveryService = v;
+            return this;
+        }
+
+        public Builder logsQueryDefinitions(CloudWatchLogsQueryDefinitionService v) {
+            this.logsQueryDefinitionService = v;
+            return this;
+        }
+
         public Builder logsMetricFilters(CloudWatchLogsMetricFilterService v) {
             this.logsMetricFilterService = v;
             return this;
@@ -1203,6 +1288,16 @@ final class CfnProvisionerFixture {
 
         public Builder eventBridgeV2(EventBridgeV2Service v) {
             this.eventBridgeV2Service = v;
+            return this;
+        }
+
+        public Builder glueSchemaRegistry(GlueSchemaRegistryService v) {
+            this.glueSchemaRegistryService = v;
+            return this;
+        }
+
+        public Builder glue(GlueService v) {
+            this.glueService = v;
             return this;
         }
 

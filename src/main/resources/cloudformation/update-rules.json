@@ -219,12 +219,24 @@
     "required": ["ApiId", "IntegrationType"],
     "types": {"ApiId": "string", "ConnectionId": "string", "ConnectionType": "string", "ContentHandlingStrategy": "string", "CredentialsArn": "string", "Description": "string", "IntegrationId": "string", "IntegrationMethod": "string", "IntegrationSubtype": "string", "IntegrationType": "string", "IntegrationUri": "string", "PassthroughBehavior": "string", "PayloadFormatVersion": "string", "RequestParameters": "object", "RequestTemplates": "object", "ResponseParameters": "object", "TemplateSelectionExpression": "string", "TimeoutInMillis": "integer", "TlsConfig": "object"}
   },
+  "AWS::ApiGatewayV2::IntegrationResponse": {
+    "primaryIdentifier": ["ApiId", "IntegrationId", "IntegrationResponseId"],
+    "readOnly": ["IntegrationResponseId"],
+    "required": ["ApiId", "IntegrationId", "IntegrationResponseKey"],
+    "types": {"ApiId": "string", "ContentHandlingStrategy": "string", "IntegrationId": "string", "IntegrationResponseId": "string", "IntegrationResponseKey": "string", "ResponseParameters": "object", "ResponseTemplates": "object", "TemplateSelectionExpression": "string"}
+  },
   "AWS::ApiGatewayV2::Route": {
     "primaryIdentifier": ["ApiId", "RouteId"],
     "readOnly": ["RouteId"],
     "writeOnly": ["AuthorizerId", "RequestParameters"],
     "required": ["RouteKey", "ApiId"],
     "types": {"ApiId": "string", "ApiKeyRequired": "boolean", "AuthorizationScopes": "array", "AuthorizationType": "string", "AuthorizerId": "string", "ModelSelectionExpression": "string", "OperationName": "string", "RequestModels": "object", "RequestParameters": "object", "RouteId": "string", "RouteKey": "string", "RouteResponseSelectionExpression": "string", "Target": "string"}
+  },
+  "AWS::ApiGatewayV2::RouteResponse": {
+    "primaryIdentifier": ["ApiId", "RouteId", "RouteResponseId"],
+    "readOnly": ["RouteResponseId"],
+    "required": ["RouteResponseKey", "RouteId", "ApiId"],
+    "types": {"ApiId": "string", "ModelSelectionExpression": "string", "ResponseModels": "object", "RouteId": "string", "RouteResponseId": "string", "RouteResponseKey": "string"}
   },
   "AWS::ApiGatewayV2::Stage": {
     "primaryIdentifier": ["ApiId", "StageName"],
@@ -565,6 +577,31 @@
     "required": ["AuthenticationConfiguration", "Filters", "Authentication", "TargetPipeline", "TargetAction"],
     "types": {"Authentication": "string", "AuthenticationConfiguration": "object", "Filters": "array", "Id": "string", "Name": "string", "RegisterWithThirdParty": "boolean", "Tags": "array", "TargetAction": "string", "TargetPipeline": "string", "TargetPipelineVersion": "integer", "Url": "string"}
   },
+  "AWS::Cognito::IdentityPool": {
+    "primaryIdentifier": ["Id"],
+    "readOnly": ["Id", "Name"],
+    "writeOnly": ["PushSync", "CognitoStreams", "CognitoEvents"],
+    "required": ["AllowUnauthenticatedIdentities"],
+    "types": {"AllowClassicFlow": "boolean", "AllowUnauthenticatedIdentities": "boolean", "CognitoEvents": "object", "CognitoIdentityProviders": "array", "CognitoStreams": "object", "DeveloperProviderName": "string", "Id": "string", "IdentityPoolName": "string", "IdentityPoolTags": "array", "Name": "string", "OpenIdConnectProviderARNs": "array", "PushSync": "object", "SamlProviderARNs": "array", "SupportedLoginProviders": "object"}
+  },
+  "AWS::Cognito::IdentityPoolPrincipalTag": {
+    "primaryIdentifier": ["IdentityPoolId", "IdentityProviderName"],
+    "required": ["IdentityPoolId", "IdentityProviderName"],
+    "types": {"IdentityPoolId": "string", "IdentityProviderName": "string", "PrincipalTags": "object", "UseDefaults": "boolean"}
+  },
+  "AWS::Cognito::LogDeliveryConfiguration": {
+    "primaryIdentifier": ["Id"],
+    "readOnly": ["Id"],
+    "required": ["UserPoolId"],
+    "types": {"Id": "string", "LogConfigurations": "array", "UserPoolId": "string"}
+  },
+  "AWS::Cognito::ManagedLoginBranding": {
+    "primaryIdentifier": ["UserPoolId", "ManagedLoginBrandingId"],
+    "readOnly": ["ManagedLoginBrandingId"],
+    "writeOnly": ["ClientId", "ReturnMergedResources"],
+    "required": ["UserPoolId"],
+    "types": {"Assets": "array", "ClientId": "string", "ManagedLoginBrandingId": "string", "ReturnMergedResources": "boolean", "Settings": "object", "UseCognitoProvidedValues": "boolean", "UserPoolId": "string"}
+  },
   "AWS::Cognito::UserPool": {
     "primaryIdentifier": ["UserPoolId"],
     "readOnly": ["ProviderName", "UserPoolId", "ProviderURL", "Arn"],
@@ -598,6 +635,16 @@
     "primaryIdentifier": ["UserPoolId", "Identifier"],
     "required": ["UserPoolId", "Identifier", "Name"],
     "types": {"Identifier": "string", "Name": "string", "Scopes": "array", "UserPoolId": "string"}
+  },
+  "AWS::Cognito::UserPoolRiskConfigurationAttachment": {
+    "primaryIdentifier": ["UserPoolId", "ClientId"],
+    "required": ["UserPoolId", "ClientId"],
+    "types": {"AccountTakeoverRiskConfiguration": "object", "ClientId": "string", "CompromisedCredentialsRiskConfiguration": "object", "RiskExceptionConfiguration": "object", "UserPoolId": "string"}
+  },
+  "AWS::Cognito::UserPoolUICustomizationAttachment": {
+    "primaryIdentifier": ["UserPoolId", "ClientId"],
+    "required": ["UserPoolId", "ClientId"],
+    "types": {"CSS": "string", "ClientId": "string", "UserPoolId": "string"}
   },
   "AWS::Cognito::UserPoolUser": {
     "primaryIdentifier": ["UserPoolId", "Username"],
@@ -772,6 +819,11 @@
     "required": ["VpcId"],
     "types": {"AttachmentType": "string", "InternetGatewayId": "string", "VpcId": "string", "VpnGatewayId": "string"}
   },
+  "AWS::ECR::PullThroughCacheRule": {
+    "primaryIdentifier": ["EcrRepositoryPrefix"],
+    "writeOnly": ["CredentialArn", "UpstreamRegistry", "CustomRoleArn", "UpstreamRoleArn"],
+    "types": {"CredentialArn": "string", "CustomRoleArn": "string", "EcrRepositoryPrefix": "string", "UpstreamRegistry": "string", "UpstreamRegistryUrl": "string", "UpstreamRepositoryPrefix": "string", "UpstreamRoleArn": "string"}
+  },
   "AWS::ECR::PullTimeUpdateExclusion": {
     "primaryIdentifier": ["PrincipalArn"],
     "required": ["PrincipalArn"],
@@ -794,6 +846,12 @@
     "readOnly": ["Arn", "RepositoryUri"],
     "writeOnly": ["EmptyOnDelete"],
     "types": {"Arn": "string", "EmptyOnDelete": "boolean", "EncryptionConfiguration": "object", "ImageScanningConfiguration": "object", "ImageTagMutability": "string", "ImageTagMutabilityExclusionFilters": "array", "LifecyclePolicy": "object", "RepositoryName": "string", "RepositoryUri": "string", "Tags": "array"}
+  },
+  "AWS::ECR::RepositoryCreationTemplate": {
+    "primaryIdentifier": ["Prefix"],
+    "readOnly": ["CreatedAt", "UpdatedAt"],
+    "required": ["Prefix", "AppliedFor"],
+    "types": {"AppliedFor": "array", "CreatedAt": "string", "CustomRoleArn": "string", "Description": "string", "EncryptionConfiguration": "object", "ImageTagMutability": "string", "ImageTagMutabilityExclusionFilters": "array", "LifecyclePolicy": "string", "Prefix": "string", "RepositoryPolicy": "string", "ResourceTags": "array", "UpdatedAt": "string"}
   },
   "AWS::ECS::CapacityProvider": {
     "primaryIdentifier": ["Name"],
@@ -1036,6 +1094,76 @@
     "required": ["Name", "EventBusArn", "InvokeConfiguration"],
     "types": {"BatchConfiguration": "object", "BusName": "string", "CreationTime": "string", "Description": "string", "EventBusArn": "string", "FilterConfiguration": "object", "InvokeConfiguration": "object", "LastModifiedTime": "string", "LogConfiguration": "object", "Name": "string", "OnFailureConfiguration": "object", "PointInTimeConfiguration": "object", "ResumePosition": "string", "RetryPolicy": "object", "StartingPosition": "string", "State": "string", "SubscriberArn": "string", "Tags": "array", "Transformer": "object", "Type": "string"}
   },
+  "AWS::Glue::Classifier": {
+    "primaryIdentifier": ["Name"],
+    "readOnly": ["Name"],
+    "types": {"CsvClassifier": "object", "GrokClassifier": "object", "JsonClassifier": "object", "Name": "string", "XMLClassifier": "object"}
+  },
+  "AWS::Glue::Crawler": {
+    "primaryIdentifier": ["Name"],
+    "required": ["Role", "Targets"],
+    "types": {"Classifiers": "array", "Configuration": "string", "CrawlerSecurityConfiguration": "string", "DatabaseName": "string", "Description": "string", "LakeFormationConfiguration": "object", "Name": "string", "RecrawlPolicy": "object", "Role": "string", "Schedule": "object", "SchemaChangePolicy": "object", "TablePrefix": "string", "Tags": "object", "Targets": "object"}
+  },
+  "AWS::Glue::CustomEntityType": {
+    "primaryIdentifier": ["Name"],
+    "writeOnly": ["Tags"],
+    "types": {"ContextWords": "array", "Name": "string", "RegexString": "string", "Tags": "object"}
+  },
+  "AWS::Glue::DataCatalogEncryptionSettings": {
+    "primaryIdentifier": ["CatalogId"],
+    "required": ["DataCatalogEncryptionSettings", "CatalogId"],
+    "types": {"CatalogId": "string", "DataCatalogEncryptionSettings": "object"}
+  },
+  "AWS::Glue::DataQualityRuleset": {
+    "primaryIdentifier": ["Name"],
+    "writeOnly": ["ClientToken"],
+    "required": ["Name"],
+    "types": {"ClientToken": "string", "Description": "string", "Name": "string", "Ruleset": "string", "Tags": "object", "TargetTable": "object"}
+  },
+  "AWS::Glue::Job": {
+    "primaryIdentifier": ["Name"],
+    "required": ["Role", "Command"],
+    "types": {"AllocatedCapacity": "number", "Command": "object", "Connections": "object", "DefaultArguments": "object", "Description": "string", "ExecutionClass": "string", "ExecutionProperty": "object", "GlueVersion": "string", "JobMode": "string", "JobRunQueuingEnabled": "boolean", "LogUri": "string", "MaintenanceWindow": "string", "MaxCapacity": "number", "MaxRetries": "number", "Name": "string", "NonOverridableArguments": "object", "NotificationProperty": "object", "NumberOfWorkers": "integer", "Role": "string", "SecurityConfiguration": "string", "Tags": "object", "Timeout": "integer", "WorkerType": "string"}
+  },
+  "AWS::Glue::Registry": {
+    "primaryIdentifier": ["Arn"],
+    "readOnly": ["Arn"],
+    "required": ["Name"],
+    "types": {"Arn": "string", "Description": "string", "Name": "string", "Tags": "array"}
+  },
+  "AWS::Glue::Schema": {
+    "primaryIdentifier": ["Arn"],
+    "readOnly": ["Arn", "InitialSchemaVersionId"],
+    "writeOnly": ["SchemaDefinition"],
+    "required": ["Name", "DataFormat", "Compatibility"],
+    "types": {"Arn": "string", "CheckpointVersion": "object", "Compatibility": "string", "DataFormat": "string", "Description": "string", "InitialSchemaVersionId": "string", "Name": "string", "Registry": "object", "SchemaDefinition": "string", "Tags": "array"}
+  },
+  "AWS::Glue::SchemaVersion": {
+    "primaryIdentifier": ["VersionId"],
+    "readOnly": ["VersionId"],
+    "required": ["Schema", "SchemaDefinition"],
+    "types": {"Schema": "object", "SchemaDefinition": "string", "VersionId": "string"}
+  },
+  "AWS::Glue::SchemaVersionMetadata": {
+    "primaryIdentifier": ["SchemaVersionId", "Key", "Value"],
+    "required": ["SchemaVersionId", "Key", "Value"],
+    "types": {"Key": "string", "SchemaVersionId": "string", "Value": "string"}
+  },
+  "AWS::Glue::SecurityConfiguration": {
+    "primaryIdentifier": ["Name"],
+    "required": ["EncryptionConfiguration", "Name"],
+    "types": {"EncryptionConfiguration": "object", "Name": "string"}
+  },
+  "AWS::Glue::Trigger": {
+    "primaryIdentifier": ["Name"],
+    "writeOnly": ["StartOnCreation"],
+    "required": ["Type", "Actions"],
+    "types": {"Actions": "array", "Description": "string", "EventBatchingCondition": "object", "Name": "string", "Predicate": "object", "Schedule": "string", "StartOnCreation": "boolean", "Tags": "object", "Type": "string", "WorkflowName": "string"}
+  },
+  "AWS::Glue::Workflow": {
+    "primaryIdentifier": ["Name"],
+    "types": {"DefaultRunProperties": "object", "Description": "string", "MaxConcurrentRuns": "integer", "Name": "string", "Tags": "object"}
+  },
   "AWS::GuardDuty::MalwareProtectionPlan": {
     "primaryIdentifier": ["MalwareProtectionPlanId"],
     "readOnly": ["MalwareProtectionPlanId", "Arn", "CreatedAt", "Status", "StatusReasons"],
@@ -1227,6 +1355,32 @@
     "required": ["FunctionName", "BuildConfig", "ServiceConfig"],
     "types": {"BuildConfig": "object", "CreatedAt": "string", "Description": "string", "FunctionArn": "string", "FunctionName": "string", "KmsKeyArn": "string", "RevisionArn": "string", "RevisionId": "string", "ServiceConfig": "object", "State": "string", "StateReason": "string"}
   },
+  "AWS::Logs::AccountPolicy": {
+    "primaryIdentifier": ["AccountId", "PolicyType", "PolicyName"],
+    "readOnly": ["AccountId"],
+    "required": ["PolicyName", "PolicyType", "PolicyDocument"],
+    "types": {"AccountId": "string", "PolicyDocument": "string", "PolicyName": "string", "PolicyType": "string", "Scope": "string", "SelectionCriteria": "string"}
+  },
+  "AWS::Logs::Delivery": {
+    "primaryIdentifier": ["DeliveryId"],
+    "readOnly": ["DeliveryId", "Arn", "DeliveryDestinationType"],
+    "required": ["DeliverySourceName", "DeliveryDestinationArn"],
+    "types": {"Arn": "string", "DeliveryDestinationArn": "string", "DeliveryDestinationType": "string", "DeliveryId": "string", "DeliverySourceName": "string", "FieldDelimiter": "string", "RecordFields": "array", "S3EnableHiveCompatiblePath": "boolean", "S3SuffixPath": "string", "Tags": "array"}
+  },
+  "AWS::Logs::DeliveryDestination": {
+    "primaryIdentifier": ["Name"],
+    "readOnly": ["Arn"],
+    "writeOnly": ["DeliveryDestinationPolicy"],
+    "required": ["Name"],
+    "types": {"Arn": "string", "DeliveryDestinationPolicy": "object", "DeliveryDestinationType": "string", "DestinationResourceArn": "string", "Name": "string", "OutputFormat": "string", "Tags": "array"}
+  },
+  "AWS::Logs::DeliverySource": {
+    "primaryIdentifier": ["Name"],
+    "readOnly": ["Service", "ResourceArns", "Arn", "Status", "StatusReason"],
+    "writeOnly": ["ResourceArn"],
+    "required": ["Name"],
+    "types": {"Arn": "string", "DeliverySourceConfiguration": "object", "LogType": "string", "Name": "string", "ResourceArn": "string", "ResourceArns": "array", "Service": "string", "Status": "string", "StatusReason": "string", "Tags": "array"}
+  },
   "AWS::Logs::LogGroup": {
     "primaryIdentifier": ["LogGroupName"],
     "readOnly": ["Arn", "LogGroupArn"],
@@ -1241,6 +1395,12 @@
     "primaryIdentifier": ["LogGroupName", "FilterName"],
     "required": ["FilterPattern", "LogGroupName", "MetricTransformations"],
     "types": {"ApplyOnTransformedLogs": "boolean", "EmitSystemFieldDimensions": "array", "FieldSelectionCriteria": "string", "FilterName": "string", "FilterPattern": "string", "LogGroupName": "string", "MetricTransformations": "array"}
+  },
+  "AWS::Logs::QueryDefinition": {
+    "primaryIdentifier": ["QueryDefinitionId"],
+    "readOnly": ["QueryDefinitionId"],
+    "required": ["Name", "QueryString"],
+    "types": {"LogGroupNames": "array", "Name": "string", "Parameters": "array", "QueryDefinitionId": "string", "QueryLanguage": "string", "QueryString": "string"}
   },
   "AWS::MWAA::Environment": {
     "primaryIdentifier": ["Name"],
@@ -1292,11 +1452,23 @@
     "required": ["RoleArn", "Source", "Target"],
     "types": {"Arn": "string", "CreationTime": "string", "CurrentState": "string", "Description": "string", "DesiredState": "string", "Enrichment": "string", "EnrichmentParameters": "object", "KmsKeyIdentifier": "string", "LastModifiedTime": "string", "LogConfiguration": "object", "Name": "string", "RoleArn": "string", "Source": "string", "SourceParameters": "object", "StateReason": "string", "Tags": "object", "Target": "string", "TargetParameters": "object"}
   },
+  "AWS::RDS::ClusterSnapshot": {
+    "primaryIdentifier": ["DBClusterSnapshotArn"],
+    "readOnly": ["DBClusterSnapshotArn", "AvailabilityZones", "Engine", "EngineVersion", "SnapshotType", "AllocatedStorage", "Status", "Port", "VpcId", "ClusterCreateTime", "MasterUsername", "EngineMode", "LicenseModel", "StorageEncrypted", "KmsKeyId", "IAMDatabaseAuthenticationEnabled", "DbClusterResourceId", "SnapshotCreateTime"],
+    "required": ["DBClusterSnapshotIdentifier", "DBClusterIdentifier"],
+    "types": {"AllocatedStorage": "integer", "AvailabilityZones": "array", "ClusterCreateTime": "string", "DBClusterIdentifier": "string", "DBClusterSnapshotArn": "string", "DBClusterSnapshotIdentifier": "string", "DbClusterResourceId": "string", "Engine": "string", "EngineMode": "string", "EngineVersion": "string", "IAMDatabaseAuthenticationEnabled": "boolean", "KmsKeyId": "string", "LicenseModel": "string", "MasterUsername": "string", "Port": "integer", "SnapshotCreateTime": "string", "SnapshotType": "string", "Status": "string", "StorageEncrypted": "boolean", "Tags": "array", "VpcId": "string"}
+  },
   "AWS::RDS::DBCluster": {
     "primaryIdentifier": ["DBClusterIdentifier"],
     "readOnly": ["DBClusterArn", "DBClusterResourceId", "Endpoint", "Endpoint/Address", "Endpoint/Port", "ReadEndpoint", "ReadEndpoint/Address", "MasterUserSecret/SecretArn", "StorageEncryptionType", "StorageThroughput"],
     "writeOnly": ["ClusterScalabilityType", "DBInstanceParameterGroupName", "DeleteAutomatedBackups", "WithExpressConfiguration", "MasterUserAuthenticationType", "MasterUserPassword", "RestoreToTime", "RestoreType", "SnapshotIdentifier", "SourceDBClusterIdentifier", "SourceDbClusterResourceId", "SourceRegion", "UseLatestRestorableTime"],
     "types": {"AllocatedStorage": "integer", "AssociatedRoles": "array", "AutoMinorVersionUpgrade": "boolean", "AvailabilityZones": "array", "BacktrackWindow": "integer", "BackupRetentionPeriod": "integer", "ClusterScalabilityType": "string", "CopyTagsToSnapshot": "boolean", "DBClusterArn": "string", "DBClusterIdentifier": "string", "DBClusterInstanceClass": "string", "DBClusterParameterGroupName": "string", "DBClusterResourceId": "string", "DBInstanceParameterGroupName": "string", "DBSubnetGroupName": "string", "DBSystemId": "string", "DatabaseInsightsMode": "string", "DatabaseName": "string", "DeleteAutomatedBackups": "boolean", "DeletionProtection": "boolean", "Domain": "string", "DomainIAMRoleName": "string", "EnableCloudwatchLogsExports": "array", "EnableGlobalWriteForwarding": "boolean", "EnableHttpEndpoint": "boolean", "EnableIAMDatabaseAuthentication": "boolean", "EnableInternetAccessGateway": "boolean", "EnableLocalWriteForwarding": "boolean", "EnableVPCNetworking": "boolean", "Endpoint": "object", "Engine": "string", "EngineLifecycleSupport": "string", "EngineMode": "string", "EngineVersion": "string", "GlobalClusterIdentifier": "string", "Iops": "integer", "KmsKeyId": "string", "ManageMasterUserPassword": "boolean", "MasterUserAuthenticationType": "string", "MasterUserPassword": "string", "MasterUserSecret": "object", "MasterUsername": "string", "MonitoringInterval": "integer", "MonitoringRoleArn": "string", "NetworkType": "string", "PerformanceInsightsEnabled": "boolean", "PerformanceInsightsKmsKeyId": "string", "PerformanceInsightsRetentionPeriod": "integer", "Port": "integer", "PreferredBackupWindow": "string", "PreferredMaintenanceWindow": "string", "PubliclyAccessible": "boolean", "ReadEndpoint": "object", "ReplicationSourceIdentifier": "string", "RestoreToTime": "string", "RestoreType": "string", "ScalingConfiguration": "object", "ServerlessV2ScalingConfiguration": "object", "SnapshotIdentifier": "string", "SourceDBClusterIdentifier": "string", "SourceDbClusterResourceId": "string", "SourceRegion": "string", "StorageEncrypted": "boolean", "StorageEncryptionType": "string", "StorageThroughput": "integer", "StorageType": "string", "Tags": "array", "UseLatestRestorableTime": "boolean", "VpcSecurityGroupIds": "array", "WithExpressConfiguration": "boolean"}
+  },
+  "AWS::RDS::DBClusterEndpoint": {
+    "primaryIdentifier": ["DBClusterEndpointArn"],
+    "readOnly": ["DBClusterEndpointArn", "Endpoint", "DBClusterEndpointResourceIdentifier", "EndpointType", "Status"],
+    "required": ["DBClusterEndpointIdentifier", "DBClusterIdentifier", "CustomEndpointType"],
+    "types": {"CustomEndpointType": "string", "DBClusterEndpointArn": "string", "DBClusterEndpointIdentifier": "string", "DBClusterEndpointResourceIdentifier": "string", "DBClusterIdentifier": "string", "Endpoint": "string", "EndpointType": "string", "ExcludedMembers": "array", "StaticMembers": "array", "Status": "string", "Tags": "array"}
   },
   "AWS::RDS::DBClusterParameterGroup": {
     "primaryIdentifier": ["DBClusterParameterGroupName"],
@@ -1321,17 +1493,44 @@
     "required": ["DBProxyName", "EngineFamily", "RoleArn", "VpcSubnetIds"],
     "types": {"Auth": "array", "DBProxyArn": "string", "DBProxyName": "string", "DebugLogging": "boolean", "DefaultAuthScheme": "string", "Endpoint": "string", "EndpointNetworkType": "string", "EngineFamily": "string", "IdleClientTimeout": "integer", "RequireTLS": "boolean", "RoleArn": "string", "Tags": "array", "TargetConnectionNetworkType": "string", "VpcId": "string", "VpcSecurityGroupIds": "array", "VpcSubnetIds": "array"}
   },
+  "AWS::RDS::DBProxyEndpoint": {
+    "primaryIdentifier": ["DBProxyEndpointName"],
+    "readOnly": ["DBProxyEndpointArn", "Endpoint", "VpcId", "IsDefault"],
+    "required": ["DBProxyName", "DBProxyEndpointName", "VpcSubnetIds"],
+    "types": {"DBProxyEndpointArn": "string", "DBProxyEndpointName": "string", "DBProxyName": "string", "Endpoint": "string", "EndpointNetworkType": "string", "IsDefault": "boolean", "Tags": "array", "TargetRole": "string", "VpcId": "string", "VpcSecurityGroupIds": "array", "VpcSubnetIds": "array"}
+  },
   "AWS::RDS::DBProxyTargetGroup": {
     "primaryIdentifier": ["TargetGroupArn"],
     "readOnly": ["TargetGroupArn"],
     "required": ["DBProxyName", "TargetGroupName"],
     "types": {"ConnectionPoolConfigurationInfo": "object", "DBClusterIdentifiers": "array", "DBInstanceIdentifiers": "array", "DBProxyName": "string", "Tags": "array", "TargetGroupArn": "string", "TargetGroupName": "string"}
   },
+  "AWS::RDS::DBSnapshot": {
+    "primaryIdentifier": ["DBSnapshotArn"],
+    "readOnly": ["DBSnapshotArn", "Engine", "EngineVersion", "AllocatedStorage", "Status", "Port", "AvailabilityZone", "VpcId", "InstanceCreateTime", "MasterUsername", "SnapshotType", "Iops", "OptionGroupName", "SnapshotCreateTime", "Encrypted", "KmsKeyId", "StorageType", "LicenseModel", "IAMDatabaseAuthenticationEnabled", "DbiResourceId", "OriginalSnapshotCreateTime", "StorageThroughput"],
+    "required": ["DBSnapshotIdentifier", "DBInstanceIdentifier"],
+    "types": {"AllocatedStorage": "integer", "AvailabilityZone": "string", "DBInstanceIdentifier": "string", "DBSnapshotArn": "string", "DBSnapshotIdentifier": "string", "DbiResourceId": "string", "Encrypted": "boolean", "Engine": "string", "EngineVersion": "string", "IAMDatabaseAuthenticationEnabled": "boolean", "InstanceCreateTime": "string", "Iops": "integer", "KmsKeyId": "string", "LicenseModel": "string", "MasterUsername": "string", "OptionGroupName": "string", "OriginalSnapshotCreateTime": "string", "Port": "integer", "SnapshotCreateTime": "string", "SnapshotType": "string", "Status": "string", "StorageThroughput": "integer", "StorageType": "string", "Tags": "array", "VpcId": "string"}
+  },
   "AWS::RDS::DBSubnetGroup": {
     "primaryIdentifier": ["DBSubnetGroupName"],
     "readOnly": ["DBSubnetGroupArn"],
     "required": ["DBSubnetGroupDescription", "SubnetIds"],
     "types": {"DBSubnetGroupArn": "string", "DBSubnetGroupDescription": "string", "DBSubnetGroupName": "string", "SubnetIds": "array", "Tags": "array"}
+  },
+  "AWS::RDS::EventSubscription": {
+    "primaryIdentifier": ["SubscriptionName"],
+    "required": ["SnsTopicArn"],
+    "types": {"Enabled": "boolean", "EventCategories": "array", "SnsTopicArn": "string", "SourceIds": "array", "SourceType": "string", "SubscriptionName": "string", "Tags": "array"}
+  },
+  "AWS::RDS::GlobalCluster": {
+    "primaryIdentifier": ["GlobalClusterIdentifier"],
+    "readOnly": ["GlobalEndpoint"],
+    "types": {"DeletionProtection": "boolean", "Engine": "string", "EngineLifecycleSupport": "string", "EngineVersion": "string", "GlobalClusterIdentifier": "string", "GlobalEndpoint": "object", "SourceDBClusterIdentifier": "string", "StorageEncrypted": "boolean", "Tags": "array"}
+  },
+  "AWS::RDS::OptionGroup": {
+    "primaryIdentifier": ["OptionGroupName"],
+    "required": ["EngineName", "MajorEngineVersion", "OptionGroupDescription"],
+    "types": {"EngineName": "string", "MajorEngineVersion": "string", "OptionConfigurations": "array", "OptionGroupDescription": "string", "OptionGroupName": "string", "Tags": "array"}
   },
   "AWS::Redshift::Cluster": {
     "primaryIdentifier": ["ClusterIdentifier"],

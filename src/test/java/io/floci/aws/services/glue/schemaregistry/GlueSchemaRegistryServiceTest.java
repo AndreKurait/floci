@@ -987,6 +987,22 @@ class GlueSchemaRegistryServiceTest {
     }
 
     @Test
+    void deleteSchemaVersionsRemovesTheLatestVersion() {
+        preCreateRegistry();
+        service.createSchema(new RegistryId("reg", null), "a", "AVRO", "BACKWARD", null, AVRO_V1, null, REGION);
+        SchemaId schema = new SchemaId("reg", "a", null);
+        service.registerSchemaVersion(schema, AVRO_V2_BACKWARD_OK, REGION);
+
+        assertEquals(List.of(new GlueSchemaRegistryService.VersionDeletionResult(2L, null, null)),
+                service.deleteSchemaVersions(schema, "2", REGION));
+
+        assertEquals(List.of(1L), service.listSchemaVersions(schema, REGION).stream()
+                .map(SchemaVersion::getVersionNumber).toList());
+        assertEquals(1L, service.getSchema(schema, REGION).getLatestSchemaVersion());
+        assertEquals(3L, service.registerSchemaVersion(schema, AVRO_V2_BACKWARD_OK, REGION).getVersionNumber());
+    }
+
+    @Test
     void deleteSchemaVersionsParsesRanges() {
         preCreateRegistry();
         service.createSchema(new RegistryId("reg", null), "a", "AVRO", "NONE", null, AVRO_V1, null, REGION);
@@ -1053,7 +1069,7 @@ class GlueSchemaRegistryServiceTest {
 
         List<GlueSchemaRegistryService.VersionDeletionResult> results = service.deleteSchemaVersions(new SchemaId("reg", "a", null), "1,99", REGION);
         assertEquals(2, results.size());
-        // Version 1 is the latest and only — cannot delete (latest constraint).
+        // Version 1 stays, as it is the checkpoint.
         assertEquals(99L, results.get(1).versionNumber());
         assertNotNull(results.get(1).errorCode());
     }

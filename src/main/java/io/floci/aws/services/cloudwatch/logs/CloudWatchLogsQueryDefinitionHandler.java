@@ -26,29 +26,13 @@ class CloudWatchLogsQueryDefinitionHandler {
     Response handle(String action, JsonNode request, String region) {
         CloudWatchLogsRequestShapes.check(action, request);
         return switch (action) {
-            case "PutQueryDefinition" -> put(request, region);
+            case "PutQueryDefinition" -> Response.ok(mapper.createObjectNode().put("queryDefinitionId",
+                    service.putQueryDefinition(requested(request), region))).build();
             case "DescribeQueryDefinitions" -> describe(request, region);
             case "DeleteQueryDefinition" -> Response.ok(mapper.createObjectNode().put("success",
                     service.deleteQueryDefinition(text(request, "queryDefinitionId"), region))).build();
             default -> throw new IllegalStateException("Not a query definition action: " + action);
         };
-    }
-
-    private Response put(JsonNode request, String region) {
-        List<String> groups = new ArrayList<>();
-        for (JsonNode group : request.path("logGroupNames")) {
-            groups.add(group.stringValue(null));
-        }
-        List<QueryParameter> parameters = new ArrayList<>();
-        for (JsonNode parameter : request.path("parameters")) {
-            parameters.add(new QueryParameter(text(parameter, "name"), text(parameter, "defaultValue"),
-                    text(parameter, "description")));
-        }
-        QueryDefinition definition = new QueryDefinition(text(request, "queryDefinitionId"), text(request, "name"),
-                text(request, "queryString"), groups, text(request, "queryLanguage"), parameters, 0,
-                text(request, "clientToken"));
-        return Response.ok(mapper.createObjectNode().put("queryDefinitionId",
-                service.putQueryDefinition(definition, region))).build();
     }
 
     private Response describe(JsonNode request, String region) {
@@ -82,6 +66,22 @@ class CloudWatchLogsQueryDefinitionHandler {
             response.put("nextToken", page.nextToken());
         }
         return Response.ok(response).build();
+    }
+
+    /** The definition a PutQueryDefinition request asks for. */
+    static QueryDefinition requested(JsonNode request) {
+        List<String> groups = new ArrayList<>();
+        for (JsonNode group : request.path("logGroupNames")) {
+            groups.add(group.stringValue(null));
+        }
+        List<QueryParameter> parameters = new ArrayList<>();
+        for (JsonNode parameter : request.path("parameters")) {
+            parameters.add(new QueryParameter(text(parameter, "name"), text(parameter, "defaultValue"),
+                    text(parameter, "description")));
+        }
+        return new QueryDefinition(text(request, "queryDefinitionId"), text(request, "name"),
+                text(request, "queryString"), groups, text(request, "queryLanguage"), parameters, 0,
+                text(request, "clientToken"));
     }
 
     private static String text(JsonNode request, String field) {
