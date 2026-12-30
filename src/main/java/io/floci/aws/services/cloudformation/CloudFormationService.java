@@ -2802,7 +2802,7 @@ public class CloudFormationService implements ResourceProvider {
      * and attributes the update started from ({@code previous}). The preview cannot see this for a
      * resource the update itself changed after the preview was computed. A value that cannot be
      * resolved, or a previous deployment that is not known ({@code previous} null), is no evidence
-     * of a change.
+     * of a change, and what the other properties read is not asked.
      */
     private static boolean resolvedCreateOnlyChanged(String resourceType, String logicalId, JsonNode priorProps,
                                                      JsonNode props, CloudFormationTemplateEngine current,
@@ -2819,15 +2819,27 @@ public class CloudFormationService implements ResourceProvider {
         if (!dynamic) {
             return false;
         }
-        try {
-            return CfnCreateOnlyProperties.createOnlyValueChanged(resourceType,
-                    previous.resolveNodeOmittingNoValue(priorProps),
-                    current.resolveNodeOmittingNoValue(props));
-        } catch (RuntimeException e) {
-            LOG.warnv("Resolved create-only values of {0} ({1}) could not be compared; the update adds no "
-                    + "replacement beyond the engine''s own decision: {2}", logicalId, resourceType, e.getMessage());
-            return false;
+        boolean changed = false;
+        for (String property : CfnCreateOnlyProperties.replacementProperties(resourceType)) {
+            try {
+                changed |= CfnCreateOnlyProperties.createOnlyValueChanged(resourceType,
+                        previous.resolveNodeOmittingNoValue(only(property, priorProps)),
+                        current.resolveNodeOmittingNoValue(only(property, props)), property);
+            } catch (RuntimeException e) {
+                LOG.warnv("Resolved create-only values of {0} ({1}) at {2} could not be compared; the update adds no "
+                        + "replacement for them beyond the engine''s own decision: {3}", logicalId, resourceType,
+                        property, e.getMessage());
+            }
         }
+        return changed;
+    }
+
+    private static ObjectNode only(String property, JsonNode props) {
+        ObjectNode one = JsonNodeFactory.instance.objectNode();
+        if (props.has(property)) {
+            one.set(property, props.get(property));
+        }
+        return one;
     }
 
     private boolean requiresReplacement(String resourceType, JsonNode oldProps, JsonNode newProps,

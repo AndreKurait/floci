@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudformation.SsmParameterTestSupport.deleteParameter;
 import static io.floci.aws.services.cloudformation.SsmParameterTestSupport.putParameter;
 import static io.floci.aws.testing.CfnRequests.cfn;
 import static io.floci.aws.testing.CfnRequests.physicalIdUnauthenticated;
@@ -26,6 +27,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * Covers three ways {@code computeChangeSetChanges} previously misreported a change set's diff:
@@ -1320,6 +1322,24 @@ class CloudFormationChangeSetDiffIntegrationTest {
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
         assertEquals(kept, gateway.equals(physicalIdUnauthenticated(stackName, "R")));
+    }
+
+    @Test
+    void aCreateOnlyValueReplacesAlsoWhereAnotherPropertyReadWhatIsGone() {
+        String stackName = "cs-diff-gone-description";
+        stacksToDelete.add(stackName);
+        String type = "AWS::EC2::TransitGateway";
+        putParameter(stackName);
+        createStack(stackName, template(type, READS_ASN + ",\"Description\":\"{{resolve:ssm:" + stackName + "}}\"",
+                ASN.formatted("64512")));
+        String gateway = physicalIdUnauthenticated(stackName, "R");
+        deleteParameter(stackName);
+
+        String next = template(type, READS_ASN + ",\"Description\":\"new\"", ASN.formatted("64514"));
+        cfn("UpdateStack", stackName).formParam("TemplateBody", next).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+
+        assertNotEquals(gateway, physicalIdUnauthenticated(stackName, "R"));
     }
 
     /** ResourceChange.Scope and Details are documented "for the Modify action" only. */

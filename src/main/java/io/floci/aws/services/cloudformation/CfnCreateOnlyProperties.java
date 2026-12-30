@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Registry of schema-defined createOnlyProperties for CloudFormation resource types.
@@ -87,6 +88,12 @@ public final class CfnCreateOnlyProperties {
         Set<String> pointers = new HashSet<>(schemaPointers);
         pointers.addAll(conditionalPointers);
         return pointers;
+    }
+
+    /** The top-level properties with a pointer of {@link #replacementPointers} at or under them. */
+    static Set<String> replacementProperties(String resourceType) {
+        return replacementPointers(resourceType).stream().map(pointer -> pointer.split("/")[0])
+                .collect(Collectors.toSet());
     }
 
     /** True when the registry table has an entry for the type, so its pointers are authoritative. */
