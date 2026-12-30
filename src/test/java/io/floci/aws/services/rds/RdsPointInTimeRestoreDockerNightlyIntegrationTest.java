@@ -14,6 +14,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
@@ -28,6 +30,7 @@ import static io.restassured.RestAssured.given;
 import static io.restassured.http.ContentType.URLENC;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -187,8 +190,9 @@ class RdsPointInTimeRestoreDockerNightlyIntegrationTest {
         }
     }
 
-    @Test
-    void aDeletedInstanceRestoresFromTheBackupItKeptWithItsData() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aDeletedInstanceRestoresFromTheBackupItKeptWithItsData(boolean stopped) throws Exception {
         String suffix = Long.toString(System.nanoTime(), 36);
         String source = "pitr-kept-" + suffix;
         String target = "pitr-back-" + suffix;
@@ -206,6 +210,10 @@ class RdsPointInTimeRestoreDockerNightlyIntegrationTest {
         DbInstance sourceInstance = rdsService.getDbInstance(source);
         psql(sourceInstance.getContainerId(), "CREATE TABLE marker(v text); INSERT INTO marker VALUES ('kept-row');");
         String dbiResourceId = sourceInstance.getDbiResourceId();
+        if (stopped) {
+            query("StopDBInstance").formParam("DBInstanceIdentifier", source).when().post("/").then().statusCode(200);
+            assertNull(rdsService.getDbInstance(source).getContainerId());
+        }
 
         // The source's container goes with the delete, so the restore can only copy what the
         // retained backup saved.
@@ -227,6 +235,46 @@ class RdsPointInTimeRestoreDockerNightlyIntegrationTest {
         query("DeleteDBInstance").formParam("DBInstanceIdentifier", target)
                 .when().post("/").then().statusCode(200);
         query("DeleteDBInstanceAutomatedBackup").formParam("DbiResourceId", dbiResourceId)
+                .when().post("/").then().statusCode(200);
+    }
+
+    @Test
+    void aClusterDeletedWhileStoppedRestoresFromTheBackupItKeptWithItsData() throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String source = "pitr-ckept-" + suffix;
+        String target = "pitr-cback-" + suffix;
+        query("CreateDBCluster")
+                .formParam("DBClusterIdentifier", source)
+                .formParam("Engine", "aurora-postgresql")
+                .formParam("EngineVersion", "16.3")
+                .formParam("MasterUsername", "admin")
+                .formParam("MasterUserPassword", "password123")
+                .formParam("DatabaseName", "appdb")
+        .when().post("/").then().statusCode(200);
+        waitForCluster(source);
+        DbCluster sourceCluster = rdsService.getDbCluster(source);
+        psql(sourceCluster.getContainerId(), "CREATE TABLE marker(v text); INSERT INTO marker VALUES ('kept-row');");
+        String resourceId = sourceCluster.getDbClusterResourceId();
+        query("StopDBCluster").formParam("DBClusterIdentifier", source).when().post("/").then().statusCode(200);
+        assertNull(rdsService.getDbCluster(source).getContainerId());
+
+        query("DeleteDBCluster")
+                .formParam("DBClusterIdentifier", source)
+                .formParam("SkipFinalSnapshot", "true")
+                .formParam("DeleteAutomatedBackups", "false")
+        .when().post("/").then().statusCode(200);
+        query("RestoreDBClusterToPointInTime")
+                .formParam("DBClusterIdentifier", target)
+                .formParam("SourceDbClusterResourceId", resourceId)
+                .formParam("UseLatestRestorableTime", "true")
+        .when().post("/").then().statusCode(200);
+        waitForCluster(target);
+        assertEquals("kept-row", psql(rdsService.getDbCluster(target).getContainerId(),
+                "SELECT v FROM marker;").trim());
+
+        query("DeleteDBCluster").formParam("DBClusterIdentifier", target).formParam("SkipFinalSnapshot", "true")
+                .when().post("/").then().statusCode(200);
+        query("DeleteDBClusterAutomatedBackup").formParam("DbClusterResourceId", resourceId)
                 .when().post("/").then().statusCode(200);
     }
 

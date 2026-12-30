@@ -109,6 +109,12 @@ public class DbInstance {
     private String containerStorageResourceId;
     // Legacy records default to protected: only a confirmed never-started backend may change versions.
     private boolean backendNeverStarted;
+    /**
+     * Whether the first start of its database failed, as where its server refuses the parameter group, and it had no
+     * later one that worked or failed in another way than for the parameter group. Its volume may then have the
+     * engine's own files, which tie it to the engine version, but nobody was ever connected to write to it.
+     */
+    private boolean backendRefusedFirstStart;
     private boolean backendCleanupRequired;
     // An accepted deletion while Docker is starting must keep its backup choice across a restart.
     private Boolean deleteAutomatedBackupsAfterStart;
@@ -345,6 +351,11 @@ public class DbInstance {
     public boolean isBackendNeverStarted() { return backendNeverStarted; }
     public void setBackendNeverStarted(boolean backendNeverStarted) {
         this.backendNeverStarted = backendNeverStarted;
+    }
+
+    public boolean isBackendRefusedFirstStart() { return backendRefusedFirstStart; }
+    public void setBackendRefusedFirstStart(boolean backendRefusedFirstStart) {
+        this.backendRefusedFirstStart = backendRefusedFirstStart;
     }
 
     public Boolean getDeleteAutomatedBackupsAfterStart() { return deleteAutomatedBackupsAfterStart; }
