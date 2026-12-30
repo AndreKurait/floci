@@ -6174,9 +6174,10 @@ public class CloudFormationService implements ResourceProvider {
             Stack stack,
             String region,
             boolean isCreate,
-            List<StackResource> failedResources,
+            List<StackResource> collected,
             StackUpdateSnapshot previousState,
             Set<String> attemptedResourceIds, RollbackDeployment deployment) {
+        List<StackResource> failedResources = inOrderOfTheirEvents(stack, collected);
         for (StackResource failed : failedResources) {
             LOG.warnv("Stack {0} resource {1} failed: {2}", stack.getStackName(),
                     failed.getLogicalId(), failed.getStatusReason());
@@ -6331,6 +6332,24 @@ public class CloudFormationService implements ResourceProvider {
     private static String completedReason(Stack stack) {
         return isExpress(stack) ? "Stack operation completed using Express Mode. Resources may continue becoming "
                 + "available in the background." : null;
+    }
+
+    /**
+     * The failed resources in the order of their events. Two that fail at once can end in the other order than they
+     * recorded their failure, and {@link #failureCause} reads the events.
+     */
+    static List<StackResource> inOrderOfTheirEvents(Stack stack, List<StackResource> failedResources) {
+        Map<String, Integer> failedAt = new HashMap<>();
+        List<StackEvent> events = stack.eventsSnapshot();
+        for (int i = 0; i < events.size(); i++) {
+            String status = events.get(i).getResourceStatus();
+            if ("CREATE_FAILED".equals(status) || "UPDATE_FAILED".equals(status)) {
+                failedAt.put(events.get(i).getLogicalResourceId(), i);
+            }
+        }
+        return failedResources.stream()
+                .sorted(Comparator.comparingInt(failed -> failedAt.getOrDefault(failed.getLogicalId(), events.size())))
+                .toList();
     }
 
     /**
