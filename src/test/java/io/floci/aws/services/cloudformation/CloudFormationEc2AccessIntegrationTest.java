@@ -746,6 +746,53 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         assertEquals(second, tableOf(gateway));
     }
 
+    /** The template names the subnet, and EC2 is asked to replace the association it has, which says whose it is. */
+    @Test
+    void aSubnetGetsAnotherNetworkAclOnlyByWhoMayGiveItThat() {
+        String replace = "ec2:ReplaceNetworkAclAssociation";
+        String vpc = ec2.createVpc(request -> request.cidrBlock("10.13.0.0/16")).vpc().vpcId();
+        String subnet = subnet(vpc, "10.13.1.0/24", "us-east-1a");
+        String on = arn("subnet/" + subnet);
+        String standard = aclOf(subnet);
+        String first = networkAcl(vpc);
+        String second = networkAcl(vpc);
+        String template = resource("AWS::EC2::SubnetNetworkAclAssociation", "\"SubnetId\":\"" + subnet
+                + "\",\"NetworkAclId\":\"%s\"");
+        for (String linked : List.of(on, arn("network-acl/" + first))) {
+            assertCreateRefused(deployer(allow(replace), statement("Deny", replace, linked)),
+                    template.formatted(first), replace, linked);
+            deleteStack(root);
+            assertEquals(standard, aclOf(subnet));
+        }
+        String subnetMoved = statement("Allow", replace, on);
+        String toFirst = statement("Allow", replace, arn("network-acl/" + first));
+        String toSecond = statement("Allow", replace, arn("network-acl/" + second));
+        deploy("CreateStack", deployer(subnetMoved, toFirst), template.formatted(first), "CREATE_COMPLETE");
+
+        for (String linked : List.of(on, arn("network-acl/" + second))) {
+            assertUpdateRefused(template.formatted(second), replace, allow(replace),
+                    statement("Deny", replace, linked));
+            assertEquals(first, aclOf(subnet));
+        }
+        deploy("UpdateStack", deployer(subnetMoved, toSecond), withRefusedTopic(template.formatted(second)),
+                "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + replace + " on resource: "
+                + arn("network-acl/" + first)));
+        assertEquals(second, aclOf(subnet));
+        cfn("ContinueUpdateRollback", deployer(subnetMoved, toFirst)).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        assertEquals(first, aclOf(subnet));
+    }
+
+    private String aclOf(String subnet) {
+        return ec2.describeNetworkAcls(request -> request.filters(filter("association.subnet-id", subnet)))
+                .networkAcls().getFirst().networkAclId();
+    }
+
+    private String networkAcl(String vpc) {
+        return ec2.createNetworkAcl(request -> request.vpcId(vpc)).networkAcl().networkAclId();
+    }
+
     private String tableOf(String gateway) {
         return ec2.describeRouteTables(request -> request.filters(filter("association.gateway-id", gateway)))
                 .routeTables().getFirst().routeTableId();
