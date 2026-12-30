@@ -8,6 +8,7 @@ import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Ports;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -22,9 +23,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -80,6 +84,9 @@ class RdsContainerManagerPostgresTest {
     private String untrustedContainerId;
     private String definerContainerId;
     private String rotationContainerId;
+    private String triggersContainerId;
+    private String scriptsContainerId;
+    private String filesContainerId;
 
     @BeforeAll
     void setUp() {
@@ -106,6 +113,9 @@ class RdsContainerManagerPostgresTest {
         removeContainer(untrustedContainerId);
         removeContainer(definerContainerId);
         removeContainer(rotationContainerId);
+        removeContainer(triggersContainerId);
+        removeContainer(scriptsContainerId);
+        removeContainer(filesContainerId);
         if (dockerClient != null) {
             try {
                 dockerClient.close();
@@ -460,6 +470,148 @@ class RdsContainerManagerPostgresTest {
                 List.of("PGPASSWORD=" + MASTER_PASSWORD), 30).exitCode(), "The old password still logs in");
     }
 
+    /**
+     * A restore makes the bootstrap superuser of an earlier backend an RDS master, who keeps his event triggers. One
+     * enabled for every session fires in those that ask for none too, from version 17 on at the sign-in.
+     */
+    @Test
+    void theEventTriggersOfAFormerSuperuserFireInTheSessionsOfUsersAlone() throws Exception {
+        String image = "postgres:17-alpine";
+        dockerClient.pullImageCmd(image).start().awaitCompletion(120, TimeUnit.SECONDS);
+        triggersContainerId = startPostgresContainer("floci-test-pg-triggers", image);
+        waitForPostgresReady(triggersContainerId, MASTER_USER, DB_NAME, 60);
+        execPsql(triggersContainerId, MASTER_USER, DB_NAME, "CREATE ROLE former SUPERUSER LOGIN;"
+                + "ALTER DATABASE " + DB_NAME + " SET default_transaction_isolation = 'repeatable read';"
+                + "GRANT CREATE ON SCHEMA public TO former; CREATE TABLE fired(by text, event text);"
+                + "GRANT ALL ON fired TO PUBLIC");
+        execPsql(triggersContainerId, "former", DB_NAME, "CREATE FUNCTION watch() RETURNS event_trigger"
+                + " LANGUAGE plpgsql AS $$ BEGIN INSERT INTO public.fired VALUES (current_user, tg_event); END $$;"
+                + "CREATE EVENT TRIGGER plain ON ddl_command_end EXECUTE FUNCTION watch();"
+                + "CREATE EVENT TRIGGER replica ON ddl_command_end EXECUTE FUNCTION watch();"
+                + "CREATE EVENT TRIGGER signin ON login EXECUTE FUNCTION watch();"
+                + "ALTER EVENT TRIGGER replica ENABLE REPLICA; ALTER EVENT TRIGGER signin ENABLE ALWAYS");
+        execPsql(triggersContainerId, MASTER_USER, DB_NAME, "ALTER ROLE former NOSUPERUSER");
+        assertEquals("login\n", queryPsql(triggersContainerId, "former", DB_NAME,
+                "SELECT DISTINCT event FROM fired WHERE by = '" + MASTER_USER + "'"), "what must not go on");
+        execPsql(triggersContainerId, "former", DB_NAME, "DELETE FROM fired");
+
+        for (int run = 0; run < 2; run++) {
+            asFloci(triggersContainerId, " -c event_triggers=off", "sh", "-c",
+                    RdsContainerManager.postgresDatabaseFunctionsScript(), "sh", MASTER_USER);
+        }
+        asFloci(triggersContainerId, "", "psql", "-v", "ON_ERROR_STOP=1", "-U", MASTER_USER, "-d", DB_NAME, "-c",
+                "CREATE TABLE public.of_floci(a int)");
+
+        assertEquals("plain:admin:O|replica:admin:D|signin:admin:O", asFloci(triggersContainerId, "", "psql", "-U",
+                MASTER_USER, "-d", DB_NAME, "-tAc", "SELECT string_agg(evtname || ':' || evtowner::regrole || ':' || evtenabled::text, '|'"
+                        + " ORDER BY evtname) FROM pg_event_trigger WHERE evtname !~ '^floci_'").trim());
+        execPsql(triggersContainerId, "former", DB_NAME, "CREATE TABLE of_former(a int)");
+        assertEquals("former:ddl_command_end|former:login", queryPsql(triggersContainerId, "former", DB_NAME,
+                "SELECT string_agg(DISTINCT by || ':' || event, '|') FROM fired").trim());
+        assertRefused(triggersContainerId, "former", DB_NAME, "ALTER EVENT TRIGGER plain DISABLE",
+                "ERROR:  must be owner of event trigger plain");
+        execPsql(triggersContainerId, "former", DB_NAME, "DROP FUNCTION watch() CASCADE");
+        assertEquals("0", queryPsql(triggersContainerId, "former", DB_NAME,
+                "SELECT count(*) FROM pg_event_trigger WHERE evtname !~ '^floci_'").trim());
+    }
+
+    /**
+     * Before version 16 a role with CREATEROLE may grant every role that is no superuser. A routine and a view that
+     * belong to such a role have its rights.
+     */
+    @Test
+    void noRoleButTheSuperuserGetsTheRolesThatReachTheServersFiles() throws Exception {
+        String image = "postgres:15-alpine";
+        dockerClient.pullImageCmd(image).start().awaitCompletion(120, TimeUnit.SECONDS);
+        filesContainerId = startPostgresContainer("floci-test-pg-files", image);
+        waitForPostgresReady(filesContainerId, MASTER_USER, DB_NAME, 60);
+        execPsql(filesContainerId, MASTER_USER, DB_NAME, "CREATE ROLE rds_superuser;"
+                + "CREATE ROLE master LOGIN CREATEROLE; GRANT rds_superuser TO master;"
+                + "ALTER DATABASE " + DB_NAME + " SET default_transaction_isolation = 'serializable';"
+                + "GRANT CREATE ON SCHEMA public TO PUBLIC");
+        execPsql(filesContainerId, "master", DB_NAME, "GRANT pg_execute_server_program TO master;"
+                + "CREATE ROLE gone CREATEROLE; GRANT gone TO master; CREATE ROLE reader LOGIN; SET ROLE gone;"
+                + "GRANT pg_read_server_files TO reader; RESET ROLE; DROP ROLE gone");
+        execPsql(filesContainerId, "master", DB_NAME, "CREATE FUNCTION run(\"an arg\" int) RETURNS void"
+                + " LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN COPY (SELECT 1) TO PROGRAM 'cat > /dev/null'; END $$;"
+                + "CREATE VIEW \"All roles\" AS SELECT rolname FROM pg_authid;"
+                + "ALTER FUNCTION run(int) OWNER TO pg_execute_server_program;"
+                + "ALTER VIEW \"All roles\" OWNER TO pg_execute_server_program");
+        execPsql(filesContainerId, "master", DB_NAME, "SELECT run(1)");
+
+        for (int run = 0; run < 2; run++) {
+            execPsql(filesContainerId, MASTER_USER, DB_NAME, RdsContainerManager.postgresServerFileRolesSql());
+            ContainerExec.Result databases = exec(filesContainerId, new String[]{"sh", "-c",
+                    RdsContainerManager.postgresDatabaseFunctionsScript(), "sh", MASTER_USER}, 60);
+            assertEquals(0, databases.exitCode(), databases.stderr());
+        }
+
+        assertEquals("0", queryPsql(filesContainerId, MASTER_USER, DB_NAME, "SELECT count(*) FROM pg_auth_members "
+                + "WHERE roleid::regrole::text LIKE '%server%'").trim());
+        String program = "ERROR:  must be superuser or ";
+        assertRefused(filesContainerId, "master", DB_NAME, "COPY (SELECT 1) TO PROGRAM 'cat > /dev/null'", program);
+        assertRefused(filesContainerId, "master", DB_NAME, "SELECT run(1)", program);
+        assertRefused(filesContainerId, "master", DB_NAME, "TABLE \"All roles\"",
+                "ERROR:  permission denied for table pg_authid");
+        execPsql(filesContainerId, "master", DB_NAME, "DROP FUNCTION run(int); DROP VIEW \"All roles\"");
+        for (String role : List.of("pg_execute_server_program", "pg_read_server_files", "pg_write_server_files")) {
+            assertRefused(filesContainerId, "master", DB_NAME, "GRANT " + role + " TO master",
+                    "ERROR:  must be superuser to alter superusers");
+            assertRefused(filesContainerId, "master", DB_NAME, "SET ROLE " + role, "ERROR:  permission denied");
+        }
+    }
+
+    /**
+     * PostgreSQL runs the script as the bootstrap superuser. The trigger {@code start} fires behind Floci's own and
+     * resets the session, which must not bring it back into the script.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"postgres:13-alpine", "postgres:17-alpine"})
+    void noEventTriggerOfAFormerSuperuserRunsInTheScriptOfAnExtension(String image) throws Exception {
+        dockerClient.pullImageCmd(image).start().awaitCompletion(120, TimeUnit.SECONDS);
+        scriptsContainerId = startPostgresContainer("floci-test-pg-scripts", image);
+        waitForPostgresReady(scriptsContainerId, MASTER_USER, DB_NAME, 60);
+        execPsql(scriptsContainerId, MASTER_USER, DB_NAME, "CREATE ROLE rds_superuser;"
+                + "CREATE ROLE former SUPERUSER LOGIN; GRANT rds_superuser TO former;"
+                + "GRANT CREATE ON SCHEMA public TO former; CREATE TABLE fired(by text, event text, tag text);"
+                + "GRANT ALL ON fired TO PUBLIC");
+        execPsql(scriptsContainerId, "former", DB_NAME, "CREATE FUNCTION watch() RETURNS event_trigger"
+                + " LANGUAGE plpgsql AS $$ BEGIN INSERT INTO public.fired VALUES (current_user, tg_event, tg_tag);"
+                + " IF EXISTS (SELECT FROM pg_event_trigger WHERE evtenabled = 'R') THEN RESET ALL; END IF; END $$;"
+                + "CREATE EVENT TRIGGER start ON ddl_command_start EXECUTE FUNCTION watch();"
+                + "CREATE EVENT TRIGGER stop ON ddl_command_end EXECUTE FUNCTION watch();"
+                + "CREATE EVENT TRIGGER never ON ddl_command_end EXECUTE FUNCTION watch();"
+                + "ALTER EVENT TRIGGER never DISABLE");
+        execPsql(scriptsContainerId, MASTER_USER, DB_NAME, "ALTER ROLE former NOSUPERUSER");
+        asFloci(scriptsContainerId, "", "sh", "-c", RdsContainerManager.postgresDatabaseFunctionsScript(), "sh",
+                MASTER_USER);
+        execPsql(scriptsContainerId, MASTER_USER, DB_NAME, "TRUNCATE fired");
+
+        execPsql(scriptsContainerId, "former", DB_NAME, "CREATE EXTENSION cube VERSION '1.2'");
+        execPsql(scriptsContainerId, "former", DB_NAME, "ALTER EXTENSION cube UPDATE");
+        assertRefused(scriptsContainerId, "former", DB_NAME, "CREATE EXTENSION file_fdw",
+                "ERROR:  permission denied to create extension \"file_fdw\"");
+        execPsql(scriptsContainerId, "former", DB_NAME, "CREATE TABLE of_former(a int)");
+
+        assertEquals("former:ddl_command_start:CREATE EXTENSION|former:ddl_command_start:ALTER EXTENSION"
+                        + "|former:ddl_command_start:CREATE TABLE|former:ddl_command_end:CREATE TABLE",
+                queryPsql(scriptsContainerId, MASTER_USER, DB_NAME,
+                        "SELECT string_agg(by || ':' || event || ':' || tag, '|' ORDER BY ctid) FROM fired").trim());
+        assertEquals("never:D|start:O|stop:O", queryPsql(scriptsContainerId, MASTER_USER, DB_NAME,
+                "SELECT string_agg(evtname || ':' || evtenabled::text, '|' ORDER BY evtname) FROM pg_event_trigger"
+                        + " WHERE evtname !~ '^floci_'").trim());
+    }
+
+    /** Runs {@code cmd} in the container with the settings of Floci's superuser sessions. */
+    private String asFloci(String containerId, String options, String... cmd) {
+        List<String> command = new ArrayList<>(List.of("env",
+                PostgresSuperuserSession.ENVIRONMENT_WITHOUT_TRIGGERS + options));
+        command.addAll(List.of(cmd));
+        ContainerExec.Result result = exec(containerId, command.toArray(String[]::new), 60);
+        assertEquals(0, result.exitCode(), result.stderr());
+        return result.stdout();
+    }
+
     private void assertRefused(String user, String sql, String error) {
         assertRefused(slotContainerId, user, DB_NAME, sql, error);
     }
@@ -472,10 +624,14 @@ class RdsContainerManagerPostgresTest {
     }
 
     private String startPostgresContainer(String name) {
+        return startPostgresContainer(name, IMAGE);
+    }
+
+    private String startPostgresContainer(String name, String image) {
         removeContainerByName(name);
 
         ExposedPort pgPort = ExposedPort.tcp(PG_PORT);
-        CreateContainerResponse container = dockerClient.createContainerCmd(IMAGE)
+        CreateContainerResponse container = dockerClient.createContainerCmd(image)
                 .withName(name)
                 .withExposedPorts(pgPort)
                 .withHostConfig(HostConfig.newHostConfig()

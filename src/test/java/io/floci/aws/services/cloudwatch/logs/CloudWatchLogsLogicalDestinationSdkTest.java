@@ -79,9 +79,9 @@ class CloudWatchLogsLogicalDestinationSdkTest {
         assertEquals(delivered, logs.records());
         assertEquals(filters, logs.filters());
         logs.receiver.putDestinationPolicy(request -> request.destinationName("first").accessPolicy("""
-                {"Statement":[{"Effect":"Allow","Principal":"*","Action":"logs:*","Resource":"*"},
+                {"Statement":[{"Effect":"Allow","Principal":{"AWS":"%1$s"},"Action":"logs:*","Resource":"*"},
                 {"Effect":"Deny","Principal":"*","Action":"logs:*","Resource":"*",
-                "Condition":{"UnknownOperator":{"aws:PrincipalAccount":"%s"}}}]}
+                "Condition":{"UnknownOperator":{"aws:PrincipalAccount":"%1$s"}}}]}
                 """.formatted(source.id())));
         List<Destination> unchanged = destinations();
         assertSubscriptionDenied(arn, "changed");

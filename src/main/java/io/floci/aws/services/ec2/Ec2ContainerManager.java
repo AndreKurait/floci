@@ -3438,35 +3438,52 @@ public class Ec2ContainerManager {
         return Optional.ofNullable(reason);
     }
 
-    /** Removes the device {@link #plugNetworkInterface} added, when there is one. */
-    public void unplugNetworkInterface(Instance instance, InstanceNetworkInterface eni) {
+    /**
+     * Removes the device {@link #plugNetworkInterface} added, when there is one.
+     *
+     * @return why the instance may still have the device; empty when it has none
+     */
+    public Optional<String> unplugNetworkInterface(Instance instance, InstanceNetworkInterface eni) {
         boolean recordedAttachment = eni.getSharedNetworkContainerId() != null;
         if (hotAttachBlocker(instance, eni, recordedAttachment) != null) {
-            return;
+            return Optional.empty();
         }
         try {
             String helper = networkContainerOf(instance);
             if (recordedAttachment && !helper.equals(eni.getSharedNetworkContainerId())) {
-                return;
+                return Optional.empty();
             }
             if (isolatedHotAttach()) {
                 String primary = primaryInterfaceId(instance);
                 Optional<String> device = Optional.empty();
                 if (primary != null) {
                     device = firewallManager.attachedDevice(primary, eni.getNetworkInterfaceId());
-                    firewallManager.detachDevice(primary, eni.getNetworkInterfaceId());
+                    try {
+                        firewallManager.detachDevice(primary, eni.getNetworkInterfaceId());
+                    } catch (RuntimeException failure) {
+                        // The rules close the device or the namespace; either way the device itself can go.
+                        LOG.warnv("Could not write the rules of EC2 instance {0} without interface {1}, whose device is"
+                                + " removed all the same: {2}", instance.getInstanceId(), eni.getNetworkInterfaceId(),
+                                failure.getMessage());
+                    }
                 }
                 removeProtectedDevice(instance, eni, helper, primary);
                 if (device.isPresent()) {
-                    unloadGuestIptables(helper, device.get());
+                    unloadGoneDevicesIptables(instance, helper, device.get());
                 }
             } else {
                 vpcNetworkManager.detachInterface(interfaceAccount(instance, eni), instance.getRegion(), eni.getVpcId(), networkContainerOf(instance),
                         eni.getPrivateIpAddress(), eni.getMacAddress());
             }
+            return Optional.empty();
+        } catch (NotFoundException gone) {
+            LOG.debugv("Interface {0} of EC2 instance {1} went with its container or network: {2}",
+                    eni.getNetworkInterfaceId(), instance.getInstanceId(), gone.getMessage());
+            return Optional.empty();
         } catch (RuntimeException failure) {
             LOG.warnv("Could not unplug interface {0} from EC2 instance {1}: {2}",
                     eni.getNetworkInterfaceId(), instance.getInstanceId(), failure.getMessage());
+            return Optional.of(String.valueOf(failure.getMessage()));
         }
     }
 
@@ -3549,6 +3566,16 @@ public class Ec2ContainerManager {
         }
     }
 
+    /** As above, for a detach: the next device of that name loads or unloads its rules first, so these may stay. */
+    private void unloadGoneDevicesIptables(Instance instance, String helper, String device) {
+        try {
+            unloadGuestIptables(helper, device);
+        } catch (RuntimeException failure) {
+            LOG.warnv("Could not take the rules of the removed device {0} from EC2 instance {1}: {2}", device,
+                    instance.getInstanceId(), failure.getMessage());
+        }
+    }
+
     private void runGuestIptables(String helper, String script, String done) {
         ContainerExec.Result result = firewallManager.runInNamespace(helper, script, 60);
         if (result.exitCode() != 0) {
@@ -3571,8 +3598,18 @@ public class Ec2ContainerManager {
             throw unconfirmed;
         } finally {
             if (settled && firewallManager != null && primary != null) {
-                firewallManager.settleDevices(primary, eni.getNetworkInterfaceId());
+                settleDevices(instance, eni, primary);
             }
+        }
+    }
+
+    /** The device is gone or stays closed by now, so a failure here says nothing about it. */
+    private void settleDevices(Instance instance, InstanceNetworkInterface eni, String primary) {
+        try {
+            firewallManager.settleDevices(primary, eni.getNetworkInterfaceId());
+        } catch (RuntimeException failure) {
+            LOG.warnv("Could not open EC2 instance {0} again after the end of interface {1}: {2}",
+                    instance.getInstanceId(), eni.getNetworkInterfaceId(), failure.getMessage());
         }
     }
 

@@ -763,6 +763,8 @@ public class CloudMapService implements StoredResourceArns {
                                             String healthFilter, Map<String, String> queryParameters,
                                             Map<String, String> optionalParameters,
                                             Integer maxResults, String region) {
+        refuseReservedFilter("QueryParameters", queryParameters);
+        refuseReservedFilter("OptionalParameters", optionalParameters);
         Service service = resolveService(namespaceName, serviceName, region);
         List<Instance> filtered = filterInstances(service.getId(), healthFilter, queryParameters, region);
         List<Instance> preferred = withAttributes(filtered, optionalParameters);
@@ -773,6 +775,15 @@ public class CloudMapService implements StoredResourceArns {
             filtered = filtered.subList(0, maxResults);
         }
         return new DiscoverResult(filtered, service.getRevision());
+    }
+
+    private static void refuseReservedFilter(String member, Map<String, String> filters) {
+        for (String key : filters.keySet()) {
+            if (key.startsWith("AWS_")) {
+                throw new AwsException("InvalidInput", "Request " + member + " contains invalid attribute: [" + key
+                        + "]. [aws_] prefix is reserved for AWS attributes.", 400);
+            }
+        }
     }
 
     public List<Instance> filterInstances(String serviceId, String healthFilter,

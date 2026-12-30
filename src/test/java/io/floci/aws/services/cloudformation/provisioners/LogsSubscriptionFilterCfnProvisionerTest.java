@@ -378,7 +378,7 @@ class LogsSubscriptionFilterCfnProvisionerTest {
         } else {
             SubscriptionFilter changed = filters.findSubscriptionFilter(GROUP, "filter", REGION).orElseThrow();
             changed.setFilterPattern("WARN");
-            filters.updateSubscriptionFilter(changed, REGION, result -> { });
+            filters.updateSubscriptionFilter(changed, REGION, false, result -> { });
             assertTrue(dispatcher.rollbackUpdate(failed, REGION, events::add));
             assertEquals("WARN", snapshot(GROUP, "filter").path("filterPattern").asString());
             assertFalse(events.stream().anyMatch(event -> event.getResourceStatus().startsWith("CREATE")));

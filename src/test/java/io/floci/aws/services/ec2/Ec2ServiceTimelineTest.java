@@ -7,6 +7,7 @@ import io.floci.aws.services.ec2.model.SpotPrice;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.ManualClock;
+import io.vertx.core.json.JsonObject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -76,6 +77,29 @@ class Ec2ServiceTimelineTest {
     }
 
     @Test
+    void aStartMovesTheLaunchTimeAndPendingTimeButNotTheInterfacesAttachTime() {
+        Instance instance = launch();
+        String id = instance.getInstanceId();
+        String attached = attachTime(id);
+        clock.advance(Duration.ofMinutes(5));
+        service.stopInstances(REGION, List.of(id), false);
+        assertEquals(START, described(id).getLaunchTime(), "a stop is no launch");
+
+        clock.advance(Duration.ofMinutes(5));
+        service.startInstances(REGION, List.of(id));
+
+        Instant restarted = START.plus(Duration.ofMinutes(10));
+        assertEquals(restarted, described(id).getLaunchTime());
+        assertEquals("2031-03-04T05:16:07Z", new JsonObject(Ec2MetadataServer.instanceIdentityDocument(
+                described(id), Ec2ServiceFixtures.ACCOUNT, "us-east-1a")).getString("pendingTime"));
+        assertEquals(attached, attachTime(id));
+
+        clock.advance(Duration.ofMinutes(5));
+        service.startInstances(REGION, List.of(id));
+        assertEquals(restarted, described(id).getLaunchTime(), "a start of a running instance launches nothing");
+    }
+
+    @Test
     void spotPriceHistoryStartingAfterNowIsEmptyAndStartingNowIsNot() {
         List<SpotPrice> future = spotPrices(START.plusMillis(1));
         assertThat(future, is(empty()));
@@ -110,6 +134,16 @@ class Ec2ServiceTimelineTest {
     private Instance launch() {
         return service.runInstances(REGION, "ami-test", "t3.micro", 1, 1, null, List.of(), null, null,
                 List.of(), null, null).getInstances().getFirst();
+    }
+
+    private Instance described(String instanceId) {
+        return service.describeInstances(REGION, List.of(instanceId), Map.of()).getFirst().getInstances().getFirst();
+    }
+
+    private String attachTime(String instanceId) {
+        return service.describeNetworkInterfaces(REGION, List.of(),
+                Map.of("attachment.instance-id", List.of(instanceId))).networkInterfaces().getFirst().getAttachment()
+                .getAttachTime();
     }
 
     private List<String> describedIds(Instance instance) {

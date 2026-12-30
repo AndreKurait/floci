@@ -1105,12 +1105,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         notifyPacketTopologyChanged(Collections.singleton(vpcId));
     }
 
-    /** One pass over the native routes once a target in these VPCs changed, unless none of them has a namespace. */
+    /**
+     * One pass over the native routes once a target in these VPCs changed, unless none of them has a namespace. A
+     * namespace that is closed for refusing its routes fails the call only if it is in one of them.
+     */
     private void notifyPacketTopologyChanged(Collection<String> vpcIds) {
         VpcRoutingManager routing = packetRouting();
         if (routing != null && vpcIds.stream().anyMatch(vpcId -> vpcId == null || !routing.isIdle(vpcId))) {
             routing.makeRoutedNats(vpcIds);
-            routing.reconcile();
+            try {
+                routing.reconcile();
+            } catch (VpcRoutingManager.ClosedNamespaceException closed) {
+                if (closed.isIn(vpcIds)) {
+                    throw closed;
+                }
+            }
         }
     }
 
@@ -4858,7 +4867,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private final StripedLocks interfaceDeviceLocks = new StripedLocks(LOCK_STRIPES);
     /** The attachments whose instance does not have the device yet. Not stored: a restart restores the devices. */
     private final Set<String> attachmentsWithoutDevice = ConcurrentHashMap.newKeySet();
-    /** The attachments that end once a device that is still on its way to the instance can be taken away again. */
+    /** The attachments that end once their device is gone from the instance, which may still be on its way there. */
     private final Set<String> endingAttachments = ConcurrentHashMap.newKeySet();
     /** How long a device waits for the end of its instance's stop or start. A guest may take minutes for either. */
     private static final Duration DEVICE_WAITS_FOR_STATE = Duration.ofMinutes(30);
@@ -11404,6 +11413,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     String prevReasonCode = inst.getStateReasonCode();
                     String prevReasonMessage = inst.getStateReasonMessage();
                     List<String> prevStartDevices = inst.getStartBlockDevices();
+                    Instant prevLaunchTime = inst.getLaunchTime();
                     InstanceState pending = InstanceState.pending();
                     undoStart = () -> {
                         // Whatever moved the instance on meanwhile, such as a termination, keeps its state.
@@ -11411,10 +11421,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             inst.setStartBlockDevices(prevStartDevices);
                             inst.setStateReasonCode(prevReasonCode);
                             inst.setStateReasonMessage(prevReasonMessage);
+                            inst.setLaunchTime(prevLaunchTime);
                             instances.put(key(region, id), inst);
                         }
                     };
                     inst.setState(pending);
+                    recordLaunchOfStart(inst);
                     inst.setStateReasonCode(null);
                     inst.setStateReasonMessage(null);
                     inst.setStartBlockDevices(nonRootDevices(inst, instanceVolumeAttachments(List.of(inst))
@@ -11471,6 +11483,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             result.add(entry);
         }
         return result;
+    }
+
+    /**
+     * LaunchTime is "the time that the instance was last launched", so a start moves it. The interfaces stayed
+     * attached meanwhile: one stored before it had an attach time of its own keeps the launch's.
+     */
+    private void recordLaunchOfStart(Instance instance) {
+        if (instance.getLaunchTime() != null) {
+            String attached = ISO_FMT.format(instance.getLaunchTime());
+            for (InstanceNetworkInterface eni : instance.getNetworkInterfaces()) {
+                if (eni.getAttachTime() == null) {
+                    eni.setAttachTime(attached);
+                }
+            }
+        }
+        instance.setLaunchTime(clock.instant());
     }
 
     /** Leaves an instance whose firewall could not be restored stopped, its workload never started. */
@@ -19355,8 +19383,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (vpcId == null || region == null || !hasRouteTableListeners()) {
             return;
         }
-        tellRouteTableListeners(listener -> listener.onVpcTargetsChanged(accountId, region, vpcId),
-                "the targets of VPC " + vpcId, vpcId);
+        try {
+            tellRouteTableListeners(listener -> listener.onVpcTargetsChanged(accountId, region, vpcId),
+                    "the targets of VPC " + vpcId, vpcId);
+        } catch (VpcRoutingManager.ClosedNamespaceException closed) {
+            // Not the fault of the instance that changed: its own namespace answers for itself where its device,
+            // its routes or its public address are made.
+            LOG.debugv("The targets of VPC {0} changed while a namespace is closed: {1}", vpcId, closed.getMessage());
+        }
     }
 
     @PreDestroy
@@ -23649,7 +23683,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             igw.setAttachments(new ArrayList<>(List.of(new InternetGatewayAttachment(vpcId, "available"))));
             internetGateways.put(key(region, igwId), igw);
         }
-        notifyPacketTopologyChanged(vpcId);
+        try {
+            notifyPacketTopologyChanged(vpcId);
+        } catch (RuntimeException failure) {
+            // The caller hears that the gateway is not attached, so it is not, and the same call can be repeated.
+            try {
+                detachInternetGateway(region, igwId, vpcId);
+            } catch (RuntimeException cleanup) {
+                if (cleanup != failure) {
+                    failure.addSuppressed(cleanup);
+                }
+            }
+            throw failure;
+        }
     }
 
     public void detachInternetGateway(String region, String igwId, String vpcId) {
@@ -30911,7 +30957,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             vol.setKmsKeyId(kmsKeyId != null && !kmsKeyId.isBlank() ? kmsKeyId : defaultKmsKeyId.get());
         }
         vol.setIops(effectiveIops);
-        // Throughput is a gp3-only attribute; AWS reports 125 MiB/s by default for gp3.
+        // Throughput is a gp3 and gp3a attribute; AWS reports 125 MiB/s by default for both, which withBaseline gives
+        // gp3a.
         if ("gp3".equals(effectiveType)) {
             vol.setThroughput(throughput != null
                     ? Math.max(GP3_BASELINE_THROUGHPUT, throughput) : GP3_BASELINE_THROUGHPUT);
@@ -32881,8 +32928,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         att.setStatus("attached");
         att.setInstanceId(inst.getInstanceId());
         att.setInstanceOwnerId(eni.getOwnerId());
-        // Phase 3: attachTime from instance launchTime, deleteOnTermination
-        if (inst.getLaunchTime() != null) {
+        if (eni.getAttachTime() != null) {
+            att.setAttachTime(eni.getAttachTime());
+        } else if (inst.getLaunchTime() != null) {
             att.setAttachTime(ISO_FMT.format(inst.getLaunchTime()));
         }
         att.setDeleteOnTermination(eni.isDeleteOnTermination());
@@ -33193,7 +33241,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         att.setStatus("attached");
         att.setInstanceId(inst.getInstanceId());
         att.setInstanceOwnerId(eni.getOwnerId());
-        if (inst.getLaunchTime() != null) {
+        if (eni.getAttachTime() != null) {
+            att.setAttachTime(eni.getAttachTime());
+        } else if (inst.getLaunchTime() != null) {
             att.setAttachTime(ISO_FMT.format(inst.getLaunchTime()));
         }
         att.setDeleteOnTermination(eni.isDeleteOnTermination());
@@ -34782,8 +34832,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * Gives the instance the device of an attachment, unless a detach or a termination comes first. A stop or a start
      * that comes first is waited for, as it changes the namespace the device goes into. Without the device the
-     * attachment ends, as nobody waits for the reason: the interface is available again, and what is left of the
-     * device goes as with every detach.
+     * attachment ends, as nobody waits for the reason: the interface is available again, unless what is left of the
+     * device cannot be removed. The attachment then stays {@code detaching}, as with every detach.
      */
     private void plugOnceSettled(String account, String region, NewAttachment made) {
         Instance instance = made.instance();
@@ -34806,7 +34856,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     }
                 } catch (RuntimeException failure) {
                     try {
-                        detachNetworkInterfaceAndUnplug(region, made.attachment().getAttachmentId());
+                        detachNetworkInterfaceAndUnplug(region, made.attachment().getAttachmentId(), false);
                     } catch (RuntimeException cleanup) {
                         failure.addSuppressed(cleanup);
                     }
@@ -34830,7 +34880,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * {@code attaching} while the instance waits for the device of this attachment, {@code detaching} when it was
-     * detached meanwhile, and {@code attached} otherwise.
+     * detached and the instance may still have or get the device, and {@code attached} otherwise.
      */
     String attachmentStatus(String attachmentId) {
         if (attachmentId == null) {
@@ -34908,12 +34958,29 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             InstanceNetworkInterface attached = recordAttachment(held.account(), region, ni, inst, deviceIndex,
                     networkCardIndex, false, attachmentId);
             storeInstance(region, inst);
-            instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
+            NetworkInterfaceAttachment made = ni.getAttachment();
+            try {
+                instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
+            } catch (RuntimeException failure) {
+                // The caller hears that the interface is not attached, so it is not.
+                try {
+                    boolean primaryIpv6 = ni.isPrimaryIpv6();
+                    releaseAttachment(held.account(), region, ni, made);
+                    ni.setPrimaryIpv6(primaryIpv6);
+                    putNetworkInterface(held.account(), region, ni);
+                    instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
+                } catch (RuntimeException cleanup) {
+                    if (cleanup != failure) {
+                        failure.addSuppressed(cleanup);
+                    }
+                }
+                throw failure;
+            }
             // IMDS lists the interface under network/interfaces/macs/ from now on, as EC2 does.
             if (containerManager != null) {
                 containerManager.refreshInstanceMetadata(inst);
             }
-            return new NewAttachment(inst, attached, held.account(), ni.getAttachment());
+            return new NewAttachment(inst, attached, held.account(), made);
         }
         }
     }
@@ -35168,6 +35235,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             try {
                 RequestScopes.runAs(account, region, () -> detachNetworkInterface(region, attachmentId, force));
             } catch (AwsException refused) {
+                endingAttachments.remove(attachmentId);
                 if ("InvalidAttachmentID.NotFound".equals(refused.getErrorCode())) {
                     LOG.debugv("Attachment {0} ended before it was detached", attachmentId);
                 } else {
@@ -35176,8 +35244,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             } catch (RuntimeException failure) {
                 LOG.warnv(failure, "Could not take the device of attachment {0} from its EC2 instance", attachmentId);
-            } finally {
-                endingAttachments.remove(attachmentId);
             }
         });
     }
@@ -35190,7 +35256,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         String hostAccount = observed.getInstanceOwnerId() != null ? observed.getInstanceOwnerId() : callerAccountId();
         // Match attach's lock order: do not wait for a device while holding the allocation monitor.
         synchronized (interfaceDeviceLock(hostAccount, region, observed.getInstanceId())) {
-            return detachNetworkInterfaceAndUnplug(region, attachmentId);
+            return detachNetworkInterfaceAndUnplug(region, attachmentId, force);
         }
     }
 
@@ -35237,45 +35303,69 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return Optional.empty();
     }
 
-    private NetworkInterfaceAttachment detachNetworkInterfaceAndUnplug(String region, String attachmentId) {
-        Instance unpluggedInstance;
-        InstanceNetworkInterface unpluggedInterface;
-        NetworkInterfaceAttachment result;
-        synchronized (attachmentTopologyLock(region)) {
+    /**
+     * Takes the device from the instance and then the attachment from the records. While the instance may still have
+     * the device, the attachment stays {@code detaching}, as on AWS, so nobody else gets the interface: a later detach
+     * tries again, and one with {@code force} ends the attachment all the same.
+     */
+    private NetworkInterfaceAttachment detachNetworkInterfaceAndUnplug(String region, String attachmentId,
+                                                                       boolean force) {
+        Instance holder;
+        InstanceNetworkInterface device;
         synchronized (privateIpAllocationLock) {
             AccountAwareStorageBackend.OwnedEntry<NetworkInterface> held = attachedNetworkInterface(region, attachmentId);
             NetworkInterface ni = held.value();
             requireNoServiceNetworkInterfaceCleanup(held.account(), region, ni.getNetworkInterfaceId());
-            NetworkInterfaceAttachment detached = ni.getAttachment();
-            if (detached.getDeviceIndex() == 0) {
+            NetworkInterfaceAttachment attachment = ni.getAttachment();
+            if (attachment.getDeviceIndex() == 0) {
                 throw new AwsException("OperationNotPermitted",
                         "The primary network interface of an instance cannot be detached", 400);
             }
             // The instance can be another account's, which attached this interface under an
             // INSTANCE-ATTACH grant; its own record is in that account.
-            String hostAccount = detached.getInstanceOwnerId() != null ? detached.getInstanceOwnerId() : callerAccountId();
-            Instance holder = (instances instanceof AccountAwareStorageBackend<Instance> aware
-                    ? aware.getForAccount(hostAccount, key(region, detached.getInstanceId()))
-                    : instances.get(key(region, detached.getInstanceId()))).orElse(null);
-            InstanceNetworkInterface device = holder == null ? null : holder.getNetworkInterfaces().stream()
+            holder = AccountAwareStorageBackend.getInAccount(instances,
+                    attachment.getInstanceOwnerId() != null ? attachment.getInstanceOwnerId() : callerAccountId(),
+                    key(region, attachment.getInstanceId())).orElse(null);
+            device = holder == null ? null : holder.getNetworkInterfaces().stream()
                     .filter(e -> ni.getNetworkInterfaceId().equals(e.getNetworkInterfaceId()))
                     .findFirst().orElse(null);
-            markReleased(ni);
-            putNetworkInterface(held.account(), region, ni);
-            detachFromInstance(hostAccount, region, detached.getInstanceId(), ni.getNetworkInterfaceId());
-            releaseOtherRecords(held.account(), region, ni.getNetworkInterfaceId());
-            instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
-            unpluggedInstance = holder;
-            unpluggedInterface = device;
-            result = detached;
-        }
+            endingAttachments.add(attachmentId);
         }
         // Outside the allocation lock: removing the device is a Docker call.
-        if (containerManager != null && unpluggedInstance != null && unpluggedInterface != null) {
-            containerManager.unplugNetworkInterface(unpluggedInstance, unpluggedInterface);
+        if (containerManager != null && holder != null && device != null
+                && containerManager.unplugNetworkInterface(holder, device).isPresent() && !force) {
+            synchronized (privateIpAllocationLock) {
+                return attachedNetworkInterface(region, attachmentId).value().getAttachment();
+            }
         }
-        notifyInstanceInterfacesChanged(unpluggedInstance, region);
-        return result;
+        NetworkInterfaceAttachment detached;
+        try {
+            synchronized (attachmentTopologyLock(region)) {
+                synchronized (privateIpAllocationLock) {
+                    AccountAwareStorageBackend.OwnedEntry<NetworkInterface> held =
+                            attachedNetworkInterface(region, attachmentId);
+                    NetworkInterface ni = held.value();
+                    detached = ni.getAttachment();
+                    releaseAttachment(held.account(), region, ni, detached);
+                    instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
+                }
+            }
+        } finally {
+            endingAttachments.remove(attachmentId);
+            notifyInstanceInterfacesChanged(holder, region);
+        }
+        return detached;
+    }
+
+    /** Takes {@code attachment} from both records: {@code ni}, which {@code account} holds, and the instance. */
+    private void releaseAttachment(String account, String region, NetworkInterface ni,
+                                   NetworkInterfaceAttachment attachment) {
+        String hostAccount = attachment.getInstanceOwnerId() != null
+                ? attachment.getInstanceOwnerId() : callerAccountId();
+        markReleased(ni);
+        putNetworkInterface(account, region, ni);
+        detachFromInstance(hostAccount, region, attachment.getInstanceId(), ni.getNetworkInterfaceId());
+        releaseOtherRecords(account, region, ni.getNetworkInterfaceId());
     }
 
     // ─── Network interface permissions ───────────────────────────────────────────────

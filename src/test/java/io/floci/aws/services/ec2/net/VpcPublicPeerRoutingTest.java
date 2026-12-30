@@ -37,6 +37,7 @@ import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.RouteTableAssociation;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -46,6 +47,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -63,6 +65,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
+import java.util.logging.Level;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -1973,7 +1976,9 @@ class VpcPublicPeerRoutingTest {
         manager.register(identity("other", 4), "other", List.of());
 
         assertTrue(latest("frontend").contains("\n198.51.100.20 via 240.0.0.9 "), latest("frontend"));
-        assertEquals(0, queued.size(), "Nothing is left for a later pass");
+        int written = scripts.get("frontend").size();
+        routeOthers();
+        assertEquals(written, scripts.get("frontend").size(), "Nothing is left for the pass that repeats");
     }
 
     @Test
@@ -2033,6 +2038,213 @@ class VpcPublicPeerRoutingTest {
         assertEquals(written, scripts.get("second").size(), "The other namespace had its routes already");
     }
 
+    /** Catches: instances without a network until somebody changes a route, after a failure that lasted a moment. */
+    @Test
+    void allThatAFailedPassClosedIsRoutedAgainWithoutAnotherChange() {
+        admit("first", 2, true);
+        admit("second", 3, true);
+        when(ec2.describeInternetGateways(REGION, List.of(), Map.of()))
+                .thenThrow(new IllegalStateException("topology unavailable")).thenReturn(List.of(gateway));
+        assertThrows(IllegalStateException.class, manager::reconcile);
+        assertFalse(latest("first").contains("accept"));
+        assertFalse(latest("second").contains("accept"));
+
+        routeOthers();
+
+        assertTrue(latest("first").contains("accept"));
+        assertTrue(latest("second").contains("accept"));
+    }
+
+    /** Catches: a namespace that stays closed for good because it refused its routes for longer than a few seconds. */
+    @Test
+    void aNamespaceIsTriedUntilItTakesItsRoutes() {
+        manager.retryPause = Duration.ofMillis(1);
+        admit("first", 2, true);
+        admit("second", 3, true);
+        AtomicInteger left = new AtomicInteger(20);
+        refuses("first", script -> script.contains("ip -4 route show") && left.getAndDecrement() > 0);
+        routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));
+        for (int call = 0; call < 3; call++) {
+            assertThrows(IllegalStateException.class, manager::reconcile);
+        }
+        assertFalse(latest("first").contains("accept"));
+        assertEquals(1, queued.size(), "one pass repeats what all failed calls left");
+        int written = scripts.get("second").size();
+
+        List<String> logged = LogCapture.captureFromThisThread(VpcRoutingManager.class, this::routeOthers).stream()
+                .filter(line -> line.getLevel().intValue() >= Level.INFO.intValue()).map(LogCapture::formatted).toList();
+
+        assertTrue(left.get() < 0, left + " refusals left");
+        assertTrue(latest("first").contains("accept"));
+        assertEquals(written, scripts.get("second").size(), "a namespace that has its routes is not written to");
+        for (Map.Entry<String, Integer> lines : Map.of("has them now", 1, "Floci keeps trying", 1,
+                "failed and is repeated", 4, "Closed VPC namespace", 0).entrySet()) {
+            assertEquals(lines.getValue(), (int) logged.stream().filter(line -> line.contains(lines.getKey())).count(),
+                    logged.toString());
+        }
+    }
+
+    /** Catches: a pass that is repeated for as long as Floci runs, for a namespace that is gone or when Floci stops. */
+    @ParameterizedTest
+    @ValueSource(strings = {"removed", "shutdown", "reset"})
+    void aPassIsNoLongerRepeatedWhenNobodyNeedsIt(String end) throws Exception {
+        manager.retryPause = Duration.ofMillis(1);
+        admit("first", 2, true);
+        admit("second", 3, true);
+        AtomicInteger asked = new AtomicInteger();
+        refuses("first", script -> script.contains("ip -4 route show") && asked.incrementAndGet() > 0);
+        routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));
+        assertThrows(IllegalStateException.class, manager::reconcile);
+        Thread pass = Thread.ofVirtual().start(this::routeOthers);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (asked.get() < 10 && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertTrue(pass.isAlive(), "repeated " + asked + " times");
+
+        switch (end) {
+            case "removed" -> {
+                manager.prepareNamespaceRemoval("first");
+                missing("first");
+                manager.unregister(ACCOUNT, REGION, "first");
+            }
+            case "shutdown" -> manager.beginShutdown();
+            default -> manager.beginTeardown();
+        }
+
+        assertTrue(pass.join(Duration.ofSeconds(10)), "still repeated");
+    }
+
+    /** Catches: a pass that sleeps through the end of Floci, and with it a thread for each manager that failed. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void thePauseOfAFailingPassEndsWithRouting(boolean shutdown) throws Exception {
+        manager.retryPause = Duration.ofMinutes(5);
+        admit("first", 2, true);
+        refuses("first", script -> script.contains("ip -4 route show"));
+        routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));
+        assertThrows(IllegalStateException.class, manager::reconcile);
+        Thread pass = Thread.ofVirtual().start(this::routeOthers);
+        awaitPause(pass);
+
+        if (shutdown) {
+            manager.beginShutdown();
+        } else {
+            manager.beginTeardown();
+        }
+
+        assertTrue(pass.join(Duration.ofSeconds(10)), "the pause goes on");
+    }
+
+    /**
+     * Catches: routes that a call has withdrawn and a repeat writes back, as it read them before the call changed them.
+     * The repeat stands still between its read and its write, and the change comes in between.
+     */
+    @Test
+    void aChangeDuringARepeatHasTheLastWord() throws Exception {
+        admit("first", 2, true);
+        admit("second", 3, true);
+        CountDownLatch read = new CountDownLatch(1);
+        CountDownLatch changed = new CountDownLatch(1);
+        AtomicInteger reads = new AtomicInteger();
+        when(ec2.describeInternetGateways(REGION, List.of(), Map.of())).thenAnswer(invocation -> {
+            int nth = reads.incrementAndGet();
+            if (nth == 1) {
+                throw new IllegalStateException("topology unavailable");
+            }
+            InternetGateway seen = new InternetGateway();
+            seen.setInternetGatewayId("igw");
+            seen.setAttachments(List.copyOf(gateway.getAttachments()));
+            if (nth == 2) {
+                read.countDown();
+                assertTrue(changed.await(10, TimeUnit.SECONDS));
+            }
+            return List.of(seen);
+        });
+        assertThrows(IllegalStateException.class, manager::reconcile);
+        Thread repeat = Thread.ofVirtual().start(this::routeOthers);
+        assertTrue(read.await(10, TimeUnit.SECONDS), "the repeat has not read the topology");
+        gateway.setAttachments(List.of());
+        Thread call = Thread.ofPlatform().start(manager::reconcile);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (call.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertEquals(Thread.State.BLOCKED, call.getState(), "the call waits for the pass in progress");
+        changed.countDown();
+
+        assertTrue(call.join(Duration.ofSeconds(10)));
+        assertTrue(repeat.join(Duration.ofSeconds(10)));
+
+        assertTrue(scripts.get("second").stream().anyMatch(script -> script.contains("via 240.0.0.2")));
+        for (String helper : List.of("first", "second")) {
+            assertTrue(latest(helper).contains("accept"));
+            assertFalse(latest(helper).contains("via 240.0.0."), helper + " has the route that was withdrawn");
+        }
+    }
+
+    private static void awaitPause(Thread pass) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (pass.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertEquals(Thread.State.TIMED_WAITING, pass.getState(), "the pass has not failed");
+    }
+
+    /** Catches: a repeat that calls which keep failing push away for as long as they come. */
+    @Test
+    void callsThatKeepFailingDoNotPutTheRepeatOff() throws Exception {
+        manager.retryPause = Duration.ofMillis(300);
+        admit("first", 2, true);
+        AtomicInteger asked = new AtomicInteger();
+        refuses("first", script -> script.contains("ip -4 route show") && asked.incrementAndGet() > 0);
+        routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));
+        assertThrows(IllegalStateException.class, manager::reconcile);
+        Thread pass = Thread.ofVirtual().start(this::routeOthers);
+        awaitPause(pass);
+        int before = asked.get();
+        int calls = 0;
+
+        // Always sooner than a pause ends, so one that began anew with each call would never end.
+        for (long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(3); System.nanoTime() < end; calls++) {
+            assertThrows(IllegalStateException.class, manager::reconcile);
+            Thread.sleep(20);
+        }
+
+        assertTrue(asked.get() - before > calls, calls + " calls, and none of the pass that repeats");
+        assertEquals(0, queued.size(), "one pass repeats");
+        manager.beginShutdown();
+        assertTrue(pass.join(Duration.ofSeconds(10)));
+    }
+
+    /** Catches: a new instance that its peers learn of only after the pause of a pass that fails for another. */
+    @Test
+    void anArrivalEndsThePauseOfAFailingPassAndACallThatFailsDoesNot() throws Exception {
+        manager.retryPause = Duration.ofMinutes(5);
+        admit("first", 2, true);
+        admit("peer", 3, true);
+        AtomicInteger asked = new AtomicInteger();
+        refuses("first", script -> script.contains("ip -4 route show") && asked.incrementAndGet() > 0);
+        routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));
+        assertThrows(IllegalStateException.class, manager::reconcile);
+        Thread pass = Thread.ofVirtual().start(this::routeOthers);
+        awaitPause(pass);
+        int before = asked.get();
+
+        assertThrows(IllegalStateException.class, manager::reconcile);
+        Thread.sleep(200);
+        assertEquals(before + 1, asked.get(), "the call has asked the closed namespace, and nobody again after it");
+
+        admit("second", 4, true);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!latest("peer").contains("via 240.0.0.4") && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertTrue(latest("peer").contains("via 240.0.0.4"), latest("peer"));
+        manager.beginShutdown();
+        assertTrue(pass.join(Duration.ofSeconds(10)));
+    }
+
     @Test
     void aNamespaceThatRefusesItsRoutesFailsNoStartButItsOwn() {
         admit("first", 2, true);
@@ -2049,6 +2261,71 @@ class VpcPublicPeerRoutingTest {
         refuses("third", script -> script.contains("ip -4 route show"));
         assertThrows(IllegalStateException.class,
                 () -> manager.register(identity("third", 4), "third", List.of()));
+    }
+
+    /** Catches: an interface that stays in use after its instance is gone, because another instance is closed. */
+    @Test
+    void aNamespaceLeavesBesideAClosedOne() {
+        admit("first", 2, true);
+        admit("second", 3, true);
+        admit("third", 4, true);
+        assertTrue(latest("third").contains("via 240.0.0.3"));
+        refuses("first", script -> script.contains("ip -4 route show"));
+        routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));
+        assertThrows(IllegalStateException.class, manager::reconcile);
+
+        assertDoesNotThrow(() -> manager.prepareNamespaceRemoval("second"));
+
+        assertTrue(latest("third").contains("accept"));
+        assertFalse(latest("third").contains("via 240.0.0.3"), "third still has a way to the one that leaves");
+        assertFalse(latest("first").contains("accept"), "The one that refused its routes stays closed");
+        missing("second");
+        assertDoesNotThrow(() -> manager.unregister(ACCOUNT, REGION, "second"));
+        assertFalse(manager.publicInstanceAddresses().contains("172.18.0.3"));
+    }
+
+    /** Catches: an interface taken for free although not every namespace has given up its way to it. */
+    @Test
+    void aNamespaceDoesNotLeaveWhileAPassFailsForAll() {
+        admit("first", 2, true);
+        admit("second", 3, true);
+        when(ec2.describeInternetGateways(REGION, List.of(), Map.of()))
+                .thenThrow(new IllegalStateException("topology unavailable"));
+
+        assertThrows(IllegalStateException.class, () -> manager.prepareNamespaceRemoval("second"));
+    }
+
+    /** Catches: listeners taken for published on a load balancer's own namespace that is closed. */
+    @Test
+    void listenersArePublishedBesideAClosedNamespaceButNotOnIt() {
+        frontend("zone-a", 2);
+        frontend("zone-b", 3);
+        refuses("zone-a", script -> script.contains("ip -4 route show"));
+
+        assertThrows(IllegalStateException.class,
+                () -> manager.publishFrontendListeners(List.of(listeners("zone-a", 2, Set.of(80)))));
+
+        assertDoesNotThrow(() -> manager.publishFrontendListeners(List.of(listeners("zone-b", 3, Set.of(80)))));
+        assertFalse(latest("zone-a").contains("accept"));
+        assertThrows(IllegalStateException.class,
+                () -> manager.publishFrontendListeners(List.of(listeners("zone-a", 2, Set.of(443)))));
+    }
+
+    /** Catches: an interface that cannot be attached to an instance because another instance is closed. */
+    @Test
+    void aNamespaceThatRefusesItsRoutesFailsNoChangeOfAnothersDevices() {
+        admit("first", 2, true);
+        admit("second", 3, true);
+        refuses("first", script -> script.contains("ip -4 route show"));
+        routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));
+        assertThrows(IllegalStateException.class, manager::reconcile);
+        ClosedDevices closed = new ClosedDevices(Set.of("eth3"), Set.of());
+
+        assertDoesNotThrow(() -> manager.closeDevices("second", closed));
+
+        assertTrue(latest("second").contains("eth3"), latest("second"));
+        assertFalse(latest("first").contains("accept"), "The one that refused its routes stays closed");
+        assertThrows(IllegalStateException.class, () -> manager.closeDevices("first", closed));
     }
 
     /** One that takes no guard either is stopped, and no other namespace leads to its address any more. */
@@ -2287,6 +2564,7 @@ class VpcPublicPeerRoutingTest {
     @Test
     void bridgePreparationFailureQuarantinesExistingPeersAndAllowsRecovery() {
         manager = new VpcRoutingManager(config, ec2, vpcs, docker, containers, lifecycle, JSON);
+        manager.others = queued::add;
         admit("first", 2, true);
         admit("second", 3, true);
         when(config.network().vpcRouting().publicAwsApi()).thenReturn(true);

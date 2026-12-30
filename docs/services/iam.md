@@ -744,6 +744,33 @@ refused with `Invalid principal in policy: "AWS":"<value>"` and `Invalid princip
 error at position (<line>,<column>)`, which is where its value begins. A type in other letters, as
 `service`, is stored as before: no recording tells what AWS answers one.
 
+A trust policy for an OpenID Connect provider that many organizations share has to say whose users it is for. The
+user guide calls this
+[identity-provider controls](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html):
+"For recognized shared OpenID Connect (OIDC) identity providers (IdPs), IAM requires explicit evaluation of specific
+claims in role trust policies." So each statement that lets such a provider's users assume the role, by
+`sts:AssumeRoleWithWebIdentity`, has to compare one of the condition keys the guide lists for the provider:
+
+| Provider | Condition key |
+|---|---|
+| Amazon Cognito (`cognito-identity.amazonaws.com`), Pulumi Cloud, sandboxes.cloud, Vercel's global endpoint | `<provider>:aud` |
+| GitHub Actions (`token.actions.githubusercontent.com`) | `<provider>:sub` or `<provider>:job_workflow_ref` |
+| Azure Sentinel | `sts:RoleSessionName` |
+| Buildkite, Codefresh, DVC Studio, GitHub audit log streaming, GitHub vstoken, GitLab (`gitlab.com`), IBM Turbonomic, Scalr, Shisho Cloud, Terraform Cloud (`app.terraform.io`), Upbound | `<provider>:sub` |
+
+It has to be compared with `StringEquals`, `StringLike` or `StringEqualsIgnoreCase`, and by `StringLike` with something
+other than `*`. Otherwise `CreateRole` and `UpdateAssumeRolePolicy`, and a stack's role, are refused with `Trust
+policy with trusted principal cognito-identity.amazonaws.com must evaluate, using StringEquals, StringLike or
+StringEqualsIgnoreCase, cognito-identity.amazonaws.com:aud which is not scoped to all.`, as AWS's evaluation suite
+[records it](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/cognito-identity__iam/check_cognito_trust_without_an_aud_condition_rejected_by_iam.py)
+for Amazon Cognito; where the guide lists two keys, Floci names both. A role stored before keeps its trust policy, as
+such controls "will not be evaluated by IAM for existing OIDC role trust policies". In the China Regions the guide lists
+Amazon Cognito as `cognito-identity.cn-north-1.amazonaws.com.cn`. An operator with a set qualifier or
+`IfExists` is taken too, and so is `*` beside another value, as neither the guide nor the recording tells what AWS makes
+of them. A stack keeps such a trust policy through an update that leaves it as it is, and `RollbackStack` puts it back.
+The providers and their keys are in `src/main/resources/aws/iam-principal-types.json`, generated from the tables of both
+guides.
+
 A managed policy, on `CreatePolicy` and `CreatePolicyVersion`, has the elements of the
 [policy grammar](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html) and no others. An
 element of another name, `Action` beside `NotAction` or `Resource` beside `NotResource` in one statement, and a
@@ -1890,6 +1917,13 @@ checks the whole ARN: an ARN whose account is not the caller's, or whose path is
 entity's own, names no entity and is rejected rather than falling back to a same-named local one. A
 job belongs to the account that created it, an unknown `JobId` is `NoSuchEntity`, and `Granularity`
 is validated against `SERVICE_LEVEL`/`ACTION_LEVEL` and echoed back as `JobType`.
+
+A report is read by who generated it. The [reference](https://docs.aws.amazon.com/IAM/latest/APIReference/API_GetServiceLastAccessedDetails.html)
+has it that the `JobId` "must be used by the same role within a session, or by the same user", and to every other
+principal of the account, its root user among them, the job does not exist: `NoSuchEntity`, `Job <id> does not exist.`,
+on both readers. Any session of the role that generated a report reads it. A key IAM does not hold, such as `test`, is
+the account's root user here as elsewhere. A job stored before Floci kept who generated it is still read by its whole
+account.
 
 Declared constraints are read before any of those lookups, because the validation AWS runs ahead of
 an operation never reaches its store: a request that breaks one is a 400 whether or not the job or
@@ -5616,6 +5650,14 @@ account key carries no identity policies of its own.
   value is written as a string, so one that is not, in a list as much as on its own, names nothing:
   a statement whose only `NotResource` entry is a number excludes nothing and matches nothing,
   rather than excluding nothing and so covering everything.
+- **Incomplete ARNs**: an ARN with fewer than six fields in an identity-based policy, as `arn:aws:sqs` or
+  `arn:aws:sqs:us-east-1`, stands for everything that the fields it leaves out leave open. The user guide
+  [says so](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference-arns.html): "AWS automatically completes the ARN
+  by adding wildcard characters (*) to all missing fields." It holds for `Resource` and `NotResource`, in an `Allow` and
+  in a `Deny`, and for permissions boundaries and managed session policies. Floci reads a service control policy the
+  same way, whose syntax AWS calls similar. An inline session policy may not have such an ARN; see
+  [STS](sts.md#session-token-and-federation-token-permissions). The ARN of a resource-based policy, of an IoT policy
+  and of the policy a Lambda authorizer returns is matched as it is written.
 - **Conditions**: support for `Condition` blocks with multiple operators.
 - **Policy variables**: `${...}` placeholders in a `Resource` pattern or a `Condition` value,
   resolved from the request context.
@@ -6923,6 +6965,24 @@ floci populates:
   guide's section is vendored by `tools/aws/fetch_ec2_attribute_key.py` to
   `tools/aws/sources/ec2-attribute-condition-key.json`; the actions, members and protocol come from the same
   `request-condition-keys.json`.
+  The Service Reference also lists `ec2:Attribute` on actions whose request has no `Attribute` property
+  (`ModifyVpcAttribute` among them), and no page says what it holds there. Policies AWS gives show it on three: the
+  guide's example denies `ec2:ModifyImageAttribute` where `ec2:Attribute` is `Description` ("The condition key denies
+  all requests that attempt to modify an image's description"), the managed policy
+  `AWS-SSM-RemediationAutomation-ExecutionRolePolicy` allows `ec2:ModifyVpcAttribute` where it is `EnableDnsSupport` or
+  `EnableDnsHostnames`, and `AmazonRDSCustomServiceRolePolicy` `ec2:ModifyInstanceAttribute` where it is `InstanceType`,
+  each the name of a property the request sets, an `AttributeValue` object holding only a `Value`. On an action such a
+  policy compares the key to such names alone, it holds the name of each property of that kind the request carries an
+  `ec2:Attribute/<name>` key for (`propertyNames`, read from the guide's example policies, which
+  `fetch_ec2_attribute_key.py` vendors with its sentences, and from the vendored managed policy documents), after the
+  attribute its `Attribute` property names where it has one. A primitive property is not of that kind: a
+  `ModifyInstanceAttribute` sending `Attribute` and `Value` holds `instanceType` alone, as `Value` sets the attribute
+  `Attribute` names. The key is a `String`, which holds one value, and AWS takes "only one attribute at a time":
+  `ModifyInstanceAttribute` and `ModifyVpcAttribute` refuse a request setting two (`InvalidParameterCombination`), so
+  no request changes an attribute beside the one its check compared. On the other actions the reference lists the key
+  on it stays unread, and a policy conditioned on it refuses them: no source says what it holds there. The `Attribute`
+  property is held as the request sends it (`description`), so the guide's example, which names the property
+  `Description`, does not deny a request naming the attribute that way.
 - `ec2:Region`: the Region the request is made in, the value `aws:RequestedRegion` holds, on every EC2 action. The
   Service Reference lists the key on each action it has ("Filters access by the name of the AWS Region"), and a newer
   one it does not have yet takes it too. The [EC2 User

@@ -14,6 +14,7 @@ class CopyJobRunTest {
     void recognizesOnlyAStandaloneRunWithAValidName() {
         assertEquals("Mixed", CopyJobSql.runName("/* comment */ COPY JOB RUN \"Mixed\";"));
         assertEquals("my_job", CopyJobSql.runName("copy job run MY_JOB"));
+        assertEquals("My \"job\"", CopyJobSql.runName(CopyJobSql.run("My \"job\"")));
         assertNull(CopyJobSql.runName("COPY JOB RUN j; SELECT 1"));
         assertNull(CopyJobSql.runName("COPY JOB RUN"));
         assertNull(CopyJobSql.runName("COPY JOB RUN j extra"));

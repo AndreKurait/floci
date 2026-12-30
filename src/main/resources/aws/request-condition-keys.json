@@ -4663,6 +4663,7 @@
       "ec2:Region"
     ],
     "ec2:ModifyVpcAttribute": [
+      "ec2:Attribute",
       "ec2:Attribute/EnableDnsHostnames",
       "ec2:Attribute/EnableDnsSupport",
       "ec2:Attribute/EnableNetworkAddressUsageMetrics",
@@ -18111,7 +18112,9 @@
     },
     "ec2:ModifyImageAttribute": {
       "ec2:Attribute": [
-        "Attribute"
+        "Attribute",
+        "Description.Value",
+        "ImdsSupport.Value"
       ],
       "ec2:Attribute/Description": [
         "Description.Value"
@@ -18128,7 +18131,17 @@
     },
     "ec2:ModifyInstanceAttribute": {
       "ec2:Attribute": [
-        "Attribute"
+        "Attribute",
+        "DisableApiStop.Value",
+        "DisableApiTermination.Value",
+        "EbsOptimized.Value",
+        "EnaSupport.Value",
+        "InstanceInitiatedShutdownBehavior.Value",
+        "InstanceType.Value",
+        "Kernel.Value",
+        "Ramdisk.Value",
+        "SourceDestCheck.Value",
+        "SriovNetSupport.Value"
       ],
       "ec2:Attribute/DisableApiStop": [
         "DisableApiStop.Value"
@@ -18607,6 +18620,11 @@
       ]
     },
     "ec2:ModifyVpcAttribute": {
+      "ec2:Attribute": [
+        "EnableDnsHostnames.Value",
+        "EnableDnsSupport.Value",
+        "EnableNetworkAddressUsageMetrics.Value"
+      ],
       "ec2:Attribute/EnableDnsHostnames": [
         "EnableDnsHostnames.Value"
       ],
@@ -41672,6 +41690,35 @@
       "ses:ApiVersion": {
         "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
+      }
+    }
+  },
+  "propertyNames": {
+    "ec2:ModifyImageAttribute": {
+      "ec2:Attribute": {
+        "Description.Value": "Description",
+        "ImdsSupport.Value": "ImdsSupport"
+      }
+    },
+    "ec2:ModifyInstanceAttribute": {
+      "ec2:Attribute": {
+        "DisableApiStop.Value": "DisableApiStop",
+        "DisableApiTermination.Value": "DisableApiTermination",
+        "EbsOptimized.Value": "EbsOptimized",
+        "EnaSupport.Value": "EnaSupport",
+        "InstanceInitiatedShutdownBehavior.Value": "InstanceInitiatedShutdownBehavior",
+        "InstanceType.Value": "InstanceType",
+        "Kernel.Value": "Kernel",
+        "Ramdisk.Value": "Ramdisk",
+        "SourceDestCheck.Value": "SourceDestCheck",
+        "SriovNetSupport.Value": "SriovNetSupport"
+      }
+    },
+    "ec2:ModifyVpcAttribute": {
+      "ec2:Attribute": {
+        "EnableDnsHostnames.Value": "EnableDnsHostnames",
+        "EnableDnsSupport.Value": "EnableDnsSupport",
+        "EnableNetworkAddressUsageMetrics.Value": "EnableNetworkAddressUsageMetrics"
       }
     }
   },

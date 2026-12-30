@@ -26,6 +26,7 @@ final class CopyBackendSession {
     private boolean parsed;
     private char readyStatus = 'I';
     private Consumer<CopyLoadError> loadErrorSink;
+    private CopyJobRunner.JobOwners jobOwners;
 
     void loadErrorSink(Consumer<CopyLoadError> sink) {
         loadErrorSink = sink;
@@ -33,6 +34,14 @@ final class CopyBackendSession {
 
     Consumer<CopyLoadError> loadErrorSink() {
         return loadErrorSink;
+    }
+
+    void jobOwners(CopyJobRunner.JobOwners owners) {
+        jobOwners = owners;
+    }
+
+    CopyJobRunner.JobOwners jobOwners() {
+        return jobOwners;
     }
 
     CopyBackendSession(Socket backend, FrameSink asynchronous) {

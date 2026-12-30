@@ -75,10 +75,10 @@ class IamUserOwnAccountIntegrationTest {
 
         String job = iam(user, "GenerateServiceLastAccessedDetails", "Arn", role).statusCode(200).extract().path(
                 "GenerateServiceLastAccessedDetailsResponse.GenerateServiceLastAccessedDetailsResult.JobId");
-        iam(ROOT, "GetServiceLastAccessedDetails", "JobId", job).statusCode(200).body(containsString("sqs"));
         iam(user, "GetServiceLastAccessedDetails", "JobId", job).statusCode(200).body(containsString("sqs"));
         iam(user, "GetServiceLastAccessedDetailsWithEntities", "JobId", job, "ServiceNamespace", "sqs").statusCode(200);
         iam(DEFAULT, "GetServiceLastAccessedDetails", "JobId", job).statusCode(404);
+        iam(ROOT, "GetServiceLastAccessedDetails", "JobId", job).statusCode(404);
         iam(user, "ListPoliciesGrantingServiceAccess", "Arn", role, "ServiceNamespaces.member.1", "sqs")
                 .statusCode(200).body(containsString("inline"));
     }

@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.testing.AwsSdkErrors;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -10,6 +11,7 @@ import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.InvalidArnException;
 import software.amazon.awssdk.services.sfn.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.sfn.model.StateMachineDoesNotExistException;
+import software.amazon.awssdk.services.sfn.model.StateMachineType;
 
 import java.util.UUID;
 
@@ -64,6 +66,29 @@ class StepFunctionsListExecutionsMissingMachineIntegrationTest {
         } finally {
             sfn.deleteStateMachine(request -> request.stateMachineArn(machine));
         }
+    }
+
+    /** As aws-emulator-evaluation-suite express-state-machine-type-restrictions records it. */
+    @Test
+    void listExecutionsRefusesAnExpressStateMachine() {
+        String machine = sfn.createStateMachine(request -> request.name("list-express-" + UUID.randomUUID())
+                .type(StateMachineType.EXPRESS).definition(DEFINITION).roleArn(ROLE)).stateMachineArn();
+        try {
+            assertExpressRefused(machine);
+            String version = sfn.publishStateMachineVersion(request -> request.stateMachineArn(machine))
+                    .stateMachineVersionArn();
+            sfn.startExecution(request -> request.stateMachineArn(version));
+            assertExpressRefused(machine);
+            assertExpressRefused(version);
+        } finally {
+            sfn.deleteStateMachine(request -> request.stateMachineArn(machine));
+        }
+    }
+
+    private void assertExpressRefused(String stateMachineArn) {
+        AwsSdkErrors.assertAwsError("StateMachineTypeNotSupported", 400,
+                "This operation is not supported by this type of state machine",
+                () -> sfn.listExecutions(request -> request.stateMachineArn(stateMachineArn)));
     }
 
     @Test

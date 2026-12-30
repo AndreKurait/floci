@@ -29,6 +29,10 @@ import java.util.Map;
 public class CloudWatchLogsSubscriptionAdmissionService {
     private static final Logger LOG = Logger.getLogger(CloudWatchLogsSubscriptionAdmissionService.class);
 
+    private interface DestinationCheck {
+        void require(LogDestination destination, String account, String region);
+    }
+
     private final EmulatorConfig config;
     private final CloudWatchLogsCrossAccountService destinations;
     private final CloudWatchLogsDestinationAccess access;
@@ -65,7 +69,18 @@ public class CloudWatchLogsSubscriptionAdmissionService {
         this.regions = regions;
     }
 
+    /** What a filter that is made or changed needs. */
     public void validate(String destinationArn, String logGroup, String region, String account) {
+        validate(destinationArn, logGroup, region, account, access::requireSubscription);
+    }
+
+    /** As {@link #validate}, for a filter that is written as it is or was: it stays without an access policy too. */
+    public void validateFormer(String destinationArn, String logGroup, String region, String account) {
+        validate(destinationArn, logGroup, region, account, access::requireAccountAccess);
+    }
+
+    private void validate(String destinationArn, String logGroup, String region, String account,
+                          DestinationCheck check) {
         AwsArnUtils.Arn arn = parse(destinationArn);
         if (!region.equals(arn.region()) || !regions.partitionForRegion(region).equals(arn.partition())
                 || !arn.accountId().matches("[0-9]{12}")) {
@@ -74,7 +89,7 @@ public class CloudWatchLogsSubscriptionAdmissionService {
         String sourceArn = sourceArn(logGroup, region, account);
         if (CloudWatchLogsCrossAccountService.isCrossAccountDestinationArn(destinationArn)) {
             LogDestination destination = destinations.resolveDestination(destinationArn, region);
-            access.requireAccountAccess(destination, account, region);
+            check.require(destination, account, region);
             targets.validate(destination, account, sourceArn);
             return;
         }

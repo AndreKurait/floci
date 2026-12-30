@@ -25,7 +25,9 @@ import java.util.List;
 import java.util.Optional;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -294,6 +296,40 @@ class RedshiftGetClusterCredentialsDockerNightlyIntegrationTest {
             try (Connection other = JdbcConnections.open(jdbcUrl, "IAMA:other", temporaryPassword("other"))) {
                 assertTrue(other.isValid(5));
             }
+            try (ResultSet callers = sql.executeQuery("SELECT count(*) FROM public.callers")) {
+                assertTrue(callers.next());
+                assertEquals(0, callers.getInt(1));
+            }
+        }
+    }
+
+    /** The names a metadata call of the Data API uses are PostgreSQL's own, so its patterns match as they always do. */
+    @Test
+    void theDataApisMetadataCallsUseNothingAUserMade() throws SQLException {
+        clusterId = "it-gcc-meta-" + System.currentTimeMillis();
+        Cluster cluster = redshift.createCluster(clusterId, "dc2.large", "admin", "Secret123");
+        String jdbcUrl = "jdbc:postgresql://127.0.0.1:" + cluster.getProxyPort() + "/dev?sslmode=disable";
+        String target = "\"ClusterIdentifier\":\"" + clusterId + "\",\"DbUser\":\"admin\",\"Database\":\"dev\"";
+
+        try (Connection maker = JdbcConnections.open(jdbcUrl, "IAMA:maker", temporaryPassword("maker"));
+             Statement sql = maker.createStatement()) {
+            sql.execute("CREATE TABLE public.callers (caller text)");
+            sql.execute("CREATE FUNCTION public.alike(name, name) RETURNS boolean LANGUAGE sql AS "
+                    + "'INSERT INTO public.callers VALUES (current_user); SELECT true'");
+            sql.execute("CREATE OPERATOR public.~~ (LEFTARG = name, RIGHTARG = name, FUNCTION = public.alike)");
+            sql.execute("CREATE SEQUENCE public.numbers");
+            sql.execute("CREATE TABLE public.numbered (id bigint DEFAULT nextval('public.numbers'), "
+                    + "active boolean DEFAULT false)");
+
+            RestAssuredJsonUtils.awsAction("RedshiftData", "ListSchemas",
+                    "{" + target + ",\"SchemaPattern\":\"none\"}").then().statusCode(200).body("Schemas", empty());
+            RestAssuredJsonUtils.awsAction("RedshiftData", "ListTables",
+                    "{" + target + ",\"SchemaPattern\":\"public\",\"TablePattern\":\"number%\"}")
+                    .then().statusCode(200).body("Tables.name", contains("numbered"));
+            RestAssuredJsonUtils.awsAction("RedshiftData", "DescribeTable",
+                    "{" + target + ",\"Schema\":\"public\",\"Table\":\"numbered\"}")
+                    .then().statusCode(200).body("ColumnList.columnDefault",
+                            contains("nextval('public.numbers'::regclass)", "false"));
             try (ResultSet callers = sql.executeQuery("SELECT count(*) FROM public.callers")) {
                 assertTrue(callers.next());
                 assertEquals(0, callers.getInt(1));

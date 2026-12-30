@@ -2,6 +2,7 @@ package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshift.spectrum.BackendSql;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -40,11 +42,17 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -128,6 +136,18 @@ class RedshiftDataServiceTest {
             ObjectNode result = service.getStatementResult(idOf(id));
             assertEquals("saved_job", result.path("Records").get(0).get(1).path("stringValue").asString());
         }
+    }
+
+    /** A run of another user's job commits in a session of its owner, and is refused inside a transaction block. */
+    @Test
+    void aCopyJobRunOpensNoTransactionOfItsOwn() throws SQLException {
+        Connection connection = spy(JdbcConnections.open(jdbcUrl, "sa", ""));
+        when(factory.open(any())).thenReturn(connection);
+
+        service.executeStatement(req("COPY JOB RUN ingest"), REGION, SIGNER);
+
+        verify(connection).prepareStatement("COPY JOB RUN ingest");
+        verify(connection, never()).setAutoCommit(false);
     }
 
     @Test
@@ -603,6 +623,27 @@ class RedshiftDataServiceTest {
     void listSchemasReturnsSchemata() {
         ObjectNode schemas = service.listSchemas(targetReq(), REGION, SIGNER);
         assertTrue(schemas.get("Schemas").size() >= 1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ListDatabases", "ListSchemas", "ListTables", "DescribeTable"})
+    void aMetadataCallLooksIntoTheCatalogAloneBeforeItReads(String action) throws SQLException {
+        Connection connection = mock(Connection.class, RETURNS_DEEP_STUBS);
+        Statement settings = connection.createStatement();
+        doReturn(connection).when(factory).open(any());
+        ObjectNode request = targetReq().put("Table", "cat");
+
+        switch (action) {
+            case "ListDatabases" -> service.listDatabases(request, REGION, SIGNER);
+            case "ListSchemas" -> service.listSchemas(request, REGION, SIGNER);
+            case "ListTables" -> service.listTables(request, REGION, SIGNER);
+            default -> service.describeTable(request, REGION, SIGNER);
+        }
+
+        InOrder order = inOrder(settings, connection);
+        order.verify(settings).execute(PostgresSuperuserSession.CATALOG_ONLY_SQL);
+        order.verify(connection).prepareStatement(anyString());
+        order.verify(connection).close();
     }
 
     @Test
