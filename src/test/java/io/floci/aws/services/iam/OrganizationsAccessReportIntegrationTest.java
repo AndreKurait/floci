@@ -1,7 +1,9 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.specification.RequestSpecification;
@@ -9,6 +11,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.net.URI;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
@@ -44,6 +47,9 @@ class OrganizationsAccessReportIntegrationTest {
     private static final String ALLOW_S3_ONLY =
             "{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{\\\"Effect\\\":\\\"Allow\\\","
                     + "\\\"Action\\\":\\\"s3:*\\\",\\\"Resource\\\":\\\"*\\\"}]}";
+
+    @TestHTTPResource("/")
+    URI baseUri;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -268,6 +274,23 @@ class OrganizationsAccessReportIntegrationTest {
                 .formParam("SortKey", "SERVICE_NAMESPACE")
         .when().post("/").then().statusCode(400)
                 .body("ErrorResponse.Error.Code", equalTo("ValidationError"));
+    }
+
+    /** The management account is that of the user who asks, not only that of its root user. */
+    @Test
+    void aUserOfTheManagementAccountGeneratesAndReadsAReport() {
+        String entityPath = organizationWithScpsEnabled();
+        String user = EnforcementFixtures.createUser(cleanup, baseUri.getPort(),
+                authorization(MANAGEMENT_ACCOUNT, "iam"), EnforcementFixtures.uniqueName("reports")).accessKeyId();
+
+        String jobId = iam(user, "GenerateOrganizationsAccessReport").formParam("EntityPath", entityPath)
+                .when().post("/").then().statusCode(200)
+                .extract().path("GenerateOrganizationsAccessReportResponse."
+                        + "GenerateOrganizationsAccessReportResult.JobId");
+
+        iam(user, "GetOrganizationsAccessReport").formParam("JobId", jobId)
+                .when().post("/").then().statusCode(200).body(result("JobStatus"), equalTo("COMPLETED"));
+        assertEquals("COMPLETED", report(jobId).getString(result("JobStatus")));
     }
 
     @Test
