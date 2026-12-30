@@ -482,6 +482,23 @@ Floci knows its containers, volumes and networks by its API port and resource na
 - Another Floci may use the port once the first one has moved. It leaves alone what the first one created there, which the empty `io.floci.state-moved` volumes tell it.
 - With `floci.storage.mode: memory`, and for what a version of Floci without the `io.floci.state` label created, only the port and the resource namespace count, so change the port only after removing those containers and volumes.
 
+### Several State Directories on One Port
+
+At its start Floci removes what earlier runs left and no record names. It leaves alone what was created on another state directory with the same port: EC2 instances and the VPC networks they are on, the volumes, kept histories and bootstrap images of EMR, and the kept histories of EMR Serverless. The ECR registry's volume stays too when a Floci without a state directory stops. So a second project on the port, or a run with `floci.storage.mode: memory` between two others, takes nothing from the first one. A warning names the ID of the other state directory, and these commands show what stays:
+
+```bash
+docker ps -a --filter label=io.floci.state=<ID>
+docker volume ls --filter label=io.floci.state=<ID>
+docker network ls --filter label=io.floci.state=<ID>
+docker images --filter label=io.floci.state=<ID>
+```
+
+- The ID is in the file `docker-state-id` of the other directory. The next Floci started on that directory uses what its records name and removes the rest. If the directory is gone, remove what stays yourself.
+- A state directory that was moved, renamed, copied or restored counts as another one than before. On the same port, a Floci on it still uses and removes what its records name. What no record names, such as an instance whose launch a crash interrupted, stays until you remove it.
+- A VPC network that stays keeps its address range, so a VPC of the same range gets another one, as next to every other Docker network of that range. The default VPC is the same one in every state directory: instances share its network with those of the other directory, and get none of their addresses.
+- A Redshift cluster and a Redshift Serverless workgroup have their data in their container, whose name has the account and the name you chose. `CreateCluster`, `RestoreFromClusterSnapshot` and `CreateWorkgroup` fail with the reason while the container of that name belongs to another state directory. Choose another name, or remove the container to give up its data.
+- What carries a name you choose is the same for every Floci on the port: an EKS cluster's data, the savepoints of a Managed Service for Apache Flink application, an MWAA environment and the ECR registry. Give such Flocis different ports or [resource namespaces](environment-variables.md).
+
 ## Docker Network
 
 Containers spawned by Floci (Lambda, RDS, ElastiCache, OpenSearch, MSK, ECS) need to be on the same Docker network to communicate with each other and with Floci itself.

@@ -8,7 +8,9 @@ import com.github.dockerjava.api.command.CreateNetworkResponse;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.ContainerNetworkSettings;
 import com.github.dockerjava.api.model.DockerObjectAccessor;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
@@ -52,6 +54,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Owns per-VPC Docker bridges and subnet IPv4 leases.
@@ -408,6 +411,9 @@ public class VpcNetworkManager implements AccountPurgeable {
         }
         vpc.effective = effective;
         vpc.substituted = rejection != null;
+        if (effective != null) {
+            vpc.held.addAll(addressesKeptByAnotherState(vpc.networkName));
+        }
     }
 
     /**
@@ -1977,7 +1983,8 @@ public class VpcNetworkManager implements AccountPurgeable {
         if (enabled()) {
             for (Network network : networksToReset()) {
                 Map<String, String> labels = network.getLabels() == null ? Map.of() : network.getLabels();
-                if (!ALIASES.consistent(network.getName(), labels) || !ownedByThisDeployment(labels)) {
+                if (!ALIASES.consistent(network.getName(), labels) || !ownedByThisDeployment(labels)
+                        || holdsInstanceOfAnotherState(network)) {
                     continue;
                 }
                 disconnectAll(network);
@@ -2276,7 +2283,7 @@ public class VpcNetworkManager implements AccountPurgeable {
                             new VpcNetworkOwner(accountId, region, vpcId), BridgeGatewayRelay.subnetsOfCreated(network));
                     continue;
                 }
-                if (!reap) {
+                if (!reap || holdsInstanceOfAnotherState(network)) {
                     continue;
                 }
                 disconnectAll(network);
@@ -2308,6 +2315,47 @@ public class VpcNetworkManager implements AccountPurgeable {
                                 .toList())
                         .exec(),
                 Network::getId);
+    }
+
+    /**
+     * Whether a container is on the network, running or not, that {@link FlociOwnership#keptByAnotherState another
+     * state directory keeps}, such as a stopped instance: Docker does not start a container again whose network is
+     * gone. Without one the network goes, as the other Floci makes it again when it needs it, and its range is free.
+     */
+    private boolean holdsInstanceOfAnotherState(Network network) {
+        return !containersKeptByAnotherState(network.getId()).isEmpty();
+    }
+
+    private List<Container> containersKeptByAnotherState(String network) {
+        return dockerClient.listContainersCmd().withShowAll(true).withNetworkFilter(List.of(network)).exec()
+                .stream().filter(container -> FlociOwnership.keptByAnotherState(config, container.getLabels())).toList();
+    }
+
+    /**
+     * The addresses on the network {@code networkName} of the containers there that another state directory keeps, none
+     * when there is no such network or Docker can't say. The default VPC's network has one name for every state
+     * directory, so this Floci's instances join it beside them. Docker refuses an address that a running container
+     * has, such as a stopped instance's network helper, and starts no container whose address another one has by then.
+     * That one the network's own inspection leaves out while it is stopped, so the containers are asked.
+     */
+    private Set<String> addressesKeptByAnotherState(String networkName) {
+        Set<String> addresses = new HashSet<>();
+        try {
+            for (Container container : containersKeptByAnotherState(networkName)) {
+                ContainerNetworkSettings settings = container.getNetworkSettings();
+                ContainerNetwork endpoint = settings == null || settings.getNetworks() == null
+                        ? null : settings.getNetworks().get(networkName);
+                if (endpoint != null) {
+                    Stream.of(Optional.ofNullable(endpoint.getIpamConfig()).map(ContainerNetwork.Ipam::getIpv4Address),
+                                    Optional.ofNullable(endpoint.getIpAddress()))
+                            .flatMap(Optional::stream).filter(address -> !address.isBlank()).forEach(addresses::add);
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.debugv("Could not list the containers another state directory keeps on Docker network {0}: {1}",
+                    networkName, e.getMessage());
+        }
+        return addresses;
     }
 
     /**
@@ -2551,7 +2599,8 @@ public class VpcNetworkManager implements AccountPurgeable {
         final Map<String, SubnetBinding> subnets = new ConcurrentHashMap<>();
         /**
          * Addresses of the network that containers attached through {@link #attachContainerHoldingAddress} keep, which
-         * no subnet hands out, a subnet planned later included, until {@link #releaseAddress}.
+         * no subnet hands out, a subnet planned later included, until {@link #releaseAddress}, and those of
+         * {@link #addressesKeptByAnotherState another state directory's containers}.
          */
         final Set<String> held = ConcurrentHashMap.newKeySet();
         volatile boolean planned;

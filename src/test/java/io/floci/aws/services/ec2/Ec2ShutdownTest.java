@@ -18,6 +18,7 @@ import org.mockito.InOrder;
 
 import java.nio.file.Path;
 import java.util.ConcurrentModificationException;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -251,9 +252,12 @@ class Ec2ShutdownTest {
         service.beginShutdown();
         service.stopManagedContainers();
 
+        Set<String> volumeIds = Set.of("vol-node", "vol-plain", "vol-root",
+                "vol-0123456789abcdef0", "vol-0123456789abcdef1", "vol-0123456789abcdef2");
+        verify(volumeManager).stored(argThat(ids -> volumeIds.equals(Set.copyOf(ids))), eq(List.of(snapshotId)));
         if ("memory".equals(mode)) {
-            verify(volumeManager).forgottenAtShutdown(argThat(ids -> Set.of("vol-node", "vol-plain", "vol-root",
-                    "vol-0123456789abcdef0", "vol-0123456789abcdef1", "vol-0123456789abcdef2").equals(Set.copyOf(ids))), eq(List.of(snapshotId)));
+            verify(volumeManager).forgottenAtShutdown(argThat(ids -> volumeIds.equals(Set.copyOf(ids))),
+                    eq(List.of(snapshotId)));
         } else {
             verify(volumeManager, never()).forgottenAtShutdown(any(), any());
         }
@@ -279,6 +283,25 @@ class Ec2ShutdownTest {
         Instance instance = instance("i-0123456789abcdef2", InstanceState.running(), "c-disk");
         instance.setLocalDiskGib(442);
         return instance;
+    }
+
+    /** The records are gone when the volume manager deletes the files, so it hears of them before, late ones too. */
+    @Test
+    void aResetReportsTheVolumesAndSnapshotsOfItsRecords() throws Exception {
+        seedVolumes(config(dir, false, true), OTHER_ACCOUNT, availableVolume("vol-0123456789abcdef1"));
+        Ec2VolumeBlockDeviceManager volumeManager = mock(Ec2VolumeBlockDeviceManager.class);
+        Ec2Service service = service(true, mock(Ec2ContainerManager.class), volumeManager);
+
+        service.stopManagedContainers();
+        Volume late = service.createVolume(REGION, REGION + "a", "gp3", 1, false, 0, null, null, List.of());
+        service.beforeReset();
+
+        Set<String> atTheTeardown = Set.of("vol-node", "vol-plain", "vol-root", "vol-0123456789abcdef1");
+        Set<String> atTheReset = new HashSet<>(atTheTeardown);
+        atTheReset.add(late.getVolumeId());
+        InOrder order = inOrder(volumeManager);
+        order.verify(volumeManager).stored(argThat(ids -> atTheTeardown.equals(Set.copyOf(ids))), eq(List.of()));
+        order.verify(volumeManager).stored(argThat(ids -> atTheReset.equals(Set.copyOf(ids))), eq(List.of()));
     }
 
     /** A reset or nuke releases every loop device, so EC2 reports nothing for it to keep. */

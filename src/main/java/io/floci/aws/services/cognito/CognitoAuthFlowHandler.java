@@ -875,8 +875,8 @@ final class CognitoAuthFlowHandler {
         }
         CognitoService.requireRefreshTokenOfClient(client, parts);
         String username = parts[1];
-        // The request names no user: AWS takes the hash of the username in the tokens, not of an alias.
-        validateSecretHash(client, params, username);
+        // The request names no user, so the hash is over a name from the user's tokens.
+        validateSecretHash(client, params, service.refreshHashName(pool, username));
         List<String> scopes = CognitoService.refreshTokenScopes(parts);
         CognitoService.requireScopesStillAllowed(client, scopes);
         long iat;
@@ -1485,7 +1485,7 @@ final class CognitoAuthFlowHandler {
     private Map<String, Object> handleWebAuthnChallengeResponse(UserPool pool, UserPoolClient client, String session,
                                                                 Map<String, String> responses,
                                                                 Map<String, String> clientMetadata) {
-        UserAuthSession state = consumeUserAuthSession(pool, client, session, "WEB_AUTHN");
+        UserAuthSession state = consumeSessionOfUser(pool, client, session, "WEB_AUTHN", responses);
         if (!state.userExists()) {
             throw CognitoErrors.incorrectCredentials();
         }
@@ -1494,7 +1494,6 @@ final class CognitoAuthFlowHandler {
         if (username == null || credential == null) {
             throw new AwsException("InvalidParameterException", "USERNAME and CREDENTIAL are required", 400);
         }
-        validateSecretHash(client, responses, username);
         CognitoUser user = service.adminGetUser(pool.getId(), username);
         if (!user.getUsername().equals(state.username())) {
             throw new AwsException("NotAuthorizedException", "Session does not match user", 400);
@@ -1540,7 +1539,6 @@ final class CognitoAuthFlowHandler {
         if (username == null || code == null) {
             throw new AwsException("InvalidParameterException", "USERNAME and " + codeParam + " are required", 400);
         }
-        validateSecretHash(client, responses, username);
         VerificationCode.Purpose purpose = otpPurpose(state.challengeName());
         if (!state.userExists()) {
             throw service.simulatedSignInOtpRefusal(pool, state.username(), purpose, code);
@@ -1635,11 +1633,18 @@ final class CognitoAuthFlowHandler {
         return checkUserAuthSession(pool, client, state, expectedChallenge);
     }
 
-    /** As {@link #consumeUserAuthSession}, for an answer whose {@code USERNAME} has to name the session's user. */
+    /**
+     * As {@link #consumeUserAuthSession}, for an answer whose {@code USERNAME} has to name the session's user. An
+     * answer refused for its {@code SECRET_HASH} leaves the session for another one, whether its user exists or not.
+     */
     private UserAuthSession consumeSessionOfUser(UserPool pool, UserPoolClient client, String session,
                                                  String challengeName, Map<String, String> responses) {
-        UserAuthSession state = consumeUserAuthSession(pool, client, session, challengeName);
+        findUserAuthSession(pool, client, session, challengeName);
         String username = responses.get("USERNAME");
+        if (username != null) {
+            validateSecretHash(client, responses, username);
+        }
+        UserAuthSession state = consumeUserAuthSession(pool, client, session, challengeName);
         if (username != null && !isSessionUser(pool, username, state)) {
             throw new AwsException("NotAuthorizedException", "Session does not match user", 400);
         }
@@ -1661,8 +1666,8 @@ final class CognitoAuthFlowHandler {
     }
 
     /**
-     * As {@link #consumeUserAuthSession}, but leaves the session in place, for a caller that removes it only
-     * once its answer is right.
+     * As {@link #consumeUserAuthSession}, but leaves the session in place, for a caller that takes it only once
+     * its answer's hash or code is right.
      */
     private UserAuthSession findUserAuthSession(UserPool pool, UserPoolClient client, String session,
                                                 String expectedChallenge) {

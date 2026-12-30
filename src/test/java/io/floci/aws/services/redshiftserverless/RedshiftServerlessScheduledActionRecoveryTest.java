@@ -63,8 +63,10 @@ class RedshiftServerlessScheduledActionRecoveryTest {
                 .thenReturn((AccountAwareStorageBackend) snapshots);
         regions = mock(RegionResolver.class);
         when(regions.getAccountId()).thenReturn(ACCOUNT);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.storage().persistentPath()).thenReturn(directory.toString());
         serverless = spy(new RedshiftServerlessService(factory, regions, mock(RedshiftServerlessEndpoints.class),
-                mock(RedshiftServerlessRuntime.class), mock(EmulatorConfig.class)));
+                mock(RedshiftServerlessRuntime.class), config));
         service = reload();
         ScheduledAction action = new ScheduledAction();
         action.setScheduledActionName("hourly");

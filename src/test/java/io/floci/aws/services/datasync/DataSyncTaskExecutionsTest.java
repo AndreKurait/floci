@@ -348,6 +348,14 @@ class DataSyncTaskExecutionsTest {
         task.setOptions(stored);
         dataSync.restoreTask(task);
         assertEquals("renamed", dataSync.updateTask(json(update.formatted(taskArn, "renamed"))).getName());
+
+        // Another option changes, and then one of a pair the task did not have.
+        String options = "{\"TaskArn\": \"" + taskArn + "\", \"Options\": {\"TransferMode\": \"ALL\", %s}}";
+        assertEquals("BASIC", dataSync.updateTask(json(options.formatted(
+                "\"OverwriteMode\": \"NEVER\", \"LogLevel\": \"BASIC\""))).getOptions().path("LogLevel").asString());
+        assertEquals("Invalid SyncOption value. Option: TransferMode,PreserveDeletedFiles, Value: ALL,REMOVE.",
+                refusal(() -> dataSync.updateTask(json(options.formatted(
+                        "\"OverwriteMode\": \"NEVER\", \"PreserveDeletedFiles\": \"REMOVE\"")))));
     }
 
     @Test

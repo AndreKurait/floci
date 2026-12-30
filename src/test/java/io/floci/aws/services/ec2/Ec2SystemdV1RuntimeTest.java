@@ -262,6 +262,31 @@ class Ec2SystemdV1RuntimeTest {
         verify(lifecycle, times(2)).removeIfExistsStrict("owned-helper");
     }
 
+    // Catches: the init helper of an instance that another state directory keeps, removed; or that of an instance this
+    // Floci has a record of, forgotten because its state directory had another ID when the helper was created.
+    @Test
+    void theHelperOfAnotherStateDirectoryStaysAndIsThisFlocisOnlyWithTheInstance() {
+        Map<String, String> labels = labels();
+        labels.put(ContainerStorageHelper.STATE_LABEL, "0".repeat(32));
+        Container listed = mock(Container.class);
+        when(listed.getId()).thenReturn("owned-helper");
+        when(listed.getLabels()).thenReturn(labels);
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
+                .thenReturn(List.of(listed));
+        InspectContainerResponse helper = helper(labels);
+        when(docker.inspectContainerCmd("owned-helper").exec()).thenReturn(helper);
+        ContainerExecStubs.completeEveryExec(docker, "owned-helper", 0, "", "");
+
+        runtime.reconcileOrphans((region, instance) -> false);
+        runtime.remove(instance());
+        verify(lifecycle, never()).removeIfExistsStrict(anyString());
+
+        when(helper.getState()).thenReturn(mock(InspectContainerResponse.ContainerState.class));
+        runtime.reconcileOrphans((region, instance) -> true);
+        runtime.remove(instance());
+        verify(lifecycle).removeIfExistsStrict("owned-helper");
+    }
+
     @Test
     void capturedRemovalRetainsOwnerAndInstanceIdentity() {
         registerHelper("owned-helper");

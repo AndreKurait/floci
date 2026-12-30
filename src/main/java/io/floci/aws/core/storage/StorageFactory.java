@@ -182,7 +182,7 @@ public class StorageFactory {
         io.floci.core.storage.StorageFactory factory = base();
         boolean durable = !StorageSettings.MEMORY.equals(factory.mode(service));
         String token = regionalToken(file);
-        Path directory = factory.file("regional-v2/" + token);
+        Path directory = factory.file(RegionalStorageDataset.PARENT + "/" + token);
         if (!durable && regionalMemory.containsKey(file)) {
             @SuppressWarnings("unchecked")
             RegionalStorageDataset<V> existing = (RegionalStorageDataset<V>) regionalMemory.get(file);
@@ -202,7 +202,7 @@ public class StorageFactory {
             Path snapshot = RegionalStorageDataset.snapshot(directory, plan.next());
             Path journal = RegionalStorageDataset.journal(directory, plan.next());
             StorageBackend<String, V> raw = durable ? regionalBackend(service, snapshot, journal, format, type)
-                    : factory.createUnscoped(service, "regional-v2/" + token + "/memory.json", type);
+                    : factory.createUnscoped(service, RegionalStorageDataset.PARENT + "/" + token + "/memory.json", type);
             return new RegionalStorageDataset<>(raw, requestContextInstance, config.defaultAccountId(), directory,
                     plan, durable, () -> prior == null ? legacyRegionalEntries(service, file, type, profile)
                             : accountEntries(readGeneration(directory, prior, type)), regionalReceiptWriter);
@@ -290,7 +290,7 @@ public class StorageFactory {
     private void requireStoredFile(String file) {
         io.floci.core.storage.StorageFactory factory = base();
         if (!namedStores.containsKey(file) && Stream.of(factory.file(file), factory.snapshotFile(file), factory.walFile(file),
-                factory.file("regional-v2/" + regionalToken(file))).noneMatch(Files::exists)) {
+                factory.file(RegionalStorageDataset.PARENT + "/" + regionalToken(file))).noneMatch(Files::exists)) {
             throw new IllegalArgumentException("A regional storage migration mapping names no stored file: " + file);
         }
     }

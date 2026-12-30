@@ -4,6 +4,7 @@ import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
+import io.floci.aws.services.elasticache.container.CacheRuntimeIds;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -43,10 +44,15 @@ public class ElastiCacheProxyManager implements ShutdownHook {
         this.listenerAddresses = listenerAddresses;
     }
 
+    /**
+     * Starts the proxy of the cache that runs under {@code groupId}, a {@linkplain CacheRuntimeIds runtime id}; its
+     * clients sign in to the cache by the id its owner knows it by.
+     */
     public void startProxy(String groupId, AuthMode authMode, int proxyPort,
                            String backendHost, int backendPort,
                            ElastiCacheAuthProxy.PasswordValidator passwordValidator) {
-        startProxy(groupId, authMode, proxyPort, backendHost, backendPort, passwordValidator, groupId);
+        startProxy(groupId, authMode, proxyPort, backendHost, backendPort, passwordValidator,
+                CacheRuntimeIds.cacheId(groupId));
     }
 
     public void startProxy(String groupId, AuthMode authMode, int proxyPort,

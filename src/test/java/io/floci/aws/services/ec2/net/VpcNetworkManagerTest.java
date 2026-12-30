@@ -14,13 +14,16 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.InspectNetworkCmd;
+import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.command.ListNetworksCmd;
 import com.github.dockerjava.api.command.RemoveNetworkCmd;
 import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.ContainerNetworkSettings;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.StreamType;
@@ -170,6 +173,10 @@ class VpcNetworkManagerTest {
         CreateNetworkCmd create = mock(CreateNetworkCmd.class, RETURNS_SELF);
         when(create.exec()).thenReturn(new CreateNetworkResponse());
         when(docker.createNetworkCmd()).thenReturn(create);
+
+        ListContainersCmd containers = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(containers.exec()).thenReturn(List.of());
+        when(docker.listContainersCmd()).thenReturn(containers);
 
         ConnectToNetworkCmd connect = mock(ConnectToNetworkCmd.class, RETURNS_SELF);
         when(docker.connectToNetworkCmd()).thenReturn(connect);
@@ -487,6 +494,78 @@ class VpcNetworkManagerTest {
         verify(docker.createNetworkCmd(), times(1)).exec();
         verify(docker.connectToNetworkCmd(), never()).withContainerId("helper-2");
         assertEquals(List.of(), removedNetworks);
+    }
+
+    // Catches: a start on the same port after which an instance another state directory keeps cannot start any more, as
+    // the network it is on is gone; or one that keeps the range of a network nothing is on.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aNetworkStaysWithTheStoppedInstanceOfAnotherStateDirectory(boolean reset) {
+        existingNetwork("with-instance", "10.1.0.0/16", bothLabels("vpc-1", "4650"));
+        existingNetwork("without-instance", "10.2.0.0/16", bothLabels("vpc-2", "4650"));
+        existingNetwork("with-leftover", "10.3.0.0/16", bothLabels("vpc-3", "4650"));
+        Container instance = mock(Container.class);
+        when(instance.getLabels()).thenReturn(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
+        Container leftover = mock(Container.class);
+        when(leftover.getLabels()).thenReturn(Map.of(ContainerStorageHelper.OWNER_LABEL, "4650"));
+        when(docker.listContainersCmd()).thenAnswer(listing -> {
+            ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
+            when(list.exec()).thenReturn(List.of());
+            when(list.withNetworkFilter(List.of("with-instance"))).thenAnswer(asked -> {
+                when(list.exec()).thenReturn(List.of(instance));
+                return list;
+            });
+            when(list.withNetworkFilter(List.of("with-leftover"))).thenAnswer(asked -> {
+                when(list.exec()).thenReturn(List.of(leftover));
+                return list;
+            });
+            return list;
+        });
+
+        if (reset) {
+            manager.resetNetworks();
+        } else {
+            manager.reconcileOrphans((region, vpcId) -> Set.of());
+        }
+
+        assertEquals(List.of("without-instance", "with-leftover"), removedNetworks);
+    }
+
+    // Catches: an instance on the default VPC's network, where one of another state directory is, that is given the
+    // address of that one's container, so Docker refuses it or never starts the other one again.
+    @Test
+    void anAddressOfAnotherStateDirectoryIsNotGivenOut() {
+        manager.declareVpc(ACCOUNT, REGION, "vpc-default", "10.221.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-default", "subnet-default", "10.221.1.0/24");
+        String network = manager.networkNameFor(ACCOUNT, REGION, "vpc-default").orElseThrow();
+        String otherState = ContainerStorageHelper.STATE_LABEL;
+        List<Container> containers = List.of(
+                onNetwork(network, "10.221.1.10", "10.221.1.10", Map.of(otherState, "0".repeat(32))),
+                onNetwork(network, "10.221.1.11", "", Map.of(otherState, "0".repeat(32))),
+                onNetwork(network, null, "10.221.1.12", Map.of(otherState, "0".repeat(32))),
+                onNetwork(network, "10.221.1.13", "10.221.1.13", Map.of(ContainerStorageHelper.OWNER_LABEL, "4650")),
+                onNetwork("bridge", null, "10.221.1.14", Map.of(otherState, "0".repeat(32))),
+                mock(Container.class));
+        ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(list.exec()).thenReturn(containers);
+        when(docker.listContainersCmd()).thenReturn(list);
+
+        assertEquals(Optional.of("10.221.1.13"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-default"));
+        assertEquals(Optional.of("10.221.1.14"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-default"));
+        assertFalse(manager.claimPrivateIp(ACCOUNT, REGION, "subnet-default", "10.221.1.11"));
+        verify(list).withShowAll(true);
+        verify(list).withNetworkFilter(List.of(network));
+    }
+
+    /** A container on {@code network} that is set to the address {@code set} and has {@code current}, stopped blank. */
+    private static Container onNetwork(String network, String set, String current, Map<String, String> labels) {
+        ContainerNetwork endpoint = new ContainerNetwork().withIpv4Address(current)
+                .withIpamConfig(set == null ? null : new ContainerNetwork.Ipam().withIpv4Address(set));
+        Container container = mock(Container.class);
+        when(container.getLabels()).thenReturn(labels);
+        when(container.getNetworkSettings())
+                .thenReturn(new ContainerNetworkSettings().withNetworks(Map.of(network, endpoint)));
+        return container;
     }
 
     /** Whether {@code helper}, a container on no network yet, joins the network of {@code vpcId}. */

@@ -71,12 +71,51 @@ class VpcRouteChangeTest {
     @Test
     void aRouteWithoutAWholeAddressEndsTheScriptBeforeAnythingChanges() throws Exception {
         for (String cut : List.of("v eth1", ".1 dev eth1", "0.1 dev eth1", "2.0.2.1. dev eth1", "192.0..1 dev eth1",
-                "1.192.0.2.1 dev eth1", "192.0.2.0/24 dev eth1", "dev")) {
+                "1.192.0.2.1 dev eth1", "192.0.2.0/ dev eth1", "192.0.2.0/33 dev eth1", "192.0.2.0/2/4 dev eth1",
+                "192.0.2/24 dev eth1", "192.0.2.0/2", "192.0.2.1", "dev")) {
             Run result = run(endpoint(List.of(hop("192.0.2.1")), List.of()), cut + " \n", null);
 
             assertEquals(1, result.exit(), cut);
             assertEquals(List.of(SHOW), result.commands(), cut);
         }
+    }
+
+    /** Catches: nft refuses a set with a range and an address of it, and a connection had no route for a moment. */
+    @Test
+    void aRangeComesBeforeItsAddressesGoAndGoesAfterTheyHaveCome() throws Exception {
+        String way = " via 10.0.1.10 dev eth1 src 10.0.2.10";
+        String closing = "insert rule inet floci_vpc_routes egress ip daddr ";
+
+        Run toRange = run(endpoint(List.of(hop("192.0.2.0/24")), List.of()), "192.0.2.1" + way + " \n", null);
+
+        assertEquals(0, toRange.exit());
+        assertEquals(List.of("route replace 192.0.2.0/24" + way + " proto 186", "route del 192.0.2.1/32 proto 186"),
+                toRange.calls().get(3).input());
+        assertEquals(List.of(closing + "192.0.2.0/24 counter drop", closing + "{ 192.0.2.1 } counter drop"),
+                toRange.calls().get(1).input().stream().filter(line -> line.startsWith("insert")).toList());
+        assertTrue(toRange.rulesInForce().contains(
+                "add rule inet floci_vpc_routes egress ip daddr 192.0.2.0/24 oifname \"eth1\" counter accept"));
+
+        Run toList = run(endpoint(List.of(hop("192.0.2.1")), List.of()), "192.0.2.0/24" + way + " \n", null);
+
+        assertEquals(List.of("route replace 192.0.2.1/32" + way + " proto 186", "route del 192.0.2.0/24 proto 186"),
+                toList.calls().get(3).input());
+        assertEquals(List.of(closing + "192.0.2.0/24 counter drop", closing + "{ 192.0.2.1 } counter drop"),
+                toList.calls().get(1).input().stream().filter(line -> line.startsWith("insert")).toList());
+
+        Run kept = run(endpoint(List.of(hop("192.0.2.0/24")), List.of()), "192.0.2.0/24" + way + " \n", null);
+
+        assertEquals(List.of(SHOW, RULES, NEIGHBORS), kept.commands());
+    }
+
+    @Test
+    void aDeniedAddressIsRefusedAheadOfItsRange() throws Exception {
+        List<String> rules = run(endpoint(List.of(hop("192.0.2.0/24")), List.of("192.0.2.4")), "", null).rulesInForce();
+
+        int denied = rules.indexOf("add rule inet floci_vpc_routes egress ip daddr 192.0.2.4 counter drop");
+        int range = rules.indexOf(
+                "add rule inet floci_vpc_routes egress ip daddr 192.0.2.0/24 oifname \"eth1\" counter accept");
+        assertTrue(denied >= 0 && denied < range, rules.toString());
     }
 
     @Test
