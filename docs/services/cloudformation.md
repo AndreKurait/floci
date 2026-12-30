@@ -187,7 +187,9 @@ create on the name the resource gets, a name the stack generates for it (`<stack
 an update in place on the resource; a replacement as a create; a delete, from `DeleteStack`, a failed create's
 rollback or an update's cleanup of what it replaced, on the identifier the resource was created with; and the calls
 of a rollback itself: the update handler's call that puts a resource back with the properties it had, a resource
-whose own update was the one refused included, and the delete of a replacement. A refused call fails the resource
+whose own update was the one refused included, and the delete of a replacement. An ID the service assigns, as a
+queue's `QueueUrl` or a topic's `TopicArn`, is the one it gave the resource, whatever the template has for it. A
+refused call fails the resource
 (`CREATE_FAILED`, `UPDATE_FAILED`, `DELETE_FAILED`) and makes nothing, and a refused rollback call leaves the stack
 `UPDATE_ROLLBACK_FAILED` for `ContinueUpdateRollback`, with another role or `ResourcesToSkip`. The reason is worded
 as CloudFormation words it: `Resource handler returned message: "User: <session> is not authorized to perform:

@@ -272,7 +272,8 @@ public class CloudControlHandlerAuthorizer {
      * Why the call {@code handler} makes for the resource {@code identifier} names is refused, or empty when it is not.
      *
      * @param model the properties the resource was created with, or null when they are not known. They give the
-     *              identifier's other properties where {@code identifier} is one of them alone.
+     *              identifier's other properties where {@code identifier} is one of them alone, but for those the
+     *              service assigns.
      */
     Optional<Refusal> refusal(String typeName, Handler handler, String identifier, JsonNode model, String roleArn,
                               String region, String accountId) {
@@ -283,7 +284,7 @@ public class CloudControlHandlerAuthorizer {
     public Optional<Refusal> refusal(String typeName, Handler handler, String identifier, JsonNode model,
                                      HandlerPrincipal principal, String region, String accountId) {
         return refusal(typeName, handler, null, principal, region, accountId,
-                request -> identified(request.identifier(), identifier, model));
+                request -> identified(request, identifier, model));
     }
 
     /**
@@ -340,7 +341,7 @@ public class CloudControlHandlerAuthorizer {
             return Optional.empty();
         }
         HandlerRequest request = tagging.request();
-        Map<String, String> values = identified(request.identifier(), identifier, model);
+        Map<String, String> values = identified(request, identifier, model);
         ObjectNode body = body(request, values);
         String namespace = request.call().substring(0, request.call().indexOf(':'));
         tagging.arns().forEach((member, arn) -> {
@@ -376,9 +377,14 @@ public class CloudControlHandlerAuthorizer {
         return properties;
     }
 
-    /** The value of each property of the primary identifier; one that nothing gives is left out. */
-    private static Map<String, String> identified(List<String> properties, String identifier, JsonNode model) {
+    /**
+     * The value of each property of the primary identifier; one that nothing gives is left out. What {@code model} says
+     * of one the service assigns is not the resource's, since a template may name another there.
+     */
+    private static Map<String, String> identified(HandlerRequest request, String identifier, JsonNode model) {
+        List<String> properties = request.identifier();
         Map<String, String> values = modelled(properties, model);
+        values.keySet().removeAll(request.assigned());
         // The model tells a composite identifier from a name that has the separator in it, as a log stream's may.
         String[] parts = identifier.split("\\|", -1);
         if (parts.length == properties.size() && agree(properties, parts, values)) {

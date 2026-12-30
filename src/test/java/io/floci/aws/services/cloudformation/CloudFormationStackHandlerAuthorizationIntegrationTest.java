@@ -19,6 +19,7 @@ import java.util.regex.Pattern;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
@@ -136,6 +137,29 @@ class CloudFormationStackHandlerAuthorizationIntegrationTest {
         cfn(CFN, "DeleteStack", "StackName", stack, "RoleARN", allowed).statusCode(200);
         CfnStackWaits.awaitStackDeleted(stack, CFN);
         assertEquals(400, queueUrl(queue).extract().statusCode(), "the deleted queue is still there");
+    }
+
+    @Test
+    void theUrlATemplateGivesAQueueDoesNotNameTheQueueItsUpdateAndDeleteAreDecidedOn() {
+        String queue = name("q-url");
+        String other = name("q-url-other");
+        String role = role("q-url", "sqs:CreateQueue", "sqs:GetQueueUrl",
+                "{\"Effect\":\"Allow\",\"Action\":\"sqs:*\",\"Resource\":\"" + queueArn(other) + "\"}");
+        String template = "{\"Resources\":{\"Queue\":{\"Type\":\"AWS::SQS::Queue\",\"Properties\":{\"QueueName\":\""
+                + queue + "\",\"VisibilityTimeout\":%d,\"QueueUrl\":\"" + baseUri.resolve("/" + ACCOUNT + "/" + other)
+                + "\"}}}}";
+        String stack = createStack("q-url", template.formatted(30), role, false);
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN).status());
+
+        cfn(CFN, "UpdateStack", "StackName", stack, "TemplateBody", template.formatted(60)).statusCode(200);
+        assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stack, CFN).status());
+        assertThat(eventReason(stack, "Queue", "UPDATE_FAILED"), containsString("on resource: " + queueArn(queue)));
+        assertEquals("30", visibilityTimeout(queue), "the refused update changed the queue");
+
+        cfn(CFN, "DeleteStack", "StackName", stack).statusCode(200);
+        assertEquals("DELETE_FAILED", CfnStackWaits.awaitTerminal(stack, CFN).status());
+        assertThat(eventReason(stack, "Queue", "DELETE_FAILED"), containsString("on resource: " + queueArn(queue)));
+        assertEquals(200, queueUrl(queue).extract().statusCode(), "the queue refused its delete is gone");
     }
 
     @Test

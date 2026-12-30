@@ -30,9 +30,11 @@ class CloudControlHandlerRequestsTest {
     @Test
     void aHandlerHasTheCallItMakesAndThePropertiesNamingItsResource() {
         assertEquals(Optional.of(new HandlerRequest("s3:CreateBucket", Map.of("Bucket", "BucketName"), Map.of(),
-                List.of("BucketName"), List.of("BucketName"), null)), CloudControlHandlerRequests.of("AWS::S3::Bucket", Handler.CREATE));
+                List.of("BucketName"), List.of("BucketName"), List.of(), null)),
+                CloudControlHandlerRequests.of("AWS::S3::Bucket", Handler.CREATE));
         assertEquals(Optional.of(new HandlerRequest("sqs:DeleteQueue", Map.of("QueueUrl", "QueueUrl"), Map.of(),
-                List.of(), List.of("QueueUrl"), "Sqs")), CloudControlHandlerRequests.of("AWS::SQS::Queue", Handler.DELETE));
+                List.of(), List.of("QueueUrl"), List.of("QueueUrl"), "Sqs")),
+                CloudControlHandlerRequests.of("AWS::SQS::Queue", Handler.DELETE));
     }
 
     @Test
