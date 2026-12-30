@@ -1479,7 +1479,8 @@ class RdsCfnProvisionerTest {
         when(rdsService.modifyDbClusterParameterGroup(any(), anyMap(), any(), any())).thenAnswer(refuse);
         CfnResourceDispatcher dispatcher = dispatcherAllowing(allowed);
         String json = """
-                {"%sName": "new-group", "Family": "postgres16", "Parameters": {"work_mem": "1"}}""".formatted(kind);
+                {"%sName": "new-group", "Description": "new", "Family": "postgres16",
+                 "Parameters": {"work_mem": "1"}}""".formatted(kind);
 
         StackResource r = update
                 ? provisionReplacing(dispatcher, "Group", type, json, "us-east-1", "old-group", Map.of(), null)
@@ -1907,6 +1908,47 @@ class RdsCfnProvisionerTest {
         assertEquals("CREATE_FAILED", r.getStatus());
         assertEquals("Model validation failed (#: required key [Parameters] not found)", r.getStatusReason());
         verify(rdsService, never()).createDbClusterParameterGroup(any(), any(), any(), anyMap(), any());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "DBParameterGroup | Description | {\"Family\":\"postgres16\"}",
+            "DBParameterGroup | Family | {\"Description\":\"params\"}",
+            "DBClusterParameterGroup | Description | {\"Family\":\"aurora-postgresql16\",\"Parameters\":{}}",
+            "DBClusterParameterGroup | Family | {\"Description\":\"params\",\"Parameters\":{}}"})
+    void aParameterGroupWithoutARequiredPropertyIsRefused(String type, String property, String properties) {
+        StackResource r = provision("Pg", "AWS::RDS::" + type, properties);
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertEquals("Model validation failed (#: required key [" + property + "] not found)", r.getStatusReason());
+        verifyNoInteractions(rdsService);
+    }
+
+    /** A group that an earlier version made without a description goes on without one and can go back to that. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{`Family`:`postgres16`} | {`Family`:`postgres16`,`Parameters`:{`work_mem`:`2`}} | false |",
+            "{`Family`:`postgres16`} | {} | false | Family",
+            "{`Family`:`postgres16`,`Description`:`params`} | {`Family`:`postgres16`} | false | Description",
+            "{`Family`:`postgres16`,`Description`:`params`} | {`Parameters`:{`work_mem`:`2`}} | true |"})
+    void anUpdateMayOnlyLackWhatItsStackLackedBefore(String before, String after, boolean goesBack, String missing) {
+        DbParameterGroup existing = mock(DbParameterGroup.class);
+        when(existing.getDbParameterGroupName()).thenReturn("my-pg");
+        when(rdsService.getDbParameterGroup("my-pg", "us-east-1")).thenReturn(existing);
+
+        String type = "AWS::RDS::DBParameterGroup";
+        JsonNode prior = props(before.replace('`', '"'));
+        JsonNode now = props(after.replace('`', '"'));
+        PropertyChanges changes = PropertyChanges.between(type, true, prior, now);
+
+        StackResource r = dispatcherAllowing("rds:*").provision("Pg", type, now, engine(), "us-east-1",
+                "000000000000", "my-stack", "my-pg", Map.of(), event -> { }, prior,
+                goesBack ? changes.goingBack() : changes, null, engine());
+
+        assertEquals(missing == null ? null : "Model validation failed (#: required key [" + missing + "] not found)",
+                r.getStatusReason());
+        verify(rdsService, times(missing == null ? 1 : 0)).modifyDbParameterGroup(eq("my-pg"),
+                eq(Map.of("work_mem", "2")), any(), eq("us-east-1"));
     }
 
     @Test

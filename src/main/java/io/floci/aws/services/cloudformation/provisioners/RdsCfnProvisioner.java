@@ -1062,10 +1062,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             name = ctx.generatePhysicalName(r.getLogicalId(), 60, true);
         }
-        String family = resolveOptional(props, "Family", engine);
-        String description = firstNonBlank(resolveOptional(props, "Description", engine),
-                "Managed by CloudFormation");
         RdsCfnParameters.dropUndo(r);
+        String description = firstNonBlank(requiredText(r, "Description", props, ctx), "Managed by CloudFormation");
+        String family = requiredText(r, "Family", props, ctx);
         Map<String, String> parameters = RdsCfnParameters.ofTemplate(props, engine);
 
         // DBParameterGroupName, Family and Description are all immutable on real AWS (any change
@@ -1108,10 +1107,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             name = ctx.generatePhysicalName(r.getLogicalId(), 60, true);
         }
-        String family = resolveOptional(props, "Family", engine);
-        String description = firstNonBlank(resolveOptional(props, "Description", engine),
-                "Managed by CloudFormation");
         RdsCfnParameters.dropUndo(r);
+        String description = firstNonBlank(requiredText(r, "Description", props, ctx), "Managed by CloudFormation");
+        String family = requiredText(r, "Family", props, ctx);
         Map<String, String> parameters = RdsCfnParameters.ofTemplate(props, engine);
         if (parameters == null) {
             throw CfnPropertyTypes.modelValidation("#: required key [Parameters] not found)");
@@ -1140,6 +1138,18 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(group.getDbClusterParameterGroupName());
         r.getAttributes().put("DBClusterParameterGroupName", group.getDbClusterParameterGroupName());
         ReplacementCleanup.record(r, ctx, attributesBefore, renamed);
+    }
+
+    /**
+     * A text the type requires. A stack that an earlier version made without it may be updated without it too, and may
+     * go back to a template without it.
+     */
+    private static String requiredText(StackResource r, String name, JsonNode props, ProvisionContext ctx) {
+        String value = ctx.resolveOptional(props, name);
+        PropertyChanges.Kind change = ctx.changes(r.getResourceType(), props).kindOf(name);
+        boolean lackedBefore = ctx.takesFormerValues()
+                || ctx.isUpdate() && (change == null || change == PropertyChanges.Kind.UNCHANGED);
+        return lackedBefore ? value : CfnPropertyTypes.requireText(name, value);
     }
 
     /** Moves a kept parameter group to the template's tags and parameters; a failure puts back what it changed. */
