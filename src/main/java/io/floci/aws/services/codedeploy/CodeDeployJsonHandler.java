@@ -24,6 +24,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 @ApplicationScoped
 public class CodeDeployJsonHandler {
@@ -444,8 +445,13 @@ public class CodeDeployJsonHandler {
 
     private Response listDeploymentTargets(JsonNode req, String region) {
         String deploymentId = JsonNodes.asText(req.path("deploymentId"), null);
-        List<String> targetIds = service.listDeploymentTargets(region, deploymentId);
-        return Response.ok(Map.of("targetIds", targetIds)).build();
+        Map<String, List<String>> targetFilters = new TreeMap<>();
+        req.path("targetFilters").properties()
+                .forEach(filter -> targetFilters.put(filter.getKey(), JsonNodes.asTexts(filter.getValue())));
+        String token = nextToken(req);
+        List<String> targetIds = service.listDeploymentTargets(region, deploymentId, targetFilters);
+        return pagedList("targetIds", service.page("ListDeploymentTargets", region,
+                deploymentId + targetFilters, targetIds, token), new HashMap<>());
     }
 
     private Response batchGetDeploymentTargets(JsonNode req, String region) {
