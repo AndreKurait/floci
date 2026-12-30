@@ -1918,6 +1918,13 @@ entity's own, names no entity and is rejected rather than falling back to a same
 job belongs to the account that created it, an unknown `JobId` is `NoSuchEntity`, and `Granularity`
 is validated against `SERVICE_LEVEL`/`ACTION_LEVEL` and echoed back as `JobType`.
 
+A report is read by who generated it. The [reference](https://docs.aws.amazon.com/IAM/latest/APIReference/API_GetServiceLastAccessedDetails.html)
+has it that the `JobId` "must be used by the same role within a session, or by the same user", and to every other
+principal of the account, its root user among them, the job does not exist: `NoSuchEntity`, `Job <id> does not exist.`,
+on both readers. Any session of the role that generated a report reads it. A key IAM does not hold, such as `test`, is
+the account's root user here as elsewhere. A job stored before Floci kept who generated it is still read by its whole
+account.
+
 Declared constraints are read before any of those lookups, because the validation AWS runs ahead of
 an operation never reaches its store: a request that breaks one is a 400 whether or not the job or
 the entity exists, and checking it afterwards would answer `NoSuchEntity` 404 for a request AWS
