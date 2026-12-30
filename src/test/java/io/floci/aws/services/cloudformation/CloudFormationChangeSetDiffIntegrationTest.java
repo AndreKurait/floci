@@ -10,6 +10,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -18,6 +20,7 @@ import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.SsmParameterTestSupport.putParameter;
 import static io.floci.aws.testing.CfnRequests.cfn;
+import static io.floci.aws.testing.CfnRequests.physicalIdUnauthenticated;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -1096,6 +1099,11 @@ class CloudFormationChangeSetDiffIntegrationTest {
         }
     }
 
+    /** An SSM parameter, the value of which a transit gateway reads its create-only ASN from. */
+    private static final String ASN =
+            ",\"Asn\":{\"Type\":\"AWS::SSM::Parameter\",\"Properties\":{\"Type\":\"String\",\"Value\":\"%s\"}}";
+    private static final String READS_ASN = "\"AmazonSideAsn\":{\"Fn::GetAtt\":[\"Asn\",\"Value\"]}";
+
     /** Details are "Attribute|Name|RequiresRecreation|ChangeSource|Evaluation|CausingEntity", empty when absent. */
     private static String template(String type, String props, String... extraResources) {
         return "{\"Parameters\":{\"P\":{\"Type\":\"String\",\"Default\":\"v1\"},\"Env\":{\"Type\":\"String\",\"Default\":\"prod\"}},\"Conditions\":{\"C\":{\"Fn::Equals\":[{\"Ref\":\"Env\"},\"prod\"]}},\"Resources\":{\"R\":{\"Type\":\""
@@ -1237,6 +1245,15 @@ class CloudFormationChangeSetDiffIntegrationTest {
                 List.of("Properties"), List.of("Properties|LaunchTemplate|Never|ResourceAttribute|Dynamic|Lt.LatestVersionNumber"),
                 "False", true, "R", launchTemplate.formatted("ami-12345678").replace("cs-det-lt", "cs-det-lt-sub"),
                 launchTemplate.formatted("ami-87654321").replace("cs-det-lt", "cs-det-lt-sub")),
+            new DetailsRow("create-only-get-att-of-a-changed-resource", "AWS::EC2::TransitGateway",
+                "\"AmazonSideAsn\":\"64512\"", READS_ASN, null, List.of("Properties"),
+                List.of("Properties|AmazonSideAsn|Conditionally" + direct,
+                        "Properties|AmazonSideAsn|Always|ResourceAttribute|Dynamic|Asn.Value"),
+                "Conditional", true, "R", ASN.formatted("64513"), ASN.formatted("64512")),
+            new DetailsRow("create-only-get-att-of-an-unchanged-resource", "AWS::EC2::TransitGateway",
+                "\"AmazonSideAsn\":\"64512\"", READS_ASN, null, List.of("Properties"),
+                List.of("Properties|AmazonSideAsn|Always" + direct),
+                "True", true, "R", ASN.formatted("64513"), ASN.formatted("64513")),
             new DetailsRow("name-derived-create-only", "AWS::IAM::Group", "\"GroupName\":\"cs-det-g-a\"",
                 "\"GroupName\":\"cs-det-g-b\"", null, List.of("Properties"), List.of("Properties|GroupName|Always" + direct),
                 "True", true),
@@ -1269,7 +1286,7 @@ class CloudFormationChangeSetDiffIntegrationTest {
             }
             List<String> scope = rc.child("Scope").children().stream().map(XmlParser.XmlElement::text).sorted().toList();
             List<String> details = detailsOf(rc);
-            boolean recreates = row.details().stream().anyMatch(d -> d.contains("|Always|"));
+            boolean recreates = row.details().stream().anyMatch(d -> d.contains("|Always|") && d.contains("|Static|"));
             boolean staticDirect = details.stream().anyMatch(d -> d.endsWith("|DirectModification|Static|"));
             boolean detailsOk = row.exact() ? details.equals(row.details().stream().sorted().toList())
                     : details.containsAll(row.details()) && !staticDirect;
@@ -1279,6 +1296,30 @@ class CloudFormationChangeSetDiffIntegrationTest {
             }
         }
         assertEquals(List.of(), failures);
+    }
+
+    /**
+     * The value is known only once the update changed the parameter, so it decides during the update.
+     *
+     * @param before the ASN the gateway is created with, or null where it has no properties at all
+     */
+    @ParameterizedTest
+    @CsvSource({"64512, 64512, true", "64512, 64514, false", ", 64514, false"})
+    void aCreateOnlyValueReadFromAChangedResourceReplacesOnlyWhereItDiffers(String before, String asn, boolean kept) {
+        String stackName = "cs-diff-changed-asn-" + before + "-" + asn;
+        stacksToDelete.add(stackName);
+        String type = "AWS::EC2::TransitGateway";
+        createStack(stackName, template(type, READS_ASN, ASN.formatted("64513"))
+                .replace(",\"Properties\":{" + READS_ASN + "}", before == null ? ""
+                        : ",\"Properties\":{\"AmazonSideAsn\":\"" + before + "\"}"));
+        String gateway = physicalIdUnauthenticated(stackName, "R");
+
+        cfn("UpdateStack", stackName)
+                .formParam("TemplateBody", template(type, READS_ASN, ASN.formatted(asn)))
+                .when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+
+        assertEquals(kept, gateway.equals(physicalIdUnauthenticated(stackName, "R")));
     }
 
     /** ResourceChange.Scope and Details are documented "for the Modify action" only. */

@@ -2139,6 +2139,10 @@ public class CloudFormationService implements ResourceProvider {
 
                 List<String> sortedLogicalIds = topologicalSort(newResources, newConditions);
                 Set<String> dependencyDetailIds = new HashSet<>();
+                // With what reads a changed resource, as that one may get another value too. A resource comes after
+                // what it reads, so whether that one is in here is known by then.
+                Set<String> changing = new HashSet<>(alreadyChangedIds);
+                replacementDecider.changing = changing;
                 boolean anyNewChange = true;
                 while (anyNewChange) {
                     anyNewChange = false;
@@ -2155,6 +2159,9 @@ public class CloudFormationService implements ResourceProvider {
                         collectDependencies(newDef.path("UpdatePolicy"), allResourceIds, propertyDependencies, newConditions);
                         collectDependencies(newDef.path("Metadata"), allResourceIds, propertyDependencies, newConditions);
 
+                        if (!Collections.disjoint(propertyDependencies, changing)) {
+                            changing.add(logicalId);
+                        }
                         boolean dependsOnReplaced = propertyDependencies.stream().anyMatch(replacements::containsKey);
                         boolean referencesChangedAttr = false;
                         if (!dependsOnReplaced) {
@@ -2171,7 +2178,8 @@ public class CloudFormationService implements ResourceProvider {
                             }
                         }
 
-                        if (dependsOnReplaced || referencesChangedAttr) {
+                        boolean settles = replacements.get(logicalId) == CfnReplacement.CONDITIONAL;
+                        if (dependsOnReplaced || referencesChangedAttr || settles) {
                             String resourceType = JsonNodes.asText(newDef.path("Type"));
                             JsonNode oldDef = oldResources.get(logicalId);
                             boolean typeChanged = oldDef != null && !JsonNodes.asText(oldDef.path("Type")).equals(resourceType);
@@ -2217,7 +2225,12 @@ public class CloudFormationService implements ResourceProvider {
                                 anyNewChange = true;
                             }
                             if (alreadyChangedIds.contains(logicalId)) {
-                                raiseReplacement(changes, logicalId, replacementState);
+                                raiseReplacement(changes, logicalId, replacementState,
+                                        !settles || comparedProperties != null ? null
+                                                : changeDetails(resourceType, logicalId, oldDef, newDef,
+                                                        compared[0] != null ? compared[0].path(logicalId) : null,
+                                                        compared[0] != null ? compared[1].path(logicalId) : null,
+                                                        changedParams, changedConditions, replacementDecider));
                             } else {
                                 alreadyChangedIds.add(logicalId);
                                 changes.add(new ResourceChange("Modify", logicalId,
@@ -2308,15 +2321,18 @@ public class CloudFormationService implements ResourceProvider {
     /**
      * Raises the Replacement of a change already in the list when a later pass of the dependency
      * walk proves more: False to Conditional or True, Conditional to True. It never lowers one.
+     *
+     * @param details those of the change from now on, or null when they stay
      */
-    private static void raiseReplacement(List<ResourceChange> changes, String logicalId, String replacement) {
+    private static void raiseReplacement(List<ResourceChange> changes, String logicalId, String replacement,
+                                         List<ChangeDetail> details) {
         for (int i = 0; i < changes.size(); i++) {
             ResourceChange change = changes.get(i);
             if (change.logicalResourceId().equals(logicalId)
                     && replacementRank(replacement) > replacementRank(change.replacement())) {
                 changes.set(i, new ResourceChange(change.action(), change.logicalResourceId(),
                         change.physicalResourceId(), change.resourceType(), replacement,
-                        change.scope(), change.details()));
+                        change.scope(), details == null ? change.details() : details));
             }
         }
     }
@@ -2398,9 +2414,11 @@ public class CloudFormationService implements ResourceProvider {
      * template text, the others by the compared forms. The diff itself still reports such a resource
      * as changed, which converges it.
      *
-     * <p>The dependency pass marks a resource whose create-only value reads an attribute that changes
-     * in place as {@code Conditional}, as AWS does for a replacement that depends on a value known
-     * only during the update. {@code ExecuteChangeSet} then decides from the resolved values.
+     * <p>A create-only value that reads an attribute of a resource the update changes is known only
+     * during the update, so its resource is {@code Conditional}: "If the RequiresRecreation field is Always
+     * and the Evaluation field is Dynamic, Replacement is Conditional"
+     * (<a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_ResourceChange.html">
+     * ResourceChange</a>). {@code ExecuteChangeSet} then decides from the resolved values.
      */
     private final class ReplacementDecider {
         private final Stack stack;
@@ -2420,6 +2438,8 @@ public class CloudFormationService implements ResourceProvider {
         private final Set<String> noEvidenceForms;
         /** Logical ids whose resolution failure was logged in this computation. */
         private final Set<String> warned = new HashSet<>();
+        /** The resources this update may change: every one, until the diff knows which. */
+        private Set<String> changing;
 
         ReplacementDecider(Stack stack, String region, JsonNode[] compared, Map<String, String> oldParams,
                            Map<String, String> newParams, Map<String, Boolean> oldConditions,
@@ -2441,6 +2461,7 @@ public class CloudFormationService implements ResourceProvider {
             this.referenceForms.addAll(currentReferenceForms);
             this.referenceForms.addAll(noEvidenceForms);
             this.noEvidenceForms = noEvidenceForms;
+            this.changing = Set.copyOf(newTemplate.path("Resources").propertyNames());
         }
 
         CfnReplacement replacement(String resourceType, String logicalId, JsonNode oldDef, JsonNode newDef,
@@ -2506,11 +2527,28 @@ public class CloudFormationService implements ResourceProvider {
                 if (changed) {
                     CfnReplacement certainty = !schemaPointer && newValues.stream()
                             .anyMatch(CloudFormationService::hasUnresolvedReference)
+                            || schemaPointer && knownDuringTheUpdate(resourceType, pointer, written)
                             ? CfnReplacement.CONDITIONAL : CfnReplacement.ALWAYS;
                     result = result.stronger(entry.getValue().weaker(certainty));
                 }
             }
             return result;
+        }
+
+        /**
+         * Whether the new value is an attribute of a resource the update changes. One with a dynamic reference is not
+         * left to the execution, which resolves the old one to what it is by now.
+         */
+        private boolean knownDuringTheUpdate(String resourceType, String pointer, JsonNode[] written) {
+            if (Stream.of(written).flatMap(props -> CfnCreateOnlyProperties.subtreesAt(resourceType, pointer, props)
+                    .stream()).anyMatch(ReplacementDecider::holdsDynamicReference)) {
+                return false;
+            }
+            boolean[] found = {false};
+            CfnCreateOnlyProperties.subtreesAt(resourceType, pointer, written[1]).forEach(value ->
+                    visitResourceReads(value, newConditions, false, (id, getAtt, subAttribute) ->
+                            found[0] |= (getAtt != null || subAttribute != null) && changing.contains(id)));
+            return found[0];
         }
 
         private boolean comparedPointerChanged(String resourceType, String pointer, String logicalId,
@@ -5395,8 +5433,11 @@ public class CloudFormationService implements ResourceProvider {
                         // The preview's Replacement, or a create-only value that resolves differently now
                         // than it did when the stack was last updated: a resource this update changed
                         // after the preview was computed (a GetAtt of a resource whose attributes moved).
+                        // A block that was missing counts as an empty one, as in the preview.
                         boolean replaces = replacedResourceIds.contains(logicalId)
-                                || (updating && resolvedCreateOnlyChanged(type, logicalId, deployedProps,
+                                || (updating && resolvedCreateOnlyChanged(type, logicalId,
+                                        declaredBefore && deployedProps == null
+                                                ? objectMapper.createObjectNode() : deployedProps,
                                         provisionProps, engine,
                                         CloudFormationTemplateEngine.forReplacement(previousEngine, engine)));
                         // After that decision: the tags of the stack are no reason to replace a resource.
