@@ -2066,6 +2066,11 @@ instance's log for each. They go on firing in the sessions of users and not in F
 but the function stays its own: `CREATE OR REPLACE FUNCTION` changes what they do, and `DROP FUNCTION ... CASCADE`
 removes them.
 
+PostgreSQL runs the script of a trusted extension as its superuser. These event triggers therefore fire at the start of
+a user's `CREATE EXTENSION` or `ALTER EXTENSION`, but neither for the commands in the script nor at the end of that
+command. In a database that has such triggers, a second session that creates or alters an extension waits until the
+first one's transaction ends, at most 30 seconds.
+
 ## Authentication
 
 The RDS auth proxy checks the master username and password at the proxy layer. Other database users authenticate against the backend engine. For PostgreSQL instances with IAM database authentication enabled, the database role's `rds_iam` membership also determines which authentication method it can use.

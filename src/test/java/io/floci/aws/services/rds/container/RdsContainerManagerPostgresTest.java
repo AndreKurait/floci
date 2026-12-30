@@ -23,6 +23,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -83,6 +85,7 @@ class RdsContainerManagerPostgresTest {
     private String definerContainerId;
     private String rotationContainerId;
     private String triggersContainerId;
+    private String scriptsContainerId;
     private String filesContainerId;
 
     @BeforeAll
@@ -111,6 +114,7 @@ class RdsContainerManagerPostgresTest {
         removeContainer(definerContainerId);
         removeContainer(rotationContainerId);
         removeContainer(triggersContainerId);
+        removeContainer(scriptsContainerId);
         removeContainer(filesContainerId);
         if (dockerClient != null) {
             try {
@@ -492,14 +496,14 @@ class RdsContainerManagerPostgresTest {
         execPsql(triggersContainerId, "former", DB_NAME, "DELETE FROM fired");
 
         for (int run = 0; run < 2; run++) {
-            asFloci(" -c event_triggers=off", "sh", "-c", RdsContainerManager.postgresDatabaseFunctionsScript(), "sh",
-                    MASTER_USER);
+            asFloci(triggersContainerId, " -c event_triggers=off", "sh", "-c",
+                    RdsContainerManager.postgresDatabaseFunctionsScript(), "sh", MASTER_USER);
         }
-        asFloci("", "psql", "-v", "ON_ERROR_STOP=1", "-U", MASTER_USER, "-d", DB_NAME, "-c",
+        asFloci(triggersContainerId, "", "psql", "-v", "ON_ERROR_STOP=1", "-U", MASTER_USER, "-d", DB_NAME, "-c",
                 "CREATE TABLE public.of_floci(a int)");
 
-        assertEquals("plain:admin:O|replica:admin:D|signin:admin:O", asFloci("", "psql", "-U", MASTER_USER, "-d",
-                DB_NAME, "-tAc", "SELECT string_agg(evtname || ':' || evtowner::regrole || ':' || evtenabled::text, '|'"
+        assertEquals("plain:admin:O|replica:admin:D|signin:admin:O", asFloci(triggersContainerId, "", "psql", "-U",
+                MASTER_USER, "-d", DB_NAME, "-tAc", "SELECT string_agg(evtname || ':' || evtowner::regrole || ':' || evtenabled::text, '|'"
                         + " ORDER BY evtname) FROM pg_event_trigger WHERE evtname !~ '^floci_'").trim());
         execPsql(triggersContainerId, "former", DB_NAME, "CREATE TABLE of_former(a int)");
         assertEquals("former:ddl_command_end|former:login", queryPsql(triggersContainerId, "former", DB_NAME,
@@ -557,12 +561,55 @@ class RdsContainerManagerPostgresTest {
         }
     }
 
-    /** Runs {@code cmd} in the container of the event triggers with the settings of Floci's superuser sessions. */
-    private String asFloci(String options, String... cmd) {
+    /**
+     * PostgreSQL runs the script as the bootstrap superuser. The trigger {@code start} fires behind Floci's own,
+     * resets the session and creates an extension itself, neither of which must bring it back into the script.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"postgres:13-alpine", "postgres:17-alpine"})
+    void noEventTriggerOfAFormerSuperuserRunsInTheScriptOfAnExtension(String image) throws Exception {
+        dockerClient.pullImageCmd(image).start().awaitCompletion(120, TimeUnit.SECONDS);
+        scriptsContainerId = startPostgresContainer("floci-test-pg-scripts", image);
+        waitForPostgresReady(scriptsContainerId, MASTER_USER, DB_NAME, 60);
+        execPsql(scriptsContainerId, MASTER_USER, DB_NAME, "CREATE ROLE rds_superuser;"
+                + "CREATE ROLE former SUPERUSER LOGIN; GRANT rds_superuser TO former;"
+                + "GRANT CREATE ON SCHEMA public TO former; CREATE TABLE fired(by text, event text, tag text);"
+                + "GRANT ALL ON fired TO PUBLIC");
+        execPsql(scriptsContainerId, "former", DB_NAME, "CREATE FUNCTION watch() RETURNS event_trigger"
+                + " LANGUAGE plpgsql AS $$ BEGIN INSERT INTO public.fired VALUES (current_user, tg_event, tg_tag);"
+                + " IF EXISTS (SELECT FROM pg_event_trigger WHERE evtenabled = 'R') THEN RESET ALL;"
+                + " IF NOT EXISTS (SELECT FROM pg_extension WHERE extname = 'hstore') THEN CREATE EXTENSION hstore;"
+                + " END IF; END IF; END $$;"
+                + "CREATE EVENT TRIGGER start ON ddl_command_start EXECUTE FUNCTION watch();"
+                + "CREATE EVENT TRIGGER stop ON ddl_command_end EXECUTE FUNCTION watch();"
+                + "CREATE EVENT TRIGGER never ON ddl_command_end EXECUTE FUNCTION watch();"
+                + "ALTER EVENT TRIGGER never DISABLE");
+        execPsql(scriptsContainerId, MASTER_USER, DB_NAME, "ALTER ROLE former NOSUPERUSER");
+        asFloci(scriptsContainerId, "", "sh", "-c", RdsContainerManager.postgresDatabaseFunctionsScript(), "sh",
+                MASTER_USER);
+        execPsql(scriptsContainerId, MASTER_USER, DB_NAME, "TRUNCATE fired");
+
+        execPsql(scriptsContainerId, "former", DB_NAME, "CREATE EXTENSION cube VERSION '1.2'");
+        execPsql(scriptsContainerId, "former", DB_NAME, "ALTER EXTENSION cube UPDATE");
+        assertRefused(scriptsContainerId, "former", DB_NAME, "CREATE EXTENSION file_fdw",
+                "ERROR:  permission denied to create extension \"file_fdw\"");
+        execPsql(scriptsContainerId, "former", DB_NAME, "CREATE TABLE of_former(a int)");
+
+        assertEquals("former:ddl_command_start:CREATE EXTENSION|former:ddl_command_start:ALTER EXTENSION"
+                        + "|former:ddl_command_start:CREATE TABLE|former:ddl_command_end:CREATE TABLE",
+                queryPsql(scriptsContainerId, MASTER_USER, DB_NAME,
+                        "SELECT string_agg(by || ':' || event || ':' || tag, '|' ORDER BY ctid) FROM fired").trim());
+        assertEquals("never:D|start:O|stop:O", queryPsql(scriptsContainerId, MASTER_USER, DB_NAME,
+                "SELECT string_agg(evtname || ':' || evtenabled::text, '|' ORDER BY evtname) FROM pg_event_trigger"
+                        + " WHERE evtname !~ '^floci_'").trim());
+    }
+
+    /** Runs {@code cmd} in the container with the settings of Floci's superuser sessions. */
+    private String asFloci(String containerId, String options, String... cmd) {
         List<String> command = new ArrayList<>(List.of("env",
                 PostgresSuperuserSession.ENVIRONMENT_WITHOUT_TRIGGERS + options));
         command.addAll(List.of(cmd));
-        ContainerExec.Result result = exec(triggersContainerId, command.toArray(String[]::new), 60);
+        ContainerExec.Result result = exec(containerId, command.toArray(String[]::new), 60);
         assertEquals(0, result.exitCode(), result.stderr());
         return result.stdout();
     }
