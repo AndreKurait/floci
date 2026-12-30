@@ -380,6 +380,13 @@ public class RedshiftContainerManager {
         return Optional.ofNullable(containers.get(containerKey(accountId, clusterIdentifier)));
     }
 
+    /** Whether the cluster's container is there, running or not. Fails while Docker does not say. */
+    public boolean hasContainer(String accountId, String clusterIdentifier) {
+        String container = getContainer(accountId, clusterIdentifier).map(RedshiftContainerHandle::getContainerId)
+                .orElseGet(() -> containerName(accountId, clusterIdentifier));
+        return ContainerStorageHelper.recordedContainerId(config, lifecycleManager, container, "redshift").isPresent();
+    }
+
     /** The accounts with a container held here, a cluster's or a workgroup's. */
     public Set<String> accountIds() {
         return Stream.concat(containers.keySet().stream(), adoptedContainers.keySet().stream())
@@ -501,7 +508,7 @@ public class RedshiftContainerManager {
                         "-f", "/tmp/dump.sql"}
                 : new String[]{"pg_dump", "-U", effectiveUser, effectiveDb, "-f", "/tmp/dump.sql"};
         try {
-            ContainerExec.Result result = execInContainer(handle.getContainerId(), cmd, 30);
+            ContainerExec.Result result = execInContainer(handle.getContainerId(), cmd, SCRIPT_EXEC_SECONDS);
             if (result.exitCode() != 0) {
                 LOG.warnv("pg_dump failed for cluster {0} (exit {1}): {2}", clusterIdentifier, result.exitCode(), result.stderr());
                 throw new AwsException("InternalFailure", "Failed to create snapshot for cluster " + clusterIdentifier + ": " + result.stderr(), 500);
@@ -549,7 +556,7 @@ public class RedshiftContainerManager {
         try (RedshiftDbIdentityProvisioner.TemporaryAccess temporary =
                      identityProvisioner.temporaryAccess(accountId + ":" + clusterIdentifier)) {
             ContainerExec.Result roles = execInContainer(handle.getContainerId(),
-                    new String[]{"sh", "-c", DUMP_ROLES_SCRIPT, "sh", user, database}, 30);
+                    new String[]{"sh", "-c", DUMP_ROLES_SCRIPT, "sh", user, database}, SCRIPT_EXEC_SECONDS);
             if (roles.exitCode() != 0) {
                 LOG.warnv("pg_dumpall failed for cluster {0} (exit {1}): {2}", clusterIdentifier, roles.exitCode(),
                         roles.stderr());
