@@ -33,8 +33,17 @@ final class IamUpdateUndo {
         }
     }
 
-    /** The principal whose boundary and inline policies {@link #restoreUnderBoundary} puts back. */
+    /** The principal whose trust policy, boundary and inline policies {@link #restoreUnderBoundary} puts back. */
     interface BoundedPrincipal {
+
+        /** The trust policy of a role. A user has none. */
+        default String trustPolicy() {
+            return null;
+        }
+
+        default void applyTrustPolicy(String document) {
+            throw new IllegalStateException("Only a role has a trust policy");
+        }
 
         String boundary();
 
@@ -102,42 +111,70 @@ final class IamUpdateUndo {
     }
 
     /**
-     * Undoes the changes to the inline policies and the boundary, without giving the principal rights it
-     * had neither before nor after the update:
+     * Undoes the changes to the inline policies, the boundary and a role's trust policy, without giving the
+     * principal rights it had neither before nor after the update:
      * <ul>
-     * <li>What the update removed or replaced returns only once the boundary that limited it is back.</li>
-     * <li>The boundary the update set stays while a grant the update made is still there.</li>
+     * <li>What the update removed or replaced returns only once the boundary that limited it and the trust
+     * policy that said who may use it are back.</li>
+     * <li>The boundary and the trust policy the update set stay while a grant the update made is still there.</li>
      * </ul>
      * Returns whether the other grants the update removed can return too.
      */
     boolean restoreUnderBoundary(Map<String, InlineChange> inline, BoundedPrincipal target) {
         String before = changes.has("boundary") ? CfnRollback.snapshotText(prior, "boundary") : null;
-        String written = CfnRollback.snapshotText(changes, "boundary");
-        String live = target.boundary();
+        boolean trustChanged = changes.has("trust");
+        String boundary = stillWritten("boundary", target.boundary());
+        String trust = stillWritten("trust", target.trustPolicy());
         Predicate<InlineChange> replaced = change -> !change.added();
 
         undoInline(inline, InlineChange::added, target);
-        if (before == null) {
-            // Without a boundary before, or with one the update did not change, no old policy has to wait.
+        if (before == null && !trustChanged) {
+            // The update changed no trust policy and no boundary from before it, so no old policy has to wait.
             undoInline(inline, replaced, target);
             restoreBoundary(hasGrantOfUpdate(inline, change -> true, target), target);
             return true;
         }
-        restoreBoundary(hasGrantOfUpdate(inline, InlineChange::added, target), target);
-        if (!before.equals(target.boundary())) {
-            return false;
+        boolean grantLeft = hasGrantOfUpdate(inline, InlineChange::added, target);
+        if (before != null) {
+            restoreBoundary(grantLeft, target);
+        }
+        boolean ready = before == null || before.equals(target.boundary());
+        if (trustChanged) {
+            if (ready && !grantLeft) {
+                restoreValue("trust", "trust policy", target.trustPolicy(), target::applyTrustPolicy);
+            }
+            ready &= Objects.equals(CfnRollback.snapshotText(prior, "trust"), target.trustPolicy());
         }
         Map<String, String> updated = new HashMap<>(target.inlinePolicies());
-        undoInline(inline, replaced, target);
-        if (written == null || !written.equals(live) || !hasGrantOfUpdate(inline, change -> true, target)) {
-            return true;
+        if (ready) {
+            undoInline(inline, replaced, target);
+            if (!hasGrantOfUpdate(inline, change -> true, target)) {
+                if (before == null) {
+                    restoreBoundary(false, target);
+                }
+                return true;
+            }
         }
-        // The old and the new documents cannot share one boundary, so the update's come back whole.
+        if (boundary == null && trust == null) {
+            return ready;
+        }
+        // The old and the new documents cannot share one boundary or trust policy, so the update's come back whole.
         attempt(() -> {
-            target.applyBoundary(written);
+            if (boundary != null && !boundary.equals(target.boundary())) {
+                target.applyBoundary(boundary);
+            }
+            if (trust != null && !trust.equals(target.trustPolicy())) {
+                target.applyTrustPolicy(trust);
+            }
             reinstateInline(inline.keySet(), updated, target);
         });
         return false;
+    }
+
+    /** What the update wrote to {@code field}, if that is what is {@code live}, and null otherwise. */
+    private String stillWritten(String field, String live) {
+        String written = CfnRollback.snapshotText(changes, field);
+        return Objects.equals(written, live) ? written : null;
     }
 
     /** Puts the boundary back, but keeps one the update set while a grant of the update is left. */

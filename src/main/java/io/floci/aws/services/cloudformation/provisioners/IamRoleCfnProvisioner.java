@@ -472,7 +472,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Undoes the changes the update recorded to the trust policy, managed policies, boundary and
+     * Undoes the changes the update recorded to the managed policies, trust policy, boundary and
      * inline policies, in the order of {@link IamUpdateUndo#restoreUnderBoundary}.
      */
     private void restoreOtherConfiguration(IamUpdateUndo undo, JsonNode snapshot, IamRole role) {
@@ -485,8 +485,6 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                 CfnRollback.snapshotText(prior.path("inline"), name),
                 CfnRollback.snapshotText(changes.path("inline"), name))));
 
-        undo.restoreValue("trust", "trust policy", role.getAssumeRolePolicyDocument(),
-                trust -> iamService.restoreAssumeRolePolicy(roleName, trust));
         undo.removeAdded("managed", liveArns, policyArn -> iamService.detachRolePolicy(roleName, policyArn));
         if (!undo.restoreUnderBoundary(inline, boundedRole(undo, inline, roleName))) {
             return;
@@ -498,6 +496,16 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                                                        Map<String, IamUpdateUndo.InlineChange> inline,
                                                        String roleName) {
         return new IamUpdateUndo.BoundedPrincipal() {
+            @Override
+            public String trustPolicy() {
+                return iamService.getRole(roleName).getAssumeRolePolicyDocument();
+            }
+
+            @Override
+            public void applyTrustPolicy(String document) {
+                iamService.restoreAssumeRolePolicy(roleName, document);
+            }
+
             @Override
             public String boundary() {
                 return iamService.getRole(roleName).getPermissionsBoundaryArn();
