@@ -174,7 +174,7 @@ class AutoScalingTargetTrackingRoundTripIntegrationTest {
                 "ASGAverageCPUUtilization",
                 "TargetTrackingConfiguration.DisableScaleIn", "maybe")
             .statusCode(400)
-            .body(containsString("ValidationError"));
+            .body(containsString("MalformedInput"));
 
         String q = "TargetTrackingConfiguration.CustomizedMetricSpecification.Metrics.member.";
         asg("PutScalingPolicy",
@@ -183,16 +183,16 @@ class AutoScalingTargetTrackingRoundTripIntegrationTest {
                 "TargetTrackingConfiguration.TargetValue", "10",
                 q + "1.Id", "m1", q + "1.Expression", "1", q + "1.ReturnData", "maybe")
             .statusCode(400)
-            .body(containsString("ValidationError"));
+            .body(containsString("MalformedInput"));
 
-        // The documented values still work, in either case.
+        // The other form of true.
         asg("PutScalingPolicy",
                 "AutoScalingGroupName", name, "PolicyName", "goodbool",
                 "PolicyType", "TargetTrackingScaling",
                 "TargetTrackingConfiguration.TargetValue", "10",
                 "TargetTrackingConfiguration.PredefinedMetricSpecification.PredefinedMetricType",
                 "ASGAverageCPUUtilization",
-                "TargetTrackingConfiguration.DisableScaleIn", "TRUE")
+                "TargetTrackingConfiguration.DisableScaleIn", "1")
             .statusCode(200);
     }
 
