@@ -133,7 +133,7 @@ class StepFunctionsStoredTagsTest {
         child.setName("child-1");
         child.setStatus("RUNNING");
         child.setMapRunArn(mapRun);
-        service.openMapRun(mapRun);
+        service.openMapRunChildren(mapRun);
         service.startMapRunChild(mapRun, child, machine, false);
 
         assertEquals(Map.of("team", "data"), service.storedTags(child.getExecutionArn()));
