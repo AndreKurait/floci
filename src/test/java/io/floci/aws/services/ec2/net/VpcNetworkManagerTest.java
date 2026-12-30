@@ -14,12 +14,14 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.InspectNetworkCmd;
+import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.command.ListNetworksCmd;
 import com.github.dockerjava.api.command.RemoveNetworkCmd;
 import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.Network;
@@ -170,6 +172,10 @@ class VpcNetworkManagerTest {
         CreateNetworkCmd create = mock(CreateNetworkCmd.class, RETURNS_SELF);
         when(create.exec()).thenReturn(new CreateNetworkResponse());
         when(docker.createNetworkCmd()).thenReturn(create);
+
+        ListContainersCmd containers = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(containers.exec()).thenReturn(List.of());
+        when(docker.listContainersCmd()).thenReturn(containers);
 
         ConnectToNetworkCmd connect = mock(ConnectToNetworkCmd.class, RETURNS_SELF);
         when(docker.connectToNetworkCmd()).thenReturn(connect);
@@ -487,6 +493,41 @@ class VpcNetworkManagerTest {
         verify(docker.createNetworkCmd(), times(1)).exec();
         verify(docker.connectToNetworkCmd(), never()).withContainerId("helper-2");
         assertEquals(List.of(), removedNetworks);
+    }
+
+    // Catches: a start on the same port after which an instance another state directory keeps cannot start any more, as
+    // the network it is on is gone; or one that keeps the range of a network nothing is on.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aNetworkStaysWithTheStoppedInstanceOfAnotherStateDirectory(boolean reset) {
+        existingNetwork("with-instance", "10.1.0.0/16", bothLabels("vpc-1", "4650"));
+        existingNetwork("without-instance", "10.2.0.0/16", bothLabels("vpc-2", "4650"));
+        existingNetwork("with-leftover", "10.3.0.0/16", bothLabels("vpc-3", "4650"));
+        Container instance = mock(Container.class);
+        when(instance.getLabels()).thenReturn(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
+        Container leftover = mock(Container.class);
+        when(leftover.getLabels()).thenReturn(Map.of(ContainerStorageHelper.OWNER_LABEL, "4650"));
+        when(docker.listContainersCmd()).thenAnswer(listing -> {
+            ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
+            when(list.exec()).thenReturn(List.of());
+            when(list.withNetworkFilter(List.of("with-instance"))).thenAnswer(asked -> {
+                when(list.exec()).thenReturn(List.of(instance));
+                return list;
+            });
+            when(list.withNetworkFilter(List.of("with-leftover"))).thenAnswer(asked -> {
+                when(list.exec()).thenReturn(List.of(leftover));
+                return list;
+            });
+            return list;
+        });
+
+        if (reset) {
+            manager.resetNetworks();
+        } else {
+            manager.reconcileOrphans((region, vpcId) -> Set.of());
+        }
+
+        assertEquals(List.of("without-instance", "with-leftover"), removedNetworks);
     }
 
     /** Whether {@code helper}, a container on no network yet, joins the network of {@code vpcId}. */

@@ -5,6 +5,7 @@ import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.storage.StorageFactory;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.BeforeEach;
@@ -110,6 +111,56 @@ class FlociOwnershipTest {
 
         assertTrue(FlociOwnership.owns(StateDirectories.start(second, null, 4566, docker), created));
         assertTrue(FlociOwnership.owns(inMemory(4566), created));
+    }
+
+    // Catches: a start that removes, because it has no record of them, the instances and data of the Floci that had this
+    // port before, which that one's state directory still names.
+    @Test
+    void whatNoRecordNamesIsLeftToTheStateDirectoryThatCreatedIt() {
+        Map<String, String> created = FlociOwnership.labels(StateDirectories.start(first, null, 4566, docker));
+
+        assertTrue(FlociOwnership.keptByAnotherState(StateDirectories.start(second, null, 4566, docker), created));
+        assertTrue(FlociOwnership.keptByAnotherState(StateDirectories.startInMemory(second, 4566, docker), created));
+        assertFalse(FlociOwnership.keptByAnotherState(StateDirectories.start(first, null, 4566, docker), created));
+        assertFalse(FlociOwnership.keptByAnotherState(StateDirectories.start(first, null, 4577, docker), created));
+    }
+
+    @Test
+    void aLeftoverThatNamesNoStateDirectoryIsLeftToNoOther() {
+        Map<String, String> inMemory = FlociOwnership.labels(inMemory(4566));
+        EmulatorConfig own = StateDirectories.start(first, null, 4566, docker);
+
+        assertFalse(FlociOwnership.keptByAnotherState(own, inMemory));
+        assertFalse(FlociOwnership.keptByAnotherState(own, null));
+    }
+
+    @Test
+    void theLogNamesEachOtherStateDirectoryOnce() {
+        Map<String, String> one = FlociOwnership.labels(StateDirectories.start(first, null, 4566, docker));
+        Map<String, String> two = FlociOwnership.labels(StateDirectories.start(second, null, 4566, docker));
+        EmulatorConfig third = StateDirectories.startInMemory(directory, 4566, docker);
+
+        List<String> warnings = LogCapture.warnings(LogCapture.captureFromThisThread(FlociOwnership.class, () -> {
+            assertTrue(FlociOwnership.keptByAnotherState(third, one));
+            assertTrue(FlociOwnership.keptByAnotherState(third, two));
+            assertTrue(FlociOwnership.keptByAnotherState(third, one));
+        }));
+
+        assertEquals(2, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().contains("--filter label=" + ContainerStorageHelper.STATE_LABEL + "="
+                + one.get(ContainerStorageHelper.STATE_LABEL)), warnings.getFirst());
+        assertTrue(warnings.getLast().contains(two.get(ContainerStorageHelper.STATE_LABEL)), warnings.getLast());
+    }
+
+    // A moved directory is not told from a copied one: its records name what it created, and the rest is left alone.
+    @Test
+    void aMovedStateDirectoryLeavesWhatItsRecordsDoNotName() throws IOException {
+        Map<String, String> created = FlociOwnership.labels(StateDirectories.start(first, null, 4566, docker));
+
+        EmulatorConfig moved = StateDirectories.start(Files.move(first, directory.resolve("moved")), null, 4566, docker);
+
+        assertTrue(FlociOwnership.owns(moved, created));
+        assertTrue(FlociOwnership.keptByAnotherState(moved, created));
     }
 
     @Test

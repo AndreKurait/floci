@@ -169,8 +169,13 @@ public final class AwsQueryLists {
      * holding an empty one; one giving no key is none.
      */
     public static Map<String, String> keyValues(MultivaluedMap<String, String> params, String list) {
+        return keyValues(params, list, null);
+    }
+
+    /** As above, also under {@code member}, the name the list's shape gives its members. */
+    public static Map<String, String> keyValues(MultivaluedMap<String, String> params, String list, String member) {
         Map<String, String> pairs = new LinkedHashMap<>();
-        for (IndexedMember pair : members(params, list, null)) {
+        for (IndexedMember pair : members(params, list, member)) {
             String key = params.getFirst(pair.prefix() + ".Key");
             if (key != null) {
                 pairs.put(key, Objects.requireNonNullElse(params.getFirst(pair.prefix() + ".Value"), ""));
