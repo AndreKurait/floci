@@ -448,8 +448,9 @@ class RedshiftContainerManagerTest {
         verify(specBuilder, never()).withDynamicPort(5432);
     }
 
-    @Test
-    void takeSnapshotSuccess() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"no file", "rw-r--r--", "rw-------"})
+    void takeSnapshotSuccess(String before) throws Exception {
         ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
         when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
         ContainerInfo info = new ContainerInfo("cont-123", Map.of(5432, new EndpointInfo("localhost", 5432)));
@@ -479,10 +480,16 @@ class RedshiftContainerManagerTest {
         when(dockerClient.copyArchiveFromContainerCmd("cont-123", "/tmp/dump.sql")).thenReturn(copyCmd);
 
         Path tempFile = Files.createTempFile("test-take-snapshot", ".sql");
+        if (before.startsWith("rw")) {
+            Files.writeString(tempFile, "a longer text than the dump that takes its place ".repeat(20));
+            Files.setPosixFilePermissions(tempFile, PosixFilePermissions.fromString(before));
+        } else {
+            Files.delete(tempFile);
+        }
         try {
             manager.takeSnapshot(ACCOUNT_ID, "test-cluster", "admin", "dev", tempFile);
             assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(tempFile)),
-                    "the dump that a restore keeps for its rollback has the password hashes too");
+                    "a dump has the password hashes of the users");
             String dump = Files.readString(tempFile, StandardCharsets.ISO_8859_1);
             assertTrue(dump.endsWith("\n-- PostgreSQL dump\nCREATE TABLE foo (id int);\n"), dump);
             assertEquals(1, dump.lines().filter(line -> line.startsWith("-- Floci: ")).count());

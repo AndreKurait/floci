@@ -27,9 +27,13 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.channels.Channels;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
@@ -509,8 +513,7 @@ public class RedshiftContainerManager {
 
             try (InputStream in = lifecycleManager.getDockerClient().copyArchiveFromContainerCmd(handle.getContainerId(), "/tmp/dump.sql").exec();
                 TarArchiveInputStream tar = new TarArchiveInputStream(in);
-                // A file that is there already stays readable to its owner alone if it is so now.
-                OutputStream out = Files.newOutputStream(outputFile)) {
+                OutputStream out = dumpFile(outputFile)) {
                 tar.getNextTarEntry();
                 out.write(line.getBytes(StandardCharsets.US_ASCII));
                 tar.transferTo(out);
@@ -521,6 +524,24 @@ public class RedshiftContainerManager {
             LOG.errorv(e, "Error executing pg_dump for cluster {0}", clusterIdentifier);
             throw new AwsException("InternalFailure", "Failed to execute pg_dump for cluster " + clusterIdentifier + ": " + e.getMessage(), 500);
         }
+    }
+
+    /** Readable to its owner alone from before its first byte on, for a dump has the password hashes of the users. */
+    private static OutputStream dumpFile(Path file) throws IOException {
+        if (!file.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            return Files.newOutputStream(file);
+        }
+        Set<PosixFilePermission> ownerOnly = PosixFilePermissions.fromString("rw-------");
+        if (Files.exists(file)) {
+            try {
+                Files.setPosixFilePermissions(file, ownerOnly);
+            } catch (IOException e) {
+                LOG.warnv(e, "Could not make the snapshot dump {0} readable to its owner alone", file);
+            }
+        }
+        return Channels.newOutputStream(Files.newByteChannel(file, Set.of(StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING),
+                PosixFilePermissions.asFileAttribute(ownerOnly)));
     }
 
     private String dumpRoles(String accountId, String clusterIdentifier, RedshiftContainerHandle handle, String user,

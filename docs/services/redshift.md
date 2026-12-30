@@ -217,7 +217,8 @@ A snapshot has the contents of the `dev` database and the users of the cluster w
 settings. `RestoreFromClusterSnapshot` creates both in the new cluster, so the users sign in with the passwords they had
 when the snapshot was taken. A group that a session has through `DbGroups` is not in it, for the user has it only until
 the session ends. Other databases are not in it either, nor the rights and settings of the database `dev` itself
-(`GRANT ... ON DATABASE` and `ALTER DATABASE`).
+(`GRANT ... ON DATABASE` and `ALTER DATABASE`). Because it holds the password hashes of the users, only the operating
+system user that Floci runs as can read its file.
 
 A snapshot from an earlier version of Floci has no users. It only names those that own something or have a right in the
 database. Each of them is created without a password, with a warning in Floci's log. `CREATE USER` is refused for such a
