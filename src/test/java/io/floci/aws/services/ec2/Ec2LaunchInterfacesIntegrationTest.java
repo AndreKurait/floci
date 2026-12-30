@@ -1,8 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.services.ec2.model.InstanceState;
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,16 +40,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** The network interfaces a launch gives its instances beside their primary one. */
 @QuarkusTest
 class Ec2LaunchInterfacesIntegrationTest {
-    private static final String ACCOUNT = "555566668178";
     private static final Region REGION = Region.US_WEST_2;
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
     @Inject
     Ec2Service service;
 
-    private Ec2Client ec2;
+    private final Ec2Client ec2 = account.client(Ec2Client.builder(), REGION);
     private String vpc;
     private String front;
     private String back;
@@ -59,10 +57,7 @@ class Ec2LaunchInterfacesIntegrationTest {
 
     @BeforeEach
     void network() {
-        ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, REGION);
-        cleanup.register(ec2::close);
         vpc = ec2.createVpc(request -> request.cidrBlock("10.178.0.0/16")).vpc().vpcId();
-        cleanup.register(() -> ec2.deleteVpc(request -> request.vpcId(vpc)));
         front = subnet("10.178.0.0/24", "us-west-2a");
         back = subnet("10.178.1.0/24", "us-west-2a");
         frontGroup = group("front");
@@ -101,7 +96,6 @@ class Ec2LaunchInterfacesIntegrationTest {
         assertEquals(1, second.attachment().deviceIndex());
 
         String kept = held.get(2).networkInterfaceId();
-        cleanup.register(() -> ec2.deleteNetworkInterface(request -> request.networkInterfaceId(kept)));
         ec2.terminateInstances(request -> request.instanceIds(launched.instanceId()));
         assertEquals(List.of(kept), interfaces());
         assertEquals(NetworkInterfaceStatus.AVAILABLE, networkInterface(kept).status());
@@ -134,7 +128,7 @@ class Ec2LaunchInterfacesIntegrationTest {
                 third -> third.deviceIndex(2).networkInterfaceId(existing)).getFirst().instanceId();
         String second = interfacesOf(launched).get(1).networkInterfaceId();
         ec2.assignPrivateIpAddresses(request -> request.networkInterfaceId(second).secondaryPrivateIpAddressCount(1));
-        service.findInstanceForAccount(ACCOUNT, REGION.id(), launched).orElseThrow()
+        service.findInstanceForAccount(account.id(), REGION.id(), launched).orElseThrow()
                 .setState(InstanceState.terminated());
 
         assertAwsError("InvalidNetworkInterfaceID.NotFound", 400, () -> ec2.assignPrivateIpAddresses(request ->
@@ -364,7 +358,6 @@ class Ec2LaunchInterfacesIntegrationTest {
                                 primary -> primary.deviceIndex(0).subnetId(front).groups(frontGroup))
                         .tagSpecifications(tags -> tags.resourceType(ResourceType.NETWORK_INTERFACE)
                                 .tags(tag -> tag.key("team").value("blue"))))).launchTemplate().launchTemplateId();
-        cleanup.register(() -> ec2.deleteLaunchTemplate(request -> request.launchTemplateId(template)));
 
         String launched = run(request -> request.launchTemplate(launch -> launch.launchTemplateId(template)))
                 .getFirst().instanceId();
@@ -387,7 +380,6 @@ class Ec2LaunchInterfacesIntegrationTest {
                 .launchTemplateConfigs(config -> config.launchTemplateSpecification(specification -> specification
                         .launchTemplateId(template).version("1")))).instances().stream()
                 .flatMap(each -> each.instanceIds().stream()).toList();
-        cleanup.register(() -> ec2.terminateInstances(request -> request.instanceIds(fleet)));
         assertEquals(List.of(front, back, front, back), fleet.stream().flatMap(each -> interfacesOf(each).stream())
                 .map(InstanceNetworkInterface::subnetId).toList());
         assertEquals(List.of(frontGroup, backGroup, frontGroup, backGroup), fleet.stream()
@@ -406,11 +398,8 @@ class Ec2LaunchInterfacesIntegrationTest {
     }
 
     private List<Instance> run(Consumer<RunInstancesRequest.Builder> extra) {
-        List<Instance> launched = ec2.runInstances(request -> extra.accept(request.imageId("ami-amazonlinux2023")
+        return ec2.runInstances(request -> extra.accept(request.imageId("ami-amazonlinux2023")
                 .instanceType(InstanceType.T3_SMALL).minCount(1).maxCount(1))).instances();
-        cleanup.register(() -> ec2.terminateInstances(request -> request
-                .instanceIds(launched.stream().map(Instance::instanceId).toList())));
-        return launched;
     }
 
     private Instance described(String instance) {
@@ -444,36 +433,21 @@ class Ec2LaunchInterfacesIntegrationTest {
     }
 
     private AllocateAddressResponse elasticIp() {
-        AllocateAddressResponse allocated = ec2.allocateAddress();
-        cleanup.register(() -> {
-            // An interface that goes with its instance gives the address back, and one that stays keeps it.
-            String association = address(allocated).associationId();
-            if (association != null) {
-                ec2.disassociateAddress(request -> request.associationId(association));
-            }
-            ec2.releaseAddress(request -> request.allocationId(allocated.allocationId()));
-        });
-        return allocated;
+        return ec2.allocateAddress();
     }
 
     private String existing(String subnet, String group) {
-        String made = ec2.createNetworkInterface(request -> request.subnetId(subnet).groups(group)).networkInterface()
+        return ec2.createNetworkInterface(request -> request.subnetId(subnet).groups(group)).networkInterface()
                 .networkInterfaceId();
-        cleanup.register(() -> ec2.deleteNetworkInterface(request -> request.networkInterfaceId(made)));
-        return made;
     }
 
     private String subnet(String block, String zone) {
-        String made = ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock(block).availabilityZone(zone)).subnet()
+        return ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock(block).availabilityZone(zone)).subnet()
                 .subnetId();
-        cleanup.register(() -> ec2.deleteSubnet(request -> request.subnetId(made)));
-        return made;
     }
 
     private String group(String name) {
-        String made = ec2.createSecurityGroup(request -> request.vpcId(vpc).groupName(name).description(name))
+        return ec2.createSecurityGroup(request -> request.vpcId(vpc).groupName(name).description(name))
                 .groupId();
-        cleanup.register(() -> ec2.deleteSecurityGroup(request -> request.groupId(made)));
-        return made;
     }
 }

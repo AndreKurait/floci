@@ -7,6 +7,8 @@ import boto3
 import pytest
 from botocore.exceptions import ClientError
 
+from test_appconfig_hosted_version_labels import delete_profile
+
 WAITER = {"Delay": 1, "MaxAttempts": 180}
 
 
@@ -31,7 +33,7 @@ def deployment_scope(aws_config, client_config, unique_name):
         cleanup.callback(client.delete_application, ApplicationId=app)
         profile = client.create_configuration_profile(
             ApplicationId=app, Name="settings", LocationUri="hosted")["Id"]
-        cleanup.callback(client.delete_configuration_profile, ApplicationId=app, ConfigurationProfileId=profile)
+        cleanup.callback(delete_profile, client, {"ApplicationId": app, "ConfigurationProfileId": profile})
         strategies = {}
         for name, duration, bake in (("instant", 0, 0), ("gradual", 1, 1)):
             strategies[name] = client.create_deployment_strategy(

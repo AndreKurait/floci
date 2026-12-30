@@ -1,7 +1,6 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,33 +30,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** The secondary private addresses, IPv6 addresses and prefixes a launch gives its primary interface. */
 @QuarkusTest
 class Ec2LaunchAddressesIntegrationTest {
-    private static final String ACCOUNT = "555566668172";
     private static final Region REGION = Region.US_WEST_2;
     /** The addresses of the test's /25 subnet that AWS does not reserve. */
     private static final int ASSIGNABLE = 123;
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
-    private Ec2Client ec2;
+    private final Ec2Client ec2 = account.client(Ec2Client.builder(), REGION);
     private String subnet;
     /** The first four groups of the subnet's IPv6 block. */
     private String ipv6;
 
     @BeforeEach
     void network() {
-        ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, REGION);
-        cleanup.register(ec2::close);
         String vpc = ec2.createVpc(request -> request.cidrBlock("10.173.0.0/16").amazonProvidedIpv6CidrBlock(true))
                 .vpc().vpcId();
-        cleanup.register(() -> ec2.deleteVpc(request -> request.vpcId(vpc)));
         String vpcBlock = ec2.describeVpcs(request -> request.vpcIds(vpc)).vpcs().getFirst()
                 .ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock();
         String block = IpamCidrs.firstFreeBlock(List.of(vpcBlock), List.of(IpamCidrs.firstBlock(vpcBlock, 64)), 64);
         ipv6 = block.substring(0, block.indexOf("::/64"));
         subnet = ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock("10.173.0.0/25").ipv6CidrBlock(block))
                 .subnet().subnetId();
-        cleanup.register(() -> ec2.deleteSubnet(request -> request.subnetId(subnet)));
     }
 
     @Test
@@ -107,7 +101,6 @@ class Ec2LaunchAddressesIntegrationTest {
     void aLaunchThatCannotHaveItsAddressesLeavesNothing() {
         String taken = ec2.createNetworkInterface(request -> request.subnetId(subnet).privateIpAddress("10.173.0.21")
                 .ipv6Addresses(address -> address.ipv6Address(ipv6 + "::21"))).networkInterface().networkInterfaceId();
-        cleanup.register(() -> ec2.deleteNetworkInterface(request -> request.networkInterfaceId(taken)));
 
         refused("InvalidIPAddress.InUse", 1, specification -> specification
                 .privateIpAddresses(address -> address.privateIpAddress("10.173.0.21")));
@@ -133,7 +126,6 @@ class Ec2LaunchAddressesIntegrationTest {
     void combinationsThatAwsRefusesAreRefused() {
         String existing = ec2.createNetworkInterface(request -> request.subnetId(subnet)).networkInterface()
                 .networkInterfaceId();
-        cleanup.register(() -> ec2.deleteNetworkInterface(request -> request.networkInterfaceId(existing)));
 
         for (Consumer<InstanceNetworkInterfaceSpecification.Builder> named : List
                 .<Consumer<InstanceNetworkInterfaceSpecification.Builder>>of(
@@ -176,7 +168,6 @@ class Ec2LaunchAddressesIntegrationTest {
                         .networkInterfaces(specification -> specification.deviceIndex(0).subnetId(subnet)
                                 .secondaryPrivateIpAddressCount(2).ipv6AddressCount(1)))).launchTemplate()
                 .launchTemplateId();
-        cleanup.register(() -> ec2.deleteLaunchTemplate(request -> request.launchTemplateId(template)));
 
         InstanceNetworkInterface taken = run(request -> request.imageId(null).instanceType((InstanceType) null)
                 .launchTemplate(launch -> launch.launchTemplateId(template))).getFirst();
@@ -198,7 +189,6 @@ class Ec2LaunchAddressesIntegrationTest {
                                         address -> address.privateIpAddress("10.173.0.20").primary(true))
                                 .ipv6Prefixes(prefix -> prefix.ipv6Prefix(ipv6 + ":1::/80"))))).launchTemplate()
                 .launchTemplateId();
-        cleanup.register(() -> ec2.deleteLaunchTemplate(request -> request.launchTemplateId(template)));
 
         assertAwsError("InvalidParameterCombination", 400, () -> run(request -> request.minCount(2).maxCount(2)
                 .launchTemplate(launch -> launch.launchTemplateId(template))));
@@ -217,7 +207,6 @@ class Ec2LaunchAddressesIntegrationTest {
                         .networkInterfaces(specification -> specification.deviceIndex(0).subnetId(subnet)
                                 .secondaryPrivateIpAddressCount(1).ipv6PrefixCount(1)))).launchTemplate()
                 .launchTemplateId();
-        cleanup.register(() -> ec2.deleteLaunchTemplate(request -> request.launchTemplateId(template)));
 
         List<String> launched = ec2.createFleet(request -> request.type(FleetType.INSTANT)
                 .targetCapacitySpecification(capacity -> capacity.totalTargetCapacity(2)
@@ -225,7 +214,6 @@ class Ec2LaunchAddressesIntegrationTest {
                 .launchTemplateConfigs(config -> config.launchTemplateSpecification(specification -> specification
                         .launchTemplateId(template).version("1")))).instances().stream()
                 .flatMap(each -> each.instanceIds().stream()).toList();
-        cleanup.register(() -> ec2.terminateInstances(request -> request.instanceIds(launched)));
         List<InstanceNetworkInterface> held = ec2.describeInstances(request -> request.instanceIds(launched))
                 .reservations().stream().flatMap(each -> each.instances().stream())
                 .map(instance -> instance.networkInterfaces().getFirst()).toList();
@@ -249,11 +237,8 @@ class Ec2LaunchAddressesIntegrationTest {
     }
 
     private List<Instance> launched(Consumer<RunInstancesRequest.Builder> extra) {
-        List<Instance> launched = ec2.runInstances(request -> extra.accept(request.imageId("ami-amazonlinux2023")
+        return ec2.runInstances(request -> extra.accept(request.imageId("ami-amazonlinux2023")
                 .instanceType(InstanceType.T3_SMALL).minCount(1).maxCount(1))).instances();
-        cleanup.register(() -> ec2.terminateInstances(request -> request
-                .instanceIds(launched.stream().map(Instance::instanceId).toList())));
-        return launched;
     }
 
     private Instance described(Instance launched) {

@@ -1,306 +1,219 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.EnforcementFixtures;
-import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.PartitionCleanup;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.IamTestPolicies;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
-import software.amazon.awssdk.services.ec2.model.Ec2Exception;
-import software.amazon.awssdk.services.ec2.model.Filter;
 import software.amazon.awssdk.services.ec2.model.PlacementGroup;
 import software.amazon.awssdk.services.ec2.model.Tag;
 import software.amazon.awssdk.services.ec2.model.TagSpecification;
-import tools.jackson.core.JacksonException;
-import tools.jackson.databind.ObjectMapper;
+import software.amazon.awssdk.services.iam.model.AccessKey;
 
-import java.net.URI;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
-import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static org.junit.jupiter.api.Assertions.*;
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
-class Ec2PlacementGroupIamIntegrationTest {
+class Ec2PlacementGroupIamIntegrationTest extends Ec2IamFixture {
 
-    private static final String ACCOUNT = "000000000000";
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final String CREATE = "ec2:CreatePlacementGroup";
+    private static final String DELETE = "ec2:DeletePlacementGroup";
+    private static final String DESCRIBE = "ec2:DescribePlacementGroups";
+    private static final String OWNER = "aws:ResourceTag/audit-owner";
+    private static final String NAME = "group";
+    private static final String SIBLING = "sibling";
+    private static final String MARKER = "marker";
 
-    @TestHTTPResource("/")
-    URI endpoint;
-
-    @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    private final String arn = arn("us-east-1", NAME);
+    private final AccessKey key = account.user(IamTestPolicies.EMPTY_POLICY_DOCUMENT);
+    private final Ec2Client user = account.client(Ec2Client.builder(), key);
+    private final Ec2Client adminWest = account.client(Ec2Client.builder(), Region.US_WEST_2);
 
     @Test
     void taggedCreateNeedsBothExactNamePermissionsAndCreateAction() {
-        Fixture fixture = fixture();
-        String name = fixture.name(Region.US_EAST_1);
-        String arn = arn(name);
-        Map<String, Object> create = allow("ec2:CreatePlacementGroup", arn,
-                Map.of("ec2:PlacementGroupName", name, "ec2:PlacementGroupStrategy", "cluster",
-                        "ec2:Region", "us-east-1", "aws:RequestTag/audit-owner", fixture.marker));
-        fixture.policy(create);
-        denied(fixture, arn(name), false, "CreateTags", () -> fixture.create(name, fixture.marker));
-        fixture.absent(Region.US_EAST_1, name);
-        fixture.policy(create, allow("ec2:CreateTags", arn + "-sibling", Map.of()));
-        denied(fixture, arn(name), false, "CreateTags", () -> fixture.create(name, fixture.marker));
-        fixture.absent(Region.US_EAST_1, name);
-        fixture.policy(create, allow("ec2:CreateTags", arn,
-                Map.of("ec2:CreateAction", "CreatePlacementGroup", "aws:RequestTag/audit-owner", fixture.marker)));
-        PlacementGroup created = fixture.create(name, fixture.marker);
+        String create = allow(CREATE, arn, Map.of("ec2:PlacementGroupName", NAME, "ec2:PlacementGroupStrategy",
+                "cluster", "ec2:Region", "us-east-1", "aws:RequestTag/audit-owner", MARKER));
+        may(create);
+        denied(arn, false, "ec2:CreateTags", () -> create(MARKER));
+        assertAbsent(admin, NAME);
+        may(create, allow("ec2:CreateTags", arn + "-sibling"));
+        denied(arn, false, "ec2:CreateTags", () -> create(MARKER));
+        assertAbsent(admin, NAME);
+        may(create, allow("ec2:CreateTags", arn,
+                Map.of("ec2:CreateAction", "CreatePlacementGroup", "aws:RequestTag/audit-owner", MARKER)));
+        PlacementGroup created = create(MARKER);
         assertEquals(arn, created.groupArn());
-        assertEquals(List.of(created), fixture.root.describePlacementGroups(r -> r.groupNames(name)).placementGroups());
+        assertEquals(created, described(NAME));
     }
 
     @Test
     void suppliedStrategyAndRequestTagsCannotBypassCreateConditions() {
-        Fixture fixture = fixture();
-        String name = fixture.name(Region.US_EAST_1);
-        fixture.policy(allow("ec2:CreatePlacementGroup", arn(name),
-                Map.of("ec2:PlacementGroupStrategy", "cluster", "aws:RequestTag/audit-owner", fixture.marker)),
-                allow("ec2:CreateTags", arn(name), Map.of()));
-        denied(fixture, arn(name), false, "CreatePlacementGroup", () -> fixture.user.createPlacementGroup(r -> r.groupName(name).strategy("partition").partitionCount(2)
-                .tagSpecifications(tags(fixture.marker))));
-        fixture.absent(Region.US_EAST_1, name);
-        denied(fixture, arn(name), false, "CreatePlacementGroup", () -> fixture.create(name, "other"));
-        fixture.absent(Region.US_EAST_1, name);
-        assertEquals(name, fixture.create(name, fixture.marker).groupName());
+        may(allow(CREATE, arn, Map.of("ec2:PlacementGroupStrategy", "cluster", "aws:RequestTag/audit-owner", MARKER)),
+                allow("ec2:CreateTags", arn));
+        denied(arn, false, CREATE, () -> user.createPlacementGroup(r -> r.groupName(NAME).strategy("partition")
+                .partitionCount(2).tagSpecifications(tags(MARKER))));
+        assertAbsent(admin, NAME);
+        denied(arn, false, CREATE, () -> create("other"));
+        assertAbsent(admin, NAME);
+        assertEquals(NAME, create(MARKER).groupName());
     }
 
     @Test
     void explicitTagDenialAndDeniedDryRunLeaveNoGroup() {
-        Fixture fixture = fixture();
-        String name = fixture.name(Region.US_EAST_1);
-        Map<String, Object> deny = new LinkedHashMap<>(allow("ec2:CreateTags", arn(name), Map.of()));
-        deny.put("Effect", "Deny");
-        fixture.policy(allow(List.of("ec2:CreatePlacementGroup", "ec2:CreateTags"), arn(name), Map.of()), deny);
-        denied(fixture, arn(name), true, "CreateTags", () -> fixture.create(name, fixture.marker));
-        denied(fixture, arn(name), true, "CreateTags", () -> fixture.user.createPlacementGroup(r -> r.groupName(name).strategy("cluster")
-                .tagSpecifications(tags(fixture.marker)).dryRun(true)));
-        fixture.absent(Region.US_EAST_1, name);
-        fixture.policy(allow(List.of("ec2:CreatePlacementGroup", "ec2:CreateTags"), arn(name), Map.of()));
-        assertEquals(name, fixture.create(name, fixture.marker).groupName());
+        String both = allow(each(CREATE, "ec2:CreateTags"), arn);
+        may(both, deny("ec2:CreateTags", arn));
+        denied(arn, true, "ec2:CreateTags", () -> create(MARKER));
+        denied(arn, true, "ec2:CreateTags", () -> user.createPlacementGroup(r -> r.groupName(NAME)
+                .strategy("cluster").tagSpecifications(tags(MARKER)).dryRun(true)));
+        assertAbsent(admin, NAME);
+        may(both);
+        assertEquals(NAME, create(MARKER).groupName());
     }
 
     @Test
     void untaggedCreateUsesItsLiteralNameAndRefusesSiblingAndForeignArn() {
-        Fixture fixture = fixture();
-        String name = fixture.name(Region.US_EAST_1);
-        String sibling = fixture.name(Region.US_EAST_1);
-        fixture.policy(allow("ec2:CreatePlacementGroup", arn(name).replace(ACCOUNT, "222222222222"), Map.of()));
-        denied(fixture, arn(name), false, "CreatePlacementGroup", () -> fixture.user.createPlacementGroup(r -> r.groupName(name).strategy("cluster")));
-        fixture.absent(Region.US_EAST_1, name);
-        fixture.policy(allow("ec2:CreatePlacementGroup", arn(name), Map.of()));
-        denied(fixture, arn(sibling), false, "CreatePlacementGroup", () -> fixture.user.createPlacementGroup(r -> r.groupName(sibling).strategy("cluster")));
-        fixture.absent(Region.US_EAST_1, sibling);
-        PlacementGroup created = fixture.user.createPlacementGroup(r -> r.groupName(name).strategy("cluster"))
-                .placementGroup();
-        assertEquals(arn(name), created.groupArn());
+        may(allow(CREATE, arn.replace(account.id(), "222222222222")));
+        denied(arn, false, CREATE, () -> untagged(user, NAME));
+        assertAbsent(admin, NAME);
+        may(allow(CREATE, arn));
+        denied(arn("us-east-1", SIBLING), false, CREATE, () -> untagged(user, SIBLING));
+        assertAbsent(admin, SIBLING);
+        PlacementGroup created = untagged(user, NAME);
+        assertEquals(arn, created.groupArn());
         assertTrue(created.tags().isEmpty());
     }
 
     @Test
     void namePermissionCannotCreateInAnotherSigningRegion() {
-        Fixture fixture = fixture();
-        String name = fixture.name(Region.US_WEST_2);
-        fixture.policy(allow("ec2:CreatePlacementGroup", arn(name), Map.of()));
-        try (Ec2Client west = fixture.user(Region.US_WEST_2)) {
-            denied(fixture, arn(name).replace("us-east-1", "us-west-2"), false, "CreatePlacementGroup", () -> west.createPlacementGroup(r -> r.groupName(name).strategy("cluster")));
-            fixture.absent(Region.US_WEST_2, name);
-            fixture.policy(allow("ec2:CreatePlacementGroup", arn(name).replace("us-east-1", "us-west-2"), Map.of()));
-            assertEquals(name, west.createPlacementGroup(r -> r.groupName(name).strategy("cluster"))
-                    .placementGroup().groupName());
-        }
+        String arnWest = arn("us-west-2", NAME);
+        may(allow(CREATE, arn));
+        denied(arnWest, false, CREATE, () -> untagged(userWest(), NAME));
+        assertAbsent(adminWest, NAME);
+        may(allow(CREATE, arnWest));
+        assertEquals(NAME, untagged(userWest(), NAME).groupName());
     }
 
     @Test
     void describeRequiresWildcardPermissionAndHonorsRegionCondition() {
-        Fixture fixture = fixture();
-        String name = fixture.name(Region.US_EAST_1);
-        PlacementGroup original = fixture.root.createPlacementGroup(r -> r.groupName(name).strategy("cluster"))
-                .placementGroup();
-        fixture.policy(allow("ec2:DescribePlacementGroups", arn(name), Map.of()));
-        denied(fixture, "*", false, "DescribePlacementGroups", () -> fixture.user.describePlacementGroups(r -> r.groupNames(name)));
-        fixture.policy(allow("ec2:DescribePlacementGroups", "*", Map.of("ec2:Region", "us-east-1")));
-        assertEquals(List.of(original),
-                fixture.user.describePlacementGroups(r -> r.groupNames(name)).placementGroups());
-        try (Ec2Client west = fixture.user(Region.US_WEST_2)) {
-            denied(fixture, "*", false, "DescribePlacementGroups", () -> west.describePlacementGroups(r -> r.filters(Filter.builder()
-                    .name("group-name").values(name).build())));
-        }
+        PlacementGroup original = untagged(admin, NAME);
+        may(allow(DESCRIBE, arn));
+        denied("*", false, DESCRIBE, () -> user.describePlacementGroups(r -> r.groupNames(NAME)));
+        may(allow(DESCRIBE, "*", Map.of("ec2:Region", "us-east-1")));
+        assertEquals(List.of(original), user.describePlacementGroups(r -> r.groupNames(NAME)).placementGroups());
+        denied("*", false, DESCRIBE, () -> found(userWest(), NAME));
     }
 
     @Test
     void deleteUsesStoredTagAliasesAndDryRunPreservesThatGeneration() {
-        Fixture fixture = fixture();
-        String name = fixture.name(Region.US_EAST_1);
-        PlacementGroup original = fixture.root.createPlacementGroup(r -> r.groupName(name).strategy("cluster")
-                .tagSpecifications(tags(fixture.marker))).placementGroup();
-        fixture.policy(allow("ec2:DeletePlacementGroup", arn(name), Map.of("aws:ResourceTag/audit-owner", "wrong")));
-        denied(fixture, arn(name), false, "DeletePlacementGroup", () -> fixture.user.deletePlacementGroup(r -> r.groupName(name)));
-        denied(fixture, arn(name), false, "DeletePlacementGroup", () -> fixture.user.deletePlacementGroup(r -> r.groupName(name).dryRun(true)));
-        assertEquals(List.of(original),
-                fixture.root.describePlacementGroups(r -> r.groupNames(name)).placementGroups());
-        fixture.policy(allow("ec2:DeletePlacementGroup", arn(name),
-                Map.of("aws:ResourceTag/audit-owner", fixture.marker, "ec2:ResourceTag/audit-owner", fixture.marker,
-                        "ec2:PlacementGroupName", name, "ec2:PlacementGroupStrategy", "cluster")));
-        Ec2Exception dryRun = assertThrows(Ec2Exception.class,
-                () -> fixture.user.deletePlacementGroup(r -> r.groupName(name).dryRun(true)));
-        assertEquals("DryRunOperation", dryRun.awsErrorDetails().errorCode());
-        assertEquals(List.of(original),
-                fixture.root.describePlacementGroups(r -> r.groupNames(name)).placementGroups());
-        fixture.user.deletePlacementGroup(r -> r.groupName(name));
-        fixture.absent(Region.US_EAST_1, name);
+        PlacementGroup original = admin.createPlacementGroup(r -> r.groupName(NAME).strategy("cluster")
+                .tagSpecifications(tags(MARKER))).placementGroup();
+        may(allow(DELETE, arn, Map.of(OWNER, "wrong")));
+        denied(arn, false, DELETE, () -> user.deletePlacementGroup(r -> r.groupName(NAME)));
+        denied(arn, false, DELETE, () -> user.deletePlacementGroup(r -> r.groupName(NAME).dryRun(true)));
+        assertEquals(original, described(NAME));
+        may(allow(DELETE, arn, Map.of(OWNER, MARKER, "ec2:ResourceTag/audit-owner", MARKER,
+                "ec2:PlacementGroupName", NAME, "ec2:PlacementGroupStrategy", "cluster")));
+        allowed(() -> user.deletePlacementGroup(r -> r.groupName(NAME).dryRun(true)));
+        assertEquals(original, described(NAME));
+        user.deletePlacementGroup(r -> r.groupName(NAME));
+        assertAbsent(admin, NAME);
     }
 
     @Test
     void deleteReadsTheTagsTheGroupHasNow() {
-        Fixture fixture = fixture();
-        String name = fixture.name(Region.US_EAST_1);
-        String id = fixture.root.createPlacementGroup(r -> r.groupName(name).strategy("cluster")
+        String id = admin.createPlacementGroup(r -> r.groupName(NAME).strategy("cluster")
                 .tagSpecifications(tags("former"))).placementGroup().groupId();
-        fixture.policy(allow("ec2:DeletePlacementGroup", arn(name), Map.of("aws:ResourceTag/audit-owner", "former")));
-        fixture.root.createTags(r -> r.resources(id).tags(Tag.builder().key("audit-owner").value("now").build()));
-        denied(fixture, arn(name), false, "DeletePlacementGroup",
-                () -> fixture.user.deletePlacementGroup(r -> r.groupName(name)));
+        may(allow(DELETE, arn, Map.of(OWNER, "former")));
+        admin.createTags(r -> r.resources(id).tags(tag("now")));
+        denied(arn, false, DELETE, () -> user.deletePlacementGroup(r -> r.groupName(NAME)));
 
-        fixture.policy(allow("ec2:DeletePlacementGroup", arn(name), Map.of("aws:ResourceTag/audit-owner", "now")));
-        fixture.user.deletePlacementGroup(r -> r.groupName(name));
-        fixture.absent(Region.US_EAST_1, name);
+        may(allow(DELETE, arn, Map.of(OWNER, "now")));
+        user.deletePlacementGroup(r -> r.groupName(NAME));
+        assertAbsent(admin, NAME);
     }
 
     /** CreateTags and DeleteTags name the group by its ID, and are checked on its ARN, which ends in its name. */
     @Test
     void tagChangesAreCheckedOnTheArnOfTheGroupTheIdNames() {
-        Fixture fixture = fixture();
-        String open = fixture.name(Region.US_EAST_1);
-        String kept = fixture.name(Region.US_EAST_1);
-        String openId = fixture.root.createPlacementGroup(r -> r.groupName(open).strategy("cluster"))
-                .placementGroup().groupId();
-        String keptId = fixture.root.createPlacementGroup(r -> r.groupName(kept).strategy("cluster"))
-                .placementGroup().groupId();
-        Tag tag = Tag.builder().key("audit-owner").value("now").build();
-        fixture.policy(allow(List.of("ec2:CreateTags", "ec2:DeleteTags"), arn(open), Map.of()));
+        String openId = untagged(admin, NAME).groupId();
+        String keptId = untagged(admin, SIBLING).groupId();
+        String kept = arn("us-east-1", SIBLING);
+        may(allow(each("ec2:CreateTags", "ec2:DeleteTags"), arn));
 
-        denied(fixture, arn(kept), false, "CreateTags",
-                () -> fixture.user.createTags(r -> r.resources(keptId).tags(tag)));
-        denied(fixture, arn(kept), false, "DeleteTags",
-                () -> fixture.user.deleteTags(r -> r.resources(keptId).tags(tag)));
-        fixture.user.createTags(r -> r.resources(openId).tags(tag));
-        assertEquals(List.of(tag), fixture.root.describePlacementGroups(r -> r.groupNames(open)).placementGroups()
-                .getFirst().tags());
-        fixture.user.deleteTags(r -> r.resources(openId).tags(tag));
-        assertTrue(fixture.root.describePlacementGroups(r -> r.groupNames(open)).placementGroups().getFirst().tags()
-                .isEmpty());
+        denied(kept, false, "ec2:CreateTags", () -> user.createTags(r -> r.resources(keptId).tags(tag("now"))));
+        denied(kept, false, "ec2:DeleteTags", () -> user.deleteTags(r -> r.resources(keptId).tags(tag("now"))));
+        user.createTags(r -> r.resources(openId).tags(tag("now")));
+        assertEquals(List.of(tag("now")), described(NAME).tags());
+        user.deleteTags(r -> r.resources(openId).tags(tag("now")));
+        assertTrue(described(NAME).tags().isEmpty());
     }
 
-    private Fixture fixture() {
-        return new Fixture();
+    /** Gives the user {@code statements} in place of what it had. */
+    private void may(String... statements) {
+        account.setPolicy(key, policy(statements));
     }
 
-    private static void denied(Fixture fixture, String resource, boolean explicitDeny,
-                               String operation, Runnable action) {
-        Ec2Exception exception = assertThrows(Ec2Exception.class, action::run);
-        assertEquals(403, exception.statusCode());
+    private void denied(String resource, boolean explicitDeny, String action, Executable call) {
         // EC2's own envelope, which the EC2 SDK decodes: UnauthorizedOperation, with its message and request id.
-        assertEquals("UnauthorizedOperation", exception.awsErrorDetails().errorCode());
-        String actionName = "ec2:" + operation;
         String reason = explicitDeny ? " with an explicit deny in an identity-based policy"
-                : " because no identity-based policy allows the " + actionName + " action";
-        assertEquals("You are not authorized to perform this operation. User: arn:aws:iam::" + ACCOUNT
-                + ":user/" + fixture.userName + " is not authorized to perform: " + actionName
-                + " on resource: " + resource + reason, exception.awsErrorDetails().errorMessage());
-        assertNotNull(exception.requestId());
-        assertFalse(exception.requestId().isBlank());
+                : " because no identity-based policy allows the " + action + " action";
+        AwsServiceException refusal = assertAwsError("UnauthorizedOperation", 403, "You are not authorized to perform"
+                + " this operation. User: arn:aws:iam::" + account.id() + ":user/" + key.userName()
+                + " is not authorized to perform: " + action + " on resource: " + resource + reason, call);
+        assertNotNull(refusal.requestId());
+        assertFalse(refusal.requestId().isBlank());
     }
 
-    private static String arn(String name) {
-        return "arn:aws:ec2:us-east-1:" + ACCOUNT + ":placement-group/" + name;
+    private String arn(String region, String name) {
+        return "arn:aws:ec2:" + region + ":" + account.id() + ":placement-group/" + name;
     }
 
-    private static TagSpecification tags(String marker) {
-        return TagSpecification.builder().resourceType("placement-group")
-                .tags(Tag.builder().key("audit-owner").value(marker).build()).build();
+    private static TagSpecification tags(String owner) {
+        return TagSpecification.builder().resourceType("placement-group").tags(tag(owner)).build();
     }
 
-    private static Map<String, Object> allow(Object action, String resource, Map<String, String> conditions) {
-        Map<String, Object> statement = new LinkedHashMap<>();
-        statement.put("Effect", "Allow");
-        statement.put("Action", action);
-        statement.put("Resource", resource);
-        if (!conditions.isEmpty()) {
-            statement.put("Condition", Map.of("StringEquals", conditions));
-        }
-        return statement;
+    private static Tag tag(String owner) {
+        return Tag.builder().key("audit-owner").value(owner).build();
     }
 
-    private final class Fixture {
-        private final String marker = UUID.randomUUID().toString();
-        private final String userName = "pg-iam-" + marker;
-        private final UserCredentials credentials;
-        private final Ec2Client root;
-        private final Ec2Client user;
+    private Ec2Client userWest() {
+        return account.client(Ec2Client.builder(), Region.US_WEST_2,
+                AwsBasicCredentials.create(key.accessKeyId(), key.secretAccessKey()));
+    }
 
-        Fixture() {
-            credentials = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), auth(ACCOUNT, "iam"), userName);
-            root = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1);
-            user = user(Region.US_EAST_1);
-            cleanup.register(root::close);
-            cleanup.register(user::close);
-        }
+    private PlacementGroup create(String owner) {
+        return user.createPlacementGroup(r -> r.groupName(NAME).strategy("cluster").tagSpecifications(tags(owner)))
+                .placementGroup();
+    }
 
-        Ec2Client user(Region region) {
-            return AwsTestClients.create(Ec2Client.builder(),
-                    credentials.accessKeyId(), credentials.secretAccessKey(), region, endpoint);
-        }
+    private static PlacementGroup untagged(Ec2Client client, String name) {
+        return client.createPlacementGroup(r -> r.groupName(name).strategy("cluster")).placementGroup();
+    }
 
-        String name(Region region) {
-            String name = "pg-iam-" + UUID.randomUUID();
-            cleanup.register(() -> {
-                try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, region)) {
-                    List<PlacementGroup> groups = client.describePlacementGroups(r -> r.filters(Filter.builder()
-                            .name("group-name").values(name).build())).placementGroups();
-                    if (!groups.isEmpty()) {
-                        assertEquals(name, groups.getFirst().groupName());
-                        client.deletePlacementGroup(r -> r.groupName(name));
-                    }
-                }
-            });
-            return name;
-        }
+    private PlacementGroup described(String name) {
+        List<PlacementGroup> groups = admin.describePlacementGroups(r -> r.groupNames(name)).placementGroups();
+        assertEquals(1, groups.size());
+        return groups.getFirst();
+    }
 
-        PlacementGroup create(String name, String value) {
-            return user.createPlacementGroup(r -> r.groupName(name).strategy("cluster")
-                    .tagSpecifications(tags(value))).placementGroup();
-        }
+    private static List<PlacementGroup> found(Ec2Client client, String name) {
+        return client.describePlacementGroups(r -> r.filters(filter -> filter.name("group-name").values(name)))
+                .placementGroups();
+    }
 
-        void absent(Region region, String name) {
-            try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, region)) {
-                assertTrue(client.describePlacementGroups(r -> r.filters(Filter.builder()
-                        .name("group-name").values(name).build())).placementGroups().isEmpty());
-            }
-        }
-
-        @SafeVarargs
-        final void policy(Map<String, Object>... statements) {
-            try {
-                EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth(ACCOUNT, "iam"), userName, "placement",
-                        JSON.writeValueAsString(Map.of("Version", "2012-10-17", "Statement", List.of(statements))));
-            } catch (JacksonException failure) {
-                throw new AssertionError(failure);
-            }
-        }
+    private static void assertAbsent(Ec2Client client, String name) {
+        assertEquals(List.of(), found(client, name));
     }
 }

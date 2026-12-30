@@ -289,6 +289,39 @@ class CloudFormationUnchangedDatabaseSettingsIamIntegrationTest extends CloudFor
         rds.close();
     }
 
+    /** A policy that denies making an instance public denies it to a stack's update as to a direct request. */
+    @Test
+    void anUpdateThatMakesAnInstancePublicIsDeniedByItsConditionKey() {
+        String template = resource("AWS::RDS::DBInstance", LOGIN + """
+                "Engine":"postgres","DBInstanceClass":"db.t4g.small","AllocatedStorage":20,
+                "PubliclyAccessible":false""");
+        String open = template.replace("\"PubliclyAccessible\":false", "\"PubliclyAccessible\":true");
+        String small = "\"AllocatedStorage\":20";
+        String large = "\"AllocatedStorage\":30";
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        Map<String, String> notPublic = caller(STACKS_ONLY, allow("rds:ModifyDBInstance"), """
+                {"Effect":"Deny","Action":"rds:ModifyDBInstance","Resource":"*",
+                 "Condition":{"Bool":{"rds:PubliclyAccessible":"true"}}}""");
+        try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), account, Region.US_EAST_1, baseUri)) {
+            Supplier<DBInstance> instance = () -> rds.describeDBInstances().dbInstances().getFirst();
+            String refusal = "is not authorized to perform: rds:ModifyDBInstance on resource: "
+                    + instance.get().dbInstanceArn();
+
+            EnforcementFixtures.query(port(), notPublic.get("Authorization").replace("/cloudformation/", "/rds/"),
+                            "ModifyDBInstance", "DBInstanceIdentifier", instance.get().dbInstanceIdentifier(),
+                            "PubliclyAccessible", "true")
+                    .statusCode(403).body(containsString(refusal));
+            deploy("UpdateStack", notPublic, open, "UPDATE_ROLLBACK_COMPLETE");
+            assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), containsString(refusal));
+            assertEquals(false, instance.get().publiclyAccessible());
+
+            deploy("UpdateStack", notPublic, template.replace(small, large), "UPDATE_COMPLETE");
+            assertEquals(30, instance.get().allocatedStorage());
+            deploy("UpdateStack", root, open.replace(small, large), "UPDATE_COMPLETE");
+            assertEquals(true, instance.get().publiclyAccessible());
+        }
+    }
+
     /**
      * One the next update leaves stays, and an update of the roles takes it off for a caller who may do that. The
      * rollback of that gives it back. Both need the right to pass the role, too.

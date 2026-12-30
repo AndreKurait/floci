@@ -22,7 +22,7 @@ import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
-class Ec2LaunchKeysIamIntegrationTest extends Ec2ConditionKeysFixture {
+class Ec2LaunchKeysIamIntegrationTest extends Ec2IamFixture {
 
     private static final String ALLOWED = "DryRunOperation";
     private static final String REFUSED = "UnauthorizedOperation";
@@ -32,7 +32,7 @@ class Ec2LaunchKeysIamIntegrationTest extends Ec2ConditionKeysFixture {
      * give the token at most three hops.
      */
     @Test
-    void theGuidesPoliciesLaunchOnlyWithTokensAndAFewHops() throws Exception {
+    void theGuidesPoliciesLaunchOnlyWithTokensAndAFewHops() {
         String tokens = template(data -> data.metadataOptions(options -> options.httpTokens("required")));
         String hops = template(data -> data.metadataOptions(options -> options.httpTokens("required")
                 .httpPutResponseHopLimit(4)));
@@ -57,7 +57,7 @@ class Ec2LaunchKeysIamIntegrationTest extends Ec2ConditionKeysFixture {
 
     /** An On-Demand launch asks for no market, and one from a template takes the template's where it asks for none. */
     @Test
-    void aLaunchIsCheckedOnTheMarketItIsFrom() throws Exception {
+    void aLaunchIsCheckedOnTheMarketItIsFrom() {
         String spot = template(data -> data.instanceMarketOptions(market -> market.marketType("spot")));
         String policy = policy(allow("ec2:RunInstances"),
                 deny("ec2:RunInstances", "instance/*", "StringNotEquals", "ec2:InstanceMarketType", "on-demand"));
@@ -75,7 +75,7 @@ class Ec2LaunchKeysIamIntegrationTest extends Ec2ConditionKeysFixture {
     }
 
     @Test
-    void aLaunchIsCheckedOnTheProfileItGivesItsInstance() throws Exception {
+    void aLaunchIsCheckedOnTheProfileItGivesItsInstance() {
         String web = profile("web");
         String other = profile("other");
         String named = template(data -> data.iamInstanceProfile(profile -> profile.name(name(web))));
@@ -94,7 +94,7 @@ class Ec2LaunchKeysIamIntegrationTest extends Ec2ConditionKeysFixture {
 
     /** By what the launch asks for: one that leaves the public address to its subnet asks for none. */
     @Test
-    void aLaunchIsCheckedOnThePublicAddressItAsksFor() throws Exception {
+    void aLaunchIsCheckedOnThePublicAddressItAsksFor() {
         String open = template(data -> data.networkInterfaces(LaunchTemplateInstanceNetworkInterfaceSpecificationRequest
                 .builder().deviceIndex(0).associatePublicIpAddress(true).build()));
         String policy = policy(allow("ec2:RunInstances"),
@@ -111,7 +111,7 @@ class Ec2LaunchKeysIamIntegrationTest extends Ec2ConditionKeysFixture {
 
     /** An instance keeps what its launch gave it, by which a request on it is checked. */
     @Test
-    void aStopIsCheckedOnWhatTheInstanceHas() throws Exception {
+    void aStopIsCheckedOnWhatTheInstanceHas() {
         String web = profile("held");
         String plain = instance(launch -> { });
         String spot = instance(launch -> launch.instanceMarketOptions(market -> market.marketType("spot"))
@@ -140,7 +140,7 @@ class Ec2LaunchKeysIamIntegrationTest extends Ec2ConditionKeysFixture {
      * and on the instance's where it asks for none.
      */
     @Test
-    void aChangeOfTheMetadataOptionsIsCheckedOnWhatItAsksFor() throws Exception {
+    void aChangeOfTheMetadataOptionsIsCheckedOnWhatItAsksFor() {
         String optional = instance(launch -> launch.metadataOptions(options -> options.httpTokens("optional")));
         String required = instance(launch -> launch.metadataOptions(options -> options.httpTokens("required")));
         String change = "ec2:ModifyInstanceMetadataOptions";
@@ -168,9 +168,7 @@ class Ec2LaunchKeysIamIntegrationTest extends Ec2ConditionKeysFixture {
     private String template(Consumer<RequestLaunchTemplateData.Builder> data) {
         RequestLaunchTemplateData.Builder given = RequestLaunchTemplateData.builder().imageId(IMAGE);
         data.accept(given);
-        String template = admin.createLaunchTemplate(r -> r.launchTemplateName("launch-keys-" + UUID.randomUUID())
+        return admin.createLaunchTemplate(r -> r.launchTemplateName("launch-keys-" + UUID.randomUUID())
                 .launchTemplateData(given.build())).launchTemplate().launchTemplateId();
-        cleanup.register(() -> admin.deleteLaunchTemplate(r -> r.launchTemplateId(template)));
-        return template;
     }
 }

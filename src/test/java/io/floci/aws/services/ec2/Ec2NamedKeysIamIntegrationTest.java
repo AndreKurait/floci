@@ -12,21 +12,19 @@ import software.amazon.awssdk.services.ec2.model.RunInstancesRequest;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
-
 /**
  * The condition keys of a key pair, a security group, an Elastic IP address and a placement group that no member of
  * theirs is named as, and the instance profile a request gives an instance.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
-class Ec2NamedKeysIamIntegrationTest extends Ec2ConditionKeysFixture {
+class Ec2NamedKeysIamIntegrationTest extends Ec2IamFixture {
 
     private static final String EQUALS = "StringEquals";
 
     /** A key pair by the name and the type it has, a new one by the type its request gives, else {@code rsa}. */
     @Test
-    void aKeyPairIsCheckedOnItsNameAndItsType() throws Exception {
+    void aKeyPairIsCheckedOnItsNameAndItsType() {
         CreateKeyPairResponse curve = keyPair("ed25519");
         CreateKeyPairResponse plain = keyPair("rsa");
         String type = "ec2:KeyPairType";
@@ -54,7 +52,7 @@ class Ec2NamedKeysIamIntegrationTest extends Ec2ConditionKeysFixture {
     }
 
     @Test
-    void aSecurityGroupIsCheckedOnItsId() throws Exception {
+    void aSecurityGroupIsCheckedOnItsId() {
         String own = securityGroup();
         String other = securityGroup();
         as(launchAllowedBut("security-group/*", "StringNotEquals", "ec2:SecurityGroupID", own), caller -> {
@@ -71,7 +69,7 @@ class Ec2NamedKeysIamIntegrationTest extends Ec2ConditionKeysFixture {
 
     /** By the address it was allocated with also while it is associated with an instance. */
     @Test
-    void anElasticIpAddressIsCheckedOnItsAllocationItsDomainAndItsAddress() throws Exception {
+    void anElasticIpAddressIsCheckedOnItsAllocationItsDomainAndItsAddress() {
         AllocateAddressResponse own = address();
         AllocateAddressResponse other = address();
         String instance = instance(launch -> { });
@@ -87,9 +85,7 @@ class Ec2NamedKeysIamIntegrationTest extends Ec2ConditionKeysFixture {
                 });
             }
             if (round == 0) {
-                String association = admin.associateAddress(r -> r.allocationId(own.allocationId())
-                        .instanceId(instance)).associationId();
-                cleanup.register(() -> admin.disassociateAddress(r -> r.associationId(association)));
+                admin.associateAddress(r -> r.allocationId(own.allocationId()).instanceId(instance));
             }
         }
         as(policy(allow("ec2:ReleaseAddress", "elastic-ip/*", EQUALS, "ec2:Domain", "vpc")), caller ->
@@ -99,7 +95,7 @@ class Ec2NamedKeysIamIntegrationTest extends Ec2ConditionKeysFixture {
     }
 
     @Test
-    void aPlacementGroupIsCheckedOnItsName() throws Exception {
+    void aPlacementGroupIsCheckedOnItsName() {
         String own = placementGroup();
         String other = placementGroup();
         as(launchAllowedBut("placement-group/*", "StringNotEquals", "ec2:PlacementGroupName", own), caller -> {
@@ -110,7 +106,7 @@ class Ec2NamedKeysIamIntegrationTest extends Ec2ConditionKeysFixture {
 
     /** By the profile a request names by its name or its ARN, whatever the instance has. */
     @Test
-    void anInstanceIsCheckedOnTheProfileTheRequestGivesIt() throws Exception {
+    void anInstanceIsCheckedOnTheProfileTheRequestGivesIt() {
         String web = profile("web");
         String other = profile("other");
         String instance = instance(launch -> { });
@@ -132,14 +128,6 @@ class Ec2NamedKeysIamIntegrationTest extends Ec2ConditionKeysFixture {
         });
     }
 
-    private static void allowed(Runnable dryRun) {
-        assertAwsError("DryRunOperation", 412, dryRun::run);
-    }
-
-    private static void refused(Runnable call) {
-        assertAwsError("UnauthorizedOperation", 403, call::run);
-    }
-
     private static void launch(Ec2Client caller, Consumer<RunInstancesRequest.Builder> with) {
         caller.runInstances(dryRun(with));
     }
@@ -150,31 +138,20 @@ class Ec2NamedKeysIamIntegrationTest extends Ec2ConditionKeysFixture {
     }
 
     private CreateKeyPairResponse keyPair(String type) {
-        CreateKeyPairResponse made = admin.createKeyPair(r -> r.keyName("named-keys-" + UUID.randomUUID())
-                .keyType(type));
-        cleanup.register(() -> admin.deleteKeyPair(r -> r.keyPairId(made.keyPairId())));
-        return made;
+        return admin.createKeyPair(r -> r.keyName("named-keys-" + UUID.randomUUID()).keyType(type));
     }
 
     private String securityGroup() {
-        String vpc = admin.describeVpcs(r -> r.filters(filter -> filter.name("is-default").values("true"))).vpcs()
-                .getFirst().vpcId();
-        String made = admin.createSecurityGroup(r -> r.groupName("named-keys-" + UUID.randomUUID())
-                .description("named keys").vpcId(vpc)).groupId();
-        cleanup.register(() -> admin.deleteSecurityGroup(r -> r.groupId(made)));
-        return made;
+        return securityGroup("named-keys-" + UUID.randomUUID(), defaultVpc());
     }
 
     private AllocateAddressResponse address() {
-        AllocateAddressResponse made = admin.allocateAddress(r -> r.domain("vpc"));
-        cleanup.register(() -> admin.releaseAddress(r -> r.allocationId(made.allocationId())));
-        return made;
+        return admin.allocateAddress(r -> r.domain("vpc"));
     }
 
     private String placementGroup() {
         String name = "named-keys-" + UUID.randomUUID();
         admin.createPlacementGroup(r -> r.groupName(name).strategy("spread"));
-        cleanup.register(() -> admin.deletePlacementGroup(r -> r.groupName(name)));
         return name;
     }
 }

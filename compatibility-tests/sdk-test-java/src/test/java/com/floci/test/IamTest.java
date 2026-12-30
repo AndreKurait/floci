@@ -933,13 +933,13 @@ class IamTest {
         assertThat(details.jobStatusAsString()).isEqualTo("COMPLETED");
         assertThat(details.jobCreationDate()).isNotNull();
         assertThat(details.jobCompletionDate()).isNotNull();
-        // A service the entity could reach is listed even though it was never used, so the
-        // attempt details are the part that stays null, not the service itself.
+        // A service the entity could reach is listed even though it was never used: nobody
+        // authenticated to it, and the attempt details stay null.
         assertThat(details.servicesLastAccessed())
                 .allSatisfy(service -> {
                     assertThat(service.serviceNamespace()).isNotBlank();
                     assertThat(service.lastAuthenticated()).isNull();
-                    assertThat(service.totalAuthenticatedEntities()).isNull();
+                    assertThat(service.totalAuthenticatedEntities()).isZero();
                 });
     }
 

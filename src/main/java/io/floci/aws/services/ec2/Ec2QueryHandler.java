@@ -8612,7 +8612,8 @@ public class Ec2QueryHandler {
                 if (key == null) {
                     break;
                 }
-                if (Ec2Service.isAwsTagKey(key)) {
+                // AWS matches the prefix in lower case alone here: a template stores AWS: and aWs: keys.
+                if (key.startsWith("aws:")) {
                     throw Ec2Service.launchTemplateTagKeyRefusal(key);
                 }
                 tagList.add(creationTag(key, p.getFirst(base + ".Tag." + j + ".Value")));

@@ -1,9 +1,7 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
@@ -31,20 +29,13 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 /** The placement group a launch puts its instances into, and the partition of it each of them is in. */
 @QuarkusTest
 class Ec2InstancePlacementGroupIntegrationTest {
-    private static final String ACCOUNT = "555566668190";
     private static final Region REGION = Region.EU_CENTRAL_1;
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
-    private Ec2Client ec2;
+    private final Ec2Client ec2 = account.client(Ec2Client.builder(), REGION);
     private String latest;
-
-    @BeforeEach
-    void client() {
-        ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, REGION);
-        cleanup.register(ec2::close);
-    }
 
     @Test
     void aLaunchPutsItsInstancesIntoTheGroupItsNameOrItsIdNames() {
@@ -138,7 +129,7 @@ class Ec2InstancePlacementGroupIntegrationTest {
             assertAwsError("InvalidPlacementGroup.Unknown", 400, () -> launch(unknown));
         }
         // Another Region's group is none of this one's.
-        try (Ec2Client elsewhere = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.EU_WEST_1)) {
+        try (Ec2Client elsewhere = account.client(Ec2Client.builder(), Region.EU_WEST_1)) {
             assertAwsError("InvalidPlacementGroup.Unknown", 400, () -> elsewhere.runInstances(request -> request
                     .imageId("ami-0abcdef1234567890").instanceType(InstanceType.C5_LARGE).minCount(1).maxCount(1)
                     .placement(placement -> placement.groupId(group.groupId()))));
@@ -172,7 +163,6 @@ class Ec2InstancePlacementGroupIntegrationTest {
         String template = ec2.createLaunchTemplate(request -> request.launchTemplateName("placed-" + UUID.randomUUID())
                 .launchTemplateData(data -> data.placement(placement -> placement.groupId(group.groupId())
                         .partitionNumber(4)))).launchTemplate().launchTemplateId();
-        cleanup.register(() -> ec2.deleteLaunchTemplate(request -> request.launchTemplateId(template)));
         LaunchTemplateSpecification from = LaunchTemplateSpecification.builder().launchTemplateId(template).build();
 
         Placement taken = run(request -> request.launchTemplate(from)).getFirst().placement();
@@ -203,15 +193,7 @@ class Ec2InstancePlacementGroupIntegrationTest {
 
     private PlacementGroup group(Consumer<CreatePlacementGroupRequest.Builder> settings) {
         String name = "placed-" + UUID.randomUUID();
-        PlacementGroup made = ec2.createPlacementGroup(request -> settings.accept(request.groupName(name)))
-                .placementGroup();
-        cleanup.register(() -> {
-            if (!ec2.describePlacementGroups(request -> request.filters(filter -> filter.name("group-name")
-                    .values(name))).placementGroups().isEmpty()) {
-                ec2.deletePlacementGroup(request -> request.groupName(name));
-            }
-        });
-        return made;
+        return ec2.createPlacementGroup(request -> settings.accept(request.groupName(name))).placementGroup();
     }
 
     private Instance launch(Consumer<Placement.Builder> placement) {
@@ -221,7 +203,6 @@ class Ec2InstancePlacementGroupIntegrationTest {
     private List<Instance> run(Consumer<RunInstancesRequest.Builder> settings) {
         List<Instance> launched = ec2.runInstances(request -> settings.accept(request.imageId("ami-0abcdef1234567890")
                 .instanceType(InstanceType.C5_LARGE).minCount(1).maxCount(1))).instances();
-        launched.forEach(instance -> cleanup.register(() -> terminate(instance.instanceId())));
         latest = launched.getLast().instanceId();
         return launched;
     }

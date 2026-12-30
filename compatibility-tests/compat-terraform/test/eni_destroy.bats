@@ -89,7 +89,7 @@ setup() {
 
 @test "ENI Destroy: Security Group was created" {
     run aws_cmd ec2 describe-security-groups \
-        --group-names "floci-eni-destroy-sg"
+        --filters "Name=group-name,Values=floci-eni-destroy-sg"
     assert_success
     assert_output --partial "floci-eni-destroy-sg"
 }
