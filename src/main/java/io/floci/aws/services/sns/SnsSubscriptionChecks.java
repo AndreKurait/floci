@@ -2,18 +2,11 @@ package io.floci.aws.services.sns;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import tools.jackson.core.JacksonException;
-import tools.jackson.core.JsonParser;
-import tools.jackson.core.JsonToken;
-import tools.jackson.core.StreamReadFeature;
-import tools.jackson.core.exc.StreamConstraintsException;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.ObjectReader;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -21,10 +14,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
-/**
- * What SNS refuses in a subscription and in the tags of a topic, with the texts AWS answers. A filter policy is read
- * by AWS's open source event-ruler (https://github.com/aws/event-ruler), so its reason and the place are that one's.
- */
+/** What SNS refuses in a subscription and in the tags of a topic, with the texts AWS answers. */
 final class SnsSubscriptionChecks {
 
     static final String FILTER_POLICY = "FilterPolicy";
@@ -37,10 +27,7 @@ final class SnsSubscriptionChecks {
     private static final String IN_SUBSCRIBE = "Attributes Reason: ";
     private static final Set<String> PROTOCOLS = Set.of("http", "https", "email", "email-json", "sms", "sqs",
             "application", "lambda", "firehose");
-    private static final Set<String> COMPARISONS = Set.of("=", "<", "<=", ">", ">=");
-    private static final ObjectReader JSON = new ObjectMapper().reader();
-    // The refusal of a comparison quotes the policy, which Jackson gives only when asked
-    private static final ObjectReader QUOTING = JSON.with(StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION);
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private SnsSubscriptionChecks() {
     }
@@ -86,8 +73,7 @@ final class SnsSubscriptionChecks {
         if (RAW_MESSAGE_DELIVERY.equals(name)) {
             requireRawMessageDelivery(protocol, value, place);
         } else if (FILTER_POLICY.equals(name)) {
-            requireJson(value, place);
-            requireNumbers(value, place);
+            SnsFilterPolicyCheck.require(value, place + FILTER_POLICY, JSON);
         }
     }
 
@@ -98,66 +84,6 @@ final class SnsSubscriptionChecks {
         }
         if (raw && "lambda".equals(protocol)) {
             throw invalid(place + "Delivery protocol [lambda] does not support raw message delivery.");
-        }
-    }
-
-    private static void requireJson(String policy, String place) {
-        try (JsonParser parser = JSON.createParser(policy)) {
-            if (parser.nextToken() != null) {
-                parser.skipChildren();
-            }
-        } catch (StreamConstraintsException e) {
-            // Deeper or longer than this parser reads is no mistake of the text.
-            return;
-        } catch (JacksonException e) {
-            // The message of the parser SNS has, which names the place where this one's leaves it out.
-            throw invalid(place + "FilterPolicy: failed to parse JSON. " + e.getOriginalMessage()
-                    + "\n at [Source: REDACTED (`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: "
-                    + e.getLocation().getLineNr() + ", column: " + e.getLocation().getColumnNr() + "]");
-        }
-    }
-
-    /** Refuses a {@code numeric} condition that compares with something that is no number. */
-    private static void requireNumbers(String policy, String place) {
-        try (JsonParser parser = QUOTING.createParser(policy)) {
-            Deque<JsonToken> open = new ArrayDeque<>();
-            for (JsonToken token = parser.nextToken(); token != null; token = parser.nextToken()) {
-                if (token == JsonToken.START_OBJECT || token == JsonToken.START_ARRAY) {
-                    open.push(token);
-                } else if (token == JsonToken.END_OBJECT || token == JsonToken.END_ARRAY) {
-                    open.pop();
-                    if (open.isEmpty()) {
-                        return;
-                    }
-                } else if (token == JsonToken.PROPERTY_NAME && "numeric".equals(parser.currentName())
-                        && isCondition(open)) {
-                    requireNumbers(parser, place);
-                }
-            }
-        } catch (StreamConstraintsException e) {
-            return;
-        }
-    }
-
-    /** Whether the innermost of the {@code open} objects and lists is an object in a list, as a condition is. */
-    private static boolean isCondition(Deque<JsonToken> open) {
-        return open.size() > 1 && open.stream().skip(1).findFirst().orElseThrow() == JsonToken.START_ARRAY;
-    }
-
-    private static void requireNumbers(JsonParser parser, String place) {
-        if (parser.nextToken() != JsonToken.START_ARRAY) {
-            parser.skipChildren();
-            return;
-        }
-        String comparison = null;
-        for (JsonToken token = parser.nextToken(); token != JsonToken.END_ARRAY; token = parser.nextToken()) {
-            if (comparison != null && token.isScalarValue() && !token.isNumeric()) {
-                throw invalid(place + "FilterPolicy: Value of " + ("=".equals(comparison) ? "equals" : comparison)
-                        + " must be numeric\n at " + parser.currentLocation());
-            }
-            comparison = comparison == null && token == JsonToken.VALUE_STRING
-                    && COMPARISONS.contains(parser.getString()) ? parser.getString() : null;
-            parser.skipChildren();
         }
     }
 
