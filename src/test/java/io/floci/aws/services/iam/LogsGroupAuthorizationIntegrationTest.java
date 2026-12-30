@@ -21,6 +21,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -167,6 +169,40 @@ class LogsGroupAuthorizationIntegrationTest {
                 Map.of("logGroupName", selected, "tags", Map.of("team", 42))).statusCode(200);
         call(endpoint.getPort(), ACCOUNT, "ListTagsLogGroup", Map.of("logGroupName", selected))
                 .statusCode(200).body("tags.team", equalTo("42"));
+    }
+
+    @Test
+    void aTagWithANullValueIsCheckedAndStoredWithAnEmptyOne() {
+        String selected = group("CreateLogGroup");
+        String untagged = group("CreateLogGroup");
+        String condition = ",\"Condition\":{\"Null\":{\"aws:RequestTag/team\":\"false\"}}";
+        String caller = user(policy("Allow", "CreateLogGroup", "*", condition)
+                + "," + policy("Allow", "TagResource", "*"));
+        call(endpoint.getPort(), caller, "CreateLogGroup", Map.of("logGroupName", untagged))
+                .statusCode(400).body(containsString("AccessDeniedException"));
+        assertNull(find(untagged));
+        call(endpoint.getPort(), caller, "CreateLogGroup",
+                Map.of("logGroupName", selected, "tags", Collections.singletonMap("team", null))).statusCode(200);
+        call(endpoint.getPort(), ACCOUNT, "ListTagsLogGroup", Map.of("logGroupName", selected))
+                .statusCode(200).body("tags", equalTo(Map.of("team", "")));
+    }
+
+    @Test
+    void aQueryWithNullListsRunsOnTheGroupItIsAuthorizedFor() {
+        String selected = group("StartQuery");
+        String other = group("StartQuery");
+        String caller = user(policy("Allow", "StartQuery", arn(selected)));
+        call(endpoint.getPort(), caller, "StartQuery", queryWithNullLists(other))
+                .statusCode(400).body(containsString("AccessDeniedException"));
+        call(endpoint.getPort(), caller, "StartQuery", queryWithNullLists(selected)).statusCode(200);
+    }
+
+    private static Map<String, Object> queryWithNullLists(String group) {
+        Map<String, Object> query = new HashMap<>(Map.of("logGroupName", group, "startTime", 0, "endTime", 1,
+                "queryString", "fields @message"));
+        query.put("logGroupNames", null);
+        query.put("logGroupIdentifiers", null);
+        return query;
     }
 
     @ParameterizedTest

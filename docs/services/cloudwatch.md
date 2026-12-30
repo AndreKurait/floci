@@ -111,6 +111,10 @@ exclusions, JSON and space-delimited patterns. An invalid pattern is refused wit
 A value outside that range returns `InvalidParameterException`; omitting `limit` uses the
 configured event cap per query.
 
+A member sent as `null` is read as one left out: `FilterLogEvents` with a null `endTime` reads up to
+the newest event. A tag with a null value is stored with an empty one. The metric filter operations
+refuse a null member, except a null `limit`.
+
 ### Saved query definitions
 
 `PutQueryDefinition`, `DescribeQueryDefinitions`, and `DeleteQueryDefinition` store and manage

@@ -43,7 +43,9 @@ public class CloudTrailJsonHandler {
         this.mapper = mapper;
     }
 
-    public Response handle(String action, JsonNode request, String region) throws Exception {
+    /** Handles {@code sent} without its nulls: a null member is one the caller left out. */
+    public Response handle(String action, JsonNode sent, String region) throws Exception {
+        JsonNode request = JsonNodes.withoutNulls(sent);
         return switch (action) {
             case "CreateTrail" -> createTrail(request, region);
             case "DescribeTrails" -> describeTrails(request, region);
