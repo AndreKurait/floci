@@ -415,7 +415,6 @@ import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.dsql.DsqlService;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbService;
-import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.ec2.Ec2AddressTransferService;
 import io.floci.aws.services.ec2.Ec2BlockPublicAccessService;
@@ -844,11 +843,7 @@ final class CfnProvisionerFixture {
                 NativeDynamoDbBackend backend = new NativeDynamoDbBackend(null, null, null, dynamoDbService, null, null, objectMapper);
                 discovered.add(new DynamoDbCfnProvisioner(new DynamoDbFacade(backend, backend,
                         new RegionResolver("us-east-1", "000000000000")), call -> {
-                            if (!"DeleteTable".equals(call.action())) {
-                                throw new AssertionError("Unexpected DynamoDB wire operation: " + call.action());
-                            }
-                            backend.deleteTable(call.scope(), call.body().path("TableName").asText());
-                            return new Reply(200, null, Map.of());
+                            throw new AssertionError("Unexpected DynamoDB wire operation: " + call.action());
                         }, mock(ApplicationAutoScalingService.class), null, access,
                         mock(CreatedServiceLinkedRoles.class)));
             }
