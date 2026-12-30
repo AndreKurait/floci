@@ -8,6 +8,7 @@ import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
@@ -56,9 +57,8 @@ class CloudFormationRedshiftTagRollbackIntegrationTest {
         containers = StubbedMocks.install(RedshiftContainerManager.class, mock -> when(mock.start(anyString(),
                 anyString(), anyString(), anyString(), any(), any())).thenAnswer(call ->
                 new RedshiftContainerHandle("container", call.getArgument(1), "localhost", 5432)));
-        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> when(mock.start(anyString(),
-                anyString(), anyString(), anyString(), anyString(), anyString(), any(Endpoint.class), anyBoolean(),
-                any(), any())).thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432)));
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class,
+                RedshiftServerlessRuntimeMocks::startWithoutDocker);
     }
 
     @Test

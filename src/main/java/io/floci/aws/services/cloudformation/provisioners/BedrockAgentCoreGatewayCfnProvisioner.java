@@ -52,7 +52,7 @@ public class BedrockAgentCoreGatewayCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     @Override
-    public Map<String, Set<String>> listAttributes() {
+    public Map<String, Set<String>> commaListAttributes() {
         return Map.of(GATEWAY, Set.of("StatusReasons"),
                 TARGET, Set.of("StatusReasons", "PrivateEndpointManagedResources"));
     }

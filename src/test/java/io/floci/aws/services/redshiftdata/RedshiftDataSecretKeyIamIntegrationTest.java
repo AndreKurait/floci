@@ -8,6 +8,7 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
@@ -98,9 +99,7 @@ class RedshiftDataSecretKeyIamIntegrationTest {
         factory = StubbedMocks.installThrowing(RedshiftDataConnectionFactory.class,
                 mock -> when(mock.open(any())).thenAnswer(invocation -> JdbcConnections.open(url)));
         runtime = StubbedMocks.install(RedshiftServerlessRuntime.class,
-                mock -> when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                        any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                        .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432)));
+                RedshiftServerlessRuntimeMocks::startWithoutDocker);
         RedshiftServerlessClient redshift = AwsTestClients.create(RedshiftServerlessClient.builder(), "test",
                 Region.US_EAST_1, endpoint);
         cleanup.register(redshift::close);

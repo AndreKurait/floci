@@ -2,13 +2,13 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
-import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
@@ -38,9 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.when;
 
 /**
  * Provisions an {@code AWS::RedshiftServerless::Namespace} and its
@@ -178,12 +176,8 @@ class RedshiftServerlessCfnIntegrationTest {
 
     @BeforeEach
     void stubRuntime() {
-        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> {
-            when(mock.generatePassword()).thenReturn("Generated123");
-            when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                    any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                    .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
-        });
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class,
+                RedshiftServerlessRuntimeMocks::startWithoutDocker);
     }
 
     @Test

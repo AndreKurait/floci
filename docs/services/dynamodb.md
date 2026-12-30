@@ -1254,14 +1254,16 @@ Application Auto Scaling APIs show what these operations set, and the reverse.
   and `GlobalSecondaryIndexUpdates` apply in every replica's region. **Read capacity** is set per
   replica, so `ReplicaUpdates` apply to the region they name, which must be a replica of the table.
 - **Scalable targets.** An update registers the target and needs `MinimumUnits`, `MaximumUnits` and
-  `ScalingPolicyUpdate`, unless `AutoScalingDisabled` is `true`. That removes the target with its scaling
-  policies, and `DescribeTableReplicaAutoScaling` gives a dimension without a target as disabled.
-  Application Auto Scaling uses the DynamoDB service linked role for every target. A request with an
-  `AutoScalingRoleArn` is refused.
+  `ScalingPolicyUpdate`, unless `AutoScalingDisabled` is `true`, beside which none of them may be given. That
+  removes the target with its scaling policies, and `DescribeTableReplicaAutoScaling` gives a dimension without
+  a target as disabled. Application Auto Scaling uses the DynamoDB service linked role for every target. A
+  request with an `AutoScalingRoleArn` is refused.
 - **Policies.** `ScalingPolicyUpdate` puts a target tracking policy on the predefined metric
   `DynamoDBReadCapacityUtilization` or `DynamoDBWriteCapacityUtilization`, named
-  `<metric>:<resource id>` when no `PolicyName` is given. It takes the place of the target's other target
   tracking policies. The description lists the target tracking policies of each target.
+  `TargetValue` must be between 10 and 90, which is what DynamoDB itself answered in us-east-1. The
+  [developer guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/AutoScaling.html)
+  gives 20 to 90 percent.
 - **All or nothing.** Every change is checked before any is applied, so a refused request leaves
   every replica's settings as they were.
 
@@ -1295,11 +1297,13 @@ aws dynamodb restore-table-to-point-in-time --source-table-name Users \
 
 `EarliestRestorableDateTime` is the time point-in-time recovery was enabled, or the start of the recovery period once that has passed. `LatestRestorableDateTime` trails the current time by `FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS`, 5 minutes by default like AWS. As on AWS, a `RestoreDateTime` after it is still accepted up to the current time. Disabling point-in-time recovery drops the change history. The history survives a restart in the persistent storage modes.
 
-The history is held in memory, with a copy of the item for each change. Floci therefore keeps the last 100,000 changes of each table (`FLOCI_SERVICES_DYNAMODB_MAX_POINT_IN_TIME_CHANGES`), which is about 200 MB for items with five short attributes. When a table has more, its oldest changes go, and `EarliestRestorableDateTime` moves to the first full second that can still be restored. If that is less than the 5 minutes back, `LatestRestorableDateTime` is the current time. A restore or an export to an earlier time is refused, as on AWS for a time outside the window. Set it to `0` to keep every change of the recovery period, or lower for busy tables with large items.
+The history is held in memory, with a copy of the item for each change. Floci therefore keeps the last 100,000 changes of each table (`FLOCI_SERVICES_DYNAMODB_MAX_POINT_IN_TIME_CHANGES`), which is about 200 MB for items with five short attributes. When a table has more, its oldest changes go, and `EarliestRestorableDateTime` moves to the first full second that can still be restored, or to the oldest change kept while that second is ahead of the current time. If that is less than the 5 minutes back, `LatestRestorableDateTime` is the current time. A restore or an export to an earlier time is refused, as on AWS for a time outside the window. Set it to `0` to keep every change of the recovery period, or lower for busy tables with large items.
 
 Deleting a table with point-in-time recovery enabled leaves a `SYSTEM` backup named `<table>$DeletedTableBackup`. It holds the table as it was at deletion, cannot be deleted, and expires after 35 days. `ListBackups` shows it with `BackupType` `SYSTEM` or `ALL`, and `RestoreTableFromBackup` restores it.
 
-Deviations from AWS: enabling point-in-time recovery right after `CreateTable` is accepted at once. AWS sometimes refuses it for a few seconds with `ContinuousBackupsUnavailableException`. `EarliestRestorableDateTime` is rounded down to the second, as on AWS. A restore or an export at that time on AWS leaves out the writes made earlier in that second, before point-in-time recovery was enabled. Floci keeps changes only from the moment it is enabled, so it includes those writes.
+Deviations from AWS: enabling point-in-time recovery right after `CreateTable` is accepted at once. AWS sometimes refuses it for a few seconds with `ContinuousBackupsUnavailableException`. The time point-in-time recovery was enabled is rounded down to the second for `EarliestRestorableDateTime`, as on AWS. A restore or an export at that time on AWS leaves out the writes made earlier in that second, before point-in-time recovery was enabled. Floci keeps changes only from the moment it is enabled, so it includes those writes.
+
+AWS keeps every change for the whole recovery period. Where the limit has dropped changes, the time from which the history is complete is rounded up to the next whole second, not down, so that a restore or an export from `EarliestRestorableDateTime` misses no change. While that second is still ahead of the current time, as when all changes kept are of the last second, `EarliestRestorableDateTime` is the time of the oldest change kept, to the millisecond. Neither time is ever after the current time. With a very low limit, a restore to the latest time or an export without `ExportTime` can be refused while more changes than the limit are written within a millisecond. If writes drop the history past the request time of an export without `ExportTime` before the export reads the table, the export holds the items as they are when it reads them, and reports that time as `ExportTime`. An incremental export needs a period of at least 15 minutes, so a table with more changes than the limit in the last 15 minutes cannot be exported incrementally. On AWS that is the case only in the first 15 minutes after point-in-time recovery is enabled. A restore or an export in progress keeps the changes written meanwhile, so the history can pass the limit until it ends.
 
 
 ## Contributor Insights
