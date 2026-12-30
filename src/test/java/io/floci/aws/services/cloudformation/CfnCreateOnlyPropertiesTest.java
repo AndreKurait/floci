@@ -2,6 +2,8 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -58,6 +60,23 @@ class CfnCreateOnlyPropertiesTest {
                 "AWS::Route53::HealthCheck", previous, endpointChanged));
         assertFalse(CfnCreateOnlyProperties.createOnlyValueChanged(
                 "AWS::Route53::HealthCheck", previous, portChanged));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            true  | "true"  | false
+            "true" | true   | false
+            true  | "false" | true
+            true  | "yes"   | true
+            false | 0       | true
+            6379  | "6379"  | false
+            6379  | "6380"  | true
+            """)
+    void aNumberOrABooleanAndItsTextAreOneValue(String before, String now, boolean replaced) throws IOException {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        String properties = "{\"Port\":%s}";
+        assertEquals(replaced, CfnCreateOnlyProperties.createOnlyValueChanged("AWS::ElastiCache::ReplicationGroup",
+                mapper.readTree(properties.formatted(before)), mapper.readTree(properties.formatted(now))));
     }
 
     @Test
