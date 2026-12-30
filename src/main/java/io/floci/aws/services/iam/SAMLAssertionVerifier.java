@@ -94,8 +94,9 @@ final class SAMLAssertionVerifier {
      * for an attribute a caller names itself: the source identity the generated table says an
      * assertion carries. {@code signingKeyHash} is the SHA-384 hash of the public key the signature was
      * verified with, in lowercase hex, which a trust policy tests as {@code aws:OriginIdentity/Issuer}.
+     * {@code keys} is the assertion as the {@code saml:} keys of the trust policy.
      */
-    record Verified(String issuer, String subject, String subjectType, String nameQualifier,
+    record Verified(String issuer, String subject, SamlClaimKeys keys,
                     Instant expiration, List<RolePair> roles, String roleSessionName,
                     Map<String, String> principalTags, List<String> transitiveTagKeys, String recipient,
                     Map<String, List<String>> attributes, String signingKeyHash) {}
@@ -213,7 +214,7 @@ final class SAMLAssertionVerifier {
                 throw invalid("subject");
             }
             Element nameId = child(subject, SAML, "NameID");
-            String subjectType = nameId == null ? null : nameId.getAttribute("Format");
+            String format = nameId == null ? null : nameId.getAttribute("Format");
             List<Element> confirmations = subject == null ? List.of() : children(subject, SAML, "SubjectConfirmation");
             if (confirmations.isEmpty()) {
                 throw invalid("subject confirmation missing");
@@ -266,9 +267,9 @@ final class SAMLAssertionVerifier {
                 throw new InvalidAssertionException("role pair missing", ROLE_NOT_ASSERTED);
             }
             String roleSessionName = roleSessionName(attributes);
-            String nameQualifier = Base64.getEncoder().encodeToString(
-                    Digests.sha1((issuer + provider.getArn()).getBytes(StandardCharsets.UTF_8)));
-            return new Verified(issuer, name, subjectType, nameQualifier, notOnOrAfter, roles,
+            SamlClaimKeys keys = SamlClaimKeys.of(issuer, name, format, acceptedRecipient, provider.getArn(),
+                    attributes);
+            return new Verified(issuer, name, keys, notOnOrAfter, roles,
                     roleSessionName, principalTags(attributes), transitiveTagKeys(attributes), acceptedRecipient,
                     attributeValues(attributes), Digests.sha384Hex(certificate.getPublicKey().getEncoded()));
         } catch (InvalidAssertionException e) {

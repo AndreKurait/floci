@@ -6,6 +6,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -88,18 +90,19 @@ class ApiGatewayUsagePlanIntegrationTest {
                 .body("message", containsString("must not be blank"));
     }
 
-    @Test @Order(7)
-    void createUsagePlan_overrideIdWithPathSeparator_isRejected() {
+    @ParameterizedTest @Order(7)
+    @CsvSource({"has/slash, contains unsupported characters", "my-id::child, must not contain"})
+    void createUsagePlan_overrideIdWithSeparator_isRejected(String overrideId, String reason) {
         String body = """
-                {"name":"bad-override-plan","tags":{"floci:override-id":"has/slash"}}
-                """;
+                {"name":"bad-override-plan","tags":{"floci:override-id":"%s"}}
+                """.formatted(overrideId);
         given()
                 .contentType(ContentType.JSON)
                 .body(body)
                 .when().post("/usageplans")
                 .then()
                 .statusCode(400)
-                .body("message", containsString("unsupported characters"));
+                .body("message", containsString(reason));
     }
 
     @Test @Order(8)

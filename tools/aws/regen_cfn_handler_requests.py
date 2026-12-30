@@ -52,6 +52,11 @@ The table answers two questions, each from what its sources can say:
       "beside": ["<property>", ...]
     }
 
+Beside `types`, `assigned` has the properties of each type that name the resource in one of these requests and that its
+service gives it, the schema's read-only ones. What a template has for one is not the resource's, so no request is
+checked by it. One that a create's request has as a name of what it makes is not among them, since the resource gets
+that name.
+
 `operations`: the one request every run of the handler makes, for the few types AWS's emulator says it of. An operation
 is given where the handler makes one call, which every request of it takes, the schema lists that call for the handler,
 and the resource type's properties give the members naming the resource. A handler making several calls makes some of
@@ -2587,7 +2592,8 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
           members: Callable[[str], dict[str, list[str]]] = lambda call: {},
           shapes: dict[str, dict] | None = None,
           secret: Callable[[str, str], bool] = lambda call, member: False,
-          requires: Callable[[str, str], bool] = lambda call, member: False) -> dict:
+          requires: Callable[[str, str], bool] = lambda call, member: False,
+          read_only: dict[str, list[str]] | None = None) -> dict:
     types, left_out = {}, {f"provider {name}": "names its resource type by no constant" for name in calls["unread"]}
     reads = condition_reads(condition_keys)
     for resource_type, entry in calls["types"].items():
@@ -2650,6 +2656,8 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
                               or unread(condition_keys.get("memberCases", {}).get(need["call"], {}), member)})
             if secrets:
                 entry["secrets"] = secrets
+    given = {name: assigned(types[name], (read_only or {}).get(name, []), requests["operations"])
+             for name in sorted(types)}
     return {
         "_source": {
             "generator": "tools/aws/regen_cfn_handler_requests.py",
@@ -2660,19 +2668,37 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
                     "cfn-handler-requests-verify the calls and action levels against AWS.",
         },
         "types": dict(sorted(types.items())),
+        "assigned": {name: names for name, names in given.items() if names},
         "leftOut": dict(sorted(left_out.items())),
         "unasked": dict(sorted(unasked.items())),
         "refusals": calls["refusals"],
     }
 
 
-def provisioned_properties() -> dict[str, list[str]]:
-    """The properties a request may set of each type Floci provisions, none for one AWS publishes no schema of."""
+def assigned(entry: dict, read_only: list[str], operations: dict) -> list[str]:
+    """The properties among `read_only` that name the resource in a request of `entry`, or in its identifier, but for
+    a name a create's request gives what it makes."""
+    def named(part) -> set[str]:
+        if isinstance(part, list):
+            return set().union(*map(named, part))
+        if not isinstance(part, dict):
+            return set()
+        return set(part.get("members", {}).values()).union(*map(named, part.values()))
+
+    naming = {name for need in entry.get("needs", {}).get(CREATE, ()) for member, name in need.get("members", {}).items()
+              if any(member in resource.get("fill", {}).values()
+                     for resource in operations.get(need["call"], {}).get("resources", ()))}
+    return sorted((named(entry) | set(entry["identifier"])) & set(read_only) - naming)
+
+
+def provisioned_properties(column: int = 2) -> dict[str, list[str]]:
+    """The properties a request may set of each type Floci provisions, or with `column` 1 those it may not, none for one
+    AWS publishes no schema of."""
     surface = {}
     for line in SURFACE.read_text(encoding="utf-8").splitlines():
         if line and not line.startswith("#"):
-            resource_type, _, settable = line.split("\t")[:3]
-            surface[resource_type] = [name for name in settable.split(",") if name]
+            columns = line.split("\t")
+            surface[columns[0]] = [name for name in columns[column].split(",") if name]
     return {resource_type: surface.get(resource_type, []) for resource_type in inventory_types(INVENTORY)}
 
 
@@ -2690,7 +2716,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     models = Models(resolve_botocore_data(args.botocore_data)[0])
     built = build(*(json.loads(path.read_text(encoding="utf-8")) for path in SOURCES), provisioned_properties(),
-                  models.members, property_shapes(), models.secret, models.requires)
+                  models.members, property_shapes(), models.secret, models.requires, provisioned_properties(1))
     text = json_rows.render(built)
     if args.check:
         if not args.output.exists() or args.output.read_text(encoding="utf-8") != text:

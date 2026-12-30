@@ -7,6 +7,8 @@ import org.jboss.logging.Logger;
 
 import java.security.SecureRandom;
 import java.sql.SQLException;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -67,6 +69,36 @@ public class TempRolePasswordTracker implements Resettable, AccountPurgeable {
         }
     }
 
+    /** The roles of one backend that had a temporary password at any time since it opened. */
+    static final class Watch implements AutoCloseable {
+        private final TempRolePasswordTracker tracker;
+        private final String backendKey;
+        private final ConcurrentHashMap<Key, Optional<String>> storedHashes = new ConcurrentHashMap<>();
+
+        private Watch(TempRolePasswordTracker tracker, String backendKey) {
+            this.tracker = tracker;
+            this.backendKey = backendKey;
+        }
+
+        boolean sawTemporaryPassword(String roleName) {
+            return storedHashes.containsKey(new Key(backendKey, roleName));
+        }
+
+        /** The hash of such a role's own password, empty where it has none. */
+        Optional<String> ownHash(String roleName) {
+            return storedHashes.getOrDefault(new Key(backendKey, roleName), Optional.empty());
+        }
+
+        private void note(Key key, Entry entry) {
+            storedHashes.put(key, Optional.ofNullable(entry.storedHash));
+        }
+
+        @Override
+        public void close() {
+            tracker.watches.remove(this);
+        }
+    }
+
     private record Key(String backendKey, String roleName) { }
 
     private static final class Entry {
@@ -80,6 +112,25 @@ public class TempRolePasswordTracker implements Resettable, AccountPurgeable {
     // One lock per key that outlives its entry: acquire and release always take the same lock, so a
     // login waiting on it cannot carry on with an entry the last release has already removed.
     private final ConcurrentHashMap<Key, Object> keyLocks = new ConcurrentHashMap<>();
+    private final Set<Watch> watches = ConcurrentHashMap.newKeySet();
+
+    /** Watches a backend. A temporary password that is there already counts, one nobody could take back too. */
+    Watch watch(String backendKey) {
+        Watch watch = new Watch(this, backendKey);
+        // First, so a login whose lock is not among those below sees it.
+        watches.add(watch);
+        for (Key key : keyLocks.keySet()) {
+            if (key.backendKey().equals(backendKey)) {
+                synchronized (lockFor(key)) {
+                    Entry entry = entries.get(key);
+                    if (entry != null && entry.temporaryPassword != null) {
+                        watch.note(key, entry);
+                    }
+                }
+            }
+        }
+        return watch;
+    }
 
     public Lease acquire(String backendKey, String roleName, PasswordReader reader,
                          PasswordWriter writer) throws SQLException {
@@ -90,6 +141,8 @@ public class TempRolePasswordTracker implements Resettable, AccountPurgeable {
                 if (entry.temporaryPassword == null) {
                     entry.storedHash = reader.read();
                 }
+                watches.stream().filter(watch -> watch.backendKey.equals(backendKey))
+                        .forEach(watch -> watch.note(key, entry));
                 String temporary = randomPassword();
                 writer.write(temporary);
                 entry.temporaryPassword = temporary;

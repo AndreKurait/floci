@@ -34,6 +34,7 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -443,7 +444,7 @@ class CloudFormationIamResourceEnforcementIntegrationTest extends CloudFormation
                 .extract().xmlPath().getList(set)));
     }
 
-    /** Cloud Control makes and deletes a resource as its caller, or as the role the request names. */
+    /** Cloud Control makes, updates and deletes a resource as its caller, or as the role the request names. */
     @Test
     void cloudControlIsHeldToTheSameRights() {
         Map<String, String> caller = caller(STACKS_ONLY);
@@ -460,6 +461,15 @@ class CloudFormationIamResourceEnforcementIntegrationTest extends CloudFormation
         Map<String, String> passing = caller(STACKS_ONLY, statement("Allow", "iam:PassRole", able));
         assertEquals("SUCCESS", created(passing, create.deepCopy().put("RoleArn", able))
                 .path("OperationStatus").asString());
+        ObjectNode update = delete.deepCopy()
+                .put("PatchDocument", "[{\"op\":\"add\",\"path\":\"/Description\",\"value\":\"changed\"}]");
+        refused = ended(caller, "UpdateResource", update);
+        assertEquals("FAILED", refused.path("OperationStatus").asString());
+        assertThat(refused.path("StatusMessage").asString(), containsString("iam:"));
+        iam("GetRole", "RoleName", roleName).statusCode(200).body(not(containsString("changed")));
+        assertEquals("SUCCESS", ended(passing, "UpdateResource", update.deepCopy().put("RoleArn", able))
+                .path("OperationStatus").asString());
+        iam("GetRole", "RoleName", roleName).statusCode(200).body(containsString("changed"));
         cloudControl(caller, "DeleteResource", delete);
         iam("GetRole", "RoleName", roleName).statusCode(200);
         cloudControl(passing, "DeleteResource", delete.deepCopy().put("RoleArn", able)).then().statusCode(200);
@@ -497,7 +507,11 @@ class CloudFormationIamResourceEnforcementIntegrationTest extends CloudFormation
     }
 
     private static JsonNode created(Map<String, String> caller, JsonNode request) {
-        String answer = cloudControl(caller, "CreateResource", request).then().statusCode(200).extract().asString();
+        return ended(caller, "CreateResource", request);
+    }
+
+    private static JsonNode ended(Map<String, String> caller, String action, JsonNode request) {
+        String answer = cloudControl(caller, action, request).then().statusCode(200).extract().asString();
         return CloudControlWaits.awaitCreateProgress(MAPPER.readTree(answer).path("ProgressEvent").path("RequestToken")
                 .asString(), JSON_1_0, caller.get("Authorization"), Duration.ofSeconds(10));
     }

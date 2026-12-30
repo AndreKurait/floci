@@ -6523,13 +6523,34 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * {@code aws:SourceIdentity}, the OIDC provider its role was assumed through as {@code aws:FederatedProvider}.
      */
     public void recordCarriedKey(String sessionAccessKeyId, String key, String value) {
-        if (sessionAccessKeyId == null || key == null || value == null) {
+        if (key != null && value != null) {
+            recordCarriedKeys(sessionAccessKeyId, Map.of(key, value));
+        }
+    }
+
+    /** Records several such values together, by the key each is carried as ({@link #recordCarriedKey}). */
+    public void recordCarriedKeys(String sessionAccessKeyId, Map<String, String> values) {
+        if (sessionAccessKeyId == null || values.isEmpty()) {
             return;
         }
         sessions.get(sessionAccessKeyId).ifPresent(session -> {
             Map<String, String> keys = new LinkedHashMap<>(session.getCarriedKeys());
-            keys.put(key, value);
+            keys.putAll(values);
             session.setCarriedKeys(keys);
+            sessions.put(sessionAccessKeyId, session);
+        });
+    }
+
+    /**
+     * Records the condition keys of a web identity token that its session's requests carry, which the IAM User Guide
+     * marks "Available in session" ({@link SessionCredential#getCognitoIdentityClaims}).
+     */
+    public void recordIdentityClaims(String sessionAccessKeyId, Map<String, List<String>> claims) {
+        if (sessionAccessKeyId == null || claims.isEmpty()) {
+            return;
+        }
+        sessions.get(sessionAccessKeyId).ifPresent(session -> {
+            session.setCognitoIdentityClaims(claims);
             sessions.put(sessionAccessKeyId, session);
         });
     }

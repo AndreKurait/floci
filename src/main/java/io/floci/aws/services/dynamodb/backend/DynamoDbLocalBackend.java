@@ -47,6 +47,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
@@ -598,6 +599,20 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     @Override
     public void deleteTable(Scope scope, String tableName) {
         call(scope, "DeleteTable", body(tableName));
+    }
+
+    /** Two requests, as DeleteTable takes no table ID: a table replaced between them goes. */
+    @Override
+    public void deleteCreated(Scope scope, TableDefinition created) {
+        if (!hasGone(scope, created)) {
+            deleteTable(scope, created.getTableName());
+        }
+    }
+
+    @Override
+    public boolean hasGone(Scope scope, TableDefinition created) {
+        return findTable(scope, created.getTableName())
+                .filter(stored -> Objects.equals(created.getTableId(), stored.getTableId())).isEmpty();
     }
 
     @Override

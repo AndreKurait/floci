@@ -37,17 +37,19 @@ class CognitoAuthEventsServiceTest {
     private static final String ADD_ON_REFUSAL = "This is an add on feature. Please update AdvancedSecurityMode "
             + "for your user pool to access this API.";
 
+    private InMemoryStorage<String, UserPool> pools;
     private InMemoryStorage<String, CognitoAuthEvent> authEvents;
     private CognitoService service;
 
     @BeforeEach
     void setUp() {
+        pools = new InMemoryStorage<>();
         authEvents = new InMemoryStorage<>();
         AcmService acmService = mock(AcmService.class);
         CognitoCertificateStubs.everyCertificateIsIssued(acmService);
         // A frozen clock: every event is created in the same millisecond, so only the sequence orders them.
         Clock frozen = Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
-        service = new CognitoService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+        service = new CognitoService(pools, new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), authEvents, "http://localhost:4566", null,
                 new RegionResolver("us-east-1", "000000000000"), null, acmService, null, null, null, frozen, true,
@@ -355,13 +357,16 @@ class CognitoAuthEventsServiceTest {
         return ids;
     }
 
+    /** Stores the pool under the ID, which may be one that CreateUserPool took once and refuses now. */
     private UserPool createPoolWithId(String id) {
         Map<String, Object> request = new HashMap<>();
         request.put("PoolName", "events");
         request.put("UserPoolTier", "PLUS");
         request.put("UserPoolAddOns", Map.of("AdvancedSecurityMode", "AUDIT"));
-        request.put("UserPoolTags", new HashMap<>(Map.of("floci:override-id", id)));
-        return service.createUserPool(request, "us-east-1");
+        UserPool pool = service.createUserPool(request, "us-east-1");
+        pool.setId(id);
+        pools.put(id, pool);
+        return pool;
     }
 
     private CognitoUser createUserWithSub(UserPool pool, String username, String sub) {

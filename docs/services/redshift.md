@@ -211,6 +211,31 @@ With IAM enforcement on, `EnableLogging` with a bucket needs the bucket's policy
 
 Audit delivery covers PostgreSQL wire connections and Data API connections, including batch statements and retained sessions. Records identify the requested database user and database, even when temporary credentials use a master connection internally. User changes are published after commit and discarded on rollback, including rollback to a savepoint on the wire path. SQL password literals are redacted, including literals separated from `PASSWORD` by SQL comments.
 
+### What a snapshot brings back
+
+A snapshot has the contents of the `dev` database and the users of the cluster with their passwords, groups and
+settings. `RestoreFromClusterSnapshot` creates both in the new cluster, so the users sign in with the passwords they had
+when the snapshot was taken. A group that a session has through `DbGroups` is not in it, for the user has it only until
+the session ends. Other databases are not in it either, nor the rights and settings of the database `dev` itself
+(`GRANT ... ON DATABASE` and `ALTER DATABASE`). Because it holds the password hashes of the users, only the operating
+system user that Floci runs as can read its file.
+
+A snapshot from an earlier version of Floci has no users. It only names those that own something or have a right in the
+database. Each of them is created without a password, with a warning in Floci's log. `CREATE USER` is refused for such a
+name because the user exists: use `ALTER USER ... PASSWORD`.
+
+The restore stops at the first failing statement, and the request then fails with its message. No function of a user
+runs as the master user: a table gets its rows, indexes and foreign keys, and a materialized view its rows, with the
+rights of its owner. For the master user, this excludes the functions of other users. An index is left out, and a
+materialized view stays empty, if it needs a function that its owner cannot run, with a warning in Floci's log. The
+restore fails if a generated column of a master user's table needs another user's function, because the rows cannot be
+created without it. The new cluster takes no connections until the restore has ended.
+
+A cluster whose creation or restore Floci could not finish, because Floci itself was stopped, is `failed` after the next
+start. It may have only a part of its data, so `RebootCluster` and `CreateClusterSnapshot` are refused with
+`InvalidClusterState`, which AWS returns for every cluster that is not `available`. Delete it and restore the snapshot
+again.
+
 ### Final snapshots on cluster deletion
 
 `DeleteCluster` defaults `SkipFinalClusterSnapshot` to `false`, so a
@@ -988,7 +1013,8 @@ had, `redshift/` and the cluster identifier or `redshift-serverless/` and the na
 
 - The restore runs inside the request. The response shows `PENDING`, and `DescribeTableRestoreStatus` already reports `SUCCEEDED` or `FAILED`, with the reason in `Message`. `InProgressTableRestoreQuotaExceededFault` is never returned.
 - A snapshot covers one database, `dev`. A `SourceDatabaseName` or table the snapshot does not hold is refused with `InvalidTableRestoreArgument`. A target table that already exists, or a target schema or database that does not, ends the request in `FAILED` and leaves nothing behind.
-- Only the definition and the rows are restored. Constraints, defaults that read a sequence and ownership are not. A partitioned table is refused with `InvalidTableRestoreArgument`, because its rows live in its partitions.
+- The definition, the rows and row-level security are restored, without its policies. Constraints that are not part of the column definitions, such as keys, and defaults that read a sequence are not. A partitioned table is refused with `InvalidTableRestoreArgument`, because its rows live in its partitions, and so is one that inherits from another table or has a computed column (`GENERATED ALWAYS AS (...)`), which Redshift does not have.
+- [As on AWS](https://docs.aws.amazon.com/redshift/latest/mgmt/working-with-snapshot-restore-table-from-snapshot.html), the owner of the source table owns the restored one if that user exists and may create tables in the target schema. Otherwise the master user owns it. The rows go in without running the table's `CHECK` constraints again.
 - Names are matched ignoring case unless `EnableCaseSensitiveIdentifier` is `true`, and folded to lower case in the target otherwise.
 - The status of a deleted cluster's requests is dropped when they are next listed, so a cluster recreated under its name can inherit a request made against its predecessor if nothing listed them in between.
 

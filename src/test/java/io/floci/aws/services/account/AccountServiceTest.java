@@ -8,6 +8,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.account.model.AccountInformation;
 import io.floci.aws.services.account.model.AlternateContact;
 import io.floci.aws.services.account.model.ContactInformation;
+import io.floci.aws.services.account.model.MpaConfiguration;
 import io.floci.aws.services.account.model.PhoneVerification;
 import io.floci.aws.services.account.model.PrimaryEmailUpdate;
 import io.floci.aws.services.organizations.OrganizationsService;
@@ -85,11 +86,15 @@ class AccountServiceTest {
         AccountAwareStorageBackend<PrimaryEmailUpdate> emailStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
         when(storageFactory.create(eq("account"), eq("account-primary-email-updates.json"), any(TypeReference.class)))
                 .thenReturn((AccountAwareStorageBackend) emailStore);
+        AccountAwareStorageBackend<MpaConfiguration> mpaStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
+        when(storageFactory.create(eq("account"), eq("account-mpa-configurations.json"), any(TypeReference.class)))
+                .thenReturn((AccountAwareStorageBackend) mpaStore);
         organizations = mock(OrganizationsService.class);
         sns = mock(SnsService.class);
         clock = new ManualClock(Instant.parse("2026-12-01T12:00:00Z"));
         ses = mock(SesService.class);
-        service = new AccountService(storageFactory, organizations, sns, ses, clock);
+        service = new AccountService(storageFactory, organizations, sns, ses,
+                new MpaConfigurationService(storageFactory, organizations, clock), clock);
     }
 
     @Test
@@ -98,7 +103,8 @@ class AccountServiceTest {
         String passcode = startPrimaryEmailUpdate();
         clock.advance(Duration.ofHours(24).minusSeconds(1));
 
-        assertEquals("ACCEPTED", service.acceptPrimaryEmailUpdate(ACCOUNT_ID, primaryEmail().put("Otp", passcode)));
+        assertEquals("ACCEPTED", service.acceptPrimaryEmailUpdate(ACCOUNT_ID, primaryEmail().put("Otp", passcode))
+                .status());
     }
 
     @Test

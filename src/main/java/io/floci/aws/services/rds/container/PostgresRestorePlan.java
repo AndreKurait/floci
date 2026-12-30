@@ -31,7 +31,7 @@ import java.util.regex.Pattern;
  *
  * <p>What fails leaves an instance nobody can use, which the caller removes.
  */
-final class PostgresRestorePlan {
+class PostgresRestorePlan {
 
     /**
      * What a backend adds to every dump.
@@ -91,13 +91,16 @@ final class PostgresRestorePlan {
                     + ") .*", Pattern.DOTALL),
             Pattern.compile("ALTER TABLE (?:ONLY )?(" + NAME + ")\\s+ADD CONSTRAINT " + PostgresDumpReader.IDENTIFIER
                     + " (?:PRIMARY KEY|UNIQUE|EXCLUDE) .*", Pattern.DOTALL));
+    /** What the dump says of an index, or of a constraint, that is there by then. */
+    private static final Pattern OF_INDEX = Pattern.compile("(?:COMMENT ON INDEX |ALTER INDEX |COMMENT ON CONSTRAINT "
+            + "|ALTER (?:TABLE|MATERIALIZED VIEW) (?:ONLY )?" + NAME + " CLUSTER ON ).*", Pattern.DOTALL);
 
     /** The owners do ROWS, INDEXES, REFERENCES and VIEWS, the superuser all the rest. */
-    private enum Step { SCHEMA, GRANTS, ROWS, INDEXES, REST, REFERENCES, VIEWS, COMMENTS, EVENT_TRIGGERS }
+    enum Step { SCHEMA, GRANTS, ROWS, INDEXES, REST, REFERENCES, VIEWS, COMMENTS, EVENT_TRIGGERS }
 
     /** {@code table} is the one whose owner runs the statement, {@code referenced} the other one of a foreign key. */
-    private record Planned(PostgresDumpReader.Statement statement, Step step, Map<String, String> settings,
-                           String table, String referenced) {}
+    record Planned(PostgresDumpReader.Statement statement, Step step, Map<String, String> settings,
+                   String table, String referenced) {}
 
     private final String dump;
     private final String superuser;
@@ -108,7 +111,7 @@ final class PostgresRestorePlan {
     /** What the dump has set in the session that is open at this place of the script. */
     private final Map<String, String> settings = new HashMap<>();
 
-    private PostgresRestorePlan(String dump, String superuser, String prefix, Additions additions) {
+    PostgresRestorePlan(String dump, String superuser, String prefix, Additions additions) {
         this.dump = dump;
         this.superuser = superuser;
         this.prefix = prefix;
@@ -133,17 +136,23 @@ final class PostgresRestorePlan {
         List<PostgresDumpReader.Section> sections = PostgresDumpReader.read(dump);
         roles(planned(sections.getFirst().statements()));
         for (PostgresDumpReader.Section section : sections.subList(1, sections.size())) {
-            database(section.database(), planned(section.statements()));
+            List<Planned> statements = planned(section.statements());
+            database(section.database(), statements);
+            forEach(statements, Step.EVENT_TRIGGERS, this::eventTrigger);
         }
         // The event triggers of this database are there by now.
         connect("postgres", " options='" + connectionValue(PostgresSuperuserSession.OPTIONS_WITHOUT_TRIGGERS) + "'");
         sql(additions.end());
         connectionLimits.forEach(this::sql);
         sql(own(PostgresRestoreSql.ROLES_BACK_SQL));
+        return script();
+    }
+
+    byte[] script() {
         return script.toByteArray();
     }
 
-    private List<Planned> planned(List<PostgresDumpReader.Statement> statements) {
+    List<Planned> planned(List<PostgresDumpReader.Statement> statements) {
         List<Planned> planned = new ArrayList<>();
         Map<String, String> inForce = Map.of();
         boolean schemaEnded = false;
@@ -237,7 +246,8 @@ final class PostgresRestorePlan {
         later.forEach(this::statement);
     }
 
-    private void database(String name, List<Planned> statements) {
+    /** All but the event triggers, whose functions would run in the rest of this session. */
+    void database(String name, List<Planned> statements) {
         connect(name);
         sql(additions.database());
         sql(own(PostgresRestoreSql.RESTORE_SQL)
@@ -245,11 +255,15 @@ final class PostgresRestorePlan {
         call("quiet()");
         for (Planned planned : statements) {
             if (planned.step() == Step.SCHEMA) {
-                schema(planned);
+                if (SUPERUSER_OWNER.matcher(planned.statement().sql()).matches()) {
+                    ofSuperuserAlone(planned);
+                } else {
+                    statement(planned);
+                }
             }
         }
         forEach(statements, Step.GRANTS, this::statement);
-        sql(additions.schema());
+        afterGrants();
         List<Planned> ofOwners = ofOwners(statements);
         tables(ofOwners);
         call("hide_checks()");
@@ -258,26 +272,26 @@ final class PostgresRestorePlan {
         forEach(statements, Step.REST, this::rest);
         asOwners(name, ofOwners, EnumSet.of(Step.REFERENCES, Step.VIEWS));
         call("show_checks()");
-        forEach(statements, Step.COMMENTS, this::statement);
+        forEach(statements, Step.COMMENTS, this::ofIndex);
         call("drop_roles()");
         call("loud()");
         sql("DROP EVENT TRIGGER " + prefix + ";");
         sql("SET client_min_messages = warning;");
         sql("DROP SCHEMA " + prefix + " CASCADE;");
-        forEach(statements, Step.EVENT_TRIGGERS, this::eventTrigger);
     }
 
-    private static void forEach(List<Planned> statements, Step step, Consumer<Planned> action) {
+    void afterGrants() {
+        sql(additions.schema());
+    }
+
+    static void forEach(List<Planned> statements, Step step, Consumer<Planned> action) {
         statements.stream().filter(planned -> planned.step() == step).forEach(action);
     }
 
     /** PostgreSQL wants a superuser for the owner of some things, and the role was one when it got them. */
-    private void schema(Planned planned) {
+    void ofSuperuserAlone(Planned planned) {
         Matcher owner = SUPERUSER_OWNER.matcher(planned.statement().sql());
-        if (!owner.matches()) {
-            statement(planned);
-            return;
-        }
+        owner.matches();
         sql("BEGIN;");
         sql("ALTER ROLE " + owner.group(1) + " SUPERUSER;");
         statement(planned);
@@ -328,7 +342,7 @@ final class PostgresRestorePlan {
             return;
         }
         call("prepare(" + !steps.contains(Step.ROWS) + ")");
-        String superuserMayRun = additions.masterIsSuperuser() ? "SELECT " + prefix + ".loud();" : "";
+        String superuserMayRun = additions.masterIsSuperuser() ? "SELECT " + prefix + ".loud_superuser();" : "";
         sql(superuserMayRun);
         for (int number = 0; number < ofOwners.size(); number++) {
             Planned planned = ofOwners.get(number);
@@ -353,7 +367,8 @@ final class PostgresRestorePlan {
             sql("\\endif");
             settings.clear();
             Matcher refresh = REFRESH.matcher(planned.statement().sql());
-            statement(refresh.matches() ? refresh(planned, refresh.group(1)) : planned);
+            statement(refresh.matches() ? refresh(planned, refresh.group(1))
+                    : isIndex(planned) ? index(planned) : planned);
         }
         connect(database);
         close();
@@ -372,17 +387,34 @@ final class PostgresRestorePlan {
                 + literal(view) + ", SQLERRM;"));
     }
 
+    private static boolean isIndex(Planned planned) {
+        return INDEXES.stream().anyMatch(index -> index.matcher(planned.statement().sql()).matches());
+    }
+
+    /** The rows are there without an index that calls a function which its owner may not run. */
+    private Planned index(Planned planned) {
+        return instead(planned, block(planned.statement().sql()
+                + " EXCEPTION WHEN insufficient_privilege THEN RAISE WARNING 'an index of % is left out: %', "
+                + literal(planned.table()) + ", SQLERRM;"));
+    }
+
+    private void ofIndex(Planned planned) {
+        statement(!OF_INDEX.matcher(planned.statement().sql()).matches() ? planned
+                : instead(planned, block(planned.statement().sql()
+                        + " EXCEPTION WHEN undefined_table OR undefined_object THEN RAISE WARNING '%', SQLERRM;")));
+    }
+
     private void warning(String arguments) {
         sql(block("RAISE WARNING " + arguments + ";"));
     }
 
     /** Between quotes that nothing of the dump can hold. */
-    private String block(String statements) {
+    String block(String statements) {
         String quote = "$" + prefix + "$";
         return "DO " + quote + " BEGIN " + statements + " END " + quote + ";";
     }
 
-    private static Planned instead(Planned planned, String sql) {
+    static Planned instead(Planned planned, String sql) {
         return new Planned(new PostgresDumpReader.Statement(sql, -1, -1), planned.step(), planned.settings(),
                 planned.table(), planned.referenced());
     }
@@ -390,7 +422,7 @@ final class PostgresRestorePlan {
     private void rest(Planned planned) {
         Matcher check = LATE_CHECK.matcher(planned.statement().sql());
         if (!check.matches()) {
-            statement(planned);
+            ofIndex(planned);
             return;
         }
         sql("BEGIN;");
@@ -433,7 +465,7 @@ final class PostgresRestorePlan {
         statement(planned);
     }
 
-    private void sql(String sql) {
+    void sql(String sql) {
         if (!sql.isEmpty()) {
             script.writeBytes((sql + "\n").getBytes(StandardCharsets.ISO_8859_1));
         }
@@ -443,12 +475,8 @@ final class PostgresRestorePlan {
         sql("SELECT " + prefix + "." + function + ";");
     }
 
-    private void statement(Planned planned) {
-        planned.settings().forEach((variable, setting) -> {
-            if (!Objects.equals(settings.put(variable, setting), setting)) {
-                sql(setting);
-            }
-        });
+    void statement(Planned planned) {
+        settings(planned);
         PostgresDumpReader.Statement statement = planned.statement();
         sql(statement.sql());
         if (statement.hasRows()) {
@@ -456,6 +484,15 @@ final class PostgresRestorePlan {
                     .getBytes(StandardCharsets.ISO_8859_1));
             sql("\\.");
         }
+    }
+
+    /** What the dump had set where the statement stands. */
+    void settings(Planned planned) {
+        planned.settings().forEach((variable, setting) -> {
+            if (!Objects.equals(settings.put(variable, setting), setting)) {
+                sql(setting);
+            }
+        });
     }
 
     /** A new session of the superuser. */
@@ -479,11 +516,11 @@ final class PostgresRestorePlan {
     }
 
     /** Read alike whatever the dump has set {@code standard_conforming_strings} to. */
-    private static String literal(String value) {
+    static String literal(String value) {
         return value == null ? "NULL" : PostgresWire.quoteLiteral(value);
     }
 
-    private String own(String sql) {
+    String own(String sql) {
         return sql.replace("@FLOCI@", prefix);
     }
 }

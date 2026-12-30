@@ -21,6 +21,7 @@ import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.Role;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.AssumeRoleResponse;
+import software.amazon.awssdk.services.sts.model.AssumeRoleWithSamlResponse;
 import software.amazon.awssdk.services.sts.model.Credentials;
 import software.amazon.awssdk.services.sts.model.PolicyDescriptorType;
 
@@ -33,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mockingDetails;
 
-/** The source identity and the session policies of a session that a SAML assertion opens. */
+/** The source identity, the assertion's keys and the session policies of a session that a SAML assertion opens. */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
 class SamlSourceIdentityWireIntegrationTest {
@@ -99,6 +100,18 @@ class SamlSourceIdentityWireIntegrationTest {
         AwsSdkErrors.assertAwsError("ValidationError", 400, () -> caller.assumeRole(request -> request
                 .roleArn(child.arn()).roleSessionName("changed").sourceIdentity("Other")));
         assertNoSessionIssued();
+    }
+
+    /**
+     * The IAM User Guide's keys of an assertion that "can be used in subsequent requests to authorize AWS operations in
+     * other services and AssumeRole calls", in the role's own policy, in a bucket's and in another role's trust policy.
+     */
+    @ParameterizedTest
+    @CsvSource({"saml:sub, saml-subject", "saml:sub_type, persistent", "saml:namequalifier, -"})
+    void aSessionsRequestsCarryTheKeysOfItsAssertion(String key, String value) {
+        AssumeRoleWithSamlResponse opened = open("absent", null, null);
+        FederatedSessionAssertions.assertCarried(account, role, opened.credentials(), key,
+                "-".equals(value) ? opened.nameQualifier() : value);
     }
 
     @ParameterizedTest
@@ -172,6 +185,10 @@ class SamlSourceIdentityWireIntegrationTest {
     }
 
     private Credentials assume(String scenario, String policy, List<PolicyDescriptorType> policies) {
+        return open(scenario, policy, policies).credentials();
+    }
+
+    private AssumeRoleWithSamlResponse open(String scenario, String policy, List<PolicyDescriptorType> policies) {
         String assertion = AssumeRoleWithSamlValidationIntegrationTest.assertion(role.arn(), provider,
                 Instant.now().plusSeconds(1800), "urn:amazon:webservices", ISSUER, true, false,
                 factory -> List.of(AssumeRoleWithSamlValidationIntegrationTest.enveloped(factory)),
@@ -179,7 +196,7 @@ class SamlSourceIdentityWireIntegrationTest {
         // The SDK doesn't sign this operation.
         return account.client(StsClient.builder()).assumeRoleWithSAML(request -> request.roleArn(role.arn())
                 .principalArn(provider).samlAssertion(assertion).durationSeconds(900).policy(policy)
-                .policyArns(policies)).credentials();
+                .policyArns(policies));
     }
 
     private static void addSource(Document document, String scenario) {

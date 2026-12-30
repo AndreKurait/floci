@@ -1009,16 +1009,35 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
     }
 
     public Domain deleteDomain(String domainName, String region) {
-        return gate.call(regionResolver.getAccountId(), () -> delete(domainName, region));
+        return gate.call(regionResolver.getAccountId(), () -> delete(domainName, null, region));
     }
 
-    private Domain delete(String domainName, String region) {
+    /**
+     * Deletes a domain that whoever created it can't finish, unless it has gone by now. It goes by the time of its
+     * create: someone may have deleted it meanwhile and made another one of its name.
+     */
+    public void deleteCreated(Domain created, String region) {
+        gate.call(regionResolver.getAccountId(),
+                () -> delete(created.getDomainName(), created, region));
+    }
+
+    /** Whether {@code created} has gone since its create, whether or not another one has its name. */
+    public boolean hasGone(Domain created, String region) {
+        return findDomain(created.getDomainName(), region)
+                .filter(stored -> created.getCreatedAt().equals(stored.getCreatedAt())).isEmpty();
+    }
+
+    /** Deletes the domain of that name, or, where {@code created} is given, that one alone. */
+    private Domain delete(String domainName, Domain created, String region) {
         Domain domain = describeDomain(domainName, region);
         String accountId = regionResolver.getAccountId();
         String key = storageKey(region, domainName);
         boolean restoring;
         boolean deletedBefore;
         synchronized (storedDomainLock(accountId, key)) {
+            if (created != null && hasGone(created, region)) {
+                return domain;
+            }
             deletedBefore = domain.isDeleted();
             if (!connections.unlessConnected(new Peer(accountId, domainName, region),
                     () -> domain.setDeleted(true))) {

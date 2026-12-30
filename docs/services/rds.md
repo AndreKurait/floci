@@ -2084,7 +2084,8 @@ A restore of a PostgreSQL snapshot runs no function of a user as `rdsadmin`: a t
 keys, and a materialized view its rows, with the rights of its owner. No role can sign in until the restore has ended. A
 role that was a superuser in the snapshot is a member of `rds_superuser` afterwards, like the master, and one with
 `REPLICATION` a member of `rds_replication`, each with a warning in the instance's log. A materialized view whose owner
-can no longer read what it selects stays empty, with a warning too, until `REFRESH MATERIALIZED VIEW` fills it.
+can no longer read what it selects stays empty, with a warning too, until `REFRESH MATERIALIZED VIEW` fills it, and an
+index over a function that its owner can no longer run is left out, with a warning.
 
 ## Authentication
 

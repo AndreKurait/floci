@@ -8,6 +8,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.NetworkAcl;
 import io.floci.aws.services.ec2.model.NetworkAclAssociation;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.testing.InlineMocks;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -565,6 +566,7 @@ class Ec2NetworkAclCfnProvisionerTest {
     }
 
     private static final String ASSOCIATION_SNAPSHOT = CfnRollback.NETWORK_ACL_ASSOCIATION_UPDATE_SNAPSHOT_ATTR;
+    private static final String REPLACE_ASSOCIATION = "ec2:ReplaceNetworkAclAssociation";
 
     private ObjectNode association(String subnetId, String aclId) {
         return mapper.createObjectNode().put("SubnetId", subnetId).put("NetworkAclId", aclId);
@@ -579,16 +581,56 @@ class Ec2NetworkAclCfnProvisionerTest {
 
     /** subnet-1 on acl-old through aclassoc-1, which the stack names, then moved onto acl-new as aclassoc-2. */
     private StackResource subnetMovedOntoANewAcl() {
+        return subnetMovedOntoANewAcl(InlineMocks.inlineMock(CfnHandlerWork.class));
+    }
+
+    private StackResource subnetMovedOntoANewAcl(CfnHandlerWork work) {
         when(ec2.describeNetworkAcls("us-east-1", List.of(), Map.of()))
                 .thenReturn(List.of(acl("acl-old", "vpc-123", false, assoc("aclassoc-1", "acl-old", "subnet-1"))));
         when(ec2.replaceNetworkAclAssociation("us-east-1", "aclassoc-1", "acl-new"))
                 .thenReturn(assoc("aclassoc-2", "acl-new", "subnet-1"));
         StackResource r = namedAssociation("aclassoc-1");
-        provisioner.provision(r, association("subnet-1", "acl-new"), updateCtx("aclassoc-1"));
+        provisioner.provision(r, association("subnet-1", "acl-new"),
+                ProvisionContexts.asking(work, updateCtx("aclassoc-1")));
         assertEquals("aclassoc-2", r.getPhysicalId());
         when(ec2.describeNetworkAcls("us-east-1", List.of(), Map.of()))
                 .thenReturn(List.of(acl("acl-new", "vpc-123", false, assoc("aclassoc-2", "acl-new", "subnet-1"))));
         return r;
+    }
+
+    @Test
+    void aSubnetIsMovedOnlyWhereTheCallerMayReplaceItsLiveAssociation() {
+        CfnHandlerWork work = InlineMocks.inlineMock(CfnHandlerWork.class);
+        doThrow(new AwsException("AccessDenied", "not allowed", 403)).when(work)
+                .requireCall(any(), eq(REPLACE_ASSOCIATION), eq(replacing("aclassoc-1", "acl-new")), any(), eq(false));
+        when(ec2.describeNetworkAcls("us-east-1", List.of(), Map.of()))
+                .thenReturn(List.of(acl("acl-old", "vpc-123", false, assoc("aclassoc-1", "acl-old", "subnet-1"))));
+
+        for (String prior : new String[]{null, "aclassoc-1"}) {
+            StackResource r = resource("AWS::EC2::SubnetNetworkAclAssociation", "Assoc");
+            r.setPhysicalId(prior);
+            AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                    association("subnet-1", "acl-new"), ProvisionContexts.asking(work, updateCtx(prior))));
+            assertEquals("AccessDenied", refused.getErrorCode());
+            assertEquals(prior, r.getPhysicalId());
+        }
+        verify(ec2, never()).replaceNetworkAclAssociation(any(), any(), any());
+        verify(work, never()).undoneBy(any(), eq(REPLACE_ASSOCIATION), any(), any());
+    }
+
+    @Test
+    void theRollbackOfAMoveAsksToPutTheNewAssociationBackOnTheFormerAcl() {
+        CfnHandlerWork work = InlineMocks.inlineMock(CfnHandlerWork.class);
+
+        subnetMovedOntoANewAcl(work);
+
+        verify(work).requireCall(any(), eq(REPLACE_ASSOCIATION), eq(replacing("aclassoc-1", "acl-new")), any(),
+                eq(false));
+        verify(work).undoneBy(any(), eq(REPLACE_ASSOCIATION), eq(replacing("aclassoc-2", "acl-old")), any());
+    }
+
+    private ObjectNode replacing(String associationId, String aclId) {
+        return mapper.createObjectNode().put("AssociationId", associationId).put("NetworkAclId", aclId);
     }
 
     @Test

@@ -1,5 +1,8 @@
 package io.floci.aws.tools;
 
+import io.floci.aws.testing.MainSources;
+import io.floci.aws.testutil.LogCapture;
+import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -24,7 +27,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
  */
 class LogMessageApostropheTest {
 
-    private static final Path SOURCES = Path.of("src/main/java");
     private static final Pattern CALL =
             Pattern.compile("\\b(?i:log|logger)\\s*\\.\\s*(?:trace|debug|info|warn|error|fatal|log)v\\s*\\(");
     /** A string or character literal, or a comment: what may hold a comma or parenthesis that separates nothing. */
@@ -35,15 +37,30 @@ class LogMessageApostropheTest {
     @Test
     void messagesWithParametersDoubleTheirApostrophes() throws IOException {
         List<Path> files;
-        try (Stream<Path> walked = Files.walk(SOURCES)) {
+        try (Stream<Path> walked = Files.walk(MainSources.BASE_DIR)) {
             files = walked.filter(path -> path.toString().endsWith(".java")).sorted().toList();
         }
-        assertFalse(files.isEmpty(), "No sources under " + SOURCES.toAbsolutePath());
+        assertFalse(files.isEmpty(), "No sources under " + MainSources.BASE_DIR.toAbsolutePath());
         List<String> wrong = new ArrayList<>();
         for (Path file : files) {
             wrongMessages(Files.readString(file)).forEach(found -> wrong.add(file.getFileName() + ":" + found));
         }
         assertEquals(List.of(), wrong, "Write an apostrophe twice in a message with parameters, once in one without");
+    }
+
+    /** Why a message without parameters keeps its single apostrophe: JBoss Logging formats only one that has some. */
+    @Test
+    void onlyAMessageWithParametersIsFormatted() {
+        Logger logger = Logger.getLogger(LogMessageApostropheTest.class);
+        List<String> logged = LogCapture.formattedFromThisThread(LogMessageApostropheTest.class, () -> {
+            logger.warnv("the scrapers' collectors");
+            logger.warnv(new IOException("refused"), "the scrapers' collectors");
+            logger.warnv("the scraper''s {0}", "collector");
+            logger.warnv("the scraper's {0}", "collector");
+        });
+
+        assertEquals(List.of("the scrapers' collectors", "the scrapers' collectors",
+                "the scraper's collector", "the scrapers {0}"), logged);
     }
 
     @ParameterizedTest

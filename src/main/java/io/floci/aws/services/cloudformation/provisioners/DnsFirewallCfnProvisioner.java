@@ -61,6 +61,11 @@ public class DnsFirewallCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     @Override
+    public boolean writesOverExisting(String resourceType) {
+        return CONFIG.equals(resourceType);
+    }
+
+    @Override
     public boolean requiresItsRequests(String resourceType) {
         return true;
     }

@@ -340,9 +340,11 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
         createLogGroupForAccount(null, name, retentionInDays, tags, deletionProtectionEnabled, kmsKeyId, region);
     }
 
-    public void createLogGroup(String name, Integer retentionInDays, Map<String, String> tags,
-                               boolean deletionProtectionEnabled, String kmsKeyId, String logGroupClass, String region) {
-        createLogGroupForAccount(null, name, retentionInDays, tags, deletionProtectionEnabled, kmsKeyId, logGroupClass, region);
+    public LogGroup createLogGroup(String name, Integer retentionInDays, Map<String, String> tags,
+                                   boolean deletionProtectionEnabled, String kmsKeyId, String logGroupClass,
+                                   String region) {
+        return createLogGroupForAccount(null, name, retentionInDays, tags, deletionProtectionEnabled, kmsKeyId,
+                logGroupClass, region);
     }
 
     public void createLogGroupForAccount(
@@ -363,7 +365,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
         createLogGroupForAccount(accountId, name, retentionInDays, tags, deletionProtectionEnabled, kmsKeyId, null, region);
     }
 
-    public void createLogGroupForAccount(
+    public LogGroup createLogGroupForAccount(
             String accountId, String name, Integer retentionInDays,
             Map<String, String> tags, boolean deletionProtectionEnabled, String kmsKeyId, String logGroupClass, String region) {
         synchronized (metricFilterStore) {
@@ -393,7 +395,29 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
             }
             putForAccount(groupStore, accountId, key, group);
             LOG.infov("Created log group: {0} in region {1}", name, region);
+            return group;
         }
+    }
+
+    /**
+     * Deletes a log group that whoever created it can't finish, unless it has gone by now, whatever its deletion
+     * protection. It goes by the time of its create: someone may have deleted it meanwhile and made another one of its
+     * name.
+     */
+    public void deleteCreated(LogGroup created, String region) {
+        String name = created.getLogGroupName();
+        synchronized (metricFilterStore) {
+            if (!hasGone(created, region)) {
+                putLogGroupDeletionProtection(name, false, region);
+                deleteLogGroup(name, region);
+            }
+        }
+    }
+
+    /** Whether {@code created} has gone since its create, whether or not another one has its name. */
+    public boolean hasGone(LogGroup created, String region) {
+        return groupStore.get(groupKey(region, created.getLogGroupName()))
+                .filter(stored -> stored.getCreatedTime() == created.getCreatedTime()).isEmpty();
     }
 
     public void deleteLogGroup(String name, String region) {

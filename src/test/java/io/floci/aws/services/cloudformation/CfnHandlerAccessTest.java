@@ -34,6 +34,7 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -409,6 +410,48 @@ class CfnHandlerAccessTest {
         }
         assertEquals(Map.of(), held(TABLE_BUCKET, "sales", Map.of(), JacksonConfig.jsonMapper().createObjectNode()
                 .put("TableBucketName", "sales")));
+    }
+
+    /** A template may name another resource by a property that the service assigns, which this one is not. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+            "AWS::AppSync::GraphQLApi | UPDATE | ApiId | Arn | arn:aws:appsync:us-east-1:000000000000:apis/",
+            "AWS::Backup::RestoreTestingPlan | TAG | RestoreTestingPlanArn | RestoreTestingPlanArn"
+                    + " | arn:aws:backup:us-east-1:000000000000:restore-testing-plan:",
+            "AWS::Backup::RestoreTestingPlan | UNTAG | RestoreTestingPlanArn | RestoreTestingPlanArn"
+                    + " | arn:aws:backup:us-east-1:000000000000:restore-testing-plan:",
+            "AWS::CloudFront::VpcOrigin | TAG | Arn | Arn | arn:aws:cloudfront::000000000000:vpcorigin/",
+            "AWS::EC2::Snapshot | TAG | SnapshotId | Arn | arn:aws:ec2:us-east-1::snapshot/",
+            "AWS::EC2::VPC | UPDATE | VpcId | VpcId | arn:aws:ec2:us-east-1:000000000000:vpc/"})
+    void aChangeIsDecidedOnTheResourcesOwnIdWhateverItsTemplateSays(String type, Work work, String property,
+                                                                    String identifier, String arn) {
+        boolean named = property.endsWith("Arn");
+        ObjectNode template = JacksonConfig.jsonMapper().createObjectNode()
+                .put(property, named ? arn + "other" : "other");
+        Map<String, String> held = new HashMap<>(Map.of(property, named ? arn + "mine" : "mine"));
+        held.put(identifier, identifier.endsWith("Arn") ? arn + "mine" : "mine");
+        Consumer<String> change = resource -> new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(
+                on("Allow", type.split("::")[1].toLowerCase(Locale.ROOT) + ":*", resource)))).requireChange(type,
+                List.of(work), template, UnaryOperator.identity(), held.get(identifier), held, REGION);
+
+        assertDoesNotThrow(() -> change.accept(arn + "mine"));
+        AwsException refused = assertRefused(() -> change.accept(arn + "other"));
+        assertTrue(refused.getMessage().contains(arn + "mine"), refused.getMessage());
+    }
+
+    /** A stack made earlier may have kept such a property as its template gave it. */
+    @Test
+    void aDeleteIsDecidedOnTheResourcesOwnIdWhateverWasKeptForIt() {
+        String routes = "arn:aws:apigateway:us-east-1::/apis/api1/routes/";
+        Map<String, String> held = Map.of(CfnHandlerAccess.IDENTIFIER_ATTR,
+                "{\"ApiId\":\"api1\",\"RouteId\":\"other\"}");
+
+        for (String route : List.of("mine", "other")) {
+            CfnHandlerAccess access = new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(
+                    on("Allow", "apigateway:DELETE", routes + route))));
+            assertEquals("other".equals(route), access.refusal("AWS::ApiGatewayV2::Route", Work.DELETE, "mine", held,
+                    REGION).isPresent(), route);
+        }
     }
 
     /** What the stack keeps with a resource whose template is {@code template}. */

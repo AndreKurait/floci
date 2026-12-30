@@ -603,7 +603,7 @@ only the failed update declared is deleted.
 | `ValidateTemplate` | Refuses a body that is no template (see [Template format](#template-format)), a template holding a `null` value (see [Null values](#null-values)), a template whose resources name a logical ID it does not declare in a `DependsOn`, a `Ref`, an `Fn::GetAtt` or an `Fn::Sub` variable, or whose `Outputs` name one in an `Fn::GetAtt`, and a template whose resources depend on each other in a cycle, with the error `CreateStack` gives. A cycle that a resource's `Condition` or an `Fn::If` may open is left to the stack operations, which are given the parameter values. Of a template with a `Transform` only the `DependsOn` targets and the cycles are checked, and of a SAM or `AWS::Include` template none. Otherwise returns success without validating further |
 | `ListStacks` | List stacks by status |
 | `ListExports` | - |
-| `SetStackPolicy` | Store a stack policy given as `StackPolicyBody` or `StackPolicyURL`; only its structure is checked, and the policy is not enforced. `CreateStack` stores its policy and `UpdateStack` applies its policy once the update completes |
+| `SetStackPolicy` | Store a stack policy given as `StackPolicyBody` or `StackPolicyURL`; only its structure is checked, and the policy is not enforced. `CreateStack` stores its policy and `UpdateStack` applies its policy once the update completes. With IAM enforcement on, an `UpdateStack` giving a policy, by `StackPolicyDuringUpdateBody` or `StackPolicyDuringUpdateURL` too, needs `cloudformation:SetStackPolicy` on the stack beside its own action |
 | `GetStackPolicy` | Return the stored stack policy as submitted, including for a deleted stack by stack id |
 | `DescribeStackResource` | Get a specific stack resource, with its `Metadata` as JSON whose functions are resolved. `cfn-init` and `cfn-get-metadata` read it, also while the resource is still being created. With `ContentType=JSON`, which they and `cfn-signal` send, it and `SignalResource` answer JSON. On an instance they [need no credentials](#instances-without-credentials). A resource that the `Metadata` reads is created first, as one that a property reads |
 | `DescribeOrganizationsAccess` | - |
@@ -2222,6 +2222,18 @@ The CDK then deletes that change set, and before its next deploy deletes it agai
 status, named with its stack or by its ARN alone; a `StackName` that names no stack is still a
 `ValidationError`.
 
+## Updates That Change a Resource's Type
+
+An update that gives a logical ID of the stack another `Type` is refused, as on AWS: `UpdateStack` and
+`CreateChangeSet` answer `ValidationError` `Update of resource type is not permitted. The new template modifies
+resource type of the following resources: [Name]`, and nothing changes. Give the new resource a logical ID of its own;
+the former one is then deleted. For an event of an `AWS::Serverless::Function` that changes from `Schedule` to
+`ScheduleV2`, that is a new name of the event.
+
+- Where a transform made the template, `CreateChangeSet` succeeds and the change set is `FAILED` with that reason.
+- The resource of a nested stack fails with it before the nested stack changes, and so does an instance of a stack set.
+- A new definition whose `Condition` is false only removes the former resource.
+
 ## Change-set Replacement Previews
 
 A static change to a create-only property reports `Replacement: True`. A changed create-only
@@ -3673,6 +3685,9 @@ Each name in `DependsOn`, whether supplied as a string or in a list, must identi
 a resource in the template after its transforms run. An undefined name raises
 `ValidationError` even when an update changes only `DependsOn` in a SAM template or
 an `AWS::Include` snippet. A parameter with the same name does not satisfy the dependency.
+When an update removes two resources, Floci uses their dependencies in the previous template
+to delete the dependent resource first. This also applies when an earlier update added the
+dependency between two existing resources.
 [CloudFormation DependsOn attribute](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-dependson.html)
 
 ## Depending on a SAM REST API stage
@@ -4221,6 +4236,13 @@ Floci compares the type's primary identifier in AWS's resource schema. It does n
   deployment. The value a `{{resolve:ssm:...}}` reference had is kept, so that one is checked
 - an entity an earlier update removed from the template and failed to delete
 - another stack
+
+Settings that an account, a VPC or a user pool always has stay as they are when an update declares them under another
+logical ID: the new resource sets them, and the one that leaves the template does not reset them. The last one resets
+them. That goes for `AWS::SSM::ServiceSetting`, `AWS::SecurityHub::OrganizationConfiguration`,
+`AWS::Route53Resolver::FirewallConfig`, `AWS::EC2::SnapshotBlockPublicAccess`, `AWS::SES::VdmAttributes`,
+`AWS::ResourceExplorer2::DefaultViewAssociation` and `AWS::Cognito::LogDeliveryConfiguration`. AWS does not document
+this case.
 
 ### Several policies for one bucket
 
