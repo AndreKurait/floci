@@ -81,6 +81,9 @@ class ElbV2CfnProvisionerTest {
 
     private static final String HEALTH_SNAPSHOT = "__FlociTargetGroupHealthUpdateSnapshot";
     private static final String TAG_KEYS = "__FlociElbV2TagKeys";
+    private static final String TAGS_SNAPSHOT = "__FlociElbV2TagsUpdateSnapshot";
+    private static final String PRIOR_TEAM_TAG =
+            "{\"touched\":[\"team\"],\"tags\":{\"team\":\"a\"},\"tagKeys\":null}";
 
     private static final List<String> TWO_SUBNETS = List.of("subnet-1", "subnet-2");
     private static final String DECLARED_TARGETS = "__FlociTargetGroupTargets";
@@ -2140,6 +2143,38 @@ class ElbV2CfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(restored));
         verifyHealthRestored(2);
         assertFalse(restored.getAttributes().containsKey(HEALTH_SNAPSHOT));
+    }
+
+    @Test
+    void failedAttributeUndoStillRestoresTheTagsAndRetainsTheAttributeRetry() {
+        tgResource.setPhysicalId(TG_ARN);
+        tgResource.getAttributes().put(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+                "{\"stickiness.enabled\":\"false\"}");
+        tgResource.getAttributes().put(TAGS_SNAPSHOT, PRIOR_TEAM_TAG);
+        doThrow(internalFailure()).when(elb).restoreTargetGroupAttributes(REGION, TG_ARN,
+                Map.of("stickiness.enabled", "false"));
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(tgResource));
+
+        verify(elb).addTags(List.of(TG_ARN), Map.of("team", "a"));
+        assertFalse(tgResource.getAttributes().containsKey(TAGS_SNAPSHOT));
+        assertTrue(tgResource.getAttributes().containsKey(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void failedTagUndoStillRestoresTheAttributesOfALoadBalancerAndRetainsTheTagRetry() {
+        StackResource balancer = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
+        balancer.setPhysicalId(LB_ARN);
+        balancer.getAttributes().put(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+                "{\"idle_timeout.timeout_seconds\":\"60\"}");
+        balancer.getAttributes().put(TAGS_SNAPSHOT, PRIOR_TEAM_TAG);
+        doThrow(internalFailure()).when(elb).addTags(List.of(LB_ARN), Map.of("team", "a"));
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(balancer));
+
+        verify(elb).restoreLoadBalancerAttributes(REGION, LB_ARN, Map.of("idle_timeout.timeout_seconds", "60"));
+        assertFalse(balancer.getAttributes().containsKey(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR));
+        assertTrue(balancer.getAttributes().containsKey(TAGS_SNAPSHOT));
     }
 
     @Test
