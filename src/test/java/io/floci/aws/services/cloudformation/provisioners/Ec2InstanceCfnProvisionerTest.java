@@ -2505,6 +2505,25 @@ class Ec2InstanceCfnProvisionerTest {
         assertTrue(provisioner.hasReplacementUpdate(r));
     }
 
+    /** Somebody gave the launch template another image and key since, which is no change of the instance's own. */
+    @Test
+    void aLatestVersionThatMovedOnKeepsTheInstance() throws Exception {
+        LaunchTemplateData latest = templateVersion("lt-1", "$Latest");
+        stubLaunches("i-1", "i-2");
+        String template = "\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\", \"Version\": \"$Latest\"}";
+        StackResource r = resource("Server");
+        provisioner.provision(r, props("{" + template + "}"), ctx(null));
+        latest.setImageId("ami-2");
+        latest.setKeyName("key-2");
+
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props("{" + template + ", \"InstanceType\": \"t3.small\"}"), ctx("i-1", props("{" + template + "}")));
+
+        assertEquals("i-1", r.getPhysicalId());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+        verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "instanceType", "t3.small");
+    }
+
     /**
      * A stack update that changes only the instance's MetadataOptions in place, and then rolls back
      * because a later resource failed, puts the options and their record back and reports the

@@ -22,6 +22,7 @@ import software.amazon.awssdk.services.ec2.model.IamInstanceProfile;
 import software.amazon.awssdk.services.ec2.model.InstanceBlockDeviceMapping;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplateBlockDeviceMappingRequest;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplateInstanceNetworkInterfaceSpecificationRequest;
+import software.amazon.awssdk.services.ec2.model.RequestLaunchTemplateData;
 import software.amazon.awssdk.services.ec2.model.Reservation;
 import software.amazon.awssdk.services.ec2.model.Volume;
 import software.amazon.awssdk.services.ec2.model.VolumeType;
@@ -262,6 +263,49 @@ class CloudFormationEc2InstanceIntegrationTest {
                 client.deleteLaunchTemplate(r -> r.launchTemplateName(name));
             }
         }
+    }
+
+    /** An update compares the LaunchTemplate of the two templates, not what the launch template has by then. */
+    @Test
+    void anotherLaunchTemplateVersionReplacesTheInstanceAndALatestThatMovedOnDoesNot() {
+        String name = "cfn-ec2-latest-" + Long.toString(System.nanoTime(), 36);
+        String template = """
+                {"Resources":{"Server":{"Type":"AWS::EC2::Instance","Properties":{
+                  "InstanceType":"%s","LaunchTemplate":{"LaunchTemplateName":"%s","Version":"%s"}
+                }}}, "Outputs":{"InstanceId":{"Value":{"Ref":"Server"}}}}
+                """;
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
+            client.createLaunchTemplate(r -> r.launchTemplateName(name).launchTemplateData(launchData("ami-12345678", 23)));
+            try {
+                Stack created = CfnStackWaits.createStack(cfn, name, template.formatted("t3.micro", name, "$Latest"),
+                        "CREATE_COMPLETE");
+                String id = CfnStackWaits.output(created, "InstanceId");
+                String volume = dataVolume(attachedVolumes(client, id)).volumeId();
+                client.createLaunchTemplateVersion(r -> r.launchTemplateName(name)
+                        .launchTemplateData(launchData("ami-0abcdef1234567890", 45)));
+
+                Stack kept = CfnStackWaits.updateStack(cfn, name, template.formatted("t3.small", name, "$Latest"),
+                        "UPDATE_COMPLETE");
+                assertEquals(id, CfnStackWaits.output(kept, "InstanceId"));
+                assertEquals(volume, dataVolume(attachedVolumes(client, id)).volumeId());
+
+                Stack replaced = CfnStackWaits.updateStack(cfn, name, template.formatted("t3.small", name, "2"),
+                        "UPDATE_COMPLETE");
+                String replacement = CfnStackWaits.output(replaced, "InstanceId");
+                assertNotEquals(id, replacement);
+                assertEquals(45, dataVolume(attachedVolumes(client, replacement)).size());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, name);
+                client.deleteLaunchTemplate(r -> r.launchTemplateName(name));
+            }
+        }
+    }
+
+    private static RequestLaunchTemplateData launchData(String image, int volumeSize) {
+        return RequestLaunchTemplateData.builder().imageId(image).blockDeviceMappings(
+                LaunchTemplateBlockDeviceMappingRequest.builder().deviceName("/dev/sdf")
+                        .ebs(ebs -> ebs.volumeSize(volumeSize).deleteOnTermination(true)).build()).build();
     }
 
     @Test
