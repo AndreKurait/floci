@@ -4225,6 +4225,13 @@ Floci compares the type's primary identifier in AWS's resource schema. It does n
 - an entity an earlier update removed from the template and failed to delete
 - another stack
 
+Settings that an account, a VPC or a user pool always has stay as they are when an update declares them under another
+logical ID: the new resource sets them, and the one that leaves the template does not reset them. The last one resets
+them. That goes for `AWS::SSM::ServiceSetting`, `AWS::SecurityHub::OrganizationConfiguration`,
+`AWS::Route53Resolver::FirewallConfig`, `AWS::EC2::SnapshotBlockPublicAccess`, `AWS::SES::VdmAttributes`,
+`AWS::ResourceExplorer2::DefaultViewAssociation` and `AWS::Cognito::LogDeliveryConfiguration`. AWS does not document
+this case.
+
 ### Several policies for one bucket
 
 In Floci a stack can have several `AWS::S3::BucketPolicy` for one bucket, and the bucket
