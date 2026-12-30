@@ -212,14 +212,14 @@ public class IamQueryHandler {
             case "ListMFADeviceTags" -> handleListMFADeviceTags(params);
 
             // Identity providers & server certificates
-            case "ListSAMLProviders" -> handleListSAMLProviders(authorization);
-            case "CreateSAMLProvider" -> handleCreateSAMLProvider(params, authorization);
-            case "GetSAMLProvider" -> handleGetSAMLProvider(params, authorization);
-            case "UpdateSAMLProvider" -> handleUpdateSAMLProvider(params, authorization);
-            case "DeleteSAMLProvider" -> handleDeleteSAMLProvider(params, authorization);
-            case "TagSAMLProvider" -> handleTagSAMLProvider(params, authorization);
-            case "UntagSAMLProvider" -> handleUntagSAMLProvider(params, authorization);
-            case "ListSAMLProviderTags" -> handleListSAMLProviderTags(params, authorization);
+            case "ListSAMLProviders" -> handleListSAMLProviders();
+            case "CreateSAMLProvider" -> handleCreateSAMLProvider(params);
+            case "GetSAMLProvider" -> handleGetSAMLProvider(params);
+            case "UpdateSAMLProvider" -> handleUpdateSAMLProvider(params);
+            case "DeleteSAMLProvider" -> handleDeleteSAMLProvider(params);
+            case "TagSAMLProvider" -> handleTagSAMLProvider(params);
+            case "UntagSAMLProvider" -> handleUntagSAMLProvider(params);
+            case "ListSAMLProviderTags" -> handleListSAMLProviderTags(params);
             case "ListOpenIDConnectProviders" -> handleListOpenIDConnectProviders(params);
             case "CreateOpenIDConnectProvider" -> handleCreateOpenIDConnectProvider(params);
             case "GetOpenIDConnectProvider" -> handleGetOpenIDConnectProvider(params);
@@ -742,26 +742,26 @@ public class IamQueryHandler {
                 .build();
     }
 
-    private Response handleListSAMLProviders(String authorization) {
+    private Response handleListSAMLProviders() {
         XmlBuilder xml = new XmlBuilder().start("SAMLProviderList");
-        for (SAMLProvider provider : samlProviderService.list(accountResolver.resolve(authorization))) {
+        for (SAMLProvider provider : samlProviderService.list(regionResolver.getAccountId())) {
             xml.start("member").elem("Arn", provider.getArn()).end("member");
         }
         xml.end("SAMLProviderList");
         return Response.ok(AwsQueryResponse.envelope("ListSAMLProviders", AwsNamespaces.IAM, xml.build())).build();
     }
 
-    private Response handleCreateSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
+    private Response handleCreateSAMLProvider(MultivaluedMap<String, String> params) {
         SAMLProvider provider = samlProviderService.create(regionResolver.getPartition(),
-                accountResolver.resolve(authorization), getParam(params, "Name"),
+                regionResolver.getAccountId(), getParam(params, "Name"),
                 getParam(params, "SAMLMetadataDocument"), extractTags(params, false));
         return Response.ok(AwsQueryResponse.envelope("CreateSAMLProvider", AwsNamespaces.IAM,
                 new XmlBuilder().elem("SAMLProviderArn", provider.getArn())
                         .raw(tagsElement(new TreeMap<>(provider.getTags()))).build())).build();
     }
 
-    private Response handleGetSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleGetSAMLProvider(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         SAMLProvider provider = samlProviderService.getForAccount(accountId, getParam(params, "SAMLProviderArn"));
         // AWS returns the document as uploaded. Providers stored before it was kept fall back to
         // a minimal document rebuilt from the entity ID and certificate.
@@ -775,34 +775,34 @@ public class IamQueryHandler {
                         .raw(tagsElement(new TreeMap<>(provider.getTags()))).build())).build();
     }
 
-    private Response handleUpdateSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleUpdateSAMLProvider(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         SAMLProvider provider = samlProviderService.update(accountId,
                 getParam(params, "SAMLProviderArn"), getParam(params, "SAMLMetadataDocument"));
         return Response.ok(AwsQueryResponse.envelope("UpdateSAMLProvider", AwsNamespaces.IAM,
                 new XmlBuilder().elem("SAMLProviderArn", provider.getArn()).build())).build();
     }
 
-    private Response handleDeleteSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleDeleteSAMLProvider(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         samlProviderService.delete(accountId, getParam(params, "SAMLProviderArn"));
         return Response.ok(AwsQueryResponse.envelopeNoResult("DeleteSAMLProvider", AwsNamespaces.IAM)).build();
     }
 
-    private Response handleTagSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleTagSAMLProvider(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         samlProviderService.tag(accountId, getParam(params, "SAMLProviderArn"), extractTags(params, false));
         return Response.ok(AwsQueryResponse.envelopeNoResult("TagSAMLProvider", AwsNamespaces.IAM)).build();
     }
 
-    private Response handleUntagSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleUntagSAMLProvider(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         samlProviderService.untag(accountId, getParam(params, "SAMLProviderArn"), extractTagKeys(params));
         return Response.ok(AwsQueryResponse.envelopeNoResult("UntagSAMLProvider", AwsNamespaces.IAM)).build();
     }
 
-    private Response handleListSAMLProviderTags(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleListSAMLProviderTags(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         return pagedTags("ListSAMLProviderTags",
                 samlProviderService.listTags(accountId, getParam(params, "SAMLProviderArn")), params);
     }
