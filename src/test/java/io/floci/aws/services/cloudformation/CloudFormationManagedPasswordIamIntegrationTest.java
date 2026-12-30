@@ -341,6 +341,7 @@ class CloudFormationManagedPasswordIamIntegrationTest {
         String id = uniqueName("managed-");
         String managed = cluster(id, "\"ManageMasterUserPassword\": true");
         String target = "868700000001";
+        EnforcementFixtures.createStackSetAdministrationRole(cleanup, RestAssured.port, ACCOUNT);
 
         StackInstance withoutRole = deployInstance(target, managed);
         assertEquals("FAILED", withoutRole.stackInstanceStatus().detailedStatusAsString());
@@ -365,6 +366,7 @@ class CloudFormationManagedPasswordIamIntegrationTest {
     @Test
     void aStackSetInstanceIsDeletedWithThePermissionsOfTheExecutionRoleInItsAccount() {
         String permitted = "868700000003";
+        EnforcementFixtures.createStackSetAdministrationRole(cleanup, RestAssured.port, ACCOUNT);
         executionRole(permitted, DATABASES + "," + STORE + "," + statement("Allow", "kms:*", "*"));
         assertDeployedAndDeleted(permitted, namespace("\"ManageAdminPassword\": true"));
 

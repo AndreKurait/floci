@@ -139,7 +139,7 @@ class CloudFormationUpdateActionIntegrationTest extends CloudFormationEnforcemen
 
     @Test
     void theInstancesOfAStackSetChangeWithoutAnUpdateOfTheStackSet() {
-        EnforcementFixtures.createRole(cleanup, port(), account, "/", "AWSCloudFormationStackSetExecutionRole",
+        EnforcementFixtures.createStackSetRoles(cleanup, port(), account,
                 policyOf(statement("Allow", "*", "*")));
         deploy("CreateStack", root, stackSet("SQS::Queue", inRegions("\"us-east-1\"")), "CREATE_COMPLETE");
         String owner = auth(account, "cloudformation");

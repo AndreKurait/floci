@@ -2635,10 +2635,9 @@ account's root, as for [dynamic references](#stack-output-references-fngetstacko
 - A rollback that has RDS manage a password again needs them too, and ends as `UPDATE_ROLLBACK_FAILED` without them;
   `ContinueUpdateRollback` tries again. A Redshift Serverless rollback puts the secret back as it was, unchecked.
 - `aws:CalledVia` names the database's service alone, not CloudFormation before it.
-- A stack set instance in another account is checked as that account's `AWSCloudFormationStackSetExecutionRole`, as
+- A stack set instance is checked as the execution role of its account, as
   [dynamic references](#stack-output-references-fngetstackoutput) are. It can have a password managed there only if that
-  role may use the secret and its key. Without the role, or when the role does not trust the stack set's administrator,
-  the managed password is refused with "The request names no caller."; a database that has none is created.
+  role may use the secret and its key.
 
 ## RDS DB instance backup, storage, monitoring and placement settings
 
@@ -3255,15 +3254,24 @@ includes an operation started with no access key and no execution role. The defa
 lets it through unchecked, under the account's service control policies. With enforcement off nothing is
 checked and the read is made as before.
 
-An instance of a stack set with self-managed permissions reads and is deployed in its target account, as that
-account's `AWSCloudFormationStackSetExecutionRole` and not as the administrator who asked for the deployment. The
-role must exist in the target account and
-trust the administrator account, and needs the grants above on the target account's resources. A deployment
-into an account without that role, or whose role does not trust the administrator, fails the instance where it
-reads, with `AccessDeniedException` (a parameter of an SSM type: the `ValidationError` above), or at its first
-`AWS::IAM::*` resource, with `AccessDenied`. The role name is not configurable: an `ExecutionRoleName` is stored and
-returned by `DescribeStackSet` and not applied, and the default name is used for both permission models. An operation
-started with no access key reads as no one and is refused.
+An instance of a stack set with self-managed permissions reads and is deployed in its target account, as the
+execution role of that account and not as the administrator who asked for the deployment. That is the role the stack
+set names as its `ExecutionRoleName`, else `AWSCloudFormationStackSetExecutionRole`, and it needs the grants above on
+the target account's resources. CloudFormation assumes it as the administration role of the stack set's own account,
+the stack set's `AdministrationRoleARN`, else `AWSCloudFormationStackSetAdministrationRole`. So, as AWS's
+[prerequisites](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-prereqs-self-managed.html)
+ask:
+
+- the administration role trusts `cloudformation.amazonaws.com`, and its policy allows `sts:AssumeRole` on the
+  execution role;
+- the execution role trusts the administrator account or the administration role.
+
+Without that an instance is neither deployed nor updated: it is `OUTDATED` with detailed status `FAILED`, and its
+`StatusReason` is AWS's, "Account <account> should have '<execution role>' role with trust relationship to Role
+'<administration role>'." or "Account <account> should have '<administration role>' role with trust relationship to
+CloudFormation service.". Its stack stays as it is, and is not deleted by `DeleteStackInstances` either, which leaves
+the instance `INOPERABLE` with that reason unless `RetainStacks` is `true`. An operation started with no access key
+reads as no one and is refused.
 
 With service-managed permissions an instance acts as the `stacksets-exec-*` role StackSets makes in each target
 account, which [has administrator permissions](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-concepts.html)

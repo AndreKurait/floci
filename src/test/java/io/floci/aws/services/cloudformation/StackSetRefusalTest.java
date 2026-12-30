@@ -16,7 +16,7 @@ import static io.floci.aws.services.cloudformation.StackSetRequests.TEMPLATE;
 import static io.floci.aws.services.cloudformation.StackSetRequests.instances;
 import static io.floci.aws.services.cloudformation.StackSetRequests.params;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
@@ -61,7 +61,7 @@ class StackSetRefusalTest {
         requests.answer("CreateStackInstances", instances());
         String arn = "arn:aws:cloudformation:" + REGION + ":" + ADMINISTRATOR + ":stackset/"
                 + requests.service.describeStackSet(SET).getStackSetId();
-        when(requests.stacks.deleteStack(anyString(), anyString(), anyString(), anyBoolean())).thenAnswer(call -> {
+        when(requests.stacks.deleteStack(anyString(), anyString(), anyString(), any())).thenAnswer(call -> {
             requests.assertRefused("UpdateStackSet", params("Description", "meanwhile"),
                     "OperationInProgressException", "Another Operation on StackSet " + arn + " is in progress: slow");
             return CompletableFuture.completedFuture(null);

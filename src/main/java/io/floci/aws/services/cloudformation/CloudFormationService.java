@@ -749,16 +749,16 @@ public class CloudFormationService implements ResourceProvider {
                                      Map<String, String> parameters, List<String> capabilities,
                                      Map<String, String> tags, String region, String accountId) {
         return createChangeSet(stackName, changeSetName, changeSetType, templateBody, templateUrl, parameters,
-                capabilities, tags, region, accountId, false);
+                capabilities, tags, region, accountId, StackSetRoles.DEFAULTS);
     }
 
-    /** As above, for an instance of a StackSet with service-managed permissions where {@code serviceManaged}. */
+    /** As above, for an instance of a StackSet that deploys as {@code roles}. */
     public ChangeSet createChangeSet(String stackName, String changeSetName, String changeSetType,
                                      String templateBody, String templateUrl,
                                      Map<String, String> parameters, List<String> capabilities,
                                      Map<String, String> tags, String region, String accountId,
-                                     boolean serviceManaged) {
-        return asStackSetInstance(accountId, region, serviceManaged, () -> createChangeSet(stackName, changeSetName,
+                                     StackSetRoles roles) {
+        return asStackSetInstance(accountId, region, roles, () -> createChangeSet(stackName, changeSetName,
                 changeSetType, templateBody, templateUrl, parameters, capabilities, List.of(), tags, region, accountId,
                 false, false, null, List.of(), false, false, null, ChangeSetOptions.OF_STACK_SET));
     }
@@ -770,13 +770,19 @@ public class CloudFormationService implements ResourceProvider {
      * may make there. The change set the instance executes captures that identity, so its dynamic references are read
      * as the role too.
      */
-    private <T> T asStackSetInstance(String accountId, String region, boolean serviceManaged, Supplier<T> work) {
-        String partition = AwsRegions.partitionFor(region);
-        ExecutionIdentity administrator = CloudFormationExecutionScope.checked()
-                .orElseGet(() -> stackOutputRoles.captureCaller(currentAccount(), partition));
-        ExecutionIdentity instance = stackOutputRoles.stackSetInstanceIdentity(
-                accountId, partition, region, administrator, serviceManaged);
+    private <T> T asStackSetInstance(String accountId, String region, StackSetRoles roles, Supplier<T> work) {
+        ExecutionIdentity instance = stackOutputRoles.stackSetInstanceIdentity(accountId,
+                AwsRegions.partitionFor(region), region, operationCaller(currentAccount(), region), roles);
         return RequestScopes.callAs(accountId, region, () -> CloudFormationExecutionScope.call(instance, work));
+    }
+
+    /**
+     * Why CloudFormation cannot act as the roles of a StackSet for its instance in {@code accountId}, if so
+     * ({@link GetStackOutputRoleAuthorizer#stackSetRoleRefusal}).
+     */
+    Optional<String> stackSetRoleRefusal(String accountId, String region, StackSetRoles roles) {
+        return stackOutputRoles.stackSetRoleRefusal(accountId, AwsRegions.partitionFor(region), region,
+                operationCaller(currentAccount(), region), roles);
     }
 
     /**
@@ -3119,22 +3125,23 @@ public class CloudFormationService implements ResourceProvider {
      * refuses one that is already executing or has already executed.
      */
     public Future<?> executeChangeSet(String stackName, String changeSetName, String region, String accountId) {
-        return executeChangeSet(stackName, changeSetName, region, accountId, false, OnFailure.ROLLBACK);
+        return executeChangeSet(stackName, changeSetName, region, accountId, StackSetRoles.DEFAULTS,
+                OnFailure.ROLLBACK);
     }
 
     /**
-     * As above, for an instance of a StackSet, one with service-managed permissions where {@code serviceManaged}. A
+     * As above, for an instance of a StackSet that deploys as {@code roles}. A
      * stack that fails to create is deleted: for a stack instance "the CreateStack call overrides the default setting
      * and sets the value of OnFailure to DELETE" (CreateStack in the API reference).
      */
     public Future<?> executeChangeSet(String stackName, String changeSetName, String region, String accountId,
-                                      boolean serviceManaged) {
-        return executeChangeSet(stackName, changeSetName, region, accountId, serviceManaged, OnFailure.DELETE);
+                                      StackSetRoles roles) {
+        return executeChangeSet(stackName, changeSetName, region, accountId, roles, OnFailure.DELETE);
     }
 
     private Future<?> executeChangeSet(String stackName, String changeSetName, String region, String accountId,
-                                       boolean serviceManaged, OnFailure onCreateFailure) {
-        return asStackSetInstance(accountId, region, serviceManaged,
+                                       StackSetRoles roles, OnFailure onCreateFailure) {
+        return asStackSetInstance(accountId, region, roles,
                 () -> claimAndSubmitExecution(stackName, changeSetName, region, accountId, false,
                         onCreateFailure, null));
     }
@@ -3429,12 +3436,12 @@ public class CloudFormationService implements ResourceProvider {
      * target account's execution role, not as the administrator who asked ({@link #asStackSetInstance}).
      */
     public Future<?> deleteStack(String stackName, String region, String accountId) {
-        return deleteStack(stackName, region, accountId, false);
+        return deleteStack(stackName, region, accountId, StackSetRoles.DEFAULTS);
     }
 
-    /** As above, for an instance of a StackSet with service-managed permissions where {@code serviceManaged}. */
-    public Future<?> deleteStack(String stackName, String region, String accountId, boolean serviceManaged) {
-        return asStackSetInstance(accountId, region, serviceManaged, () -> deleteStack(stackName, List.of(), region, accountId));
+    /** As above, for an instance of a StackSet that deploys as {@code roles}. */
+    public Future<?> deleteStack(String stackName, String region, String accountId, StackSetRoles roles) {
+        return asStackSetInstance(accountId, region, roles, () -> deleteStack(stackName, List.of(), region, accountId));
     }
 
     /**

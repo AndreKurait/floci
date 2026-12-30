@@ -19,7 +19,7 @@ import static io.floci.aws.services.cloudformation.StackSetRequests.value;
 import static io.floci.aws.services.cloudformation.StackSetRequests.values;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -55,7 +55,7 @@ class StackSetFailureToleranceTest {
         assertEquals(CANCELLED, value(instance(OTHER), "StatusReason"));
         assertEquals(List.of("FAILED", "CANCELLED"), values(results(operation), "Status"));
         verify(stackSets.stacks, never()).executeChangeSet(anyString(), anyString(), eq(OTHER), anyString(),
-                anyBoolean());
+                any());
     }
 
     @Test
@@ -107,7 +107,7 @@ class StackSetFailureToleranceTest {
 
         assertEquals("SUCCEEDED", value(operation, "Status"));
         assertEquals("us-east-1 OUTDATED FAILED stack-id", instances());
-        verify(stackSets.stacks, never()).deleteStack(anyString(), anyString(), anyString(), anyBoolean());
+        verify(stackSets.stacks, never()).deleteStack(anyString(), anyString(), anyString(), any());
     }
 
     @Test
@@ -120,13 +120,13 @@ class StackSetFailureToleranceTest {
         assertEquals("FAILED", value(operation, "Status"));
         assertEquals("us-east-1 OUTDATED FAILED stack-id, us-west-2 OUTDATED CANCELLED stack-id", instances());
         verify(stackSets.stacks, times(1)).executeChangeSet(anyString(), anyString(), eq(OTHER), anyString(),
-                anyBoolean());
+                any());
     }
 
     @Test
     void anInoperableInstanceEndsNoUpdate() {
         operation("CreateStackInstances", both());
-        when(stackSets.stacks.deleteStack(anyString(), eq(REGION), anyString(), anyBoolean()))
+        when(stackSets.stacks.deleteStack(anyString(), eq(REGION), anyString(), any()))
                 .thenThrow(new IllegalStateException("The bucket is not empty"));
         operation("DeleteStackInstances", params("Accounts.member.1", ACCOUNT, "Regions.member.1", REGION,
                 "RetainStacks", "false"));
@@ -141,7 +141,7 @@ class StackSetFailureToleranceTest {
     @Test
     void aDeleteThatEndsKeepsTheOtherInstancesAsTheyWere() {
         operation("CreateStackInstances", both());
-        when(stackSets.stacks.deleteStack(anyString(), eq(REGION), anyString(), anyBoolean()))
+        when(stackSets.stacks.deleteStack(anyString(), eq(REGION), anyString(), any()))
                 .thenThrow(new IllegalStateException("The bucket is not empty"));
 
         XmlPath operation = operation("DeleteStackInstances", both("RetainStacks", "false"));
@@ -150,7 +150,7 @@ class StackSetFailureToleranceTest {
         assertEquals("false", value(operation, "RetainStacks"));
         assertEquals("us-east-1 INOPERABLE FAILED stack-id, us-west-2 CURRENT CANCELLED stack-id", instances());
         assertEquals(List.of("The bucket is not empty", CANCELLED), values(results(operation), "StatusReason"));
-        verify(stackSets.stacks, never()).deleteStack(anyString(), eq(OTHER), anyString(), anyBoolean());
+        verify(stackSets.stacks, never()).deleteStack(anyString(), eq(OTHER), anyString(), any());
 
         assertEquals("SUCCEEDED", value(operation("DeleteStackInstances", both("RetainStacks", "true")), "Status"));
         assertEquals("", instances());
@@ -159,7 +159,7 @@ class StackSetFailureToleranceTest {
     @Test
     void aToleratedFailureOfADeleteDeletesTheOthers() {
         operation("CreateStackInstances", both());
-        when(stackSets.stacks.deleteStack(anyString(), eq(REGION), anyString(), anyBoolean()))
+        when(stackSets.stacks.deleteStack(anyString(), eq(REGION), anyString(), any()))
                 .thenThrow(new IllegalStateException("The bucket is not empty"));
 
         XmlPath operation = operation("DeleteStackInstances",
@@ -177,7 +177,7 @@ class StackSetFailureToleranceTest {
 
         assertEquals(List.of("SUCCEEDED", "SUCCEEDED"), values(results(operation), "Status"));
         verify(stackSets.stacks, times(1)).executeChangeSet(anyString(), anyString(), eq(REGION), anyString(),
-                anyBoolean());
+                any());
     }
 
     @Test

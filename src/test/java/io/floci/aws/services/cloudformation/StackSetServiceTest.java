@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -54,9 +54,9 @@ class StackSetServiceTest {
     @BeforeEach
     void setUp() {
         cfnService = mock(CloudFormationService.class);
-        when(cfnService.executeChangeSet(anyString(), anyString(), anyString(), anyString(), anyBoolean()))
+        when(cfnService.executeChangeSet(anyString(), anyString(), anyString(), anyString(), any()))
                 .thenReturn(CompletableFuture.completedFuture(null));
-        when(cfnService.deleteStack(anyString(), anyString(), anyString(), anyBoolean()))
+        when(cfnService.deleteStack(anyString(), anyString(), anyString(), any()))
                 .thenReturn(CompletableFuture.completedFuture(null));
         Stack created = new Stack();
         created.setStackName("StackSet-" + SET + "-" + ACCOUNT);
@@ -86,7 +86,7 @@ class StackSetServiceTest {
         Instant finishedAt = service.describeStackSetOperation(SET, finished).getEndTimestamp();
         // An Error passes the operation's own handling, so the operation stays as a kill leaves it.
         doThrow(new Killed()).when(cfnService)
-                .executeChangeSet(anyString(), anyString(), anyString(), anyString(), anyBoolean());
+                .executeChangeSet(anyString(), anyString(), anyString(), anyString(), any());
         assertThrows(Killed.class, () -> service.updateStackSet(SET, TEMPLATE, null, null, null, null,
                 "killed", null, null, null));
         assertEquals("RUNNING", service.describeStackSetOperation(SET, "killed").getStatus());
@@ -96,7 +96,7 @@ class StackSetServiceTest {
         elsewhere.setStatus("RUNNING");
         stored.putForAccount(ACCOUNT, "eu-west-1/other-set:elsewhere", elsewhere);
         doReturn(CompletableFuture.completedFuture(null)).when(cfnService)
-                .executeChangeSet(anyString(), anyString(), anyString(), anyString(), anyBoolean());
+                .executeChangeSet(anyString(), anyString(), anyString(), anyString(), any());
         clock.advance(Duration.ofMinutes(5));
 
         StackSetService restarted = start();

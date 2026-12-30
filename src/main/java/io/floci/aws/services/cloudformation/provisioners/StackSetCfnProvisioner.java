@@ -360,6 +360,11 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                         StackSetTargets addedToFormer = added.and(instancesByTarget(stackSets, name, serviceManaged)
                                 .coveredBy(instancesBefore));
                         removeTargets(stackSets, name, serviceManaged, added.without(addedToFormer), null);
+                        if (!snapshot.has(INSTANCES_ALONE)) {
+                            // Before anything is deployed again, which is done as the roles the stack set names.
+                            stackSets.restoreRoles(name, prior.getAdministrationRoleArn(),
+                                    prior.getExecutionRoleName());
+                        }
                         if (snapshot.has(OVERRIDES)) {
                             stackSets.restoreParameterOverrides(name, overrides, currentBefore,
                                             snapshot.has(INSTANCES_ALONE))
@@ -370,8 +375,6 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                                     prior.getParameters(), prior.getCapabilities(), prior.getTags(),
                                     prior.getDescription(), serviceManaged ? prior.isAutoDeploymentEnabled() : null,
                                     prior.isRetainStacksOnAccountRemoval(), prior.isManagedExecutionActive()));
-                            stackSets.restoreRoles(name, prior.getAdministrationRoleArn(),
-                                    prior.getExecutionRoleName());
                         }
                         for (StackSetTargets.Part part : former.parts()) {
                             requireSuccess(stackSets.createStackInstances(name, instancesOf(part, serviceManaged), null,

@@ -18,7 +18,6 @@ import java.util.concurrent.CompletableFuture;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -46,9 +45,9 @@ final class StackSetRequests {
     StackSetRequests(CloudFormationServiceRole administrationRoles) {
         when(stacks.deletedStackRetention()).thenReturn(Duration.ofSeconds(30));
         when(stacks.resolveTemplateBody(any(), any(), anyString())).thenAnswer(call -> call.getArgument(0));
-        when(stacks.executeChangeSet(anyString(), anyString(), anyString(), anyString(), anyBoolean()))
+        when(stacks.executeChangeSet(anyString(), anyString(), anyString(), anyString(), any()))
                 .thenReturn(CompletableFuture.completedFuture(null));
-        when(stacks.deleteStack(anyString(), anyString(), anyString(), anyBoolean()))
+        when(stacks.deleteStack(anyString(), anyString(), anyString(), any()))
                 .thenReturn(CompletableFuture.completedFuture(null));
         when(stacks.stackStatus(anyString(), anyString(), anyString())).thenReturn("CREATE_COMPLETE");
         Stack deployed = new Stack();
