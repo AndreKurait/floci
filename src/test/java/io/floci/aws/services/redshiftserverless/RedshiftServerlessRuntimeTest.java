@@ -8,10 +8,16 @@ import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testutil.LogCapture;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Iterator;
@@ -21,6 +27,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -31,6 +38,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -49,11 +57,33 @@ class RedshiftServerlessRuntimeTest {
     private static final String WORKGROUP_ARN = "arn:aws:redshift-serverless:" + REGION + ":" + ACCOUNT
             + ":workgroup/11111111-2222-3333-4444-555555555555";
     private static final Endpoint ENDPOINT = new Endpoint("localhost", 7100);
+    private static final Path DUMP = Path.of("/tmp/dump.sql");
+    private static final RedshiftContainerManager.Contents BROUGHT =
+            new RedshiftContainerManager.Contents(new byte[] {1});
+    private static final RedshiftContainerManager.Contents FORMER =
+            new RedshiftContainerManager.Contents(new byte[] {2});
 
     private final RedshiftContainerManager containers = mock(RedshiftContainerManager.class);
     private final RedshiftProxyManager proxies = mock(RedshiftProxyManager.class);
     private final RedshiftCredentialBroker broker = new RedshiftCredentialBroker();
     private final RedshiftServerlessRuntime runtime = new RedshiftServerlessRuntime(containers, proxies, broker);
+
+    /** Where the contents are that a restore takes away. */
+    private final AtomicReference<Path> safety = new AtomicReference<>();
+
+    @TempDir
+    private Path restores;
+
+    @BeforeEach
+    void setUp() {
+        doAnswer(invocation -> {
+            safety.set(invocation.getArgument(4, Path.class));
+            return null;
+        }).when(containers).takeSnapshot(any(), any(), any(), any(), any(), eq(true));
+        when(containers.readContents(ACCOUNT, BACKEND_ID, "root", "analytics", DUMP, "dumper")).thenReturn(BROUGHT);
+        when(containers.readContents(eq(ACCOUNT), eq(BACKEND_ID), eq("root"), eq("analytics"), any(), eq("root")))
+                .thenReturn(FORMER);
+    }
 
     private static RedshiftContainerHandle handle() {
         return new RedshiftContainerHandle("container-id", BACKEND_ID, "172.17.0.5", 5432);
@@ -96,53 +126,271 @@ class RedshiftServerlessRuntimeTest {
     }
 
     @Test
-    void restoreSnapshotEmptiesTheSchemasBeforeReplayingTheDumpAndStopsOnError() {
-        Path dump = Path.of("/tmp/dump.sql");
-
-        runtime.restoreSnapshot(ACCOUNT, REGION, "my-wg", "root", "analytics", dump);
+    void restoreSnapshotEmptiesTheSchemasOnceTheDumpIsReadAndTheOldContentsAreSafe() {
+        restore(() -> { });
 
         InOrder order = inOrder(containers);
-        order.verify(containers).takeSnapshot(eq(ACCOUNT), eq(BACKEND_ID), eq("root"), eq("analytics"), any(Path.class), eq(true));
-        order.verify(containers).resetUserSchemas(ACCOUNT, BACKEND_ID, "root", "analytics");
-        order.verify(containers).restoreSnapshot(ACCOUNT, BACKEND_ID, "root", "analytics", dump, true);
+        order.verify(containers).takeSnapshot(ACCOUNT, BACKEND_ID, "root", "analytics", safety.get(), true);
+        order.verify(containers).readContents(ACCOUNT, BACKEND_ID, "root", "analytics", DUMP, "dumper");
+        order.verify(containers).resetUserSchemas(ACCOUNT, BACKEND_ID, "root", "analytics", List.of());
+        order.verify(containers).replaceData(ACCOUNT, BACKEND_ID, "root", "analytics", BROUGHT);
+        order.verifyNoMoreInteractions();
+        assertFalse(Files.exists(safety.get()));
     }
 
     @Test
-    void aFailedReplayPutsTheEarlierContentsBack() {
-        Path dump = Path.of("/tmp/dump.sql");
-        doThrow(new AwsException("InternalFailure", "bad dump", 500)).when(containers)
-                .restoreSnapshot(ACCOUNT, BACKEND_ID, "root", "analytics", dump, true);
+    void aDumpThatCannotBeReadLeavesTheContentsAlone() {
+        AwsException failure = new AwsException("InternalFailure", "bad dump", 500);
+        when(containers.readContents(ACCOUNT, BACKEND_ID, "root", "analytics", DUMP, "dumper")).thenThrow(failure);
 
-        assertThrows(AwsException.class,
-                () -> runtime.restoreSnapshot(ACCOUNT, REGION, "my-wg", "root", "analytics", dump));
+        assertSame(failure, assertThrows(AwsException.class, () -> restore(() -> { })));
 
-        verify(containers, times(2)).resetUserSchemas(ACCOUNT, BACKEND_ID, "root", "analytics");
-        verify(containers, times(2)).restoreSnapshot(eq(ACCOUNT), eq(BACKEND_ID), eq("root"), eq("analytics"),
-                any(Path.class), eq(true));
+        verify(containers, never()).resetUserSchemas(any(), any(), any(), any(), any());
+        verify(containers, never()).replaceData(any(), any(), any(), any(), any());
+        assertFalse(Files.exists(safety.get()));
     }
 
+    static List<Throwable> failures() {
+        return List.of(new AwsException("InternalFailure", "bad dump", 500), new StackOverflowError());
+    }
+
+    @ParameterizedTest
+    @MethodSource("failures")
+    void aFailedReplayPutsTheEarlierContentsBack(Throwable failure) {
+        when(containers.replaceData(ACCOUNT, BACKEND_ID, "root", "analytics", BROUGHT)).thenThrow(failure);
+
+        assertSame(failure, assertThrows(Throwable.class, () -> restore(() -> { })));
+
+        assertPutBack(List.of());
+        assertFalse(Files.exists(safety.get()));
+    }
+
+    /** The users that came have passwords and rights from elsewhere, so they must not outlive a restore that failed. */
     @Test
     void credentialFailureKeepsSafetyDumpUntilDataIsRestored() {
-        Path dump = Path.of("/tmp/dump.sql");
-        AtomicReference<Path> safety = new AtomicReference<>();
-        doAnswer(invocation -> {
-            safety.set(invocation.getArgument(4, Path.class));
-            return null;
-        }).when(containers).takeSnapshot(any(), any(), any(), any(), any(), eq(true));
+        when(containers.replaceData(ACCOUNT, BACKEND_ID, "root", "analytics", BROUGHT))
+                .thenReturn(List.of(16400L, 16401L));
         AwsException failure = new AwsException("InvalidRequestException", "Secret has replicas", 400);
 
-        assertSame(failure, assertThrows(AwsException.class, () -> runtime.restoreSnapshot(
-                ACCOUNT, REGION, "my-wg", "root", "analytics", dump, () -> {
-                    assertTrue(Files.exists(safety.get()));
-                    throw failure;
-                })));
+        assertSame(failure, assertThrows(AwsException.class, () -> restore(() -> {
+            assertTrue(Files.exists(safety.get()));
+            throw failure;
+        })));
 
-        InOrder order = inOrder(containers);
-        order.verify(containers).resetUserSchemas(ACCOUNT, BACKEND_ID, "root", "analytics");
-        order.verify(containers).restoreSnapshot(ACCOUNT, BACKEND_ID, "root", "analytics", dump, true);
-        order.verify(containers).resetUserSchemas(ACCOUNT, BACKEND_ID, "root", "analytics");
-        order.verify(containers).restoreSnapshot(ACCOUNT, BACKEND_ID, "root", "analytics", safety.get(), true);
+        assertPutBack(List.of(16400L, 16401L));
         assertFalse(Files.exists(safety.get()));
+    }
+
+    /** It is all that is left of the workgroup's data then. */
+    @ParameterizedTest
+    @MethodSource("failures")
+    void theSafetyDumpStaysAndIsNamedWhereItCouldNotBePutBack(Throwable second) throws Exception {
+        AwsException failure = new AwsException("InternalFailure", "bad dump", 500);
+        when(containers.replaceData(ACCOUNT, BACKEND_ID, "root", "analytics", BROUGHT)).thenThrow(failure);
+        when(containers.replaceData(ACCOUNT, BACKEND_ID, "root", "analytics", FORMER)).thenThrow(second);
+
+        try {
+            List<String> log = LogCapture.formattedFromThisThread(RedshiftServerlessRuntime.class, () ->
+                    assertSame(failure, assertThrows(AwsException.class, () -> restore(() -> { }))));
+
+            assertEquals(List.of(second), List.of(failure.getSuppressed()));
+            assertTrue(Files.exists(safety.get()));
+            assertTrue(log.getLast().contains(safety.get().toString()), log.toString());
+        } finally {
+            Files.deleteIfExists(safety.get());
+        }
+    }
+
+    /** The dump of the earlier contents is the backend's own, whoever the snapshot's was. */
+    private void assertPutBack(List<Long> broughtRoles) {
+        InOrder order = inOrder(containers);
+        order.verify(containers).resetUserSchemas(ACCOUNT, BACKEND_ID, "root", "analytics", List.of());
+        order.verify(containers).replaceData(ACCOUNT, BACKEND_ID, "root", "analytics", BROUGHT);
+        order.verify(containers).readContents(ACCOUNT, BACKEND_ID, "root", "analytics", safety.get(), "root");
+        order.verify(containers).resetUserSchemas(ACCOUNT, BACKEND_ID, "root", "analytics", broughtRoles);
+        order.verify(containers).replaceData(ACCOUNT, BACKEND_ID, "root", "analytics", FORMER);
+        order.verifyNoMoreInteractions();
+    }
+
+    @Test
+    void aRestoreIsNotedFromBeforeTheContentsGoUntilTheSnapshotIsComplete() {
+        Path note = noteRestores();
+        doAnswer(invocation -> {
+            assertTrue(Files.exists(note));
+            return null;
+        }).when(containers).resetUserSchemas(ACCOUNT, BACKEND_ID, "root", "analytics", List.of());
+        when(containers.replaceData(ACCOUNT, BACKEND_ID, "root", "analytics", BROUGHT)).thenAnswer(invocation -> {
+            assertTrue(Files.exists(note));
+            assertEquals(note.getParent(), safety.get().getParent());
+            return List.of();
+        });
+
+        restore(() -> assertFalse(Files.exists(note)));
+
+        verify(containers).replaceData(ACCOUNT, BACKEND_ID, "root", "analytics", BROUGHT);
+        assertFalse(Files.exists(safety.get()));
+    }
+
+    @Test
+    void aFailureAfterTheReplayIsNotedAgainWhileTheContentsComeBack() {
+        Path note = noteRestores();
+        when(containers.replaceData(ACCOUNT, BACKEND_ID, "root", "analytics", FORMER)).thenAnswer(invocation -> {
+            assertTrue(Files.exists(note));
+            return List.of();
+        });
+
+        assertThrows(IllegalStateException.class, () -> restore(() -> {
+            throw new IllegalStateException("no credentials");
+        }));
+
+        assertPutBack(List.of());
+        assertFalse(Files.exists(note));
+        assertFalse(Files.exists(safety.get()));
+    }
+
+    @Test
+    void theNoteNamesTheContentsOfThisRestoreAndNotOfAnEarlierOne() throws Exception {
+        Path note = noteRestores();
+        Files.createDirectories(note.getParent());
+        Files.writeString(note, "earlier.sql");
+        when(containers.replaceData(ACCOUNT, BACKEND_ID, "root", "analytics", BROUGHT)).thenAnswer(invocation -> {
+            assertEquals(safety.get().getFileName().toString(), Files.readString(note));
+            return List.of();
+        });
+
+        restore(() -> { });
+
+        verify(containers).replaceData(ACCOUNT, BACKEND_ID, "root", "analytics", BROUGHT);
+    }
+
+    @Test
+    void theContentsComeBackWhereThatCannotBeNoted() {
+        Path note = noteRestores();
+        IllegalStateException failure = new IllegalStateException("no credentials");
+
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> restore(() -> {
+            assertDoesNotThrow(() -> Files.delete(safety.get()));
+            assertDoesNotThrow(() -> Files.delete(note.getParent()));
+            throw failure;
+        })));
+
+        assertPutBack(List.of());
+        assertEquals(List.of(), List.of(failure.getSuppressed()));
+    }
+
+    /** Somebody may repair the database by hand then. */
+    @Test
+    void aStartLeavesAloneWhatCouldNotBePutBack() {
+        Path note = noteRestores();
+        when(containers.replaceData(eq(ACCOUNT), eq(BACKEND_ID), eq("root"), eq("analytics"), any()))
+                .thenThrow(new AwsException("InternalFailure", "bad dump", 500),
+                        new AwsException("InternalFailure", "no space left", 500));
+
+        assertThrows(AwsException.class, () -> restore(() -> { }));
+
+        assertFalse(Files.exists(note));
+        assertTrue(Files.exists(safety.get()));
+    }
+
+    @Test
+    void aStartPutsTheContentsBackThatAStopTookAwayBeforeAnybodyConnects() throws Exception {
+        Path note = stopWhileRestoring();
+
+        adopt();
+
+        InOrder order = inOrder(containers, proxies);
+        order.verify(containers).adoptOrStart(ACCOUNT, BACKEND_ID, "root", "Secret123", "analytics", "serverless");
+        order.verify(containers).readContents(ACCOUNT, BACKEND_ID, "root", "analytics", safety.get(), "root");
+        order.verify(containers).resetUserSchemas(ACCOUNT, BACKEND_ID, "root", "analytics", List.of());
+        order.verify(containers).replaceData(ACCOUNT, BACKEND_ID, "root", "analytics", FORMER);
+        order.verify(proxies).startProxy(eq(RELAY_KEY), eq(7100), any(), anyInt(), any(), any(), any(), any(),
+                any(PasswordValidator.class), any(), any(), any());
+        assertFalse(Files.exists(note));
+        assertFalse(Files.exists(safety.get()));
+    }
+
+    @Test
+    void aStartThatCannotPutThemBackLetsNobodyInAndKeepsThemForTheNext() throws Exception {
+        Path note = stopWhileRestoring();
+        when(containers.replaceData(ACCOUNT, BACKEND_ID, "root", "analytics", FORMER))
+                .thenThrow(new AwsException("InternalFailure", "no space left", 500));
+
+        assertThrows(AwsException.class, this::adopt);
+
+        verify(proxies, never()).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), any(), any(),
+                any(PasswordValidator.class), any(), any(), any());
+        verify(containers).rollbackStartup(ACCOUNT, BACKEND_ID);
+        assertTrue(Files.exists(note));
+        assertTrue(Files.exists(safety.get()));
+    }
+
+    @Test
+    void aStartTakesNothingAwayWhereTheFormerContentsCannotBeRead() throws Exception {
+        Path note = stopWhileRestoring();
+        AwsException failure = new AwsException("InternalFailure", "no such file", 500);
+        when(containers.readContents(ACCOUNT, BACKEND_ID, "root", "analytics", safety.get(), "root"))
+                .thenThrow(failure);
+
+        assertSame(failure, assertThrows(AwsException.class, this::adopt));
+
+        verify(containers, never()).resetUserSchemas(any(), any(), any(), any(), any());
+        assertTrue(Files.exists(note));
+        assertTrue(Files.exists(safety.get()));
+    }
+
+    @Test
+    void aNoteThatNamesAFileElsewhereIsNotFollowed() throws Exception {
+        Path note = stopWhileRestoring();
+        Files.writeString(note, "../elsewhere.sql");
+
+        assertThrows(RuntimeException.class, this::adopt);
+
+        verify(containers, never()).resetUserSchemas(any(), any(), any(), any(), any());
+        verify(proxies, never()).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), any(), any(),
+                any(PasswordValidator.class), any(), any(), any());
+    }
+
+    @Test
+    void theContentsOfADeletedWorkgroupGoWithIt() throws Exception {
+        Path note = stopWhileRestoring();
+
+        runtime.forgetInterruptedRestore(ACCOUNT, REGION, "my-wg");
+
+        assertFalse(Files.exists(note));
+        assertFalse(Files.exists(safety.get()));
+    }
+
+    private Path noteRestores() {
+        Path note = restores.resolve("workgroup-id").resolve("running");
+        runtime.restoreNotes((accountId, region, workgroupName) ->
+                ACCOUNT.equals(accountId) && REGION.equals(region) && "my-wg".equals(workgroupName) ? note : null);
+        return note;
+    }
+
+    /** Leaves the files as they are while the replay runs, and no call of it on record. */
+    private Path stopWhileRestoring() throws IOException {
+        Path note = noteRestores();
+        AtomicReference<String> written = new AtomicReference<>();
+        when(containers.replaceData(ACCOUNT, BACKEND_ID, "root", "analytics", BROUGHT)).thenAnswer(invocation -> {
+            written.set(Files.readString(note));
+            return List.of();
+        });
+        restore(() -> { });
+        Files.writeString(note, written.get());
+        Files.createFile(safety.get());
+        clearInvocations(containers);
+        when(containers.adoptOrStart(ACCOUNT, BACKEND_ID, "root", "Secret123", "analytics", "serverless"))
+                .thenReturn(handle());
+        return note;
+    }
+
+    private void adopt() {
+        runtime.start(ACCOUNT, REGION, "my-wg", "root", "Secret123", "analytics", ENDPOINT, true, Optional::empty,
+                WORKGROUP_ARN);
+    }
+
+    private void restore(Runnable afterRestore) {
+        runtime.restoreSnapshot(ACCOUNT, REGION, "my-wg", "root", "analytics", DUMP, "dumper", afterRestore);
     }
 
     @Test

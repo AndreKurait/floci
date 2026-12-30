@@ -2667,7 +2667,7 @@ class CognitoIntegrationTest {
     @Order(63)
     void listResourceServersKeepsPoolsWhoseIdsShareAPrefixApart() throws Exception {
         String pinnedId = "us-east-1_pagedprefix";
-        String prefixedId = pinnedId + "::other";
+        String prefixedId = pinnedId + "other";
         for (String id : List.of(pinnedId, prefixedId)) {
             cognitoJson("CreateUserPool", """
                     { "PoolName": "PrefixPool", "UserPoolTags": {"floci:override-id": "%s"} }

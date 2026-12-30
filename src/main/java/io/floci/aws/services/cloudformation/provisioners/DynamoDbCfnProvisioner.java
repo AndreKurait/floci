@@ -55,6 +55,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
@@ -492,12 +493,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         DynamoDbCfnTableShape.Shape newShape = new DynamoDbCfnTableShape.Shape(onDemand, tableThroughput.capacity(),
                 attrDefs, gsis, vectorIndexes);
         boolean throughputPending = false;
-        String importArn = null;
+        JsonNode started = null;
         boolean own = ctx.reusesPriorEntity(tableName);
         // An update finds its table here. CreateTable is not asked whether it exists: it checks the keys first, and a
         // table made before Floci checked their order may have them in another one.
         TableDefinition table = own ? describeOrNull(scope, tableName) : null;
-        boolean created = false;
+        TableDefinition made = null;
         boolean asksForReplicas = globalTable && access.enforces();
         TableDefinition standing = asksForReplicas ? table : null;
         if (standing != null) {
@@ -522,14 +523,14 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                         throw new AwsException("ValidationException",
                                 "A table imported from S3 cannot be created with local secondary indexes.", 400);
                     }
-                    importArn = tableImport.start(scope, importSource,
+                    started = tableImport.start(scope, importSource,
                             DynamoDbCfnTableShape.creationParameters(tableName, keySchema, newShape));
-                    table = dynamoDb.tables().describeTable(scope, tableName);
+                    table = identified(tableName, started);
                     throughputPending = true;
                 } else if (!vectorIndexes.isEmpty()) {
-                    callDynamoDb(scope, "CreateTable",
-                            DynamoDbCfnTableShape.createTableRequest(tableName, keySchema, newShape, lsis));
-                    table = tableShape.awaitActive(scope, tableName);
+                    table = identified(tableName, callDynamoDb(scope, "CreateTable",
+                            DynamoDbCfnTableShape.createTableRequest(tableName, keySchema, newShape, lsis))
+                            .path("TableDescription"));
                     throughputPending = true;
                 } else if (throughputDeclared) {
                     table = dynamoDb.tables().createTable(scope, tableName, keySchema, attrDefs, onDemand,
@@ -540,7 +541,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                             : dynamoDb.tables().createTable(scope, tableName, keySchema, attrDefs, null, null, gsis,
                                     lsis);
                 }
-                created = true;
+                made = table;
             } catch (AwsException e) {
                 if (!"ResourceInUseException".equals(e.getErrorCode())) {
                     throw e;
@@ -549,9 +550,18 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
         }
 
+        TableDefinition createdTable = made;
+        boolean created = createdTable != null;
+        BooleanSupplier gone = () -> dynamoDb.tables().hasGone(scope, createdTable);
         try {
-            if (importArn != null) {
-                tableImport.await(scope, importArn);
+            if (started != null) {
+                tableImport.await(scope, JsonNodes.asText(started.path("ImportArn")));
+            } else if (throughputPending) {
+                tableShape.awaitActive(scope, tableName);
+            }
+            // The calls below go to whatever has the name by then, and the clean-up is to take this one alone.
+            if (created) {
+                CfnRollback.requireThere(r.getResourceType(), tableName, gone);
             }
             // The requests above carry no warm throughput of the table.
             if (throughputPending) {
@@ -744,6 +754,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             // starts from the previous attributes, so the stale entry has to be removed rather than
             // merely left unwritten.
             publishStreamArn(r, table);
+            if (created) {
+                CfnRollback.requireThere(r.getResourceType(), tableName, gone);
+            }
             // The table the prior physical id named is deleted once the update commits, and the new
             // one is removed if the update rolls back.
             ReplacementCleanup.record(r, ctx, attributesBefore, replaces);
@@ -754,9 +767,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             // DeletionPolicy Retain does not keep it: AWS validates the tags and the stream inside
             // CreateTable, so on AWS such a failure leaves no table to retain.
             if (created) {
-                CfnRollback.removeCreated(r, ctx, tableName, failure, () -> CfnDeletes.safeDelete("DynamoDB table",
-                        tableName, () -> dynamoDb.tables().deleteTable(scope, tableName),
-                        "ResourceNotFoundException"));
+                CfnRollback.removeCreated(r, ctx, tableName, failure, gone,
+                        () -> dynamoDb.tables().deleteCreated(scope, createdTable));
             }
             throw failure;
         }
@@ -1045,9 +1057,17 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         return capacity == null && warm == null ? null : new ThroughputSpec(capacity, warm);
     }
 
-    private void callDynamoDb(Scope scope, String action, ObjectNode request) {
+    /** What tells the table that the answer to its create describes from another one of the name. */
+    private static TableDefinition identified(String tableName, JsonNode description) {
+        TableDefinition table = new TableDefinition();
+        table.setTableName(tableName);
+        table.setTableId(JsonNodes.asText(description.path("TableId")));
+        return table;
+    }
+
+    private JsonNode callDynamoDb(Scope scope, String action, ObjectNode request) {
         try {
-            operations.execute(new Call(scope, Api.DYNAMODB, action, request)).successBody();
+            return operations.execute(new Call(scope, Api.DYNAMODB, action, request)).successBody();
         } catch (RuntimeException failure) {
             throw failure;
         } catch (Exception failure) {

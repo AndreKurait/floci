@@ -56,7 +56,7 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 | [Step Functions](step-functions.md) | `POST /` + `X-Amz-Target: AmazonStatesService.*` | JSON 1.1 | 34 |
 | [SWF](swf.md) | `POST /` + `X-Amz-Target: SimpleWorkflowService.*` | JSON 1.0 | 39 |
 | [CloudFormation](cloudformation.md) | `POST /` with `Action=` param | Query | 48 |
-| [Cloud Control API](cloudcontrol.md) | `POST /` + `X-Amz-Target: CloudApiService.*` | JSON 1.1 | 7 |
+| [Cloud Control API](cloudcontrol.md) | `POST /` + `X-Amz-Target: CloudApiService.*` | JSON 1.1 | 8 |
 | [EventBridge](eventbridge.md) | `POST /` + `X-Amz-Target: AmazonEventBridge.*` | JSON 1.1 | 41 |
 | [EventBridge V2](eventbridgev2.md) | `POST /service/AWSEventsV2/operation/*` | Smithy RPC v2 CBOR | 26 |
 | [EventBridge Scheduler](scheduler.md) | `/schedules/*`, `/schedule-groups/*`, `/tags/*` | REST JSON | 12 |
@@ -68,7 +68,7 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 | [CloudWatch RUM](rum.md) | `/appmonitor`, `/appmonitor/{name}`, `/appmonitor/{name}/data`, `/appmonitor/{name}/policy`, `/appmonitors`, `/appmonitors/{id}/`, `/rummetrics/{name}/metrics`, `/rummetrics/{name}/metricsdestination`, `/tags/*` | REST JSON | 20 |
 | [X-Ray](xray.md) | `/TraceSegments`, `/Traces`, `/TraceSummaries`, `/ServiceGraph`, `/TraceGraph`, `/Groups`, `/CreateGroup`, `/EncryptionConfig`, `/PutResourcePolicy`, `/GetSamplingRules`, `/CreateSamplingRule`, `/SamplingTargets`, `/TelemetryRecords`, `/TagResource`, `/UntagResource`, `/ListTagsForResource` | REST JSON | 24 |
 | [GuardDuty](guardduty.md) | `/detector`, `/detector/{detectorId}`, `/detector/{detectorId}/admin`, `/admin/*`, `/tags/*` | REST JSON | 50 |
-| [AWS Account Management](account.md) | `/putAlternateContact`, `/getAlternateContact`, `/deleteAlternateContact`, `/putContactInformation`, `/getContactInformation`, `/sendPhoneNumberVerification`, `/verifyPhoneNumber`, `/getAccountInformation`, `/putAccountName`, `/listRegions`, `/getRegionOptStatus`, `/enableRegion`, `/disableRegion`, `/getPrimaryEmail`, `/startPrimaryEmailUpdate`, `/acceptPrimaryEmailUpdate`, `/getPrimaryEmailUpdateStatus`, `/getGovCloudAccountInformation` | REST JSON | 18 |
+| [AWS Account Management](account.md) | `/putAlternateContact`, `/getAlternateContact`, `/deleteAlternateContact`, `/putContactInformation`, `/getContactInformation`, `/sendPhoneNumberVerification`, `/verifyPhoneNumber`, `/getAccountInformation`, `/putAccountName`, `/listRegions`, `/getRegionOptStatus`, `/enableRegion`, `/disableRegion`, `/getPrimaryEmail`, `/startPrimaryEmailUpdate`, `/acceptPrimaryEmailUpdate`, `/getPrimaryEmailUpdateStatus`, `/getGovCloudAccountInformation`, `/putMpaConfiguration`, `/getMpaConfiguration`, `/deleteMpaConfiguration` | REST JSON | 21 |
 | [IAM Access Analyzer](access-analyzer.md) | `/analyzer`, `/analyzer/{name}`, `/analyzer/{name}/archive-rule`, `/policy/validation`, `/tags/{arn}` | REST JSON | 13 |
 | [IAM Identity Center (SSO Admin)](ssoadmin.md) | `POST /` + `X-Amz-Target: SWBExternalService.*` | JSON 1.1 | 79 |
 | [IAM Identity Center OIDC](ssooidc.md) | `/client/register`, `/device_authorization`, `/token`, `/token?aws_iam=t`, `/authorize`, `/device` | REST JSON | 4 |

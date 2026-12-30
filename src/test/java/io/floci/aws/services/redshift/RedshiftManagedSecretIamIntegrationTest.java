@@ -339,7 +339,7 @@ class RedshiftManagedSecretIamIntegrationTest {
 
         allow();
         assertRefused("AccessDeniedException", 403, DELETE_SECRET, restore);
-        verify(runtime, never()).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
+        verify(runtime, never()).restoreSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
         assertEquals(secret, namespace().adminPasswordSecretArn());
 
         allow(statement("Allow", DELETE_SECRET, secret));
@@ -356,7 +356,7 @@ class RedshiftManagedSecretIamIntegrationTest {
 
         allow(allowEach(SECRET_ACTIONS, REDSHIFT_SECRETS));
         assertRefused("AccessDeniedException", 403, GET_RANDOM_PASSWORD, restore);
-        verify(runtime, never()).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
+        verify(runtime, never()).restoreSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
         assertNull(namespace().adminPasswordSecretArn());
         assertTrue(storedSecrets().isEmpty());
 
@@ -370,7 +370,7 @@ class RedshiftManagedSecretIamIntegrationTest {
         clearInvocations(runtime);
         allow(statement("Deny", UPDATE_SECRET, secret), STORE);
         assertRefused("AccessDeniedException", 403, UPDATE_SECRET, restore);
-        verify(runtime, never()).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
+        verify(runtime, never()).restoreSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
         assertEquals(first, value(secret));
 
         allow(statement("Allow", UPDATE_SECRET, secret));
@@ -394,9 +394,9 @@ class RedshiftManagedSecretIamIntegrationTest {
             doAnswer(dump -> Files.writeString(dump.getArgument(5), "SELECT 1;")).when(mock)
                     .takeSnapshot(any(), any(), any(), any(), any(), any());
             doAnswer(replay -> {
-                replay.<Runnable>getArgument(6).run();
+                replay.<Runnable>getArgument(7).run();
                 return null;
-            }).when(mock).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
+            }).when(mock).restoreSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
         });
         serverlessRoot.createWorkgroup(request -> request.workgroupName(id).namespaceName(id));
         serverlessRoot.createSnapshot(request -> request.snapshotName(id).namespaceName(id));

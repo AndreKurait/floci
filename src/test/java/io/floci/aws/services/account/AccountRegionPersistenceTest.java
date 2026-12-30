@@ -170,8 +170,9 @@ class AccountRegionPersistenceTest {
 
     private AccountRegionService service(StorageFactory factory) {
         return new AccountRegionService(new AccountRegions(factory, clock), new AccountService(factory,
-                mock(OrganizationsService.class), mock(SnsService.class), mock(SesService.class), clock), regions,
-                mock(AccountEventPublisher.class), clock, (task, delayMillis) -> { });
+                mock(OrganizationsService.class), mock(SnsService.class), mock(SesService.class),
+                mock(MpaConfigurationService.class), clock), regions, mock(AccountEventPublisher.class), clock,
+                (task, delayMillis) -> { });
     }
 
     private Map<String, AccountRegionTransition> snapshot(StorageFactory factory) {

@@ -24,6 +24,9 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ExecInput;
+import io.floci.aws.services.redshift.RedshiftDbIdentityProvisioner;
+import io.floci.aws.services.redshift.TempGroupGrantTracker;
+import io.floci.aws.services.redshift.TempRolePasswordTracker;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
@@ -47,6 +50,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -264,11 +269,14 @@ class RedshiftContainerManagerTest {
                 lifecycleManager,
                 logStreamer,
                 containerDetector,
+                NOBODY_SIGNED_IN,
                 config
         );
     }
 
     private static final String ACCOUNT_ID = "111111111111";
+    private static final RedshiftDbIdentityProvisioner NOBODY_SIGNED_IN = new RedshiftDbIdentityProvisioner(
+            new TempGroupGrantTracker(), new TempRolePasswordTracker());
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -279,7 +287,7 @@ class RedshiftContainerManagerTest {
         when(config.docker().logMaxFile()).thenReturn("3");
         ContainerBuilder realBuilder = new ContainerBuilder(config, mock(DockerHostResolver.class), null);
         RedshiftContainerManager realManager = new RedshiftContainerManager(
-                realBuilder, lifecycleManager, logStreamer, containerDetector, config);
+                realBuilder, lifecycleManager, logStreamer, containerDetector, NOBODY_SIGNED_IN, config);
         when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(
                 new ContainerInfo("cont-123", Map.of(5432, new EndpointInfo("localhost", 5432))));
 
@@ -413,7 +421,7 @@ class RedshiftContainerManagerTest {
         String name = "floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster";
         DockerClient docker = SharedDaemon.holdingAnotherFlocis(name, "redshift");
         RedshiftContainerManager onSharedDaemon = new RedshiftContainerManager(containerBuilder,
-                SharedDaemon.lifecycleOn(docker), logStreamer, containerDetector, config);
+                SharedDaemon.lifecycleOn(docker), logStreamer, containerDetector, NOBODY_SIGNED_IN, config);
 
         SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.stop(ACCOUNT_ID, "test-cluster"));
         SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.stopForReset(ACCOUNT_ID, "test-cluster"));
@@ -440,8 +448,9 @@ class RedshiftContainerManagerTest {
         verify(specBuilder, never()).withDynamicPort(5432);
     }
 
-    @Test
-    void takeSnapshotSuccess() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"no file", "rw-r--r--", "rw-------"})
+    void takeSnapshotSuccess(String before) throws Exception {
         ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
         when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
         ContainerInfo info = new ContainerInfo("cont-123", Map.of(5432, new EndpointInfo("localhost", 5432)));
@@ -452,27 +461,9 @@ class RedshiftContainerManagerTest {
         assertEquals("cont-123", handle.getContainerId());
         assertTrue(manager.getContainer(ACCOUNT_ID, "test-cluster").isPresent());
 
-        // Mock docker exec for pg_dump
-        ExecCreateCmd createCmd = mock(ExecCreateCmd.class, Mockito.RETURNS_SELF);
-        ExecCreateCmdResponse createResponse = mock(ExecCreateCmdResponse.class);
-        when(createResponse.getId()).thenReturn("exec-1");
-        when(createCmd.exec()).thenReturn(createResponse);
-        when(dockerClient.execCreateCmd("cont-123")).thenReturn(createCmd);
-
-        ExecStartCmd startCmd = mock(ExecStartCmd.class);
-        when(startCmd.exec(any())).thenAnswer(invocation -> {
-            @SuppressWarnings("unchecked")
-            ResultCallback.Adapter<Frame> adapter = invocation.getArgument(0);
-            adapter.onComplete();
-            return adapter;
-        });
-        when(dockerClient.execStartCmd("exec-1")).thenReturn(startCmd);
-
-        InspectExecCmd inspectCmd = mock(InspectExecCmd.class);
-        InspectExecResponse inspectResponse = mock(InspectExecResponse.class);
-        when(inspectResponse.getExitCodeLong()).thenReturn(0L);
-        when(inspectCmd.exec()).thenReturn(inspectResponse);
-        when(dockerClient.inspectExecCmd("exec-1")).thenReturn(inspectCmd);
+        String users = "CREATE ROLE admin;\nCREATE ROLE \"caf\u00e9\";\n";
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, "cont-123", 0,
+                Base64.getMimeEncoder().encodeToString(users.getBytes(StandardCharsets.UTF_8)) + "\n", "");
 
         // mock copyArchiveFromContainerCmd
         CopyArchiveFromContainerCmd copyCmd = mock(CopyArchiveFromContainerCmd.class, Mockito.RETURNS_SELF);
@@ -489,14 +480,47 @@ class RedshiftContainerManagerTest {
         when(dockerClient.copyArchiveFromContainerCmd("cont-123", "/tmp/dump.sql")).thenReturn(copyCmd);
 
         Path tempFile = Files.createTempFile("test-take-snapshot", ".sql");
+        if (before.startsWith("rw")) {
+            Files.writeString(tempFile, "a longer text than the dump that takes its place ".repeat(20));
+            Files.setPosixFilePermissions(tempFile, PosixFilePermissions.fromString(before));
+        } else {
+            Files.delete(tempFile);
+        }
         try {
-            manager.takeSnapshot(ACCOUNT_ID, "test-cluster", "admin", "dev",tempFile);
-            String dump = Files.readString(tempFile);
-            assertTrue(dump.contains("PostgreSQL dump"));
-            assertTrue(dump.contains("CREATE TABLE foo"));
+            manager.takeSnapshot(ACCOUNT_ID, "test-cluster", "admin", "dev", tempFile);
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(tempFile)),
+                    "a dump has the password hashes of the users");
+            String dump = Files.readString(tempFile, StandardCharsets.ISO_8859_1);
+            assertTrue(dump.endsWith("\n-- PostgreSQL dump\nCREATE TABLE foo (id int);\n"), dump);
+            assertEquals(1, dump.lines().filter(line -> line.startsWith("-- Floci: ")).count());
+            DumpedRoles dumped = DumpedRoles.of(dump, null);
+            assertEquals("admin", dumped.superuser());
+            assertEquals(users, new String(dumped.roles().getBytes(StandardCharsets.ISO_8859_1),
+                    StandardCharsets.UTF_8));
+            assertEquals("-- PostgreSQL dump\nCREATE TABLE foo (id int);\n", dumped.dump());
+            assertEquals("pg_dump", commands.getFirst().getFirst());
+            assertTrue(commands.getLast().get(2).contains("pg_dumpall"), commands.toString());
         } finally {
             Files.deleteIfExists(tempFile);
         }
+    }
+
+    /** Without its users nobody could restore it as it was. */
+    @Test
+    void takeSnapshotFailsWhenTheUsersCannotBeDumped() {
+        when(containerBuilder.newContainer(anyString()))
+                .thenReturn(mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF));
+        when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(
+                new ContainerInfo("cont-123", Map.of(5432, new EndpointInfo("localhost", 5432))));
+        manager.start(ACCOUNT_ID, "test-cluster", "admin", "pass");
+        ContainerExecStubs.completeEveryExec(dockerClient, "cont-123", List.of(0L, 1L), "", "pg_dumpall: error: no");
+
+        AwsException ex = assertThrows(AwsException.class, () ->
+                manager.takeSnapshot(ACCOUNT_ID, "test-cluster", "admin", "dev", Path.of("dummy.sql")));
+
+        assertEquals("InternalFailure", ex.getErrorCode());
+        assertTrue(ex.getMessage().endsWith("pg_dumpall: error: no"), ex.getMessage());
+        assertFalse(Files.exists(Path.of("dummy.sql")));
     }
 
     @Test

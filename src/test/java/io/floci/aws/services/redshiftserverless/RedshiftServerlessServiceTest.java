@@ -127,9 +127,9 @@ class RedshiftServerlessServiceTest {
         when(endpoints.allocate()).thenAnswer(invocation -> new Endpoint("localhost", nextPort++));
         runtime = mock(RedshiftServerlessRuntime.class);
         doAnswer(invocation -> {
-            invocation.getArgument(6, Runnable.class).run();
+            invocation.getArgument(7, Runnable.class).run();
             return null;
-        }).when(runtime).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
+        }).when(runtime).restoreSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
         when(runtime.generatePassword()).thenReturn("Generated123");
         when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
                 any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
@@ -262,7 +262,7 @@ class RedshiftServerlessServiceTest {
             assertTrue(release.await(10, TimeUnit.SECONDS));
             assertTrue(Files.exists(invocation.getArgument(5, Path.class)));
             return null;
-        }).when(runtime).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
+        }).when(runtime).restoreSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
             Future<?> restore = executor.submit(() -> service.restoreFromSnapshot(
@@ -909,6 +909,30 @@ class RedshiftServerlessServiceTest {
 
         verify(runtime).stop(ACCOUNT_ID, REGION, "persist-wg");
         verify(endpoints).release(any(Endpoint.class));
+    }
+
+    /** Another workgroup of the name would get the contents of this one at the next start. */
+    @Test
+    void theNoteOfARestoreIsTheWorkgroupsOwnAndGoesWithIt() {
+        ArgumentCaptor<RedshiftServerlessRuntime.RestoreNotes> notes =
+                ArgumentCaptor.forClass(RedshiftServerlessRuntime.RestoreNotes.class);
+        service.registerWorkgroupVpcs();
+        verify(runtime).restoreNotes(notes.capture());
+        create("note-ns");
+        createWorkgroup("note-wg", "note-ns");
+        Path first = notes.getValue().of(ACCOUNT_ID, REGION, "note-wg");
+
+        doAnswer(invocation -> {
+            assertEquals(first, notes.getValue().of(ACCOUNT_ID, REGION, "note-wg"));
+            return null;
+        }).when(runtime).forgetInterruptedRestore(ACCOUNT_ID, REGION, "note-wg");
+        service.deleteWorkgroup("note-wg", REGION);
+
+        verify(runtime).forgetInterruptedRestore(ACCOUNT_ID, REGION, "note-wg");
+        assertNull(notes.getValue().of(ACCOUNT_ID, REGION, "note-wg"));
+        createWorkgroup("note-wg", "note-ns");
+        assertNotEquals(first, notes.getValue().of(ACCOUNT_ID, REGION, "note-wg"));
+        assertNull(notes.getValue().of("999999999999", REGION, "note-wg"));
     }
 
     @Test
@@ -1561,7 +1585,7 @@ class RedshiftServerlessServiceTest {
         assertEquals("their-snap", restored.snapshot().getSnapshotName());
         assertEquals(owner, restored.snapshot().getOwnerAccount());
         verify(runtime).restoreSnapshot(eq(ACCOUNT_ID), eq(REGION), eq("shared-wg"), any(), any(), eq(ownerDump),
-                any());
+                any(), any());
     }
 
     @Test
@@ -1733,7 +1757,7 @@ class RedshiftServerlessServiceTest {
         assertTrue(Files.exists(Path.of(snapshot.getSqlDump())));
         service.restoreFromSnapshot("dump-ns", "dump-wg", "dump-snap", null, REGION);
         verify(runtime).restoreSnapshot(eq(ACCOUNT_ID), eq(REGION), eq("dump-wg"), any(), eq("dev"),
-                eq(Path.of(snapshot.getSqlDump())), any(Runnable.class));
+                eq(Path.of(snapshot.getSqlDump())), eq("admin"), any(Runnable.class));
 
         service.deleteSnapshot("dump-snap", REGION);
         assertFalse(Files.exists(Path.of(snapshot.getSqlDump())));
@@ -1753,7 +1777,7 @@ class RedshiftServerlessServiceTest {
         AwsException missing = assertThrows(AwsException.class,
                 () -> service.restoreFromSnapshot("gone-ns", "gone-wg", "gone-snap", null, REGION));
         assertEquals("InternalServerException", missing.getErrorCode());
-        verify(runtime, never()).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
+        verify(runtime, never()).restoreSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1770,7 +1794,7 @@ class RedshiftServerlessServiceTest {
 
         assertNull(snapshot.getSqlDump());
         verify(runtime, never()).takeSnapshot(any(), any(), any(), any(), any(), any());
-        verify(runtime, never()).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
+        verify(runtime, never()).restoreSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test

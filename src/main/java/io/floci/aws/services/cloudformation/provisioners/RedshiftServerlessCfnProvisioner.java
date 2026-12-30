@@ -349,8 +349,8 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
                 putResourcePolicy(made, resourcePolicy);
                 service.requireCreated(made, ctx.region());
             } catch (RuntimeException failure) {
-                CfnRollback.removeCreated(r, ctx, name, failure, () -> service.deleteCreated(made, ctx.region(),
-                        operationCaller.caller(ctx.region())));
+                CfnRollback.removeCreated(r, ctx, name, failure, () -> service.hasGone(made, ctx.region()),
+                        () -> service.deleteCreated(made, ctx.region(), operationCaller.caller(ctx.region())));
                 throw failure;
             }
             namespace = made;
@@ -651,7 +651,7 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             service.restoreCreated(workgroup, region, () -> restoreFrom(source, workgroup, region));
         } catch (RuntimeException e) {
             CfnRollback.removeCreated(r, ctx, workgroup.getWorkgroupName(), e,
-                    () -> service.deleteCreated(workgroup, region));
+                    () -> service.hasGone(workgroup, region), () -> service.deleteCreated(workgroup, region));
             throw e;
         }
     }

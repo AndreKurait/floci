@@ -149,6 +149,21 @@ class CloudFormationNeptuneIntegrationTest {
         assertUpgrade("1.3.2.1", "DUAL", "default.neptune1.3");
     }
 
+    /** A parameter gives its text for the boolean that the cluster was made with. */
+    @Test
+    void aClusterStaysWhereAParameterSaysThatItIsEncrypted() {
+        String template = """
+                {"Parameters": {"Encrypted": {"Type": "String", "Default": "true"}},
+                 "Resources": {"Cluster": {"Type": "AWS::Neptune::DBCluster",
+                  "Properties": {"StorageEncrypted": %s, "BackupRetentionPeriod": %s}}},
+                 "Outputs": {"ResourceId": {"Value": {"Fn::GetAtt": ["Cluster", "ClusterResourceId"]}}}}""";
+        Stack created = stack.create(template.formatted("true", "1"));
+
+        Stack updated = stack.update(template.formatted("{\"Ref\": \"Encrypted\"}", "2"), "UPDATE_COMPLETE");
+
+        assertEquals(output(created, "ResourceId"), output(updated, "ResourceId"));
+    }
+
     private void assertUpgrade(String engineVersion, String networkType, String instanceGroup) {
         DBCluster cluster = cluster();
         assertEquals(engineVersion, cluster.engineVersion());

@@ -1545,7 +1545,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             }
         } catch (RuntimeException refusal) {
             if (made != null) {
-                CfnRollback.removeCreated(r, ctx, id, refusal, () -> rdsService.deleteCreated(made));
+                CfnRollback.removeCreated(r, ctx, id, refusal, () -> rdsService.hasGone(made),
+                        () -> rdsService.deleteCreated(made));
             }
             throw refusal;
         }
@@ -1711,7 +1712,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             rdsService.requireCreated(copy);
             return changed;
         } catch (RuntimeException refusal) {
-            CfnRollback.removeCreated(r, ctx, id, refusal, () -> rdsService.deleteCreated(copy));
+            CfnRollback.removeCreated(r, ctx, id, refusal, () -> rdsService.hasGone(copy),
+                    () -> rdsService.deleteCreated(copy));
             throw refusal;
         }
     }
@@ -2657,7 +2659,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 restoreFailedClusterUpdate(r, stateBefore, passwordReference, ctx, region, id, roleChanges);
             } else if (made != null) {
                 DbCluster refused = made;
-                CfnRollback.removeCreated(r, ctx, id, e, () -> rdsService.deleteCreated(refused));
+                CfnRollback.removeCreated(r, ctx, id, e, () -> rdsService.hasGone(refused),
+                        () -> rdsService.deleteCreated(refused));
             }
             throw e;
         }
@@ -2889,7 +2892,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             rdsService.requireCreated(copy);
             return changed;
         } catch (RuntimeException refusal) {
-            CfnRollback.removeCreated(r, ctx, id, refusal, () -> rdsService.deleteCreated(copy));
+            CfnRollback.removeCreated(r, ctx, id, refusal, () -> rdsService.hasGone(copy),
+                    () -> rdsService.deleteCreated(copy));
             throw refusal;
         }
     }

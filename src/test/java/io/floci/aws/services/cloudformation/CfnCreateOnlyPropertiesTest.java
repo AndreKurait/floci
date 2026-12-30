@@ -101,6 +101,23 @@ class CfnCreateOnlyPropertiesTest {
         assertFalse(changed(type, inPlace));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            true  | "true"  | false
+            "true" | true   | false
+            true  | "false" | true
+            true  | "yes"   | true
+            false | 0       | true
+            6379  | "6379"  | false
+            6379  | "6380"  | true
+            """)
+    void aNumberOrABooleanAndItsTextAreOneValue(String before, String now, boolean replaced) throws IOException {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        String properties = "{\"Port\":%s}";
+        assertEquals(replaced, CfnCreateOnlyProperties.createOnlyValueChanged("AWS::ElastiCache::ReplicationGroup",
+                mapper.readTree(properties.formatted(before)), mapper.readTree(properties.formatted(now))));
+    }
+
     private static boolean changed(String type, String properties) throws IOException {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         return CfnCreateOnlyProperties.createOnlyValueChanged(type,

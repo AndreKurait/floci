@@ -353,6 +353,39 @@ class RedshiftServiceTest {
         assertTrue(service.reserveProxyPort(7107));
     }
 
+    /** Its data may be a part of what the snapshot holds. */
+    @ParameterizedTest
+    @ValueSource(strings = {"creating", "failed"})
+    void anUnfinishedClusterCannotRebootOrCreateSnapshot(String state) {
+        Cluster cluster = lifecycleCluster(state);
+
+        assertEquals("InvalidClusterState", assertThrows(AwsException.class,
+                () -> service.rebootCluster("warehouse")).getErrorCode());
+        assertEquals("InvalidClusterState", assertThrows(AwsException.class,
+                () -> service.createSnapshot("half-backup", "warehouse")).getErrorCode());
+
+        assertEquals(state, cluster.getClusterStatus());
+        verifyNoInteractions(cm, proxyManager);
+    }
+
+    @Test
+    void aCreationThatAStopInterruptedIsFailedAfterTheStart() {
+        Cluster cluster = lifecycleCluster("creating");
+        AccountAwareStorageBackend.AccountEntry<Cluster> entry =
+                new AccountAwareStorageBackend.AccountEntry<>("111111111111", "warehouse", cluster);
+        when(clusterBackend.scanAllAccountEntries(any())).thenReturn(List.of(entry));
+        when(clusterBackend.getForAccount("111111111111", "warehouse")).thenReturn(Optional.of(cluster));
+
+        service.onStart(null);
+
+        assertEquals("failed", cluster.getClusterStatus());
+        verify(clusterBackend).putForAccount("111111111111", "warehouse", cluster);
+        verifyNoInteractions(cm, proxyManager);
+        service.deleteCluster("warehouse");
+        verify(cm).stop("111111111111", "warehouse");
+        verify(clusterBackend).delete("warehouse");
+    }
+
     @Test
     void pausedClusterCannotRebootOrCreateSnapshot() {
         lifecycleCluster("paused");
@@ -3910,8 +3943,11 @@ class RedshiftServiceTest {
         assertEquals("localhost", cluster.getEndpoint().getAddress());
 
         // Restore must use the source cluster's actual password, not a hardcoded one
-        verify(cm).start("111111111111", "restored-cluster", "admin", "password123");
-        verify(cm).restoreSnapshot(eq("111111111111"), eq("restored-cluster"), eq("admin"), any(Path.class));
+        InOrder order = inOrder(cm, proxyManager);
+        order.verify(cm).start("111111111111", "restored-cluster", "admin", "password123");
+        order.verify(cm).restoreSnapshot(eq("111111111111"), eq("restored-cluster"), eq("admin"), any(Path.class));
+        order.verify(proxyManager).startProxy(eq("111111111111:restored-cluster"), anyInt(), eq("localhost"), eq(5432),
+                anyString(), eq("admin"), eq("password123"), eq("dev"), any(), anyList(), isNull(), any());
         verify(clusterBackend, times(2)).put(eq("restored-cluster"), any(Cluster.class));
         verify(clusterBackend, times(2)).flush();
     }

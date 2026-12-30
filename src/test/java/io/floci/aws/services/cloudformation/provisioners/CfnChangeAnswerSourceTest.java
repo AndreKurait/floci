@@ -28,8 +28,12 @@ class CfnChangeAnswerSourceTest {
 
     private static final Path PROVISIONERS = Path.of("src/main/java/io/floci/aws/services/cloudformation/provisioners");
 
-    /** Where an answer is made: the type that holds it, and the context that derives one when the engine gave none. */
-    private static final List<String> ANSWER_MAKERS = List.of("PropertyChanges.java", "ProvisionContext.java");
+    /**
+     * Where an answer is made: the type that holds it, the context that derives one when the engine gave none, and the
+     * dispatcher for an update of Cloud Control, which no stack's engine runs.
+     */
+    private static final List<String> ANSWER_MAKERS = List.of("PropertyChanges.java", "ProvisionContext.java",
+            "CfnResourceDispatcher.java");
 
     private static final Pattern EQUALS_CALL = Pattern.compile("\\bequals\\(");
 

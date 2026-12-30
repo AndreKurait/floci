@@ -15,6 +15,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.node.ArrayNode;
 
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
@@ -65,6 +66,13 @@ class CognitoClientSecretsIntegrationTest {
         first = created.extract().path("UserPoolClient.ClientSecret");
         firstId = send("ListUserPoolClientSecrets", ofTheClient("")).statusCode(200)
                 .extract().path("ClientSecrets[0].ClientSecretId");
+    }
+
+    private void createAClientWithoutASecret() {
+        client = send("CreateUserPoolClient", """
+                {"UserPoolId":"%s","ClientName":"app",
+                "ExplicitAuthFlows":["ALLOW_USER_PASSWORD_AUTH","ALLOW_REFRESH_TOKEN_AUTH"]}""".formatted(pool))
+                .statusCode(200).extract().path("UserPoolClient.ClientId");
     }
 
     /** A user who can sign in with {@link #PASSWORD}; returns the username in the user's tokens. */
@@ -230,14 +238,35 @@ class CognitoClientSecretsIntegrationTest {
     @ParameterizedTest
     @MethodSource("operationsOfAUsername")
     void aClientWithoutASecretTakesNoHash(String operation, String more, String unknownUser) {
-        String secret = first;
-        client = send("CreateUserPoolClient", "{\"UserPoolId\":\"" + pool + "\",\"ClientName\":\"app\"}")
-                .statusCode(200).extract().path("UserPoolClient.ClientId");
+        createAClientWithoutASecret();
 
-        send(operation, about("nobody", secretHash(client, secret, "nobody"), more)).statusCode(400)
-                .body("__type", equalTo("InvalidParameterException"))
-                .body("message", equalTo("App client " + client
-                        + " is not configured for secret but secret hash was received"));
+        hashNotNeeded(send(operation, about("nobody", secretHash(client, first, "nobody"), more)));
+    }
+
+    @Test
+    void aSignInThroughAClientWithoutASecretTakesNoHash() {
+        createAClientWithoutASecret();
+
+        hashNotNeeded(signIn(hash(first)));
+        String refreshToken = signIn(null).statusCode(200).extract().path("AuthenticationResult.RefreshToken");
+        for (String operation : List.of("InitiateAuth", "AdminInitiateAuth")) {
+            hashNotNeeded(refreshAuth(operation, "REFRESH_TOKEN_AUTH", refreshToken, hash(first)));
+            refreshAuth(operation, "REFRESH_TOKEN_AUTH", refreshToken, null).statusCode(200);
+        }
+    }
+
+    @Test
+    void aChallengeAnswerThroughAClientWithoutASecretTakesNoHash() {
+        createAClientWithoutASecret();
+        send("AdminSetUserPassword", """
+                {"UserPoolId":"%s","Username":"%s","Password":"%s","Permanent":false}"""
+                .formatted(pool, USER, PASSWORD)).statusCode(200);
+        String session = signIn(null).statusCode(200).body("ChallengeName", equalTo("NEW_PASSWORD_REQUIRED"))
+                .extract().path("Session");
+
+        hashNotNeeded(answerWithANewPassword(session, hash(first)));
+        answerWithANewPassword(session, null).statusCode(200)
+                .body("AuthenticationResult.AccessToken", notNullValue());
     }
 
     @Test
@@ -308,6 +337,13 @@ class CognitoClientSecretsIntegrationTest {
                 .formatted(client, refreshToken, member("ClientSecret", secret)));
     }
 
+    private ValidatableResponse answerWithANewPassword(String session, String hash) {
+        return send("RespondToAuthChallenge", """
+                {"ClientId":"%s","ChallengeName":"NEW_PASSWORD_REQUIRED","Session":"%s",
+                "ChallengeResponses":{"USERNAME":"%s","NEW_PASSWORD":"Changed1234!"%s}}"""
+                .formatted(client, session, USER, member("SECRET_HASH", hash)));
+    }
+
     private ValidatableResponse describe() {
         return send("DescribeUserPoolClient", ofTheClient("")).statusCode(200);
     }
@@ -334,14 +370,21 @@ class CognitoClientSecretsIntegrationTest {
     }
 
     private void hashMissing(ValidatableResponse response) {
-        response.statusCode(400).body("__type", equalTo("NotAuthorizedException"))
-                .body("message", equalTo("Client " + client
-                        + " is configured with secret but SECRET_HASH was not received"));
+        refused(response, "NotAuthorizedException",
+                "Client " + client + " is configured with secret but SECRET_HASH was not received");
     }
 
     private void hashRefused(ValidatableResponse response) {
-        response.statusCode(400).body("__type", equalTo("NotAuthorizedException"))
-                .body("message", equalTo("Unable to verify secret hash for client " + client));
+        refused(response, "NotAuthorizedException", "Unable to verify secret hash for client " + client);
+    }
+
+    private void hashNotNeeded(ValidatableResponse response) {
+        refused(response, "InvalidParameterException",
+                "App client " + client + " is not configured for secret but secret hash was received");
+    }
+
+    private static void refused(ValidatableResponse response, String code, String message) {
+        response.statusCode(400).body("__type", equalTo(code)).body("message", equalTo(message));
     }
 
     private static String member(String name, String value) {

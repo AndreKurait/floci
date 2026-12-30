@@ -38,6 +38,11 @@ public class SsmServiceSettingCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     @Override
+    public boolean writesOverExisting(String resourceType) {
+        return TYPE.equals(resourceType);
+    }
+
+    @Override
     public boolean requiresItsRequests(String resourceType) {
         return true;
     }

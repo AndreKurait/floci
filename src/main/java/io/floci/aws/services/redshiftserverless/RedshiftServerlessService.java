@@ -244,6 +244,14 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
     @PostConstruct
     void registerWorkgroupVpcs() {
         runtime.workgroupVpcs(this::workgroupVpc);
+        runtime.restoreNotes(this::restoreNote);
+    }
+
+    /** Under the workgroup's ID, which no later workgroup of its name has. */
+    private Path restoreNote(String accountId, String region, String workgroupName) {
+        String id = workgroups.getForAccount(accountId, storageKey(region, workgroupName))
+                .map(Workgroup::getWorkgroupId).orElse(null);
+        return id == null ? null : dumpDir(accountId, region).resolve("restores").resolve(id).resolve("running");
     }
 
     /**
@@ -644,21 +652,22 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
      * may have deleted it meanwhile and made another one of its name.
      */
     public synchronized void deleteCreated(Namespace created, String region, Caller caller) {
-        if (isStored(created, region)) {
+        if (!hasGone(created, region)) {
             deleteNamespace(created.getNamespaceName(), region, caller);
         }
     }
 
-    /** Refuses to go on with a namespace that has gone since its create, whether or not another one has its name. */
+    /** Refuses to go on with a namespace that has gone since its create. */
     public void requireCreated(Namespace created, String region) {
-        if (!isStored(created, region)) {
+        if (hasGone(created, region)) {
             throw notFound(created.getNamespaceName());
         }
     }
 
-    private boolean isStored(Namespace created, String region) {
+    /** Whether {@code created} has gone since its create, whether or not another one has its name. */
+    public boolean hasGone(Namespace created, String region) {
         return namespaces.get(storageKey(region, created.getNamespaceName()))
-                .filter(stored -> created.getNamespaceId().equals(stored.getNamespaceId())).isPresent();
+                .filter(stored -> created.getNamespaceId().equals(stored.getNamespaceId())).isEmpty();
     }
 
     /** Deletes the namespace; with {@code caller} checked, the managed secret is deleted only if it may be. */
@@ -1321,8 +1330,11 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
             Path dump = trustedDump(snapshot, snapshotAccountId, region).filter(Files::exists).orElseThrow(() -> new AwsException(
                     "InternalServerException", "The data of snapshot " + snapshotName + " is no longer available.",
                     500));
+            // The snapshot has the name the admin user signs in with, and that of the backend's superuser is not known.
+            String dumpedBy = workgroup.getMasterUsername().equals(snapshot.getAdminUsername())
+                    ? workgroup.getMasterUsername() : null;
             runtime.restoreSnapshot(workgroups.accountId(), region, workgroupName, workgroup.getMasterUsername(),
-                    namespace.getDbName(), dump, restoreCredentials);
+                    namespace.getDbName(), dump, dumpedBy, restoreCredentials);
         } else {
             restoreCredentials.run();
         }
@@ -1604,7 +1616,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
 
     /** As {@link #deleteCreated(Namespace, String, Caller)}, for a workgroup. */
     public synchronized void deleteCreated(Workgroup created, String region) {
-        if (isStored(created, region)) {
+        if (!hasGone(created, region)) {
             deleteWorkgroup(created.getWorkgroupName(), region);
         }
     }
@@ -1614,15 +1626,16 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
      * is refused, whether or not another one has its name, and none takes its place meanwhile.
      */
     public synchronized void restoreCreated(Workgroup created, String region, Runnable restore) {
-        if (!isStored(created, region)) {
+        if (hasGone(created, region)) {
             throw workgroupNotFound(created.getWorkgroupName());
         }
         restore.run();
     }
 
-    private boolean isStored(Workgroup created, String region) {
+    /** As {@link #hasGone(Namespace, String)}, for a workgroup. */
+    public boolean hasGone(Workgroup created, String region) {
         return workgroups.get(storageKey(region, created.getWorkgroupName()))
-                .filter(stored -> created.getWorkgroupId().equals(stored.getWorkgroupId())).isPresent();
+                .filter(stored -> created.getWorkgroupId().equals(stored.getWorkgroupId())).isEmpty();
     }
 
     public synchronized Workgroup deleteWorkgroup(String workgroupName, String region) {
@@ -1636,6 +1649,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
             throw new AwsException("InternalServerException",
                     "Failed to stop workgroup " + workgroupName + "; it was not deleted", 500);
         }
+        runtime.forgetInterruptedRestore(workgroups.accountId(), region, workgroupName);
         workgroups.delete(storageKey(region, workgroupName));
         endpoints.release(deleted.getEndpoint());
         deleted.setStatus("DELETING");

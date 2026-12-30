@@ -640,10 +640,32 @@ A federated trust policy's `Condition` is read by the condition engine every oth
 `AssumeRole`'s is, so it takes every operator AWS gives, the set operators (`ForAllValues`,
 `ForAnyValue`), `...IfExists` and `Null` among them, with their usual reading of a key the request
 does not carry. Its context holds the assertion's claims under the Service Authorization Reference's
-`saml:` keys (`saml:aud`, `saml:sub`, `saml:iss`, `saml:namequalifier`), or the token's under its
+`saml:` keys, or the token's under its
 issuer's prefix, each read under that prefix alone, `sts:RoleSessionName`, the role's tags, the
 request tags, the source identity, and the request's global keys, those of its connection among them
 (`aws:SourceIp`, `aws:SecureTransport`, `aws:UserAgent`, `aws:referer`) and those of a signer left out.
+
+The assertion's keys are those the IAM User Guide lists for a SAML role's trust policy:
+
+| Key | Value |
+|---|---|
+| `saml:aud` | the recipient the assertion was accepted for, which the response returns as `Audience` |
+| `saml:iss`, `saml:sub` | its issuer and its subject |
+| `saml:sub_type` | the format of its name ID, returned as `SubjectType`: without the prefix `urn:oasis:names:tc:SAML:2.0:nameid-format:` where it has that one. No AWS page says what an assertion without a format gives, so the key is unknown to the trust policy then, and Floci returns `urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified`, which the session's requests carry |
+| `saml:doc` | `<account>/<name>` of the SAML provider |
+| `saml:namequalifier` | the hash of issuer, account and provider name, returned as `NameQualifier` |
+| `saml:edupersonaffiliation`, `saml:mail` and the others of an attribute | the values of the attribute the guide's tables map to the key, by its `Name`: `urn:oid:1.3.6.1.4.1.5923.1.1.1.1` for the first; one without a value gives no key |
+
+A key whose value the guide leaves open is unknown: a `Deny` that tests it applies, and an `Allow` that tests it does
+not. These are `saml:primaryGroupSID`, for which the guide names no attribute; a key two attributes of the assertion map
+to, of which "only one claim will be mapped"; a key the guide lists as holding one value
+(`saml:edupersonprincipalname`) where its attribute has several; and a key that an attribute outside the tables is
+spelled as, in its `Name` or its `FriendlyName`, or whose object identifier it is named by, such as
+`urn:oid:0.9.2342.19200300.100.1.3` for `saml:mail`. The session keeps `saml:sub`, `saml:sub_type` and
+`saml:namequalifier`, and its requests carry them in its own policies, in a resource's and in the trust policy of a role
+it assumes. `samlClaims` in the generated `iam-authorized-actions.json` gives all of this, from the pages vendored by
+`tools/aws/fetch_sts_saml_claim_keys.py`.
+
 The token's keys are those the IAM User Guide's Default mapping gives, which it says to "use ... if
 your IdP is not listed in the tab options": `<issuer>:sub`,
 `<issuer>:aud`, `<issuer>:oaud`, `<issuer>:amr` and `<issuer>:email`, each read from the claim the
@@ -652,7 +674,9 @@ accepted for, the one the response returns as `Audience`: its `azp` where it set
 will use the value in the azp claim as the aud claim", or else its `aud`, which lists a single
 audience where the token sets no `azp`, as the Service Authorization Reference types the key
 `String`, a single value. `<issuer>:oaud` is the token's `aud`, each audience its list names, whether
-or not the token sets `azp`, and `<issuer>:amr` each value of its `amr`. `webIdentityClaims` in the
+or not the token sets `azp`, and `<issuer>:amr` each value of its `amr`. The session keeps the ones the guide marks
+"Available in session", `<issuer>:sub`, `<issuer>:aud` and `<issuer>:amr`: its requests carry them in its role's own
+policies, in a resource's and in the trust policy of a role it assumes. `webIdentityClaims` in the
 generated `iam-authorized-actions.json` gives the mapping, from the guide's pages vendored by
 `tools/aws/fetch_sts_oidc_claim_keys.py`. A key that is multivalued, as `aws:TagKeys` is, takes a set operator, as AWS says
 "multivalued context keys require a condition set operator", and a negated operator over an empty
@@ -872,11 +896,9 @@ AssumeRoleWithSAML does not require the use of AWS security credentials", and so
   `SourceIdentity` attribute carrying several values or one outside botocore's type, and a token's
   `source_identity` claim that is not one such string, answer `InvalidIdentityToken` with a sentence
   of Floci's own: nothing published says what AWS answers.
-- **A token's claims are read by the Default mapping alone, and for the trust policy alone.** The
-  IAM User Guide gives some identity providers a mapping of their own, GitHub's
-  `token.actions.githubusercontent.com:repository` or Amazon Cognito's `aud` read without `azp`
-  among them, which Floci does not read yet. The keys the guide marks available in session are not
-  carried into the session's later requests.
+- **A token's claims are read by the Default mapping alone.** The IAM User Guide gives some identity
+  providers a mapping of their own, GitHub's `token.actions.githubusercontent.com:repository` or
+  Amazon Cognito's `aud` read without `azp` among them, which Floci does not read yet.
 
 ## Web Identity Validation (IRSA)
 

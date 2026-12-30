@@ -391,6 +391,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         // the queue URL SetQueueAttributes addresses. A replacing update derives a different name
         // and still creates.
         String queueUrl;
+        Queue made;
         boolean created = !ctx.isUpdate() || !queueName.equals(priorName);
         if (!created) {
             attrs.remove("FifoQueue");
@@ -412,22 +413,24 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
                 setAttributes(ctx.priorPhysicalId(), attrs, ctx);
             }
             queueUrl = ctx.priorPhysicalId();
+            made = null;
         } else {
             // CreateQueue hands back a queue of the same attributes, which this resource did not make.
             if (sqsService.hasQueue(queueName, ctx.region())) {
                 throw new AwsException("AlreadyExists", "Queue creation failed because the queue already exists", 400);
             }
-            Queue queue = ctx.takesFormerValues() ? sqsService.recreateQueue(queueName, attrs, ctx.region())
+            made = ctx.takesFormerValues() ? sqsService.recreateQueue(queueName, attrs, ctx.region())
                     : sqsService.createQueue(queueName, attrs, ctx.region());
-            queueUrl = queue.getQueueUrl();
+            queueUrl = made.getQueueUrl();
         }
         // QueueArn is computed on demand in SqsService#getQueueAttributes and is not stored on the
         // Queue object, so build it here from region + accountId + queueName. Without this,
         // Fn::GetAtt [Queue, Arn] references resolve to an empty string.
         String queueArn = AwsArnUtils.Arn.of("sqs", ctx.region(), ctx.accountId(), queueName).toString();
         r.setPhysicalId(queueUrl);
-        if (created) {
-            CfnRollback.guarded(r, ctx, true, () -> sqsService.deleteQueue(queueUrl, ctx.region()), () -> { },
+        if (made != null) {
+            CfnRollback.guardedCreate(r, ctx, () -> sqsService.hasGone(made, ctx.region()),
+                    () -> sqsService.deleteCreated(made, ctx.region()),
                     () -> {
                         Map<String, String> tags = ctx.resolveTags(props, "Tags");
                         if (!tags.isEmpty()) {

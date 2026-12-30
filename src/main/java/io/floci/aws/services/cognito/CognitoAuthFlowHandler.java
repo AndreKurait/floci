@@ -861,7 +861,7 @@ final class CognitoAuthFlowHandler {
                                                     Map<String, String> params, Map<String, String> clientMetadata) {
         String refreshToken = params.get("REFRESH_TOKEN");
         if (refreshToken == null) throw new AwsException("InvalidParameterException", "REFRESH_TOKEN is required", 400);
-        ClientSecrets.requireHashSent(client, params.get("SECRET_HASH"));
+        ClientSecrets.checkHashSent(client, params.get("SECRET_HASH"));
         String[] parts = service.parseRefreshToken(refreshToken);
         if (parts == null) {
             throw new AwsException("NotAuthorizedException", CognitoErrors.INVALID_REFRESH_TOKEN, 400);
@@ -1935,6 +1935,7 @@ final class CognitoAuthFlowHandler {
                                                   Map<String, String> clientMetadata) {
         String username = authParameters.get("USERNAME");
         if (username == null) throw new AwsException("InvalidParameterException", "USERNAME is required", 400);
+        validateSecretHash(client, authParameters, username);
 
         CognitoUser user = service.adminGetUser(pool.getId(), username);
         firePreAuthentication(pool, client, user, null, clientMetadata, false);
@@ -1947,7 +1948,6 @@ final class CognitoAuthFlowHandler {
         state.clientMetadata = clientMetadata == null ? Map.of() : clientMetadata;
         boolean srpAuth = "SRP_A".equals(authParameters.get("CHALLENGE_NAME"));
         if (srpAuth) {
-            validateSecretHash(client, authParameters, username);
             validateSrpPublicValue(authParameters.get("SRP_A"));
             requireSignInEligible(user);
             if (user.getSrpVerifier() == null) {

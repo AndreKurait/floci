@@ -55,6 +55,9 @@ class CloudFormationEventsArchiveIntegrationTest {
     private static final String OTHER_KEY = "alias/archives";
 
     @Inject
+    CloudFormationService cloudFormation;
+
+    @Inject
     EventBridgeService eventBridgeService;
 
     private final List<String> stacks = new ArrayList<>();
@@ -324,6 +327,7 @@ class CloudFormationEventsArchiveIntegrationTest {
         String stubId = XmlParser.extractFirst(cfn(stack, "DescribeStackResources", null).then().statusCode(200)
                 .extract().asString(), "PhysicalResourceId", null);
         assertTrue(stubId != null && stubId.startsWith("Archive-"), stubId);
+        CloudFormationServiceFixture.stubAs(cloudFormation, stack, "Archive", "AWS::Events::Archive");
 
         updateStack(stack, template(archiveProperties(null, busArnSub("default"))));
         String name = output(awaitStatus(stack, "UPDATE_COMPLETE"), "ArchiveRef");

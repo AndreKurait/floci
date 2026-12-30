@@ -159,7 +159,7 @@ public final class CfnHandlerRequests {
                                 Map<Work, List<Need>> needs, Writers writers, Map<String, List<Need>> creating,
                                 Map<String, Map<Grant, List<Need>>> granting, Set<String> beside,
                                 Map<String, Set<String>> parts, JsonNode missing, Set<String> removed, String tags,
-                                Set<String> secrets) {
+                                Set<String> secrets, Set<String> assigned) {
     }
 
     /** The needs of an update that write each property, that take it away and that drop an entry of it. */
@@ -385,6 +385,26 @@ public final class CfnHandlerRequests {
     static List<String> identifier(String resourceType) {
         ResourceType type = Holder.TYPES.get(resourceType);
         return type == null ? List.of() : type.identifier();
+    }
+
+    /**
+     * {@code properties} of a resource, or null for none, without what they have for one that its service assigns: the
+     * resource has its own there, whatever a template says.
+     */
+    static JsonNode settable(String resourceType, JsonNode properties) {
+        ResourceType type = Holder.TYPES.get(resourceType);
+        if (type == null || properties == null || type.assigned().stream().noneMatch(properties::has)) {
+            return properties;
+        }
+        return ((ObjectNode) properties).deepCopy().remove(type.assigned());
+    }
+
+    /**
+     * What {@code identifier} and {@code model}, the properties a {@code resourceType} resource was created with or
+     * null, give each property of its primary identifier. One the service assigns is not read from the model.
+     */
+    public static Map<String, String> identified(String resourceType, String identifier, JsonNode model) {
+        return identified(identifier(resourceType), identifier, settable(resourceType, model));
     }
 
     /**
@@ -734,7 +754,8 @@ public final class CfnHandlerRequests {
     }
 
     static Map<String, ResourceType> vendored(InputStream in) {
-        JsonNode types = JacksonConfig.jsonMapper().readTree(in).path("types");
+        JsonNode table = JacksonConfig.jsonMapper().readTree(in);
+        JsonNode types = table.path("types");
         if (!types.isObject() || types.isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " has no resource types");
         }
@@ -790,7 +811,8 @@ public final class CfnHandlerRequests {
                     granting, beside(type.getKey(), entry, granting), parts, entry.path("missing"),
                     Set.copyOf(removed),
                     entry.has("tags") ? text(type.getKey(), entry.path("tags")) : null,
-                    Set.copyOf(texts(type.getKey(), entry.path("secrets")))));
+                    Set.copyOf(texts(type.getKey(), entry.path("secrets"))),
+                    Set.copyOf(texts(type.getKey(), table.path("assigned").path(type.getKey())))));
         }
         return Map.copyOf(found);
     }

@@ -60,6 +60,11 @@ public class SecurityHubCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     @Override
+    public boolean writesOverExisting(String resourceType) {
+        return ORGANIZATION.equals(resourceType);
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         boolean stub = begin(r, ctx);
         boolean creates = !ctx.isUpdate() || stub || ctx.changes(r.getResourceType(), props).requiresReplacement();

@@ -12,6 +12,8 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ExecInput;
+import io.floci.aws.services.rds.container.PostgresDatabaseRestore;
+import io.floci.aws.services.redshift.RedshiftDbIdentityProvisioner;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
@@ -22,11 +24,19 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.jboss.logging.Logger;
 
 import java.io.Closeable;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.channels.Channels;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -52,6 +62,7 @@ public class RedshiftContainerManager {
     private final ContainerLifecycleManager lifecycleManager;
     private final ContainerLogStreamer logStreamer;
     private final ContainerDetector containerDetector;
+    private final RedshiftDbIdentityProvisioner identityProvisioner;
     private final EmulatorConfig config;
     private final long retryBackoffMillis;
     private final Map<String, RedshiftContainerHandle> containers = new ConcurrentHashMap<>();
@@ -62,8 +73,9 @@ public class RedshiftContainerManager {
                                     ContainerLifecycleManager lifecycleManager,
                                     ContainerLogStreamer logStreamer,
                                     ContainerDetector containerDetector,
+                                    RedshiftDbIdentityProvisioner identityProvisioner,
                                     EmulatorConfig config) {
-        this(containerBuilder, lifecycleManager, logStreamer, containerDetector, config,
+        this(containerBuilder, lifecycleManager, logStreamer, containerDetector, identityProvisioner, config,
                 RetryingTarCopier.DEFAULT_BACKOFF_MS);
     }
 
@@ -71,11 +83,13 @@ public class RedshiftContainerManager {
                              ContainerLifecycleManager lifecycleManager,
                              ContainerLogStreamer logStreamer,
                              ContainerDetector containerDetector,
+                             RedshiftDbIdentityProvisioner identityProvisioner,
                              EmulatorConfig config, long retryBackoffMillis) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
         this.containerDetector = containerDetector;
+        this.identityProvisioner = identityProvisioner;
         this.config = config;
         this.retryBackoffMillis = retryBackoffMillis;
     }
@@ -466,9 +480,14 @@ public class RedshiftContainerManager {
         takeSnapshot(accountId, clusterIdentifier, username, dbname, outputFile, false);
     }
 
+    /** Prints the users in base64, for their names and comments may be in any encoding. */
+    private static final String DUMP_ROLES_SCRIPT =
+            "set -e; roles=$(pg_dumpall -U \"$1\" -l \"$2\" --roles-only); printf %s \"$roles\" | base64";
+
     /**
-     * Dumps the database with pg_dump. With {@code skipBootstrapSchema} the {@link #BOOTSTRAP_SCHEMA}
-     * is left out, which a dump meant to be replayed into a live, already bootstrapped container needs.
+     * Dumps the database with pg_dump, and the users with their own passwords and lasting groups. With
+     * {@code skipBootstrapSchema} the {@link #BOOTSTRAP_SCHEMA} is left out, which a dump meant to be replayed into a
+     * live, already bootstrapped container needs.
      */
     public void takeSnapshot(String accountId, String clusterIdentifier, String username, String dbname,
                              Path outputFile, boolean skipBootstrapSchema) {
@@ -488,16 +507,57 @@ public class RedshiftContainerManager {
                 throw new AwsException("InternalFailure", "Failed to create snapshot for cluster " + clusterIdentifier + ": " + result.stderr(), 500);
             }
 
+            // After the dump, or it could name a user of whom nobody would know more.
+            String line = DumpedRoles.line(bytesAsText(effectiveUser),
+                    dumpRoles(accountId, clusterIdentifier, handle, effectiveUser, effectiveDb));
+
             try (InputStream in = lifecycleManager.getDockerClient().copyArchiveFromContainerCmd(handle.getContainerId(), "/tmp/dump.sql").exec();
-                TarArchiveInputStream tar = new TarArchiveInputStream(in)) {
+                TarArchiveInputStream tar = new TarArchiveInputStream(in);
+                OutputStream out = dumpFile(outputFile)) {
                 tar.getNextTarEntry();
-                Files.copy(tar, outputFile, StandardCopyOption.REPLACE_EXISTING);
+                out.write(line.getBytes(StandardCharsets.US_ASCII));
+                tar.transferTo(out);
             }
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {
             LOG.errorv(e, "Error executing pg_dump for cluster {0}", clusterIdentifier);
             throw new AwsException("InternalFailure", "Failed to execute pg_dump for cluster " + clusterIdentifier + ": " + e.getMessage(), 500);
+        }
+    }
+
+    /** Readable to its owner alone from before its first byte on, for a dump has the password hashes of the users. */
+    private static OutputStream dumpFile(Path file) throws IOException {
+        if (!file.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            return Files.newOutputStream(file);
+        }
+        Set<PosixFilePermission> ownerOnly = PosixFilePermissions.fromString("rw-------");
+        if (Files.exists(file)) {
+            try {
+                Files.setPosixFilePermissions(file, ownerOnly);
+            } catch (IOException e) {
+                LOG.warnv(e, "Could not make the snapshot dump {0} readable to its owner alone", file);
+            }
+        }
+        return Channels.newOutputStream(Files.newByteChannel(file, Set.of(StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING),
+                PosixFilePermissions.asFileAttribute(ownerOnly)));
+    }
+
+    private String dumpRoles(String accountId, String clusterIdentifier, RedshiftContainerHandle handle, String user,
+                             String database) {
+        try (RedshiftDbIdentityProvisioner.TemporaryAccess temporary =
+                     identityProvisioner.temporaryAccess(accountId + ":" + clusterIdentifier)) {
+            ContainerExec.Result roles = execInContainer(handle.getContainerId(),
+                    new String[]{"sh", "-c", DUMP_ROLES_SCRIPT, "sh", user, database}, 30);
+            if (roles.exitCode() != 0) {
+                LOG.warnv("pg_dumpall failed for cluster {0} (exit {1}): {2}", clusterIdentifier, roles.exitCode(),
+                        roles.stderr());
+                throw new AwsException("InternalFailure", "Failed to create snapshot for cluster " + clusterIdentifier
+                        + ": " + roles.stderr(), 500);
+            }
+            return DumpedRoles.lasting(new String(Base64.getMimeDecoder().decode(roles.stdout()),
+                    StandardCharsets.ISO_8859_1), temporary);
         }
     }
 
@@ -571,42 +631,112 @@ public class RedshiftContainerManager {
         takeSnapshot(accountId, cluster.getClusterIdentifier(), cluster.getMasterUsername(), "dev", outputFile);
     }
 
-    public void restoreSnapshot(String accountId, String clusterIdentifier, String username, String dbname, Path sqlDumpFile) {
-        restoreSnapshot(accountId, clusterIdentifier, username, dbname, sqlDumpFile, false);
-    }
-
     /**
-     * Replays the dump with psql. With {@code stopOnError} the first failing statement aborts the
-     * replay and fails the call, instead of psql skipping it and exiting successfully. It fails too when the rights
-     * on PostgreSQL's catalog that the dump may hold cannot be taken back.
+     * Replays the dump of a cluster into this one, which is new and has the same master user. Its users come with it,
+     * and nobody but the master user may connect to the database before all of it is there.
      */
-    public void restoreSnapshot(String accountId, String clusterIdentifier, String username, String dbname,
-                                Path sqlDumpFile, boolean stopOnError) {
-        RedshiftContainerHandle handle = requireHandle(accountId, clusterIdentifier);
-
+    public void restoreSnapshot(String accountId, String clusterIdentifier, String username, String dbname, Path sqlDumpFile) {
+        requireHandle(accountId, clusterIdentifier);
         if (sqlDumpFile == null || !Files.exists(sqlDumpFile)) {
             LOG.infov("Empty snapshot dump for cluster {0}, skipping restore", clusterIdentifier);
             return;
         }
-
-        String effectiveUser = userOrDefault(username);
-        String effectiveDb = databaseOrDefault(dbname);
-        String fileName = sqlDumpFile.getFileName().toString();
-
+        String superuser = userOrDefault(username);
+        String database = databaseOrDefault(dbname);
+        Contents contents;
         try {
-            RetryingTarCopier.copyHostResource(lifecycleManager.getDockerClient(), handle.getContainerId(),
-                    "/tmp", sqlDumpFile.toString(), RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, retryBackoffMillis);
+            contents = contents(superuser, database, Map.of(), true, sqlDumpFile, superuser);
+        } catch (IOException | IllegalArgumentException e) {
+            throw new AwsException("InternalFailure", "Failed to restore snapshot for cluster " + clusterIdentifier
+                    + ": " + e.getMessage(), 500);
+        }
+        replay(accountId, clusterIdentifier, superuser, database, contents);
+    }
 
-            String[] cmd = stopOnError
-                    ? new String[]{"psql", "-U", effectiveUser, "-d", effectiveDb, "-v", "ON_ERROR_STOP=1",
-                            "-f", "/tmp/" + fileName, "-c", CATALOG_PRIVILEGES_SQL}
-                    : new String[]{"psql", "-U", effectiveUser, "-d", effectiveDb, "-f", "/tmp/" + fileName,
-                            "-c", CATALOG_PRIVILEGES_SQL};
-            ContainerExec.Result result = execInContainer(handle.getContainerId(), cmd, 60);
-            if (result.exitCode() != 0) {
-                LOG.warnv("psql restore failed for cluster {0} (exit {1}): {2}", clusterIdentifier, result.exitCode(), result.stderr());
-                throw new AwsException("InternalFailure", "Failed to restore snapshot for cluster " + clusterIdentifier + ": " + result.stderr(), 500);
+    /** The script that brings a dump into one backend. */
+    public record Contents(byte[] script) {}
+
+    /**
+     * Reads a dump for a backend that is in use, so nobody takes away what the backend has before it is known that the
+     * dump can be read.
+     *
+     * @param dumpedBy the superuser of the backend that an earlier version's dump is from, null where nobody knows him:
+     *                 what was his then belongs to a user of his name without a password
+     */
+    public Contents readContents(String accountId, String clusterIdentifier, String username, String dbname,
+                                 Path sqlDumpFile, String dumpedBy) {
+        RedshiftContainerHandle handle = requireHandle(accountId, clusterIdentifier);
+        String superuser = userOrDefault(username);
+        String database = databaseOrDefault(dbname);
+        try {
+            ContainerExec.Result roles = execInContainer(handle.getContainerId(), new String[]{"psql", "-X", "-q", "-A",
+                    "-t", "-v", "ON_ERROR_STOP=1", "-U", superuser, "-d", database, "-c", OTHER_ROLES_SQL}, 30);
+            if (roles.exitCode() != 0) {
+                throw new AwsException("InternalFailure", "Failed to read the users of " + clusterIdentifier + ": "
+                        + roles.stderr(), 500);
             }
+            return contents(superuser, database, otherRoles(roles.stdout()), false, sqlDumpFile, dumpedBy);
+        } catch (AwsException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new AwsException("InternalFailure", "Failed to read the snapshot for " + clusterIdentifier + ": "
+                    + e.getMessage(), 500);
+        }
+    }
+
+    /** In hexadecimal digits, for a name may hold anything. */
+    private static final String OTHER_ROLES_SQL = "SELECT encode(rolname::text::bytea, 'hex'), rolsuper FROM pg_roles"
+            + " WHERE oid <> 10";
+
+    private static Map<String, Boolean> otherRoles(String output) {
+        return output.lines().filter(line -> !line.isBlank()).map(line -> line.split("\\|")).collect(Collectors.toMap(
+                role -> new String(HexFormat.of().parseHex(role[0]), StandardCharsets.ISO_8859_1),
+                role -> role[1].equals("t")));
+    }
+
+    private static Contents contents(String superuser, String database, Map<String, Boolean> others, boolean isNew,
+                                     Path sqlDumpFile, String dumpedBy) throws IOException {
+        DumpedRoles dumped = DumpedRoles.of(Files.readString(sqlDumpFile, StandardCharsets.ISO_8859_1),
+                dumpedBy == null ? null : bytesAsText(dumpedBy));
+        return new Contents(PostgresDatabaseRestore.script(
+                new PostgresDatabaseRestore.Source(dumped.dump(), dumped.roles(), dumped.superuser()),
+                new PostgresDatabaseRestore.Target(bytesAsText(database), bytesAsText(superuser), others, isNew,
+                        BOOTSTRAP_SCHEMA, CATALOG_PRIVILEGES_SQL)));
+    }
+
+    /**
+     * Brings {@code contents} into the backend they were read for, after {@link #resetUserSchemas}. The users it has
+     * keep their passwords and groups, those it has not come with the contents, and all open sessions of the database
+     * end.
+     *
+     * @return the OIDs of the roles that came
+     */
+    public List<Long> replaceData(String accountId, String clusterIdentifier, String username, String dbname,
+                                  Contents contents) {
+        return replay(accountId, clusterIdentifier, userOrDefault(username), databaseOrDefault(dbname), contents);
+    }
+
+    private List<Long> replay(String accountId, String clusterIdentifier, String username, String dbname,
+                              Contents contents) {
+        RedshiftContainerHandle handle = requireHandle(accountId, clusterIdentifier);
+        try {
+            RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), handle.getContainerId(), "/tmp",
+                    "restore.sql", contents.script(), 0600, RetryingTarCopier.DEFAULT_MAX_ATTEMPTS,
+                    retryBackoffMillis);
+            ContainerExec.Result result = runScript(handle.getContainerId(), username, dbname, "/tmp/restore.sql",
+                    RESTORE_ENVIRONMENT);
+            if (result.timedOut() || result.exitCode() != 0) {
+                String reason = result.timedOut() || result.exitCode() == 137
+                        ? "it ran longer than " + SCRIPT_PSQL_SECONDS + " seconds" : result.stderr();
+                LOG.warnv("psql restore failed for cluster {0} (exit {1}): {2}", clusterIdentifier,
+                        result.exitCode(), reason);
+                throw new AwsException("InternalFailure", "Failed to restore snapshot for cluster "
+                        + clusterIdentifier + ": " + reason, 500);
+            }
+            if (!result.stderr().isBlank()) {
+                LOG.warnv("Restored a snapshot into cluster {0}: {1}", clusterIdentifier, result.stderr().strip());
+            }
+            return result.stdout().lines().filter(line -> !line.isBlank()).map(Long::valueOf).toList();
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {
@@ -615,15 +745,33 @@ public class RedshiftContainerManager {
         }
     }
 
-    /** How long a table restore script may run before psql is killed; the exec timeout leaves it room to finish. */
-    static final int TABLE_RESTORE_PSQL_SECONDS = 600;
-    private static final int TABLE_RESTORE_EXEC_SECONDS = TABLE_RESTORE_PSQL_SECONDS + 30;
+    /** One character for each byte, as a dump is read whose databases may have any encoding. */
+    private static String bytesAsText(String text) {
+        return new String(text.getBytes(StandardCharsets.UTF_8), StandardCharsets.ISO_8859_1);
+    }
+
+    /** psql hands it on to the connections of users, who may not set what only a superuser may. */
+    private static final String RESTORE_ENVIRONMENT = "PGOPTIONS=" + PostgresSuperuserSession.OPTIONS_BUT_SEARCH_PATH;
+
+    /** How long a script may run before psql is killed; the exec timeout leaves it room to finish. */
+    static final int SCRIPT_PSQL_SECONDS = 600;
+    private static final int SCRIPT_EXEC_SECONDS = SCRIPT_PSQL_SECONDS + 30;
 
     /**
-     * Replays a table restore script in one psql run and removes the copy of it from the container once psql
-     * has ended, whichever way it ended. psql is killed by {@code timeout} on its own deadline, so a script that
-     * is too slow ends before it commits instead of running on after the caller has reported a failure.
+     * Runs a script in one psql and removes it from the container once psql has ended, whichever way it ended. psql is
+     * killed by {@code timeout} on its own deadline, so a script that is too slow does not run on after the caller has
+     * reported a failure.
      */
+    private ContainerExec.Result runScript(String containerId, String username, String dbname, String script,
+                                           String environment) {
+        String[] cmd = {"sh", "-c", "timeout -s KILL " + SCRIPT_PSQL_SECONDS
+                + " psql -X -q -U \"$1\" -d \"$2\" -v ON_ERROR_STOP=1 -f \"$3\"; status=$?; rm -f \"$3\"; exit $status",
+                "sh", username, dbname, script};
+        return ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd, List.of(environment),
+                SCRIPT_EXEC_SECONDS);
+    }
+
+    /** Replays a table restore script in one psql run. One that is too slow ends before it commits. */
     public void runTableRestoreScript(String accountId, String clusterIdentifier, String username, String dbname,
                                       Path script) {
         RedshiftContainerHandle handle = requireHandle(accountId, clusterIdentifier);
@@ -631,13 +779,12 @@ public class RedshiftContainerManager {
         try {
             RetryingTarCopier.copyHostResource(lifecycleManager.getDockerClient(), handle.getContainerId(),
                     "/tmp", script.toString(), RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, retryBackoffMillis);
-            String[] cmd = {"sh", "-c", "timeout -s KILL " + TABLE_RESTORE_PSQL_SECONDS
-                    + " psql -U \"$1\" -d \"$2\" -v ON_ERROR_STOP=1 -f \"$3\"; status=$?; rm -f \"$3\"; exit $status",
-                    "sh", userOrDefault(username), databaseOrDefault(dbname), "/tmp/" + fileName};
-            ContainerExec.Result result = execInContainer(handle.getContainerId(), cmd, TABLE_RESTORE_EXEC_SECONDS);
+            ContainerExec.Result result = runScript(handle.getContainerId(), userOrDefault(username),
+                    databaseOrDefault(dbname), "/tmp/" + fileName,
+                    PostgresSuperuserSession.ENVIRONMENT_WITHOUT_TRIGGERS);
             if (result.timedOut() || result.exitCode() == 137) {
                 throw new AwsException("InternalFailure", "ERROR:  the restore ran longer than "
-                        + TABLE_RESTORE_PSQL_SECONDS + " seconds and was stopped", 500);
+                        + SCRIPT_PSQL_SECONDS + " seconds and was stopped", 500);
             }
             if (result.exitCode() != 0) {
                 LOG.warnv("Table restore failed in cluster {0} (exit {1}): {2}", clusterIdentifier,
@@ -653,25 +800,62 @@ public class RedshiftContainerManager {
         }
     }
 
-    private static final String DROP_USER_SCHEMAS_SQL = "DO $$ DECLARE s text; BEGIN "
-            + "PERFORM lo_unlink(oid) FROM pg_largeobject_metadata; "
-            + "FOR s IN SELECT nspname FROM pg_namespace WHERE nspname NOT IN ('pg_catalog', 'information_schema') "
-            + "AND nspname <> '" + BOOTSTRAP_SCHEMA + "' AND nspname NOT LIKE 'pg\\_%' LOOP EXECUTE format('DROP SCHEMA %I CASCADE', s); END LOOP; "
-            + "CREATE SCHEMA public; END $$;";
+    /**
+     * What a restore that failed, or that Floci was stopped in, has left behind goes too: see
+     * {@link PostgresDatabaseRestore#cleanUpSql}. An event trigger could keep the rest from going, and its function
+     * goes anyway. {@code public} is as initdb makes it, since a dump tells of its rights only where they differ.
+     */
+    static String dropUserSchemasSql(List<Long> roles) {
+        return DROP_USER_SCHEMAS_SQL + PostgresDatabaseRestore.cleanUpSql(roles) + "COMMIT;";
+    }
+
+    private static final String DROP_USER_SCHEMAS_SQL = """
+            BEGIN;
+            DO $floci$
+            DECLARE
+                dropped name;
+            BEGIN
+                PERFORM pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', false);
+                PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database()
+                    AND pid <> pg_backend_pid() AND backend_type = 'client backend';
+                FOR dropped IN SELECT evtname FROM pg_event_trigger LOOP
+                    EXECUTE format('DROP EVENT TRIGGER %I', dropped);
+                END LOOP;
+                PERFORM lo_unlink(oid) FROM pg_largeobject_metadata;
+                FOR dropped IN SELECT nspname FROM pg_namespace WHERE nspname <> 'information_schema'
+                        AND nspname <> '@BOOTSTRAP@' AND nspname !~ '^pg_'
+                        AND NOT (nspname ~ '^floci_[0-9a-f]{16}_roles$' AND nspowner = 10) LOOP
+                    EXECUTE format('DROP SCHEMA %I CASCADE', dropped);
+                END LOOP;
+                IF current_setting('server_version_num')::int >= 150000 THEN
+                    CREATE SCHEMA public AUTHORIZATION pg_database_owner;
+                    GRANT USAGE ON SCHEMA public TO PUBLIC;
+                ELSE
+                    CREATE SCHEMA public;
+                    GRANT ALL ON SCHEMA public TO PUBLIC;
+                END IF;
+                COMMENT ON SCHEMA public IS 'standard public schema';
+            END
+            $floci$;
+            """.replace("@BOOTSTRAP@", BOOTSTRAP_SCHEMA);
 
     /**
-     * Drops every large object and every user schema except the bootstrap one, and recreates an
-     * empty {@code public} one, so a following {@link #restoreSnapshot} replays into a clean
+     * Ends all open sessions of the database, drops every large object and every user schema except the bootstrap
+     * one, and recreates an empty {@code public} one, so a following {@link #replaceData} replays into a clean
      * database rather than appending to what is already there.
+     *
+     * @param roles the OIDs of the roles that go too, those that a restore has brought which did not hold
      */
-    public void resetUserSchemas(String accountId, String clusterIdentifier, String username, String dbname) {
+    public void resetUserSchemas(String accountId, String clusterIdentifier, String username, String dbname,
+                                 List<Long> roles) {
         RedshiftContainerHandle handle = requireHandle(accountId, clusterIdentifier);
         String effectiveUser = userOrDefault(username);
         String effectiveDb = databaseOrDefault(dbname);
-        String[] cmd = new String[]{"psql", "-U", effectiveUser, "-d", effectiveDb, "-c",
-                DROP_USER_SCHEMAS_SQL};
+        String[] cmd = new String[]{"psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", effectiveUser, "-d",
+                effectiveDb, "-c", dropUserSchemasSql(roles)};
         try {
-            ContainerExec.Result result = execInContainer(handle.getContainerId(), cmd, 30);
+            ContainerExec.Result result = ContainerExec.run(lifecycleManager.getDockerClient(),
+                    handle.getContainerId(), cmd, List.of(PostgresSuperuserSession.ENVIRONMENT_WITHOUT_TRIGGERS), 60);
             if (result.exitCode() != 0) {
                 LOG.warnv("Schema reset failed for cluster {0} (exit {1}): {2}", clusterIdentifier,
                         result.exitCode(), result.stderr());

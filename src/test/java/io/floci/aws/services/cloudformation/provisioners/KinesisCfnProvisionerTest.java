@@ -186,7 +186,7 @@ class KinesisCfnProvisionerTest {
                 {"Name": "s", "DesiredShardLevelMetrics": ["Unknown"]}
                 """, null));
 
-        verify(kinesis).deleteStream("s", REGION);
+        verify(kinesis).deleteCreated(any(), eq(REGION));
     }
 
     @Test

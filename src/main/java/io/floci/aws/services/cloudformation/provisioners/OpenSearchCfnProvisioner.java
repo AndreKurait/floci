@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.UnaryOperator;
 
 /**
@@ -178,12 +179,15 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
             throw CfnExceptions.alreadyExists(TYPE, name);
         }
         Map<String, String> tags = OpenSearchRequests.tags(template.path("Tags"));
-        publish(r, openSearchService.createDomain(name, template.path("EngineVersion").stringValue(null),
+        Domain made = openSearchService.createDomain(name, template.path("EngineVersion").stringValue(null),
                 OpenSearchRequests.clusterConfig(template.path("ClusterConfig")),
                 OpenSearchRequests.ebsOptions(template.path("EBSOptions")), tags, accessPolicies(template),
-                OpenSearchRequests.domainOptions(template), ctx.region(), operationCaller.caller(ctx.region())));
+                OpenSearchRequests.domainOptions(template), ctx.region(), operationCaller.caller(ctx.region()));
+        publish(r, made);
         recordManagedTags(r, tags.keySet());
-        CfnRollback.guarded(r, ctx, true, () -> delete(TYPE, name, ctx.region()), () -> { },
+        BooleanSupplier gone = () -> openSearchService.hasGone(made, ctx.region());
+        CfnRollback.guardedCreate(r, ctx, gone,
+                () -> deleteAndWait(name, () -> openSearchService.deleteCreated(made, ctx.region()), gone),
                 () -> publish(r, awaitReady(name, ctx.region())));
     }
 
@@ -359,14 +363,19 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** Deletes the domain and waits until it is gone, as one still starting is deleted once that is through. */
     @Override
     public void delete(String resourceType, String physicalId, String region) {
-        CfnDeletes.safeDelete("OpenSearch domain", physicalId, () -> {
-            openSearchService.deleteDomain(physicalId, region);
+        deleteAndWait(physicalId, () -> openSearchService.deleteDomain(physicalId, region),
+                () -> find(physicalId, region).isEmpty());
+    }
+
+    /** Waits until the domain is gone, as one still starting is deleted once that is through. */
+    private static void deleteAndWait(String name, Runnable delete, BooleanSupplier gone) {
+        CfnDeletes.safeDelete("OpenSearch domain", name, () -> {
+            delete.run();
             Instant deadline = Instant.now().plus(TIMEOUT);
-            while (find(physicalId, region).isPresent()) {
-                pause(physicalId, deadline);
+            while (!gone.getAsBoolean()) {
+                pause(name, deadline);
             }
         }, "ResourceNotFoundException");
     }

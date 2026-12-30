@@ -49,6 +49,7 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
     private static final String NETWORK_ACL = "AWS::EC2::NetworkAcl";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SUBNET_ASSOCIATION = "AWS::EC2::SubnetNetworkAclAssociation";
+    private static final String REPLACE_ASSOCIATION = "ec2:ReplaceNetworkAclAssociation";
     private static final String SNAPSHOT_ATTR = CfnRollback.NETWORK_ACL_UPDATE_SNAPSHOT_ATTR;
     private static final String ASSOCIATION_SNAPSHOT_ATTR = CfnRollback.NETWORK_ACL_ASSOCIATION_UPDATE_SNAPSHOT_ATTR;
 
@@ -256,8 +257,14 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
                     "No network ACL association found for subnet " + subnetId);
         }
         ObjectNode snapshot = ctx.isUpdate() ? associationSnapshot(region, ctx.priorPhysicalId(), live) : null;
-        NetworkAclAssociation assoc = ec2Service.replaceNetworkAclAssociation(region,
-                live.getNetworkAclAssociationId(), aclId);
+        String standing = live.getNetworkAclAssociationId();
+        String formerAclId = live.getNetworkAclId();
+        // The template names the subnet, and the request the association it has now, which only EC2 knows.
+        ctx.requireUpdateCall(r, REPLACE_ASSOCIATION, replaceAssociation(standing, aclId));
+        NetworkAclAssociation assoc = ec2Service.replaceNetworkAclAssociation(region, standing, aclId);
+        if (!formerAclId.equals(aclId)) {
+            ctx.undoneBy(r, REPLACE_ASSOCIATION, replaceAssociation(assoc.getNetworkAclAssociationId(), formerAclId));
+        }
         r.setPhysicalId(assoc.getNetworkAclAssociationId());
         r.getAttributes().put("AssociationId", assoc.getNetworkAclAssociationId());
         if (snapshot != null) {
@@ -267,6 +274,10 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
         // puts that subnet back on its VPC's default ACL.
         String priorSubnetId = snapshot == null ? null : CfnRollback.snapshotText(snapshot, "priorSubnetId");
         ReplacementCleanup.record(r, ctx, before, priorSubnetId != null && !priorSubnetId.equals(subnetId));
+    }
+
+    private static ObjectNode replaceAssociation(String associationId, String aclId) {
+        return MAPPER.createObjectNode().put("AssociationId", associationId).put("NetworkAclId", aclId);
     }
 
     /** The subnet's live association, in whichever ACL holds it, or null when the subnet has none. */
