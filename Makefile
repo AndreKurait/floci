@@ -1786,6 +1786,9 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_sts_oidc_claim_keys.py \
 	tools/aws/sources/sts-saml-claim-keys.json tools/aws/fetch_sts_saml_claim_keys.py \
 	tools/aws/test_fetch_sts_saml_claim_keys.py \
+	tools/aws/sources/cloudformation-stack-policy-permissions.json \
+	tools/aws/fetch_cloudformation_stack_policy_permissions.py \
+	tools/aws/test_fetch_cloudformation_stack_policy_permissions.py \
 	tools/aws/sources/sts-web-identity-session-claims.json tools/aws/fetch_sts_web_identity_session_claims.py \
 	tools/aws/test_fetch_sts_web_identity_session_claims.py \
 	tools/aws/sources/secretsmanager-required-permissions.json tools/aws/fetch_secretsmanager_required_permissions.py \

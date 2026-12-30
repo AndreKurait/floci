@@ -5698,6 +5698,42 @@
         }
       ]
     },
+    "cloudformation": {
+      "UpdateStack": [
+        {
+          "action": "cloudformation:SetStackPolicy",
+          "member": "StackPolicyDuringUpdateBody",
+          "types": [
+            "stack"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "cloudformation:SetStackPolicy",
+          "member": "StackPolicyDuringUpdateURL",
+          "types": [
+            "stack"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "cloudformation:SetStackPolicy",
+          "member": "StackPolicyBody",
+          "types": [
+            "stack"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "cloudformation:SetStackPolicy",
+          "member": "StackPolicyURL",
+          "types": [
+            "stack"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "cloudfront": {
       "CopyDistribution": [
         {

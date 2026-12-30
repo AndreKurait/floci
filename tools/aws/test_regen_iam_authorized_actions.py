@@ -9412,6 +9412,65 @@ def test_a_page_the_reference_or_botocore_no_longer_agrees_with_fails_the_genera
         r.ses_override_companions(documents, source, models or ses_override_models())
 
 
+STACKS = {"Name": "cloudformation", "Operations": [
+    {"Name": "CreateStack", "AuthorizedActions": [{"Service": "cloudformation", "Name": "CreateStack"}],
+     "SDK": [{"Name": "cloudformation"}]},
+    {"Name": "SetStackPolicy", "AuthorizedActions": [{"Service": "cloudformation", "Name": "SetStackPolicy"}],
+     "SDK": [{"Name": "cloudformation"}]},
+    {"Name": "UpdateStack", "AuthorizedActions": [{"Service": "cloudformation", "Name": "SetStackPolicy"},
+                                                  {"Service": "cloudformation", "Name": "UpdateStack"}],
+     "SDK": [{"Name": "cloudformation"}]}], "Actions": [
+    {"Name": name, "Resources": [{"Name": "stack"}]} for name in ("CreateStack", "SetStackPolicy", "UpdateStack")]}
+STACK_POLICY = {"requirements": [{"purpose": "modify the policy", "action": "cloudformation:SetStackPolicy"}]}
+
+
+def stack_models(update: dict | None = None) -> dict:
+    """botocore's CloudFormation, whose requests give a stack policy in a body or by a URL."""
+    policy = {"StackName": {"shape": "S", "documentation": "The name of the stack."},
+              "StackPolicyBody": {"shape": "S", "documentation": "<p>Structure with the stack policy body.</p>"},
+              "StackPolicyURL": {"shape": "S", "documentation": "<p>Location of the <i>stack</i> policy.</p>"}}
+    requests = {"CreateStack": policy, "SetStackPolicy": policy, "UpdateStack": update or {
+        **policy, "StackPolicyDuringUpdateBody": {
+            "shape": "S", "documentation": "Structure that contains the temporary overriding stack policy body."}}}
+    return {"cloudformation": {
+        "operations": {name: {"input": {"shape": f"{name}Input"}} for name in requests},
+        "shapes": {"S": {"type": "string"}, **{f"{name}Input": {"type": "structure", "members": members}
+                                               for name, members in requests.items()}}}}
+
+
+def test_an_update_giving_a_stack_policy_needs_the_action_that_sets_one_on_the_stack():
+    needed = [{"action": "cloudformation:SetStackPolicy", "member": member, "types": ["stack"],
+               "callerPolicyWhenChained": False}
+              for member in ("StackPolicyBody", "StackPolicyURL", "StackPolicyDuringUpdateBody")]
+    assert r.stack_policy_companions([STACKS], STACK_POLICY, stack_models()) == {
+        "cloudformation": {"UpdateStack": needed}}
+    assert r.stack_policy_companions([STACKS], None) == {}
+    # A reference of other namespaces only gives the action's none.
+    assert r.stack_policy_companions([RDS_DATA], STACK_POLICY, stack_models()) == {}
+
+
+def test_the_vendored_page_and_botocore_give_an_update_the_action_for_each_policy():
+    needed = r.stack_policy_companions([STACKS], r.load_stack_policy_permissions())["cloudformation"]
+    assert sorted(each["member"] for each in needed["UpdateStack"]) == [
+        "StackPolicyBody", "StackPolicyDuringUpdateBody", "StackPolicyDuringUpdateURL", "StackPolicyURL"]
+    assert json.loads(r.OUTPUT.read_text())["companions"]["cloudformation"] == needed
+
+
+@pytest.mark.parametrize("documents, models, message", [
+    ([{**STACKS, "Actions": STACKS["Actions"][:1]}], None, "does not list"),
+    ([{**STACKS, "Actions": [{"Name": "SetStackPolicy"}]}], None, "gives it no resource type"),
+    ([STACKS], stack_models({"StackPolicyBody": {"shape": "S", "documentation": "The stack policy."}}),
+     "that action's own request gives a stack policy in"),
+    ([STACKS], stack_models({"StackPolicyBody": {"shape": "S", "documentation": "A stack policy."},
+                             "StackPolicyURL": {"shape": "S", "documentation": "A stack policy."},
+                             "StackPolicyMode": {"shape": "S", "documentation": "A mode."}}), "as no stack policy"),
+])
+def test_a_stack_policy_the_reference_or_botocore_no_longer_agrees_with_fails_the_generation(documents, models,
+                                                                                            message):
+    with pytest.raises(ValueError, match=message):
+        r.stack_policy_companions(documents, STACK_POLICY, models or stack_models())
+
+
 SES_IDENTITIES = {"Name": "ses", "Operations": [
     {"Name": "CreateEmailIdentity", "AuthorizedActions": [{"Service": "ses", "Name": "CreateEmailIdentity"}],
      "SDK": [{"Name": "pinpoint-email"}, {"Name": "sesv2"}]}], "Actions": [
