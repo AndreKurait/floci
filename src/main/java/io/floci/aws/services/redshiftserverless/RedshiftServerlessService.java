@@ -189,6 +189,9 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         SnapshotDumpDirectories.deleteOfMemoryRun(config, DUMPS, inMemory());
         for (AccountAwareStorageBackend.AccountEntry<Workgroup> entry : workgroups.scanAllAccountEntries(key -> true)) {
             Workgroup workgroup = new Workgroup(entry.value());
+            if (inMemory()) {
+                runtime.seeded(entry.accountId(), regionOf(entry.key()), workgroup.getWorkgroupName());
+            }
             workgroup.setEndpoint(endpoints.restore(workgroup.getEndpoint()));
             recoverRuntime(entry.accountId(), regionOf(entry.key()), workgroup);
             workgroups.putForAccount(entry.accountId(), entry.key(), workgroup);

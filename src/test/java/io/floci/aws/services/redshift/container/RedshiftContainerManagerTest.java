@@ -12,6 +12,7 @@ import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.exception.InternalServerErrorException;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
@@ -484,6 +485,62 @@ class RedshiftContainerManagerTest {
                         containerDetector, NOBODY_SIGNED_IN, config)
                         .start(ACCOUNT_ID, "test-cluster", "admin", "pass")).getMessage());
         verify(ownLeftover).removeContainerCmd(SharedDaemon.HELD_ID);
+    }
+
+    // Catches: a seeded container that is removed, a cluster's or a workgroup's; and one that this run made under the
+    // name after the seeded one had gone, and that is kept.
+    @ParameterizedTest
+    @ValueSource(strings = {"warehouse", "serverless_us-east-1_reports"})
+    void aSeededContainerIsKeptAndTheNextOneOfItsNameIsNot(String cluster) {
+        when(lifecycleManager.flociCreatedContainerId(anyString(), any())).thenReturn(Optional.of("seeded"));
+        when(lifecycleManager.adopt(eq("seeded"), any(), any())).thenReturn(
+                new ContainerInfo("seeded", Map.of(5432, new EndpointInfo("localhost", 6000))));
+        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.stopContainerCmd("seeded")).thenReturn(stop);
+        manager.seeded(ACCOUNT_ID, cluster);
+        manager.adoptOrStart(ACCOUNT_ID, cluster, "admin", "pass");
+
+        manager.stop(ACCOUNT_ID, cluster);
+
+        verify(stop).exec();
+        assertEquals(Set.of(), manager.clusterIdentifiers(ACCOUNT_ID));
+        ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
+        when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(
+                new ContainerInfo("made", Map.of(5432, new EndpointInfo("localhost", 5432))));
+        assertThrows(IllegalStateException.class, () -> manager.start(ACCOUNT_ID, cluster, "admin", "pass"));
+        manager.rollbackStartup(ACCOUNT_ID, cluster);
+        verify(lifecycleManager, never()).removeIfFlociCreatedExistsStrict(anyString(), anyBoolean(), any());
+
+        when(lifecycleManager.flociCreatedContainerId(anyString(), any())).thenReturn(Optional.empty());
+        manager.start(ACCOUNT_ID, cluster, "admin", "pass");
+        manager.stop(ACCOUNT_ID, cluster);
+
+        verify(lifecycleManager).removeIfExistsStrict("made", true);
+        verify(lifecycleManager, never()).removeIfExistsStrict("seeded", true);
+    }
+
+    // Catches: a seeded container that somebody has removed by hand, and that every delete and reset then asks for.
+    @Test
+    void aSeededContainerThatIsGoneIsNotHeldAnyMore() {
+        when(lifecycleManager.flociCreatedContainerId(anyString(), any())).thenReturn(Optional.of("seeded"));
+        when(lifecycleManager.adopt(eq("seeded"), any(), any())).thenReturn(
+                new ContainerInfo("seeded", Map.of(5432, new EndpointInfo("localhost", 6000))));
+        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.stopContainerCmd("seeded")).thenReturn(stop);
+        when(stop.exec()).thenThrow(new NotFoundException("No such container: seeded"));
+        manager.seeded(ACCOUNT_ID, "warehouse");
+        manager.adoptOrStart(ACCOUNT_ID, "warehouse", "admin", "pass");
+
+        manager.stop(ACCOUNT_ID, "warehouse");
+
+        assertEquals(Set.of(), manager.clusterIdentifiers(ACCOUNT_ID));
+        when(lifecycleManager.flociCreatedContainerId(anyString(), any())).thenReturn(Optional.empty());
+        ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
+        when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(
+                new ContainerInfo("made", Map.of(5432, new EndpointInfo("localhost", 5432))));
+        assertEquals("made", manager.start(ACCOUNT_ID, "warehouse", "admin", "pass").getContainerId());
     }
 
     // Catches: a recovery whose look at the cluster's container fails, as while Docker is busy, and whose rollback

@@ -512,6 +512,10 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         SnapshotDumpDirectories.deleteOfMemoryRun(config, DUMPS, inMemory());
         List<AccountAwareStorageBackend.AccountEntry<Cluster>> persistedClusters =
                 clusters.scanAllAccountEntries(k -> true);
+        if (inMemory()) {
+            persistedClusters.forEach(entry ->
+                    containerManager.seeded(entry.accountId(), entry.value().getClusterIdentifier()));
+        }
         for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : persistedClusters) {
             if (entry.value().getProxyPort() > 0) {
                 usedPorts.add(entry.value().getProxyPort());

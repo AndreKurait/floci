@@ -28,6 +28,8 @@ With `storage.mode=memory`, enable `storage.memory.load-on-start` to read an exi
 
 A database, broker or search domain that comes from a seed file runs on the named Docker volume its record names, so what is written to it while Floci runs in memory is in that volume afterwards. Deleting such a resource, closing its account or a reset ends it for that run and keeps the volume: a Floci started on the state directory again has the record and its data. The storage of an EMR cluster stays the same way, with its kept history and the image its bootstrap actions left, as do the kept histories of EMR Serverless runs and the volumes of an MWAA environment. A volume that names no state directory, as one an earlier version of Floci created, is removed with the resource.
 
+A Redshift cluster and a Redshift Serverless workgroup from a seed file have their data in their container, which is stopped then and kept, whichever version of Floci created it. It keeps its name too, so `CreateCluster`, `RestoreFromClusterSnapshot` and `CreateWorkgroup` with the name of such a cluster or workgroup fail with the reason for the rest of the run, unless you remove the container.
+
 Partitioned store directories are not memory seed inputs. Rekognition's indexed faces (`rekognition-faces/`), Security Hub findings (`securityhub-findings/`) and DynamoDB items with `item-layout=per-table` (`dynamodb-items/`) start empty when only those directories exist, even if their collections, tables or other metadata load from separate JSON seeds. In memory mode, these stores use the single-file backend and look for `rekognition-faces.json`, `securityhub-findings.json` or `dynamodb-items.json` instead.
 
 ## WAL recovery archives
