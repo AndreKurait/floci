@@ -145,3 +145,9 @@ def test_sources_a_function_reads_are_the_pages_one_leads_to(monkeypatch, tmp_pa
     served["index"] = "a"
     assert run(["--verify"], served.__getitem__) == 1
     assert run(["--verify"], unreachable) == 2
+
+
+def test_each_member_has_a_line_and_the_last_no_comma():
+    assert vendored_sources.member_lines({"A": {"type": "string"}, "B": [1, 2]}, "    ") == [
+        '    "A": {"type": "string"},', '    "B": [1, 2]']
+    assert vendored_sources.member_lines({}, "  ") == []

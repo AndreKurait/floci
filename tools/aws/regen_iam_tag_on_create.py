@@ -232,6 +232,7 @@ from regen_query_services import client_of
 from regen_rest_routes import scopes as rest_scopes
 from request_shapes import reached, referred
 from served_namespaces import UNLISTED_SERVED, reference_namespaces
+from vendored_sources import member_lines
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
@@ -1958,10 +1959,7 @@ def render(document: dict) -> str:
     if "requestTagActions" in document:
         lines.append(f'  "requestTagActions": {json.dumps(document["requestTagActions"])},')
     lines.append('  "operations": {')
-    operations = list(document["operations"].items())
-    for index, (operation, entry) in enumerate(operations):
-        tail = "," if index < len(operations) - 1 else ""
-        lines.append(f"    {json.dumps(operation)}: {json.dumps(entry)}{tail}")
+    lines += member_lines(document["operations"], "    ")
     lines += ["  }", "}"]
     return "\n".join(lines) + "\n"
 

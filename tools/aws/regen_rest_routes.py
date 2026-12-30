@@ -105,6 +105,7 @@ import fetch_s3tables_iceberg_rest_translations
 import http_fetch
 from regen_partitions import resolve_botocore_data, strip_source
 from regen_query_services import VERSION_MARK, client_of, latest_model_dir, load_model, versioned_models
+from vendored_sources import member_lines
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/rest-routes.json"
@@ -1700,23 +1701,16 @@ def render(doc: dict) -> str:
             for position, (version, entry) in enumerate(older):
                 lines.append(f"        {json.dumps(version)}: {{")
                 lines.append('          "operations": {')
-                lines += operation_lines(entry["operations"], " " * 12)
+                lines += member_lines(entry["operations"], " " * 12)
                 lines.append("          }")
                 lines.append("        }" + ("," if position < len(older) - 1 else ""))
             lines.append("      },")
         lines.append('      "operations": {')
-        lines += operation_lines(model["operations"], " " * 8)
+        lines += member_lines(model["operations"], " " * 8)
         lines.append("      }")
         lines.append("    }" + ("," if index < len(models) - 1 else ""))
     lines += ["  }", "}"]
     return "\n".join(lines) + "\n"
-
-
-def operation_lines(operations: dict[str, dict], indent: str) -> list[str]:
-    """One line to an operation's route, the last without a comma."""
-    items = list(operations.items())
-    return [f"{indent}{json.dumps(operation)}: {json.dumps(route)}{',' if position < len(items) - 1 else ''}"
-            for position, (operation, route) in enumerate(items)]
 
 
 def verify_documented(vendored: dict[str, dict], fetch=fetch_url, inputs=None) -> int:

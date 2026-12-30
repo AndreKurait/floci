@@ -88,6 +88,7 @@ import fetch_tagging_api_permissions
 import http_fetch
 from regen_iam_authorized_actions import fetch_references
 from served_namespaces import served_namespaces
+from vendored_sources import member_lines
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tagging-api-actions.json"
@@ -570,10 +571,7 @@ def render(document: dict) -> str:
     namespaces = list(document["namespaces"].items())
     for index, (namespace, entries) in enumerate(namespaces):
         lines.append(f"    {json.dumps(namespace)}: {{")
-        items = list(entries.items())
-        for position, (kind, entry) in enumerate(items):
-            comma = "," if position < len(items) - 1 else ""
-            lines.append(f"      {json.dumps(kind)}: {json.dumps(entry)}{comma}")
+        lines += member_lines(entries, "      ")
         lines.append("    }" + ("," if index < len(namespaces) - 1 else ""))
     lines.append("  },")
     for key in ("notTaggable", "tagOnCreateExceptions"):

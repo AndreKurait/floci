@@ -53,6 +53,7 @@ import http_fetch
 from regen_partitions import latest_version, resolve_botocore_data, strip_source
 from regen_query_services import load_model
 from regen_rest_routes import access_denied_error
+from vendored_sources import member_lines
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/eventbridgev2-universal-targets.json"
@@ -388,8 +389,7 @@ def render(doc: dict) -> str:
     services = doc["services"]
     for index, (name, actions) in enumerate(services.items()):
         lines.append(f"  {json.dumps(name)}: {{")
-        entries = [f"   {json.dumps(action)}: {json.dumps(members)}" for action, members in actions.items()]
-        lines.append(",\n".join(entries))
+        lines += member_lines(actions, "   ")
         lines.append("  }" + ("," if index < len(services) - 1 else ""))
     lines.append(" },")
     for key in ("namespaces", "accessDenied", "templatedTargets", "templatedParameters"):

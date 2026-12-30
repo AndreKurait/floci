@@ -50,7 +50,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import http_fetch
-import json_rows
+import vendored_sources
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/cfn-property-types.json"
@@ -650,7 +650,12 @@ def body_of(schema: dict, resource_type: str, name: str, node: dict, shapes: dic
 
 
 def render(document: dict) -> str:
-    return json_rows.render(document)
+    """The document with each shape on a line of its own, so a changed shape is a changed line."""
+    lines = ["{", f'  "_source": {json.dumps(document["_source"])},']
+    for key in ("operations", "shapes"):
+        lines += [f'  "{key}": {{', *vendored_sources.member_lines(document[key], "    "),
+                  "  }," if key == "operations" else "  }"]
+    return "\n".join([*lines, "}"]) + "\n"
 
 
 def well_formed(document: dict, resource_types: list[str]) -> list[str]:
