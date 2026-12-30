@@ -1116,6 +1116,10 @@ request needs at least one datum. Then a non-empty `Namespace` is required. In a
 request fails there. Before all of these, such an index of 0, one above 214748369, or one that skips
 more than 10 members fails the request with `MalformedInput`.
 
+A `Namespace` that begins with `AWS/` is taken, where AWS keeps those for its services and answers
+`InvalidParameterValue`: this is how a test puts a value of a service's metric that an alarm or a scaling policy
+watches. The caller needs `cloudwatch:PutMetricData` for it as for any other namespace.
+
 JSON and Query metric publication require finite numeric values in the inclusive range -2^360
 through 2^360. They reject incomplete `StatisticValues` sets and datums combining `Value` with
 `StatisticValues` before storing any part of the batch. Missing statistics return `MissingParameter`;
