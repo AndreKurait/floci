@@ -534,6 +534,14 @@ organization conditions, IAM user or role principals, `NotPrincipal`, policy var
 or malformed condition forms are refused. Shared IAM enforcement-off mode retains its existing
 permission bypass; destination, role and target existence checks still apply.
 
+A subscription filter of the destination's own account needs the destination to have an access policy as well, though the
+policy need not name that account. Without one, `PutSubscriptionFilter` answers `AccessDeniedException` with IAM
+enforcement on or off, as AWS's
+[evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/logs/check_destination_policy_enforces_cross_account_subscription.py)
+records it, and a stack that makes or changes an `AWS::Logs::SubscriptionFilter` for such a destination fails: give the
+stack's `AWS::Logs::Destination` a `DestinationPolicy`. A filter that is there already goes on delivering, also when its
+stack updates something else or rolls back.
+
 `DescribeDestinations` lists only the current account and Region, sorts names, and scopes its 24-hour
 pagination tokens to the account, Region and prefix. `DeleteDestination` removes the logical metadata
 and stops later delivery without deleting the stream. Same-account Lambda subscription admission
