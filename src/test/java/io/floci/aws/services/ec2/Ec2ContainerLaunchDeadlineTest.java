@@ -11,6 +11,7 @@ import io.floci.aws.testing.TimelineDeadlineWaits;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -23,6 +24,8 @@ import static org.hamcrest.Matchers.instanceOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -59,6 +62,41 @@ class Ec2ContainerLaunchDeadlineTest {
             assertEquals("InternalError", ((AwsException) failure.getCause()).getErrorCode());
             assertThat(failure.getCause().getMessage(),
                     containsString("did not reach running state before the launch timeout"));
+            verify(containerManager).cancelLaunch(instance);
+        }
+    }
+
+    @Test
+    void theFiveMinutesCountFromTheLaunchsTurn() throws Exception {
+        Instance instance = pendingInstance("i-queued");
+        when(containerManager.cancelLaunch(instance)).thenReturn(true);
+        when(containerManager.awaitsLaunchTurn(instance)).thenReturn(true);
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            Future<?> launch = executor.submit(() -> service.awaitContainerLaunch(instance));
+            waits.awaitWaiting(1);
+            time.advance(LAUNCH_TIMEOUT.multipliedBy(2));
+            waits.awaitWaiting(1);
+            verify(containerManager, never()).cancelLaunch(instance);
+
+            CountDownLatch asked = new CountDownLatch(1);
+            doAnswer(call -> {
+                asked.countDown();
+                return false;
+            }).when(containerManager).awaitsLaunchTurn(instance);
+            synchronized (instance) {
+                instance.notifyAll();
+            }
+            assertTrue(asked.await(10, TimeUnit.SECONDS), "the waiter is woken by the launch's start");
+            synchronized (instance) {
+                // The waiter gives this monitor up only inside its next wait, whose end is on the timeline then.
+                waits.awaitWaiting(1);
+            }
+            time.advance(LAUNCH_TIMEOUT.minusNanos(1));
+            assertFalse(launch.isDone(), "the time spent behind other launches is not the launch's own");
+            verify(containerManager, never()).cancelLaunch(instance);
+
+            time.advance(Duration.ofNanos(1));
+            assertThrows(ExecutionException.class, launch::get);
             verify(containerManager).cancelLaunch(instance);
         }
     }

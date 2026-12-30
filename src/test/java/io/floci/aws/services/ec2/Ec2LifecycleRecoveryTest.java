@@ -49,6 +49,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 import static io.floci.aws.testing.Ec2LifecycleFixtures.ACCOUNT;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.REGION;
@@ -283,6 +284,23 @@ class Ec2LifecycleRecoveryTest {
         awaitPersisted("i-no-container", "terminated");
         assertTrue(persistedTerminatedAt(dir, "i-no-container") > 0);
         assertEquals("terminated", describedState(node, "i-no-container"));
+    }
+
+    /** More than any pool takes at once, whose launches still waited for their turn when Floci was killed. */
+    @Test
+    void launchesThatWaitedForTheirTurnLeaveNothingBehindOnTheNextStart() throws Exception {
+        Instance[] waiting = IntStream.range(0, 200)
+                .mapToObj(i -> instance("i-waited-" + i, i % 2 == 0 ? InstanceState.pending() : InstanceState.shuttingDown(),
+                        null)).toArray(Instance[]::new);
+        seed(config(dir, false, true), ACCOUNT, waiting);
+
+        Node node = startNode();
+
+        for (Instance instance : waiting) {
+            awaitPersisted(instance.getInstanceId(), "terminated");
+            assertEquals("terminated", describedState(node, instance.getInstanceId()));
+        }
+        verify(node.docker, never()).createContainerCmd(anyString());
     }
 
     @Test
