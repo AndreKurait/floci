@@ -64,7 +64,7 @@ final class UndoneTogether {
             // ModifyInstanceAttribute and ModifyNetworkInterfaceAttribute take one attribute.
             Map.entry("AWS::EC2::Instance", List.of("instanceType", "groups", "userData encodedUserData", "monitoring",
                     "sourceDestCheck", "ebsOptimized", "shutdownBehavior", "kernelId", "ramdiskId",
-                    "disableApiTermination", "profile", "placement", "options", "hostNames")),
+                    "disableApiTermination", "profile", "placement", "options", "hostNames", "flags")),
             Map.entry("AWS::EC2::NetworkInterface", List.of("description", "groups", "sourceDestCheck", "primaryIpv6")),
             Map.entry("AWS::EC2::VPNConnection", List.of("tunnels passwords",
                     "localIpv4NetworkCidr remoteIpv4NetworkCidr", "staticRoutes")),

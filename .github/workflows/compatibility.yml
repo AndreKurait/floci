@@ -528,7 +528,8 @@ jobs:
         if-no-files-found: warn
     - name: Dump floci logs
       if: failure() || cancelled()
-      run: docker logs floci
+      # The runner takes minutes for a line of 256 KB, as a function under test logs, and the job runs out of time.
+      run: docker logs floci 2>&1 | cut -c1-2000
   native-ec2-containers:
     name: native arm64 / ec2-containers
     needs: build-native
@@ -642,7 +643,8 @@ jobs:
         if-no-files-found: warn
     - name: Dump floci logs
       if: failure() || cancelled()
-      run: docker logs floci
+      # The runner takes minutes for a line of 256 KB, as a function under test logs, and the job runs out of time.
+      run: docker logs floci 2>&1 | cut -c1-2000
   native-ec2-systemd-v1:
     name: native amd64 / EC2 systemd v1 AppArmor
     needs: build-native

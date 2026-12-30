@@ -1951,6 +1951,29 @@ class RdsCfnProvisionerTest {
                 eq(Map.of("work_mem", "2")), any(), eq("us-east-1"));
     }
 
+    /** A stack makes no new database with the master user RDS keeps for itself, and its way back takes the name it had. */
+    @ParameterizedTest
+    @CsvSource({"DBInstance, false", "DBInstance, true", "DBCluster, false", "DBCluster, true"})
+    void aNewDatabaseCannotHaveTheMasterUserRdsKeepsForItself(String type, boolean goesBack) {
+        stubCreatedInstance("mydb");
+        createDbClusterEchoesRequestedId();
+        JsonNode reserved = props("""
+                {"%sIdentifier":"mydb","Engine":"%s","MasterUsername":"rdsadmin","MasterUserPassword":"secret-1"}
+                """.formatted(type, "DBCluster".equals(type) ? "aurora-postgresql" : "postgres"));
+        String resourceType = "AWS::RDS::" + type;
+        PropertyChanges changes = PropertyChanges.between(resourceType, false, null, reserved);
+
+        StackResource r = provisioner.provision("Db", resourceType, reserved, engine(), "us-east-1", "000000000000",
+                "my-stack", null, Map.of(), event -> { }, null, goesBack ? changes.goingBack() : changes, null, null);
+
+        assertEquals(goesBack ? "CREATE_COMPLETE" : "CREATE_FAILED", r.getStatus(), r.getStatusReason());
+        if (!goesBack) {
+            assertEquals("InvalidParameterValue", r.getErrorCode());
+            assertEquals("MasterUsername rdsadmin cannot be used as it is a reserved word used by the engine",
+                    r.getStatusReason());
+        }
+    }
+
     @Test
     void parametersThatAreNoMapAreRefusedBeforeTheGroupIsCreated() {
         StackResource r = provision("Pg", "AWS::RDS::DBParameterGroup", """

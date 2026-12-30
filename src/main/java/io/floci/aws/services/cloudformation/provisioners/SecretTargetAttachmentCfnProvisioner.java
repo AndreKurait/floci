@@ -52,10 +52,13 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
     private static final String SECRET_TARGET_MANAGED_KEYS_ATTR = "__FlociSecretTargetManagedKeys";
     private static final String SECRET_TARGET_OWNER_ATTR = "__FlociSecretTargetOwner";
     /**
-     * The secrets that a failed move to another one could not give their connection data back, each with the version
-     * that has it. It names versions and has none of their values.
+     * What undoes a move to another secret: of one that got through, both secrets and what the resource was before, and
+     * of one that failed, the secrets it could not give their connection data back. Each is there with the version that
+     * has that data. It names versions and has none of their values.
      */
     private static final String SECRET_TARGET_UNDO_ATTR = "__FlociSecretTargetUndo";
+    /** What the resource has of the secret it is attached to, which a move changes. */
+    private static final List<String> SECRET_TARGET_ATTRS = List.of("Arn", "Id", SECRET_TARGET_MANAGED_KEYS_ATTR);
     private static final List<String> SECRET_TARGET_CONNECTION_KEYS = List.of(
             "engine", "host", "port", "dbname", "dbInstanceIdentifier", "dbClusterIdentifier");
 
@@ -106,7 +109,22 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
                         + "its managed fields.", 400);
     }
 
-    /** Undoes what a failed move to another secret could not undo itself. Any other update is written again. */
+    /** The update is done, so the attachment does not go back to the secret it had before. */
+    @Override
+    public void forgetUndo(StackResource resource) {
+        resource.getAttributes().remove(SECRET_TARGET_UNDO_ATTR);
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        forgetUndo(resource);
+        return CfnResourceProvisioner.super.completeUpdate(resource);
+    }
+
+    /**
+     * Undoes a move to another secret, or what one that failed could not undo itself. Any other update is written
+     * again. The former secret is claimed first, so where it is gone or has another attachment by now, nothing changes.
+     */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         JsonNode undo = CfnRollback.updateSnapshot(resource, SECRET_TARGET_UNDO_ATTR);
@@ -116,16 +134,45 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
         String region = CfnRollback.snapshotText(undo, "region");
         String owner = CfnRollback.snapshotText(undo, "owner");
         String newSecret = CfnRollback.snapshotText(undo, "newSecret");
-        undo.path("versions").properties().forEach(version -> {
-            String secretArn = version.getKey();
-            boolean gone = secretArn.equals(newSecret) && canonicalExistingSecretArn(secretArn, null, region) == null;
-            if (!gone && secretsManagerService.canManageTargetAttachment(secretArn, owner, region)) {
-                restoreConnection(secretArn, JsonNodes.asText(version.getValue(), null), region);
+        String formerSecret = CfnRollback.snapshotText(undo, "formerSecret");
+        boolean claimed = formerSecret != null
+                && secretsManagerService.claimTargetAttachment(formerSecret, owner, region);
+        try {
+            undo.path("versions").properties().forEach(version -> {
+                String secretArn = version.getKey();
+                boolean gone = secretArn.equals(newSecret)
+                        && canonicalExistingSecretArn(secretArn, null, region) == null;
+                if (!gone && secretsManagerService.canManageTargetAttachment(secretArn, owner, region)) {
+                    restoreConnection(secretArn, JsonNodes.asText(version.getValue(), null), region);
+                }
+            });
+            if (!newSecret.equals(formerSecret)) {
+                secretsManagerService.releaseTargetAttachment(newSecret, owner, region);
             }
-        });
-        secretsManagerService.releaseTargetAttachment(newSecret, owner, region);
-        resource.getAttributes().remove(SECRET_TARGET_UNDO_ATTR);
+        } catch (RuntimeException failure) {
+            if (claimed) {
+                releaseAfter(failure, formerSecret, owner, region);
+            }
+            throw failure;
+        }
+        String formerId = CfnRollback.snapshotText(undo, "formerId");
+        if (formerId != null) {
+            resource.setPhysicalId(formerId);
+            SECRET_TARGET_ATTRS.forEach(resource.getAttributes()::remove);
+            undo.path("formerAttributes").properties().forEach(attribute ->
+                    resource.getAttributes().put(attribute.getKey(), JsonNodes.asText(attribute.getValue())));
+        }
+        forgetUndo(resource);
         return true;
+    }
+
+    /** The resource stays on the new secret, so the former one is free until the rollback is tried again. */
+    private void releaseAfter(RuntimeException failure, String formerSecret, String owner, String region) {
+        try {
+            secretsManagerService.releaseTargetAttachment(formerSecret, owner, region);
+        } catch (RuntimeException notReleased) {
+            failure.addSuppressed(notReleased);
+        }
     }
 
     /** Gives a secret the connection data back that one of its versions has, and leaves the rest of it as it is now. */
@@ -171,7 +218,10 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
         boolean replacingSecret = previousSecretArn != null && !previousSecretArn.equals(secretArn);
         boolean claimCreated = false;
         List<SecretTargetMutation> written = new ArrayList<>();
-        r.getAttributes().remove(SECRET_TARGET_UNDO_ATTR);
+        ObjectNode undo = objectMapper.createObjectNode().put("region", region).put("owner", attachmentOwner)
+                .put("newSecret", secretArn);
+        ObjectNode versions = undo.putObject("versions");
+        forgetUndo(r);
 
         try {
             claimCreated = secretsManagerService.claimTargetAttachment(
@@ -203,15 +253,22 @@ public class SecretTargetAttachmentCfnProvisioner implements CfnResourceProvisio
                         previousSecretArn, attachmentOwner, region);
             }
 
+            if (ctx.isUpdate() && !secretArn.equals(previousSecretId)) {
+                undo.put("formerSecret", previousSecretArn);
+                written.reversed().forEach(mutation ->
+                        versions.put(mutation.secretId(), mutation.original().versionId()));
+                undo.put("formerId", previousSecretId);
+                ObjectNode formerAttributes = undo.putObject("formerAttributes");
+                SECRET_TARGET_ATTRS.stream().filter(r.getAttributes()::containsKey)
+                        .forEach(name -> formerAttributes.put(name, r.getAttributes().get(name)));
+                r.getAttributes().put(SECRET_TARGET_UNDO_ATTR, undo.toString());
+            }
             r.setPhysicalId(secretArn);
             r.getAttributes().remove("Arn");
             r.getAttributes().put("Id", secretArn);
             r.getAttributes().put(SECRET_TARGET_OWNER_ATTR, attachmentOwner);
             r.getAttributes().put(SECRET_TARGET_MANAGED_KEYS_ATTR, String.join(",", managedKeys));
         } catch (RuntimeException failure) {
-            ObjectNode undo = objectMapper.createObjectNode().put("region", region).put("owner", attachmentOwner)
-                    .put("newSecret", secretArn);
-            ObjectNode versions = undo.putObject("versions");
             boolean undone = true;
             for (SecretTargetMutation mutation : written.reversed()) {
                 String secret = mutation.secretId();

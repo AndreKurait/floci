@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -161,7 +162,7 @@ class CognitoCfnProvisionerTest {
     private void verifyNoClientUpdate() {
         verify(cognito, never()).updateUserPoolClient(any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean());
     }
 
     private void stubClientCreate(UserPoolClient created) {
@@ -174,7 +175,7 @@ class CognitoCfnProvisionerTest {
     private void stubClientUpdate(UserPoolClient updated) {
         when(cognito.updateUserPoolClient(any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any()))
+                any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean()))
                 .thenReturn(updated);
     }
 
@@ -586,7 +587,7 @@ class CognitoCfnProvisionerTest {
         // A null list asks the service for the default.
         verify(cognito).updateUserPoolClient(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), any(), any(), any(), eq(expected == null ? null : List.of(expected)), any(), any(), any(),
-                any(), any(), any());
+                any(), any(), any(), anyBoolean());
     }
 
     @Test
@@ -658,7 +659,7 @@ class CognitoCfnProvisionerTest {
         verify(cognito).updateUserPoolClient(eq(POOL_ID), eq(CLIENT_ID), eq("web"), eq(false),
                 eq(List.of()), eq(List.of()), isNull(), eq(List.of()), isNull(), eq(List.of()), isNull(), isNull(),
                 eq(List.of()), isNull(), eq(List.of()), isNull(), eq(List.of()), isNull(), eq(List.of()),
-                isNull(), eq(Boolean.TRUE), isNull(), isNull());
+                isNull(), eq(Boolean.TRUE), isNull(), isNull(), eq(false));
         verifyNoClientCreate();
         assertEquals(CLIENT_ID, r.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(r));
@@ -694,7 +695,7 @@ class CognitoCfnProvisionerTest {
         verify(cognito).updateUserPoolClient(eq(POOL_ID), eq(CLIENT_ID), eq("web"), eq(false),
                 eq(List.of()), eq(List.of()), isNull(), eq(List.of()), isNull(), eq(List.of()), isNull(), isNull(),
                 eq(List.of()), isNull(), eq(List.of()), isNull(), eq(List.of()), isNull(), eq(List.of()),
-                isNull(), isNull(), eq(12), eq(Boolean.TRUE));
+                isNull(), isNull(), eq(12), eq(Boolean.TRUE), eq(false));
         verifyNoClientCreate();
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
@@ -949,7 +950,7 @@ class CognitoCfnProvisionerTest {
         order.verify(cognito).userPoolClientSettings(POOL_ID, CLIENT_ID);
         order.verify(cognito).updateUserPoolClient(any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean());
 
         assertTrue(provisioner.rollbackUpdate(r));
 
@@ -959,6 +960,26 @@ class CognitoCfnProvisionerTest {
         assertEquals("web", restored.getValue().getClientName());
         assertEquals(List.of("https://before.example.com/callback"), restored.getValue().getCallbackURLs());
         assertFalse(r.getAttributes().containsKey(CfnRollback.COGNITO_UPDATE_SNAPSHOT_ATTR), "the snapshot is spent");
+    }
+
+    /** Catches: RollbackStack refused for a scope of the stable template that no resource server defines by now. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aStackThatGoesBackAsksForTheFormerSettingsOfItsUserPoolClient(boolean goesBack) {
+        when(cognito.describeUserPoolClient(CLIENT_ID)).thenReturn(client("web", null));
+        stubClientUpdate(client("web", null));
+        ObjectNode properties = mapper.createObjectNode().put("UserPoolId", POOL_ID).put("ClientName", "web");
+        ProvisionContext update = ctx(CLIENT_ID, properties.deepCopy());
+        properties.putArray("AllowedOAuthScopes").add("notes/read");
+        PropertyChanges changes = PropertyChanges.between(USER_POOL_CLIENT, true, update.priorProperties(), properties);
+
+        provisioner.provision(resource(USER_POOL_CLIENT, "Client"), properties, new ProvisionContext(update.engine(),
+                REGION, "000000000000", "my-stack", CLIENT_ID, event -> { }, update.priorProperties(),
+                goesBack ? changes.goingBack() : changes));
+
+        verify(cognito).updateUserPoolClient(eq(POOL_ID), eq(CLIENT_ID), any(), any(), any(), eq(List.of("notes/read")),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), eq(goesBack));
     }
 
     @Test

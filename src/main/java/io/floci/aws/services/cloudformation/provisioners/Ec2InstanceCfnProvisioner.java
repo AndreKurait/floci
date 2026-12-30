@@ -10,6 +10,7 @@ import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.Ec2InstanceBlockDevices;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.EbsKeyUser;
 import io.floci.aws.services.ec2.Ec2HostNames;
@@ -18,6 +19,7 @@ import io.floci.aws.services.ec2.Ec2LaunchTemplateInputs;
 import io.floci.aws.services.ec2.Ec2QueryHandler;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2Service.InstanceBlockDeviceMappingChange;
 import io.floci.aws.services.ec2.Ec2UserDataDecoder;
 import io.floci.aws.services.ec2.InstancePlacementRequest;
 import io.floci.aws.services.ec2.LaunchAddresses;
@@ -35,6 +37,7 @@ import io.floci.aws.services.ssm.SsmStateManagerService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
+import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -95,14 +98,17 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     // back with the instance it restores; ReplacementCleanup leaves __Floci attributes alone.
     private static final String PRIOR_DECLARATIONS_ATTR = "__FlociPriorDeclarations";
     // What an update that kept the instance changed it from: its region, its settings, its
-    // MetadataOptions, its PrivateDnsNameOptions, its termination protection and its instance
-    // profile if the update changed them, and its __FlociDeclared records, for rollbackUpdate to
-    // put back.
+    // MetadataOptions, its PrivateDnsNameOptions, its termination protection, its volumes'
+    // DeleteOnTermination and its instance profile if the update changed them, and its
+    // __FlociDeclared records, for rollbackUpdate to put back.
     private static final String PRIOR_IN_PLACE_ATTR = "__FlociPriorInPlaceUpdate";
+    /** In that record: the DeleteOnTermination by volume. */
+    private static final String FLAGS = "flags";
     // The Volumes and SsmAssociations the stack joined the instance to, so an update separates only those.
     private static final String DECLARED_JOINS_ATTR = "__FlociDeclaredJoins";
     private static final String DECLARED_PREFIX = "__FlociDeclared";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final Logger LOG = Logger.getLogger(Ec2InstanceCfnProvisioner.class);
     /** RunInstances' refusal of network interfaces beside instance-level groups, word for word. */
     private static final String INTERFACES_AND_INSTANCE_GROUPS =
             "Network interfaces and an instance-level security groups may not be specified on the same request";
@@ -319,6 +325,16 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     ctx.changes(INSTANCE, props).written());
             List<Ec2InstanceJoins.Step> joining = Ec2InstanceJoins.steps(joinsBefore, joinsAfter);
             requireJoins(r, prior.getInstanceId(), joining, true, ctx);
+            List<InstanceBlockDeviceMappingChange> flags = terminationFlags(r, prior, props, ctx);
+            List<InstanceBlockDeviceMappingChange> flagsBefore = List.of();
+            if (!flags.isEmpty()) {
+                String modify = "ec2:ModifyInstanceAttribute";
+                ObjectNode request = flagsRequest(prior.getInstanceId(), flags);
+                ctx.requireUpdateCall(r, modify, request);
+                flagsBefore = ec2Service.checkInstanceBlockDeviceMappings(region, prior.getInstanceId(), flags);
+                // The request that undoes it names the same devices, and no condition key has the values it gives.
+                ctx.undoneBy(r, modify, request);
+            }
             LaunchTemplateData.MetadataOptions optionsBefore = prior.effectiveMetadataOptions();
             boolean metadataOptionsChange = metadataOptionsToApply != null
                     && Ec2CfnMetadataOptions.changes(optionsBefore, metadataOptionsToApply);
@@ -372,7 +388,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put(PRIOR_IN_PLACE_ATTR, priorInPlaceUpdate(region,
                     metadataOptionsChange ? optionsBefore : null, profileChange, profileBefore, attributesBefore,
                     settings, terminationBefore,
-                    hostNamesChange ? Ec2HostNames.of(prior) : null, tagsBefore));
+                    hostNamesChange ? Ec2HostNames.of(prior) : null, tagsBefore, flagsBefore));
             // When a change fails, those before it are undone here: the engine then takes the resource as it
             // was before the update.
             try {
@@ -408,6 +424,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 }
                 if (metadataOptionsChange) {
                     ec2Service.modifyInstanceMetadataOptions(region, prior.getInstanceId(), metadataOptionsToApply);
+                }
+                if (!flags.isEmpty()) {
+                    ec2Service.modifyInstanceBlockDeviceMappings(region, prior.getInstanceId(), flags);
                 }
                 if (terminationBefore != null) {
                     ec2Service.modifyInstanceAttribute(region, prior.getInstanceId(), "disableApiTermination",
@@ -586,11 +605,66 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private static List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings(
-            JsonNode props, CloudFormationTemplateEngine engine, LaunchTemplateData template) {
+    /**
+     * The {@code DeleteOnTermination} an update that keeps the instance gives to its volumes, compared with the
+     * previous template's and not with the volumes: an update that leaves it alone takes back nothing that was set
+     * outside the stack. One the template no longer sets stays as it is on its volume. After a failed update that
+     * could not be undone a volume may have what that one gave it, so each one still attached gets its own again.
+     */
+    private List<InstanceBlockDeviceMappingChange> terminationFlags(StackResource r, Instance prior, JsonNode props,
+                                                                    ProvisionContext ctx) {
+        if (ctx.leaves(INSTANCE, props, Ec2InstanceBlockDevices.PROPERTY)) {
+            return List.of();
+        }
+        Map<String, String> before;
+        try {
+            JsonNode given = ctx.priorProperties();
+            before = Ec2InstanceBlockDevices.terminationFlags(given == null ? null : ctx.priorEngine()
+                    .resolveNodeOmittingNoValue(given.path(Ec2InstanceBlockDevices.PROPERTY)));
+        } catch (RuntimeException e) {
+            // Without the devices of before nothing says that they changed, so the volumes keep theirs.
+            LOG.warnv("The previous BlockDeviceMappings of {0} could not be read, its volumes stay as they are: {1}",
+                    r.getLogicalId(), e.getMessage());
+            return List.of();
+        }
+        if (ctx.writesAll()) {
+            ec2Service.instanceVolumeAttachments(prior.getRegion(), prior.getInstanceId())
+                    .forEach(volume -> before.remove(Ec2InstanceBlockDevices.device(volume.getDevice())));
+        }
+        List<InstanceBlockDeviceMappingChange> flags = new ArrayList<>();
+        JsonNode mappings = typedDevices(props, ctx.engine());
+        if (mappings != null) {
+            for (JsonNode mapping : mappings) {
+                JsonNode flag = mapping.path("Ebs").path("DeleteOnTermination");
+                String device = Ec2InstanceBlockDevices.device(mapping.path("DeviceName"));
+                if (flag.isBoolean() && !String.valueOf(flag.booleanValue()).equals(before.get(device))) {
+                    flags.add(new InstanceBlockDeviceMappingChange(device, null, flag.booleanValue()));
+                }
+            }
+        }
+        return flags;
+    }
+
+    /** The ModifyInstanceAttribute request that gives {@code flags} to the volumes, by their devices. */
+    private static ObjectNode flagsRequest(String instanceId, List<InstanceBlockDeviceMappingChange> flags) {
+        ObjectNode request = MAPPER.createObjectNode().put("InstanceId", instanceId);
+        ArrayNode mappings = request.putArray("BlockDeviceMappings");
+        flags.forEach(flag -> mappings.addObject().put("DeviceName", flag.deviceName()).putObject("Ebs")
+                .put("DeleteOnTermination", flag.deleteOnTermination()));
+        return request;
+    }
+
+    /** The BlockDeviceMappings as the property's schema types them, or null without any. */
+    private static JsonNode typedDevices(JsonNode props, CloudFormationTemplateEngine engine) {
         CfnPropertyTypes.Reader types = new CfnPropertyTypes.Reader(engine);
         JsonNode mappings = types.readProperty(INSTANCE, props, "BlockDeviceMappings");
         types.finish();
+        return mappings;
+    }
+
+    private static List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings(
+            JsonNode props, CloudFormationTemplateEngine engine, LaunchTemplateData template) {
+        JsonNode mappings = typedDevices(props, engine);
         if (mappings == null && template == null) {
             return null;
         }
@@ -1294,6 +1368,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             if (before.has("hostNames")) {
                 before.set("hostNames", MAPPER.valueToTree(Ec2HostNames.of(instance)));
             }
+            if (before.path(FLAGS) instanceof ObjectNode flags) {
+                // A volume detached since then has none.
+                ObjectNode now = MAPPER.createObjectNode();
+                ec2Service.instanceVolumeAttachments(instance.getRegion(), instance.getInstanceId()).stream()
+                        .filter(attachment -> flags.has(attachment.getVolumeId())).forEach(attachment ->
+                                now.put(attachment.getVolumeId(), attachment.isDeleteOnTermination()));
+                before.set(FLAGS, now);
+            }
             return before;
         });
     }
@@ -1348,9 +1430,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Undoes an update that kept the instance: puts back its settings, the MetadataOptions, the
-     * PrivateDnsNameOptions, the termination protection, the instance profile and the tags, if it changed
-     * them, and the instance's {@code __FlociDeclared} records, so a stack rollback leaves neither settings
-     * nor declarations the stack no longer has.
+     * PrivateDnsNameOptions, the termination protection, the volumes' DeleteOnTermination, the instance
+     * profile and the tags, if it changed them, and the instance's {@code __FlociDeclared} records, so a stack
+     * rollback leaves neither settings nor declarations the stack no longer has.
      */
     private boolean restoreInPlaceUpdate(StackResource resource) {
         String saved = resource.getAttributes().get(PRIOR_IN_PLACE_ATTR);
@@ -1386,6 +1468,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             }
             ec2Service.modifyInstanceMetadataOptions(region, resource.getPhysicalId(), restored);
         }
+        restoreTerminationFlags(region, resource.getPhysicalId(), prior.path(FLAGS));
         JsonNode termination = prior.path("disableApiTermination");
         if (termination.isBoolean()) {
             ec2Service.modifyInstanceAttribute(region, resource.getPhysicalId(), "disableApiTermination",
@@ -1410,6 +1493,22 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().remove(PRIOR_IN_PLACE_ATTR);
         publishInstanceAttributes(resource, requireInstance(region, resource.getPhysicalId()));
         return settingsHeld || !JsonNodes.asBoolean(prior.path("otherChanges"), true);
+    }
+
+    /** Gives each volume back the DeleteOnTermination it had. One detached since then has none to give back. */
+    private void restoreTerminationFlags(String region, String instanceId, JsonNode flags) {
+        for (Map.Entry<String, JsonNode> flag : flags.properties()) {
+            InstanceBlockDeviceMappingChange former = new InstanceBlockDeviceMappingChange(null, flag.getKey(),
+                    JsonNodes.asBoolean(flag.getValue(), true));
+            try {
+                ec2Service.modifyInstanceBlockDeviceMappings(region, instanceId, List.of(former));
+            } catch (AwsException e) {
+                if (!"InvalidParameterValue".equals(e.getErrorCode())) {
+                    throw e;
+                }
+                LOG.debugv("Volume {0} is no longer attached to {1}", flag.getKey(), instanceId);
+            }
+        }
     }
 
     /** What {@link #restoreSettings} puts back, where the instance is placed only if the update moves it. */
@@ -1516,7 +1615,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                                              Map<String, String> attributesBefore, ObjectNode settings,
                                              Boolean terminationBefore,
                                              LaunchTemplateData.PrivateDnsNameOptions hostNamesBefore,
-                                             ObjectNode tagsBefore) {
+                                             ObjectNode tagsBefore,
+                                             List<InstanceBlockDeviceMappingChange> flagsBefore) {
         ObjectNode saved = MAPPER.createObjectNode();
         saved.put("region", region);
         saved.set("settings", settings);
@@ -1534,6 +1634,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
         if (tagsBefore != null) {
             saved.set("tags", tagsBefore);
+        }
+        if (!flagsBefore.isEmpty()) {
+            ObjectNode flags = saved.putObject(FLAGS);
+            flagsBefore.forEach(flag -> flags.put(flag.volumeId(), flag.deleteOnTermination()));
         }
         ObjectNode declared = saved.putObject("declarations");
         attributesBefore.forEach((key, value) -> {

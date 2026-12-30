@@ -155,7 +155,8 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode after = instanceSettings(props, ctx.engine());
         return conditionalReplacements(COMPUTE_ENVIRONMENT, before, after).entrySet().stream()
                 .anyMatch(member -> member.getValue() != CfnReplacement.NEVER
-                        && CfnCreateOnlyProperties.createOnlyPointerChanged(member.getKey(), before, after));
+                        && CfnCreateOnlyProperties.createOnlyPointerChanged(COMPUTE_ENVIRONMENT, member.getKey(),
+                                before, after));
     }
 
     /** What decides whether the instances are replaced, resolved and in the types of the resource schema. */

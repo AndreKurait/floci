@@ -81,10 +81,10 @@ class CfnSchemaCoverageTest {
             Path.of("src/main/resources/cloudformation/replacement-policy.tsv");
     // These three counts only go down: a type moves to the engine, or its row is read. They start from the rows
     // of the upstream table plus the types only this tree provisions (14 provisioner and 2 inline rows, each read
-    // against its provisioner). One row more is inline than there was: that of a type read since.
+    // against its provisioner). Two rows more are inline than there were: those of types read since.
     private static final int PROVISIONER_ROWS = 60;
-    private static final int INLINE_ROWS = 3;
-    private static final int UNCHECKED_ROWS = 29;
+    private static final int INLINE_ROWS = 4;
+    private static final int UNCHECKED_ROWS = 28;
     private static final Path CHANGE_EXEMPT =
             Path.of("src/test/resources/cloudformation/change-exempt.tsv");
     private static final String PASSES_ROLE = "iam:PassRole";

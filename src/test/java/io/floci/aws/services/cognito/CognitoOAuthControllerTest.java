@@ -191,6 +191,19 @@ class CognitoOAuthControllerTest {
                 response.getHeaderString("Location"));
     }
 
+    @Test
+    void logoutWithRedirectUriOffersProviderSelectionForAClientWithoutCognito() {
+        client.setSupportedIdentityProviders(List.of("ExampleOidc"));
+
+        Response response = controller.logout(requestContext(null), CLIENT_ID, null, CALLBACK_URI, "code", "openid",
+                null, "s1", null, null, null);
+
+        assertEquals(302, response.getStatus());
+        assertEquals("/cognito-idp/login?response_type=code&client_id=" + CLIENT_ID
+                + "&redirect_uri=https%3A%2F%2Fapplication.example.test%2Fcallback&scope=openid&state=s1",
+                response.getHeaderString("Location"));
+    }
+
     @ParameterizedTest
     @CsvSource(nullValues = "null", value = {
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM, plain",

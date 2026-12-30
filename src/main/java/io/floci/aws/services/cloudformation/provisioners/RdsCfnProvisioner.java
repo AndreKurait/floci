@@ -1503,11 +1503,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     .withCaCertificateIdentifier(caCertificate);
             String engineName = resolveOptional(props, "Engine", engine);
             RdsFamilyQuerySupport.requireEngine(engineName);
+            String masterUsername = newMasterUsername(props, ctx, region);
             instance = rdsService.createDbInstance(
                     id,
                     engineName,
                     resolveOptional(props, "EngineVersion", engine),
-                    masterCredential(props, "MasterUsername", engine, region, false),
+                    masterUsername,
                     masterPassword(props, engine, region),
                     resolveOptional(props, "DBName", engine),
                     firstNonBlank(resolveOptional(props, "DBInstanceClass", engine), "db.t3.micro"),
@@ -2529,7 +2530,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 String engineName = resolveOptional(props, "Engine", engine);
                 RdsFamilyQuerySupport.requireEngine(engineName);
                 String engineVersion = resolveOptional(props, "EngineVersion", engine);
-                String masterUsername = masterCredential(asked, "MasterUsername", engine, region, false);
+                String masterUsername = newMasterUsername(asked, ctx, region);
                 String masterPassword = masterPassword(props, engine, region);
                 String database = resolveOptional(asked, "DatabaseName", engine);
                 boolean encrypted = parseBoolProp(asked, "StorageEncrypted", engine);
@@ -3627,6 +3628,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     private String masterPassword(JsonNode props, CloudFormationTemplateEngine engine, String region) {
         return masterCredential(props, "MasterUserPassword", engine, region, true);
+    }
+
+    /** The master user of a new database. One that the way back creates again has the name it had. */
+    private String newMasterUsername(JsonNode props, ProvisionContext ctx, String region) {
+        String masterUsername = masterCredential(props, "MasterUsername", ctx.engine(), region, false);
+        if (!ctx.takesFormerValues()) {
+            RdsService.requireFreeMasterUsername(masterUsername);
+        }
+        return masterUsername;
     }
 
     private String masterCredential(JsonNode props, String name, CloudFormationTemplateEngine engine, String region,

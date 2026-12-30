@@ -7,6 +7,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -274,9 +276,60 @@ class CfnCreateOnlyPropertiesTest {
                 .getResourceAsStream("cloudformation/conditional-create-only-properties.json")) {
             assertEquals(Map.of(type, Set.of("EventDestination/Name"),
                             "AWS::RDS::DBCluster", Set.of("AvailabilityZones"),
+                            "AWS::EC2::Instance", Set.of("BlockDeviceMappings"),
                             "AWS::Route53Resolver::ResolverRule", Set.of("DomainName")),
                     mapper.readValue(in, new TypeReference<Map<String, Set<String>>>() {}));
         }
+    }
+
+    /** Each device is written as name, size and DeleteOnTermination, with {@code -} for what it does not say. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            /dev/sdf 8 true                    | /dev/sdf 8 false                    | false
+            /dev/sdf 8 true                    | /dev/sdf 8 -                        | false
+            /dev/sdf 8 true, /dev/sdg 9 true   | xvdg 9 true, /dev/sdf "8" "true"    | true
+            /dev/sdf 8 true, /dev/sdg 9 true   | sdg 9 true, /dev/sdf "8" "true"     | false
+            /dev/sdf 8 true                    | /dev/sdf 8 true, /dev/xvda - false  | false
+            /dev/xvda - false                  |                                     | false
+                                               | /dev/xvda - false                   | false
+            /dev/sdf 8 true                    | /dev/sdf 16 true                    | true
+            /dev/sdf 8 true                    | /dev/sdg 8 true                     | true
+            /dev/sdf 8 true                    | /dev/sdf 8 true, /dev/sdg 9 true    | true
+            /dev/sdf 8 true, /dev/sdg 9 true   | /dev/sdf 8 true                     | true
+            /dev/sdf 8 true                    |                                     | true
+                                               | /dev/sdf 8 true                     | true
+            """)
+    void anInstanceIsReplacedForItsBlockDevicesButNotForDeleteOnTermination(String before, String after,
+                                                                            boolean replaced) {
+        assertEquals(replaced, CfnCreateOnlyProperties.createOnlyValueChanged("AWS::EC2::Instance",
+                instanceWith(before), instanceWith(after)));
+    }
+
+    /** A reference under DeleteOnTermination is no create-only value, one beside it is. */
+    @Test
+    void aReferenceInDeleteOnTerminationIsNoCreateOnlyValue() {
+        assertEquals("[{\"/dev/sdf\":{\"Ebs\":{\"VolumeSize\":{\"Ref\":\"Size\"}}}}]",
+                CfnCreateOnlyProperties.createOnlySubtrees("AWS::EC2::Instance",
+                        instanceWith("/dev/sdf {\"Ref\":\"Size\"} {\"Ref\":\"Keep\"}")).toString());
+    }
+
+    private static JsonNode instanceWith(String devices) {
+        ObjectNode properties = JacksonConfig.jsonMapper().createObjectNode().put("InstanceType", "t3.micro");
+        if (devices == null) {
+            return properties;
+        }
+        ArrayNode mappings = properties.putArray("BlockDeviceMappings");
+        for (String device : devices.split(", ")) {
+            String[] parts = device.trim().split(" ");
+            ObjectNode ebs = mappings.addObject().put("DeviceName", parts[0]).putObject("Ebs");
+            if (!"-".equals(parts[1])) {
+                ebs.set("VolumeSize", JacksonConfig.jsonMapper().readTree(parts[1]));
+            }
+            if (!"-".equals(parts[2])) {
+                ebs.set("DeleteOnTermination", JacksonConfig.jsonMapper().readTree(parts[2]));
+            }
+        }
+        return properties;
     }
 
     @Test

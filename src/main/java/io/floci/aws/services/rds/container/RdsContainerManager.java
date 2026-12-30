@@ -7,6 +7,7 @@ import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.BackendAuthenticator;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.PostgresWire;
@@ -43,6 +44,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -1884,6 +1886,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         PostgresStartupSignal startup = new PostgresStartupSignal();
         String superuser = master;
         String environment = PostgresSuperuserSession.ENVIRONMENT_WITHOUT_TRIGGERS;
+        boolean storesVerifiers = true;
         // This path receives a newly created container, so replay cannot include a prior start.
         try (Closeable observation = logStreamer.observe(containerId, startup)) {
             List<String> found = execUntilSuccess(containerName, containerId, lookup, "PostgreSQL superuser lookup",
@@ -1891,10 +1894,15 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             if (!found.isEmpty()) {
                 superuser = found.getFirst();
             }
-            // From PostgreSQL 17 on an event trigger can fire at a sign-in, and one enabled for every session fires at
-            // these too, until the script of the database functions has run. Earlier versions don't know the setting.
-            if (found.size() > 1 && Integer.parseInt(found.get(1)) >= 170000) {
-                environment += " -c event_triggers=off";
+            if (found.size() > 1) {
+                int version = Integer.parseInt(found.get(1));
+                storesVerifiers = version >= 100000;
+                // From PostgreSQL 17 on an event trigger can fire at a sign-in, and one enabled for every session
+                // fires at these too, until the script of the database functions has run. Earlier versions don't know
+                // the setting.
+                if (version >= 170000) {
+                    environment += " -c event_triggers=off";
+                }
             }
         } catch (IOException e) {
             LOG.warnv(e, "Could not close PostgreSQL startup observation for {0}", containerName);
@@ -1902,9 +1910,11 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         // A backend Floci initialized as rdsadmin gets a password for this start only, which the proxy alone
         // knows; one whose master user is the bootstrap superuser keeps logging in with the master's password.
         String password = superuser.equals(master) ? null : randomPostgresPassword();
-        String sql = postgresIamRoleInitSql() + (password == null ? ""
-                : postgresServerFileRolesSql() + "ALTER ROLE " + quotePostgresIdentifier(superuser)
-                + " WITH PASSWORD " + postgresLiteral(password) + ";\n");
+        String sql = postgresIamRoleInitSql();
+        if (password != null) {
+            sql += postgresServerFileRolesSql() + (storesVerifiers ? postgresVerifierSql(superuser, password)
+                    : postgresPasswordRotationSql(superuser, password)) + "\n";
+        }
         ExecCommand command = postgresScript(environment, superuser, sql, "-h", "127.0.0.1");
         PostgresIamReadiness.await(lifecycleManager.getDockerClient(), containerName, containerId, command.cmd(),
                 command.env());
@@ -1939,6 +1949,18 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         }
         LOG.warnv("Could not mark the untrusted PostgreSQL extensions trusted in RDS container {0}, so the master"
                 + " user cannot create them: {1}", containerName, output);
+    }
+
+    /**
+     * Has {@code role} sign in with {@code password}. The server is given its SCRAM-SHA-256 verifier alone, which
+     * PostgreSQL 10 and later store as it is, whatever {@code password_encryption} says.
+     */
+    private static String postgresVerifierSql(String role, String password) {
+        try {
+            return postgresPasswordRotationSql(role, BackendAuthenticator.scramVerifier(password));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("SCRAM-SHA-256 is not available", e);
+        }
     }
 
     private static String randomPostgresPassword() {
@@ -2370,10 +2392,9 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         RdsContainerHandle handle = activeHandleOfContainer(containerId);
         RdsContainerHandle.PostgresSuperuser login = handle == null ? null : handle.getPostgresSuperuser();
         if (adminBackend && login != null && login.password() != null) {
-            String sql = "ALTER ROLE " + quotePostgresIdentifier(superuser) + " WITH PASSWORD "
-                    + postgresLiteral(login.password()) + ";";
             try (Lease _ = holdContainer(containerId)) {
-                execUntilSuccess(containerId, containerId, postgresSuperuserScript(superuser, sql),
+                execUntilSuccess(containerId, containerId,
+                        postgresSuperuserScript(superuser, postgresVerifierSql(superuser, login.password())),
                         "PostgreSQL superuser password");
             }
         }
