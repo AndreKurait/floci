@@ -35,6 +35,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerPresence;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.HostBlindPortAllocator;
 import io.floci.aws.core.common.docker.PortAllocator;
@@ -1712,6 +1713,7 @@ class EcrRegistryManagerTest {
     @Test
     void pruneStorageRemovesTheRegistryAndVolumeWhenConfigured() {
         when(storage.pruneVolumesOnDelete()).thenReturn(true);
+        when(lifecycleManager.tryVolumeLabels("floci-aws-ecr-registry-data")).thenReturn(Optional.of(Map.of()));
         when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         manager.ensureStarted();
@@ -1737,6 +1739,7 @@ class EcrRegistryManagerTest {
     @Test
     void shutdownRemovesTheRegistryVolumeWhenItIsNotRetained() {
         when(storage.pruneVolumesOnDelete()).thenReturn(true);
+        when(lifecycleManager.tryVolumeLabels("floci-aws-ecr-registry-data")).thenReturn(Optional.of(Map.of()));
         when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         manager.ensureStarted();
@@ -1745,6 +1748,22 @@ class EcrRegistryManagerTest {
 
         verify(lifecycleManager).stopAndRemove(Mockito.eq("container-id"), Mockito.isNull());
         verify(lifecycleManager).removeOwnedVolume("floci-aws-ecr-registry-data");
+    }
+
+    // Catches: a run without a state directory that takes the images of the one that has this port otherwise with it.
+    @Test
+    void shutdownLeavesTheRegistryVolumeOfAnotherStateDirectory() {
+        when(storage.pruneVolumesOnDelete()).thenReturn(true);
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        when(lifecycleManager.tryVolumeLabels("floci-aws-ecr-registry-data")).thenReturn(
+                Optional.of(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32))));
+        manager.ensureStarted();
+
+        manager.shutdown();
+
+        verify(lifecycleManager).stopAndRemove(Mockito.eq("container-id"), Mockito.isNull());
+        verify(lifecycleManager, never()).removeOwnedVolume(anyString());
     }
 
     @Test

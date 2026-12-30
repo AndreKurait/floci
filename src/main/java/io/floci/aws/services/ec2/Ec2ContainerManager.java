@@ -4307,6 +4307,9 @@ public class Ec2ContainerManager {
                         && stillDeclared.test(region, nbdInstance)) {
                     continue;
                 }
+                if (FlociOwnership.keptByAnotherState(config, labels)) {
+                    continue;
+                }
                 try {
                     lifecycleManager.removeIfExistsStrict(container.getId());
                 } catch (RuntimeException e) {

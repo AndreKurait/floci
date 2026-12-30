@@ -30,6 +30,7 @@ import io.floci.aws.core.common.docker.ContainerNetworks;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.SidecarHealthHelper;
 import io.floci.aws.lifecycle.ShutdownHook;
@@ -1457,7 +1458,10 @@ public class EcrRegistryManager implements ShutdownHook {
                 || config.services().ecr().registryVolume().isPresent()) {
             return;
         }
-        ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, registryVolumeName());
+        String volume = registryVolumeName();
+        // Every Floci on this port uses the volume of this name: the images of one that keeps its state are there.
+        lifecycleManager.tryVolumeLabels(volume).filter(labels -> !FlociOwnership.keptByAnotherState(config, labels))
+                .ifPresent(own -> ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, volume));
     }
 
     private boolean shouldPruneStorage() {

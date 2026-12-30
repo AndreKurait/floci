@@ -7773,6 +7773,30 @@ class Ec2ContainerManagerTest {
         verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-moved");
     }
 
+    // Catches: a start on the same port that removes the instances, with their root disks, of another state directory.
+    @Test
+    void reconcileOrphanedContainersLeavesTheInstancesOfAnotherStateDirectoryOnThisPort(@TempDir Path directory)
+            throws IOException {
+        DockerClient volumes = StateDirectories.docker(new HashMap<>());
+        Path other = Files.createDirectory(directory.resolve("other"));
+        Map<String, String> others = FlociOwnership.labels(StateDirectories.start(other, null, 4680, volumes));
+        Path own = Files.createDirectory(directory.resolve("own"));
+        Map<String, String> ours = FlociOwnership.labels(StateDirectories.start(own, null, 4680, volumes));
+        LaunchHarness harness = reconcileHarness(true, 4680);
+        EmulatorConfig.StorageConfig storage = mock(EmulatorConfig.StorageConfig.class);
+        when(storage.persistentPath()).thenReturn(own.toString());
+        when(harness.config.storage()).thenReturn(storage);
+        stubContainerListing(harness.dockerClient, withOwners("c-other", others, "i-other"),
+                withOwners("c-orphan", ours, "i-orphan"), withOwners("c-kept", ours, "i-kept"));
+
+        int removed = harness.manager.reconcileOrphanedContainers((region, instanceId) -> "i-kept".equals(instanceId));
+
+        assertEquals(1, removed);
+        verify(harness.lifecycleManager).removeIfExistsStrict("c-orphan");
+        verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-other");
+        verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-kept");
+    }
+
     @Test
     void reconcileOrphanedContainersFindsOwnersUnderTheLegacyKeyOrBoth() {
         LaunchHarness harness = reconcileHarness(true, 4680);
