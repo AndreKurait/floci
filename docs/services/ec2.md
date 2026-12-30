@@ -1456,7 +1456,11 @@ Deleting an interface, including deletion on instance termination, disassociates
 Elastic IP without releasing the allocation. Concurrent `AssociateAddress` and
 `DeleteNetworkInterface` requests cannot leave an association pointing to a deleted
 interface. A retained interface keeps its association after termination; release still
-follows that interface's VPC rules.
+follows that interface's VPC rules. When `AttachNetworkInterface` attaches the interface to
+another instance, or a launch uses it, `DescribeAddresses` names that instance and shows the
+address it is reachable on. The instance's own public address changes only when the interface is
+its primary one. `DetachNetworkInterface` leaves the association on the interface, without an
+instance.
 
 AllocateAddress draws Elastic IPs from `203.0.113.0/24`, a range reserved for documentation that
 no host answers on, in every mode, so a client never reaches someone else's host through one. An

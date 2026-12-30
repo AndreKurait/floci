@@ -7690,18 +7690,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The instance an associated Elastic IP serves: the one it was associated with, or, for one a
-     * retained interface carries, the instance that interface is now the primary interface of.
+     * The instance an associated Elastic IP serves: the one its interface is attached to, which for a
+     * retained interface may be another than it was associated with, otherwise the one it names.
      */
     private String addressHolder(String region, Address address) {
-        if (address.getInstanceId() != null) {
-            return address.getInstanceId();
-        }
         String attached = instanceAttachedTo(region, address.getNetworkInterfaceId());
-        return attached == null ? null : instances.get(key(region, attached))
-                .filter(inst -> Objects.equals(primaryInterfaceId(inst), address.getNetworkInterfaceId()))
+        // An interface still being attached is not on the instance yet, and one of an instance that is ending leaves it.
+        return attached == null ? address.getInstanceId() : getInstance(region, attached)
+                .filter(inst -> instanceCopy(inst, address.getNetworkInterfaceId()) != null)
+                .filter(inst -> inst.getState() == null
+                        || !Set.of("shutting-down", "terminated").contains(inst.getState().getName()))
                 .map(Instance::getInstanceId)
-                .orElse(null);
+                .orElse(address.getInstanceId());
+    }
+
+    /**
+     * Whether an Elastic IP that serves the instance is on its primary interface, and not on another
+     * one that was attached with its address.
+     */
+    private static boolean isOnPrimaryInterface(Instance instance, Address address) {
+        String interfaceId = address.getNetworkInterfaceId();
+        return interfaceId == null || interfaceId.equals(primaryInterfaceId(instance))
+                || instanceCopy(instance, interfaceId) == null;
     }
 
     /** The standalone record for an interface id, or null when it is implicit/launch-created. */
@@ -7772,7 +7782,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             Address address = elastic.associated().get(position);
             boolean onInstance = instance.getInstanceId().equals(address.getInstanceId())
                     || primaryInterfaceId != null && primaryInterfaceId.equals(address.getNetworkInterfaceId());
-            if (onInstance && address.getAssociationId() != null
+            if (onInstance && isOnPrimaryInterface(instance, address) && address.getAssociationId() != null
                     && secondaryPrivateIpOf(region, instance, address.getPrivateIpAddress()) == null) {
                 return address;
             }
@@ -19235,7 +19245,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 for (Address existing : addresses.scan(k -> k.startsWith(region + "::"))) {
                     boolean onInstance = instanceId.equals(existing.getInstanceId())
                             || primaryInterfaceId != null && primaryInterfaceId.equals(existing.getNetworkInterfaceId());
-                    if (onInstance && existing.getAssociationId() != null
+                    if (onInstance && isOnPrimaryInterface(target, existing) && existing.getAssociationId() != null
                             && !allocationId.equals(existing.getAllocationId())
                             && Objects.equals(secondary, secondaryPrivateIpOf(region, target, existing.getPrivateIpAddress()))) {
                         disassociateAddress(region, existing.getAssociationId());
@@ -19283,8 +19293,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (addr.getAllocatedPublicIp() == null) {
             addr.setAllocatedPublicIp(addr.getPublicIp());
         }
-        // An address on a secondary private address leaves the instance's own public address alone.
+        // An address on a secondary private address or on another interface leaves the instance's own
+        // public address alone.
         String secondary = secondaryPrivateIpOf(region, inst, addr.getPrivateIpAddress());
+        boolean onPrimaryInterface = isOnPrimaryInterface(inst, addr);
+        boolean primary = onPrimaryInterface && secondary == null;
         String reachable = containerManager.reachablePublicAddress(inst);
         if (reachable != null) {
             addr.setPublicIp(reachable);
@@ -19293,13 +19306,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             String dnsName = "127.0.0.1".equals(reachable) ? "localhost" : reachable;
             String state = inst.getState() == null ? null : inst.getState().getName();
             boolean ended = "terminated".equals(state) || "shutting-down".equals(state);
-            if (secondary == null && !ended && (!reachable.equals(inst.getPublicIpAddress())
+            if (primary && !ended && (!reachable.equals(inst.getPublicIpAddress())
                     || !dnsName.equals(inst.getPublicDnsName()))) {
                 inst.setPublicIpAddress(reachable);
                 inst.setPublicDnsName(dnsName);
                 storeInstance(region, inst);
             }
-        } else if (config.services().ec2().mock() && secondary == null) {
+        } else if (config.services().ec2().mock() && primary) {
             // With no container to reach, the address on the primary private address replaces any
             // automatic one: the configured address under mock-public-addresses: fixed, re-pointed
             // as a container's is, otherwise the allocated one, which also undoes a re-point made
@@ -19324,11 +19337,42 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 storeInstance(region, inst);
             }
         }
-        addr.setPrivateIpAddress(secondary != null ? secondary : inst.getPrivateIpAddress());
-        if (inst.getNetworkInterfaces() != null && !inst.getNetworkInterfaces().isEmpty()) {
-            addr.setNetworkInterfaceId(inst.getNetworkInterfaces().get(0).getNetworkInterfaceId());
+        if (onPrimaryInterface) {
+            addr.setPrivateIpAddress(secondary != null ? secondary : inst.getPrivateIpAddress());
+            if (inst.getNetworkInterfaces() != null && !inst.getNetworkInterfaces().isEmpty()) {
+                addr.setNetworkInterfaceId(inst.getNetworkInterfaces().get(0).getNetworkInterfaceId());
+            }
         }
         updateStoredAddressAssociation(addr);
+    }
+
+    /**
+     * Has the Elastic IPs of an interface follow it: each names the instance the interface is attached
+     * to now, or none, and shows the address that instance is reachable on, otherwise its allocated one.
+     *
+     * @param instanceId the instance, which already has the interface; null when it is being detached
+     */
+    private void moveInterfaceAddresses(String region, NetworkInterface ni, String instanceId) {
+        synchronized (privateIpAllocationLock) {
+            for (Address address : addresses.scan(k -> k.startsWith(region + "::"))) {
+                if (address.getAssociationId() == null
+                        || !ni.getNetworkInterfaceId().equals(address.getNetworkInterfaceId())) {
+                    continue;
+                }
+                address.setInstanceId(instanceId);
+                if (address.getAllocatedPublicIp() != null) {
+                    address.setPublicIp(address.getAllocatedPublicIp());
+                }
+                // An instance in a container may have recorded its Docker bridge address, which the interface lacks.
+                if (ni.getPrivateIpAddresses().stream()
+                        .noneMatch(ip -> Objects.equals(ip.getPrivateIpAddress(), address.getPrivateIpAddress()))) {
+                    address.setPrivateIpAddress(ni.getPrivateIpAddress());
+                }
+                pointAddressAtInstance(address, region, instanceId);
+                updateStoredAddressAssociation(address);
+                addresses.put(key(region, address.getAllocationId()), address);
+            }
+        }
     }
 
     private void updateStoredAddressAssociation(Address address) {
@@ -19397,16 +19441,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     if (dryRun) {
                         throw dryRunOperation();
                     }
-                    // An address a retained interface carries names no instance; the instance that
-                    // interface is attached to now holds it.
-                    String instanceId = addr.getInstanceId() != null ? addr.getInstanceId()
-                            : instanceAttachedTo(region, addr.getNetworkInterfaceId());
+                    String instanceId = addressHolder(region, addr);
                     Instance holder = instanceId == null ? null : instances.get(key(region, instanceId)).orElse(null);
                     // Only the address on the primary private address of the primary interface is the
                     // instance's public one; a retained interface may be attached at another index.
-                    boolean onPrimary = holder != null
-                            && (addr.getInstanceId() != null
-                                    || Objects.equals(addr.getNetworkInterfaceId(), primaryInterfaceId(holder)))
+                    boolean onPrimary = holder != null && isOnPrimaryInterface(holder, addr)
                             && secondaryPrivateIpOf(region, holder, addr.getPrivateIpAddress()) == null;
                     addr.setInstanceId(null);
                     addr.setAssociationId(null);
@@ -19570,8 +19609,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     String holder = addr.getAssociationId() == null ? null : addressHolder(region, addr);
                     if (holder != null) {
                         String before = addr.getPublicIp();
+                        String named = addr.getInstanceId();
+                        addr.setInstanceId(holder);
                         pointAddressAtInstance(addr, region, holder);
-                        if (!Objects.equals(before, addr.getPublicIp())) {
+                        if (!Objects.equals(before, addr.getPublicIp()) || !holder.equals(named)) {
                             addresses.put(key(region, addr.getAllocationId()), addr);
                         }
                     }
@@ -21939,7 +21980,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 foundIds.add(eni.getNetworkInterfaceId());
                 NetworkInterface ni = synthesizeImplicitNetworkInterface(inst, eni, region, safeAccount);
                 // Look up EIP association for this instance
-                addressForInstance(inst.getInstanceId()).ifPresent(addr ->
+                addressForInstance(inst).ifPresent(addr ->
                         ni.getPrivateIpAddresses().getFirst().setAssociation(
                                 networkInterfaceAssociation(addr, eni.getOwnerId())));
 
@@ -23057,6 +23098,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         attached.setAttachTime(attachment.getAttachTime());
         inst.getNetworkInterfaces().add(attached);
         storeInstance(region, inst);
+        moveInterfaceAddresses(region, ni, instanceId);
         // A route to this interface now goes through the instance.
         instanceRoutesOfVpcChanged(ni.getOwnerId(), region, ni.getVpcId());
         return attachment;
@@ -23108,6 +23150,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ni.setAttachment(null);
         ni.setStatus("available");
         networkInterfaces.put(key(region, ni.getNetworkInterfaceId()), ni);
+        // AWS detaches no primary interface, whose address is the instance's own. The addresses go before the
+        // instance's copy, without which a DescribeAddresses would take them for the primary interface's.
+        if (detached.getDeviceIndex() != 0) {
+            moveInterfaceAddresses(region, ni, null);
+        }
         detachFromInstance(region, detached.getInstanceId(), ni.getNetworkInterfaceId());
         // A route to this interface goes nowhere now, as AWS blackholes it.
         instanceRoutesOfVpcChanged(ni.getOwnerId(), region, ni.getVpcId());
@@ -23625,9 +23672,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    private Optional<Address> addressForInstance(String instanceId) {
+    private Optional<Address> addressForInstance(Instance instance) {
         return addresses.scan(k -> true).stream()
-                .filter(a -> instanceId.equals(a.getInstanceId()) && a.getAssociationId() != null)
+                .filter(a -> instance.getInstanceId().equals(a.getInstanceId()) && a.getAssociationId() != null
+                        && isOnPrimaryInterface(instance, a))
                 .findFirst();
     }
 

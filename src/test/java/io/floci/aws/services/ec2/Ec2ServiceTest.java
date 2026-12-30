@@ -2626,6 +2626,7 @@ class Ec2ServiceTest {
         service.attachNetworkInterface(region, retained.getNetworkInterfaceId(), second.getInstanceId(), 1);
         String association = carried.getAssociationId();
         assertNotNull(association, "the retained interface keeps the address associated");
+        assertEquals(second.getInstanceId(), carried.getInstanceId());
 
         service.disassociateAddress(region, association);
 
@@ -2866,18 +2867,8 @@ class Ec2ServiceTest {
 
     @Test
     void containerModeDescribeAddressesRepointsAnElasticIpCarriedToANewInstance() {
-        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
-        // Each container answers on its own address, so a stale one shows.
-        Map<String, String> reachable = new ConcurrentHashMap<>();
-        when(containerManager.reachablePublicAddress(any())).thenAnswer(invocation -> {
-            Instance instance = invocation.getArgument(0);
-            return instance.getDockerContainerId() == null ? null : reachable.computeIfAbsent(
-                    instance.getDockerContainerId(), container -> "192.0.2." + (reachable.size() + 1));
-        });
-        AmiImageResolver images = mock(AmiImageResolver.class);
-        when(images.resolveImage(any())).thenReturn(ResolvedAmiImage.minimal("floci/base:latest"));
-        Ec2Service service = new Ec2Service(mockConfig(false), containerManager, mock(Ec2PortForwardManager.class),
-                images, mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+        Ec2ContainerManager containerManager = containersOnAddressesOfTheirOwn();
+        Ec2Service service = containerModeService(containerManager);
         String region = "us-east-1";
         String subnetId = publicSubnet(service, region, "10.250.0.0/24");
         NetworkInterface retained = service.createNetworkInterface(region, subnetId, null, null, List.of(), List.of(),
@@ -2893,7 +2884,62 @@ class Ec2ServiceTest {
 
         Address described = service.describeAddresses(region, List.of(carried.getAllocationId()), Map.of()).getFirst();
 
+        assertEquals(second.getInstanceId(), described.getInstanceId());
         assertEquals(secondAddress, described.getPublicIp());
+        assertEquals(secondAddress, second.getPublicIpAddress());
+    }
+
+    @Test
+    void anElasticIpFollowsItsInterfaceToTheInstanceItIsAttachedTo() {
+        Ec2ContainerManager containerManager = containersOnAddressesOfTheirOwn();
+        Ec2Service service = containerModeService(containerManager);
+        String region = "us-east-1";
+        String subnetId = publicSubnet(service, region, "10.253.0.0/24");
+        NetworkInterface retained = service.createNetworkInterface(region, subnetId, null, null, List.of(), List.of(),
+                List.of());
+        String interfaceId = retained.getNetworkInterfaceId();
+        Instance first = runningContainerInstance(service, region, subnetId, interfaceId);
+        first.setPrivateIpAddress("172.17.0.9");
+        Address carried = service.allocateAddress(region);
+        String allocated = carried.getPublicIp();
+        service.associateAddress(region, carried.getAllocationId(), first.getInstanceId());
+        String associationId = carried.getAssociationId();
+        String firstAddress = carried.getPublicIp();
+        service.terminateInstances(region, List.of(first.getInstanceId()));
+        Instance second = runningContainerInstance(service, region, subnetId, null);
+        String secondAddress = containerManager.reachablePublicAddress(second);
+        assertNotEquals(firstAddress, secondAddress);
+
+        String attachmentId = service.attachNetworkInterface(region, interfaceId, second.getInstanceId(), 1)
+                .getAttachmentId();
+
+        // On the interface at once, and still so once DescribeAddresses has looked the instance up again.
+        assertEquals(List.of(interfaceId), service.describeNetworkInterfaces(region, List.of(),
+                Map.of("association.public-ip", List.of(secondAddress)), 0, null).networkInterfaces().stream()
+                .map(NetworkInterface::getNetworkInterfaceId).toList());
+        Address described = service.describeAddresses(region, List.of(),
+                Map.of("instance-id", List.of(second.getInstanceId()))).getFirst();
+        assertEquals(carried.getAllocationId(), described.getAllocationId());
+        assertEquals(associationId, described.getAssociationId());
+        assertEquals(secondAddress, described.getPublicIp());
+        assertEquals(interfaceId, described.getNetworkInterfaceId());
+        assertEquals(retained.getPrivateIpAddress(), described.getPrivateIpAddress());
+        assertEquals("127.0.0.1", second.getPublicIpAddress(), "the address of the instance's primary interface");
+
+        // An address for the instance goes on its primary interface and leaves this one in place.
+        Address own = service.allocateAddress(region);
+        service.associateAddress(region, own.getAllocationId(), second.getInstanceId());
+        assertEquals(associationId, carried.getAssociationId());
+        assertEquals(second.getNetworkInterfaces().getFirst().getNetworkInterfaceId(), own.getNetworkInterfaceId());
+
+        service.detachNetworkInterface(region, attachmentId, false);
+
+        Address detached = service.describeAddresses(region, List.of(carried.getAllocationId()), Map.of()).getFirst();
+        assertNull(detached.getInstanceId());
+        assertEquals(associationId, detached.getAssociationId());
+        assertEquals(interfaceId, detached.getNetworkInterfaceId());
+        assertEquals(allocated, detached.getPublicIp());
+        assertEquals(second.getInstanceId(), own.getInstanceId());
         assertEquals(secondAddress, second.getPublicIpAddress());
     }
 
@@ -3038,6 +3084,22 @@ class Ec2ServiceTest {
             Instance instance = invocation.getArgument(0);
             return instance.getDockerContainerId() == null ? null : "127.0.0.1";
         });
+        return containerModeService(containerManager);
+    }
+
+    /** Each container answers on its own address, so a stale one shows. */
+    private static Ec2ContainerManager containersOnAddressesOfTheirOwn() {
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        Map<String, String> reachable = new ConcurrentHashMap<>();
+        when(containerManager.reachablePublicAddress(any())).thenAnswer(invocation -> {
+            Instance instance = invocation.getArgument(0);
+            return instance.getDockerContainerId() == null ? null : reachable.computeIfAbsent(
+                    instance.getDockerContainerId(), container -> "192.0.2." + (reachable.size() + 1));
+        });
+        return containerManager;
+    }
+
+    private static Ec2Service containerModeService(Ec2ContainerManager containerManager) {
         AmiImageResolver images = mock(AmiImageResolver.class);
         when(images.resolveImage(any())).thenReturn(ResolvedAmiImage.minimal("floci/base:latest"));
         return new Ec2Service(mockConfig(false), containerManager, mock(Ec2PortForwardManager.class), images,

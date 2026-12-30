@@ -466,6 +466,7 @@ class Ec2MockPublicAddressIntegrationTest {
         String second = launchOnInterface(owner, eni);
         assertEquals(elastic, publicIp(owner, second));
         address(owner, allocation).body(ADDRESS + "associationId", equalTo(association))
+                .body(ADDRESS + "instanceId", equalTo(second))
                 .body(ADDRESS + "networkInterfaceId", equalTo(eni));
         request("StopInstances", owner).formParam("InstanceId.1", second).post("/").then().statusCode(200);
         assertEquals(elastic, publicIp(owner, second));
@@ -480,6 +481,50 @@ class Ec2MockPublicAddressIntegrationTest {
         request("DeleteNetworkInterface", owner).formParam("NetworkInterfaceId", eni).post("/").then().statusCode(200);
         request("DeleteSubnet", owner).formParam("SubnetId", subnet).post("/").then().statusCode(200);
         request("DeleteVpc", owner).formParam("VpcId", vpc).post("/").then().statusCode(200);
+    }
+
+    @Test
+    void anElasticIpNamesTheInstanceItsInterfaceIsAttachedTo() {
+        String owner = Long.toString(ACCOUNTS.incrementAndGet());
+        ValidatableResponse launched = request("RunInstances", owner).formParam("ImageId", "ami-amazonlinux2023")
+                .formParam("InstanceType", "t3.micro").formParam("MinCount", 1).formParam("MaxCount", 1)
+                .post("/").then().statusCode(200);
+        String instance = launched.extract().path("RunInstancesResponse.instancesSet.item.instanceId");
+        String automatic = publicIp(owner, instance);
+        assertTrue(automatic.matches(DOCUMENTATION_ADDRESS));
+        String subnet = launched.extract().path("RunInstancesResponse.instancesSet.item.subnetId");
+        String eni = request("CreateNetworkInterface", owner).formParam("SubnetId", subnet)
+                .post("/").then().statusCode(200)
+                .extract().path("CreateNetworkInterfaceResponse.networkInterface.networkInterfaceId");
+        ValidatableResponse allocated = allocateAddress(owner);
+        String allocation = allocated.extract().path("AllocateAddressResponse.allocationId");
+        String elastic = allocated.extract().path("AllocateAddressResponse.publicIp");
+        String association = request("AssociateAddress", owner).formParam("AllocationId", allocation)
+                .formParam("NetworkInterfaceId", eni).post("/").then().statusCode(200)
+                .extract().path("AssociateAddressResponse.associationId");
+
+        String attachment = request("AttachNetworkInterface", owner).formParam("NetworkInterfaceId", eni)
+                .formParam("InstanceId", instance).formParam("DeviceIndex", 1)
+                .post("/").then().statusCode(200).extract().path("AttachNetworkInterfaceResponse.attachmentId");
+
+        address(owner, allocation).body(ADDRESS + "instanceId", equalTo(instance))
+                .body(ADDRESS + "networkInterfaceId", equalTo(eni))
+                .body(ADDRESS + "associationId", equalTo(association))
+                .body(ADDRESS + "publicIp", equalTo(elastic));
+        assertEquals(automatic, publicIp(owner, instance));
+
+        request("DetachNetworkInterface", owner).formParam("AttachmentId", attachment).post("/").then()
+                .statusCode(200);
+
+        address(owner, allocation).body(ADDRESS + "instanceId.size()", equalTo(0))
+                .body(ADDRESS + "networkInterfaceId", equalTo(eni))
+                .body(ADDRESS + "associationId", equalTo(association))
+                .body(ADDRESS + "publicIp", equalTo(elastic));
+        assertEquals(automatic, publicIp(owner, instance));
+
+        request("TerminateInstances", owner).formParam("InstanceId.1", instance).post("/").then().statusCode(200);
+        request("DeleteNetworkInterface", owner).formParam("NetworkInterfaceId", eni).post("/").then().statusCode(200);
+        request("ReleaseAddress", owner).formParam("AllocationId", allocation).post("/").then().statusCode(200);
     }
 
     @Test
