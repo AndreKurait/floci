@@ -1338,6 +1338,9 @@ created it: Floci's `io.floci.service` label and an `io.floci.owner` label equal
 user's container or another Floci's, is kept, and the start fails with "name held by a container Floci did not
 create". With a resource namespace, the container must carry that namespace instead.
 
+A new cluster takes neither a node nor a data volume that another state directory keeps under its name. It is
+`FAILED`, with the reason and the commands that free the name in `health.issues`, and both stay as they are.
+
 Upgrade note: a node created by a Floci version from before owner labels carries the service label but no
 owner, and the error says so. Remove it (`docker rm <name>`) if it is a leftover of this deployment, or set
 `floci.docker.resource-namespace` so this Floci uses names of its own. Every EKS node Floci has created in

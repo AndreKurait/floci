@@ -120,6 +120,14 @@ public final class FlociOwnership {
         return labels != null && labels.get(ContainerStorageHelper.STATE_LABEL) != null && !sameState(config, labels);
     }
 
+    /** Goes on from why Floci refuses a name that a state directory keeps, with the {@code commands} that free it. */
+    public static String usedAgain(Map<String, String> labels, String commands) {
+        String state = labels.get(ContainerStorageHelper.STATE_LABEL);
+        return ". A Floci started on the state directory with the ID " + state.substring(state.lastIndexOf('/') + 1)
+                + " uses it again, so remove it (" + commands + ") only if that directory is gone. Set"
+                + " floci.docker.resource-namespace so this Floci uses its own names";
+    }
+
     /** {@code labels} and those of {@link #labels(EmulatorConfig)}, as {@link #list} and {@link #matches} take them. */
     public static Map<String, String> filter(EmulatorConfig config, Map<String, String> labels) {
         Map<String, String> filter = new LinkedHashMap<>(labels);
