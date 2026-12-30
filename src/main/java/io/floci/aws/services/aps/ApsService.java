@@ -29,8 +29,11 @@ import io.floci.aws.services.aps.model.WorkspacePolicy;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.StoredPolicyPrincipals;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
+import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
@@ -67,7 +70,7 @@ import java.util.stream.Collectors;
  * hand-over runs under this service's lock, which is always taken before the Cortex manager's, never after.
  */
 @ApplicationScoped
-public class ApsService implements TagHandler, StoredResourceArns, AccountPurgeable {
+public class ApsService implements TagHandler, StoredResourceArns, AccountPurgeable, Resettable {
 
     private static final Logger LOG = Logger.getLogger(ApsService.class);
     // AMP's ListWorkspacesRequest declares maxResults with a default of 100 and a maximum of 1000.
@@ -137,6 +140,8 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
      * nothing of them again. Guarded by this service.
      */
     private final Set<String> purgedTenants = new HashSet<>();
+    /** During a reset: the tenants that stay in a volume another state directory keeps. */
+    private final Set<String> tenantsLeft = new HashSet<>();
     private final ApsLoggingStore logging;
     /** The scrapers, which this service tags as it tags the other AMP resources. */
     private final ApsScraperStore scrapers;
@@ -254,6 +259,10 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
         this.certificates = certificates;
         this.cortex = cortex;
         this.flociEndpoint = flociEndpoint;
+    }
+
+    void onStart(@Observes StartupEvent ignored) {
+        cortex.foundAtStart(workspacesByTenant().keySet());
     }
 
     public PrometheusWorkspace createWorkspace(String region, String alias, Map<String, String> tags,
@@ -560,6 +569,25 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
         if (deleted.size() < tenants.size()) {
             throw new IllegalStateException("Cortex did not delete every AMP workspace of the account");
         }
+    }
+
+    /**
+     * A volume that another state directory keeps outlives the reset, with this Floci's workspaces in it. They are noted
+     * while the records name them, for the next Cortex to delete.
+     */
+    @Override
+    public synchronized void beforeReset() {
+        tenantsLeft.clear();
+        if (cortex.holdsOthersTenants()) {
+            tenantsLeft.addAll(workspacesByTenant().keySet());
+            tenantsLeft.addAll(tenantsToDelete.scan(key -> true));
+        }
+    }
+
+    @Override
+    public synchronized void clear() {
+        tenantsLeft.forEach(tenant -> tenantsToDelete.put(tenant, tenant));
+        tenantsLeft.clear();
     }
 
     /** After the scrapers' collectors, which write to the workspaces until they are stopped. */
@@ -1646,9 +1674,11 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
      * Cortex ran, or before a restart, is: the tenants of deleted workspaces whole, samples included, the namespaces
      * {@code stored} does not name, and the alert manager definitions of the tenants {@code storedDefinitions} does
      * not name. Cortex lists every tenant's namespaces and definitions; the tenants it holds only samples of are those
-     * still to delete. One it fails to delete stays to be, by the next Cortex handed everything; until then its
-     * namespaces and definition, which Cortex would go on evaluating and sending, are unsettled, as a deleted
-     * workspace's are, and deleted one by one. Its samples, which no workspace reaches, hold up nothing.
+     * still to delete. Where another state directory's tenants can be among them, only those still to delete go: Floci
+     * wrote them down as it deleted their workspaces. One it fails to delete stays to be, by the next Cortex handed
+     * everything; until then its namespaces and definition, which Cortex would go on evaluating and sending, are
+     * unsettled, as a deleted workspace's are, and deleted one by one. Its samples, which no workspace reaches, hold up
+     * nothing.
      */
     private void deleteUnstored(String url, Set<TenantNamespace> stored, Set<String> storedDefinitions) {
         Set<String> workspaces = new HashSet<>(workspacesByTenant().keySet());
@@ -1656,15 +1686,10 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
         Map<String, Set<String>> namespaces = cortex.ruleNamespaces(url);
         Set<String> definitions = cortex.alertManagerTenants(url);
         Set<String> retired = new HashSet<>();
-        for (String tenant : namespaces.keySet()) {
-            if (!workspaces.contains(tenant)) {
-                retired.add(tenant);
-            }
-        }
-        for (String tenant : definitions) {
-            if (!workspaces.contains(tenant)) {
-                retired.add(tenant);
-            }
+        if (!cortex.holdsOthersTenants()) {
+            retired.addAll(namespaces.keySet());
+            retired.addAll(definitions);
+            retired.removeAll(workspaces);
         }
         // A delete Floci stopped in before the workspace went: the workspace is still stored, and kept whole.
         forgetTenantsToDelete(workspaces);

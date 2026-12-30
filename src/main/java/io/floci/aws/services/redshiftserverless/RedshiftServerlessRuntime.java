@@ -362,6 +362,11 @@ public class RedshiftServerlessRuntime {
         stopBackend(accountId, backendId(region, workgroupName), containerManager::stop);
     }
 
+    /** See {@link RedshiftContainerManager#seeded}. */
+    public void seeded(String accountId, String region, String workgroupName) {
+        containerManager.seeded(accountId, backendId(region, workgroupName));
+    }
+
     /** As {@link #stop}, for a reset: see {@link RedshiftContainerManager#stopForReset}. */
     public void stopForReset(String accountId, String region, String workgroupName) {
         stopBackend(accountId, backendId(region, workgroupName), containerManager::stopForReset);

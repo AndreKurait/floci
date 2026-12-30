@@ -4,11 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess;
-import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
-import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import io.floci.core.storage.InMemoryStorage;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Test;
@@ -37,9 +34,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.withSettings;
 
 /**
  * Writers, readers and stream readers share a table that is deleted at the end of each round. Every writer has its own
@@ -73,16 +67,7 @@ class DynamoDbEngineStressTest {
 
     DynamoDbEngineStressTest(DynamoDbNativeEngine engine) {
         service = new DynamoDbService(engine, tables, new InMemoryStorage<>(), regions, streams);
-        handler = new DynamoDbJsonHandler(new NativeDynamoDbBackend(
-                new NativeDynamoDbJsonHandler(service, streams, null, JSON), null, null, service, streams, null, JSON),
-                regions, new DynamoDbTableKeyAuthorizer(null, null, unrecorded(DynamoDbTableAccess.class), regions),
-                new DynamoDbRequestMetrics(null, null, null, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS)),
-                unrecorded(CreatedServiceLinkedRoles.class), unrecorded(DynamoDbCallerAccess.class));
-    }
-
-    /** A mock that keeps none of its calls, as a long run makes one with each request. */
-    private static <T> T unrecorded(Class<T> type) {
-        return mock(type, withSettings().stubOnly());
+        handler = DynamoDbHandlerFixture.handler(service, streams, regions);
     }
 
     @Test

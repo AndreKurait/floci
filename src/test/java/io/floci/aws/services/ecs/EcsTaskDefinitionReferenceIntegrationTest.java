@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.ecs.model.ContainerDefinition;
+import software.amazon.awssdk.services.ecs.model.Task;
 import software.amazon.awssdk.services.ecs.model.TaskDefinition;
 
 import java.util.ArrayList;
@@ -80,6 +81,22 @@ class EcsTaskDefinitionReferenceIntegrationTest {
 
         assertEquals("ACTIVE", client.describeTaskDefinition(request -> request.taskDefinition(revisions.getFirst()))
                 .taskDefinition().statusAsString());
+    }
+
+    @Test
+    void runTaskSkipsTheInactiveRevisionForARevisionlessArn() {
+        cluster = client.createCluster(request -> request.clusterName(family)).cluster().clusterArn();
+        String instance = client.registerContainerInstance(request -> request.cluster(cluster)).containerInstance()
+                .containerInstanceArn();
+        Task task = client.runTask(request -> request.cluster(cluster)
+                .taskDefinition(revisionless(revisions.getFirst()))).tasks().getFirst();
+        try {
+            assertEquals(revisions.getFirst(), task.taskDefinitionArn());
+        } finally {
+            client.stopTask(request -> request.cluster(cluster).task(task.taskArn()));
+            client.deregisterContainerInstance(request -> request.cluster(cluster).containerInstance(instance)
+                    .force(true));
+        }
     }
 
     @Test

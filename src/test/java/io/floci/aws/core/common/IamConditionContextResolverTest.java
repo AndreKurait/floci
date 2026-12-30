@@ -3921,6 +3921,25 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("cache"), groupTags.get("aws:ResourceTag/team"));
     }
 
+    /**
+     * A resource's record keys are read for the actions of a service the Service Reference lists them for, whatever
+     * service the request is of: a KMS key's {@code kms:KeySpec} for {@code kms:Encrypt}, but not for an action of
+     * Kinesis or EventBridge, whose services list no key of KMS's, on the same key.
+     */
+    @Test
+    void aRecordKeyIsReadForTheActionsOfAServiceListingIt() {
+        String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        StoredResourceArns keys = mock(StoredResourceArns.class);
+        when(keys.namespace()).thenReturn("kms");
+        when(keys.recordedValues(eq(key), anyCollection())).thenReturn(Map.of("KeySpec", List.of("SYMMETRIC_DEFAULT")));
+        IamConditionContextResolver reading = resolverReading(keys);
+
+        assertEquals(List.of("SYMMETRIC_DEFAULT"), reading.resourceKeys("kms:Encrypt", key).get("kms:KeySpec"));
+        for (String action : List.of("kinesis:StartStreamEncryption", "events:CreateArchive")) {
+            assertNull(reading.resourceKeys(action, key), action);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void recordReadersSharingANamespaceRetainTheEntriesScalarAndListValues(boolean entriesFirst) {

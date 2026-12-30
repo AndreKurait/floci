@@ -19,6 +19,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * CloudFormation provisioning for {@code AWS::EC2::VPCEndpointService} and
  * {@code AWS::EC2::VPCEndpointServicePermissions}. Every property of both is updated in place, except
@@ -325,9 +327,5 @@ public class Ec2VpcEndpointServiceCfnProvisioner implements CfnResourceProvision
                     () -> permissions(privateLink.describeOne(region, physicalId)).toString(),
                     () -> privateLink.replaceAllPermissions(region, physicalId, List.of(), List.of()), NOT_FOUND);
         }
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 }

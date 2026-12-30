@@ -280,6 +280,36 @@ class RequestResourcesTest {
         assertEquals(missing, of("ec2:DetachNetworkInterface", json("{\"AttachmentId\":\"eni-attach-missing\"}"), stored));
     }
 
+    /**
+     * RestoreDBClusterFromSnapshot's {@code SnapshotIdentifier} gives a DB cluster snapshot by its name or its ARN
+     * and a DB snapshot by its ARN alone, as its documentation says: a name and a cluster snapshot's ARN name that
+     * cluster snapshot, and a DB snapshot's ARN that DB snapshot and no cluster snapshot of a name.
+     */
+    @Test
+    void aClusterRestoreNamesTheClusterSnapshotByNameOrArnAndADbSnapshotByItsArnAlone() {
+        String prefix = "arn:aws:rds:us-east-1:000000000000:";
+        String restore = "Action=RestoreDBClusterFromSnapshot&DBClusterIdentifier=restored&Engine=aurora-postgresql"
+                + "&SnapshotIdentifier=";
+        assertEquals(Set.of(prefix + "cluster:restored", prefix + "cluster-snapshot:nightly"),
+                Set.copyOf(of("rds:RestoreDBClusterFromSnapshot", form(restore + "nightly"))));
+        assertEquals(Set.of(prefix + "cluster:restored", prefix + "cluster-snapshot:nightly"), Set.copyOf(
+                of("rds:RestoreDBClusterFromSnapshot", form(restore + prefix + "cluster-snapshot:nightly"))));
+        assertEquals(Set.of(prefix + "cluster:restored", prefix + "snapshot:nightly"),
+                Set.copyOf(of("rds:RestoreDBClusterFromSnapshot", form(restore + prefix + "snapshot:nightly"))));
+    }
+
+    @Test
+    void aClusterRestoreReadsTheNameOfItsSnapshotInTheCaseTheSnapshotIsStoredIn() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:cluster-snapshot:Nightly";
+        Map<String, String> request = Map.of("DBClusterIdentifier", "restored", "SnapshotIdentifier", "Nightly");
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        assertEquals(Map.of("SnapshotIdentifier", "nightly"),
+                RequestResources.storedNames("rds", request, "aws", "us-east-1", "000000000000", stored));
+        when(stored.holds(arn)).thenReturn(Optional.of(true));
+        assertEquals(Map.of(),
+                RequestResources.storedNames("rds", request, "aws", "us-east-1", "000000000000", stored));
+    }
+
     @Test
     void aFindReachesTheStoredFinderInTheCallersAccountToldWhetherTheRequestMakesTheResource() {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:";
@@ -443,7 +473,8 @@ class RequestResourcesTest {
     /**
      * A launch is checked on the resources of each type a scenario of RunInstances requires that the service answers
      * the launch uses, asked with the request's own parameters (the VPC's default group for a launch naming none, the
-     * interface and volume it makes), beside those it names; none where the service answers none.
+     * subnet it is placed in, in the account sharing it, the interface and volume it makes), beside those it names;
+     * none where the service answers none.
      */
     @Test
     void aLaunchIsCheckedOnTheResourcesItsServiceSaysItUses() {
@@ -465,14 +496,22 @@ class RequestResourcesTest {
                 asked.put(type, request);
                 return switch (type) {
                     case "security-group" -> List.of(new Used("sg-default"));
+                    case "subnet" -> List.of(new Used("subnet-0shared"));
                     case "volume" -> List.of(Used.made());
                     default -> List.of();
                 };
             }
+
+            @Override
+            public Optional<String> shared(String arn) {
+                return arn.endsWith("subnet/subnet-0shared")
+                        ? Optional.of(arn.replace("000000000000", "111111111111")) : Optional.empty();
+            }
         };
         String launch = "Action=RunInstances&MinCount=1&MaxCount=1&ImageId=ami-0own";
         assertEquals(List.of("arn:aws:ec2:us-east-1::image/ami-0own", prefix + "instance/*",
-                prefix + "security-group/sg-default", prefix + "volume/*"),
+                prefix + "security-group/sg-default",
+                "arn:aws:ec2:us-east-1:111111111111:subnet/subnet-0shared", prefix + "volume/*"),
                 of("ec2:RunInstances", form(launch), stored));
         // Each type a scenario requires and the launch does not make, as the reference stars them.
         assertEquals(Set.of("image", "network-interface", "security-group", "subnet", "volume"), asked.keySet());

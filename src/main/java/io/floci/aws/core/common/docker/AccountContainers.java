@@ -41,9 +41,14 @@ public final class AccountContainers {
                 container -> lifecycleManager.removeIfExistsStrict(container.getId(), true));
     }
 
-    /** Removes the volumes whose component label {@code component} takes, which is null for one without it. */
+    /**
+     * Removes the volumes whose component label {@code component} takes, which is null for one without it. A Floci in
+     * memory keeps those of a state directory ({@link FlociOwnership#seededVolume}).
+     */
     public void removeVolumes(Predicate<String> component) {
-        AccountPurgeable.purgeEach(volumes(component),
+        AccountPurgeable.purgeEach(volumes(component).stream()
+                        .filter(volume -> !FlociOwnership.seededVolume(config, volume.getName(), volume.getLabels()))
+                        .toList(),
                 volume -> lifecycleManager.removeOwnedVolumeStrict(volume.getName()));
     }
 

@@ -5,9 +5,12 @@ import com.github.dockerjava.api.command.InspectVolumeResponse;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.core.docker.FlociLabels;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -98,6 +101,40 @@ class AccountContainersTest {
         verify(lifecycle).removeOwnedVolumeStrict("own");
         verify(lifecycle, never()).removeOwnedVolumeStrict("other-account");
         verify(lifecycle, never()).removeVolume(anyString());
+    }
+
+    // Catches: a run in memory removes the data of an account that it read from a state directory's files.
+    @Test
+    void aRunInMemoryKeepsTheVolumesOfAStateDirectory() {
+        when(config.storage().mode()).thenReturn("memory");
+        Map<String, String> ofDirectory = new HashMap<>(labels("emr", ACCOUNT, "emr-storage"));
+        ofDirectory.put(ContainerStorageHelper.STATE_LABEL, "0".repeat(32));
+        InspectVolumeResponse seeded = volume("seeded", ofDirectory);
+        InspectVolumeResponse mine = volume("own", labels("emr", ACCOUNT, "emr-storage"));
+        when(docker.listVolumesCmd().withFilter(eq("label"), anyList()).exec().getVolumes())
+                .thenReturn(List.of(seeded, mine));
+
+        own.removeVolumes("emr-storage"::equals);
+
+        verify(lifecycle).removeOwnedVolumeStrict("own");
+        verify(lifecycle, never()).removeOwnedVolumeStrict("seeded");
+    }
+
+    // Catches: the volumes of an account from a seed file go where an earlier version of Floci created them.
+    @Test
+    void aRunOnSeedFilesKeepsTheVolumesThatStoodBeforeIt(@TempDir Path directory) {
+        Map<String, String> unnamed = new HashMap<>(FlociLabels.defaultLabels("aws", ""));
+        unnamed.putAll(labels("emr", ACCOUNT, "emr-storage"));
+        Map<String, Map<String, String>> volumes = new HashMap<>(Map.of("before", unnamed));
+        DockerClient daemon = StateDirectories.docker(volumes);
+        when(lifecycle.getDockerClient()).thenReturn(daemon);
+        EmulatorConfig seeded = StateDirectories.startOnSeedFiles(directory, 4566, daemon);
+        volumes.put("made", unnamed);
+
+        new AccountContainers(lifecycle, seeded, "emr", ACCOUNT).removeVolumes("emr-storage"::equals);
+
+        verify(lifecycle).removeOwnedVolumeStrict("made");
+        verify(lifecycle, never()).removeOwnedVolumeStrict("before");
     }
 
     // Catches: a resource left with a network alone is missed, or one of another account or component is found.

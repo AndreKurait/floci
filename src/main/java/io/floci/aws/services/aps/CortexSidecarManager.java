@@ -12,6 +12,7 @@ import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.SidecarHealthHelper;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerTeardown;
@@ -156,6 +157,35 @@ public class CortexSidecarManager implements ContainerTeardown {
      */
     public boolean keepsData() {
         return configuredUrl().isEmpty() && !"memory".equals(storageMode(config));
+    }
+
+    /**
+     * Whether Cortex goes on with what it holds after the workspaces are gone with this run: one given by
+     * {@value #URL_ENV} while AMP's records are in memory.
+     */
+    boolean outlivesRecords() {
+        return configuredUrl().isPresent() && "memory".equals(storageMode(config));
+    }
+
+    /**
+     * Whether Cortex can hold tenants of another state directory: every Floci on the port that keeps its state in named
+     * volumes uses the same one. True as well when Docker does not tell whose the volume is.
+     */
+    public boolean holdsOthersTenants() {
+        return keepsData() && ContainerStorageHelper.isNamedVolumeMode(config)
+                && volumeKeptByAnotherState().orElse(true);
+    }
+
+    /** Whether another state directory keeps the volume, false where there is none; empty when Docker does not tell. */
+    private Optional<Boolean> volumeKeptByAnotherState() {
+        return lifecycleManager.tryVolumeLabels(dataVolume())
+                .map(labels -> FlociOwnership.keptByAnotherState(config, labels))
+                .or(() -> lifecycleManager.tryVolumePresent(dataVolume()).filter(present -> !present));
+    }
+
+    private boolean isVolumeLeftToAnotherState() {
+        return volumeKeptByAnotherState().orElseThrow(() -> new IllegalStateException(
+                "Docker did not tell whose the Cortex volume " + dataVolume() + " is; it is kept"));
     }
 
     private Optional<String> configuredUrl() {
@@ -407,9 +437,12 @@ public class CortexSidecarManager implements ContainerTeardown {
                 // Tried this once: the Cortex started on it writes samples there that a later try would delete.
                 // Should Docker fail again, nothing stored since names what it holds: samples no workspace reaches,
                 // and rules the handover deletes.
+                boolean anothers = isVolumeLeftToAnotherState();
                 resetVolumeLeft = false;
                 try {
-                    lifecycleManager.removeOwnedVolumeStrict(volume);
+                    if (!anothers) {
+                        lifecycleManager.removeOwnedVolumeStrict(volume);
+                    }
                 } catch (RuntimeException e) {
                     LOG.warnv("Docker did not remove the Cortex volume a reset left: {0}", e.getMessage());
                 }
@@ -527,7 +560,8 @@ public class CortexSidecarManager implements ContainerTeardown {
      * one Docker fails to remove is removed before the next Cortex is started. A directory under the host persistent
      * path is left in place, as RDS and DocumentDB leave theirs: the next Cortex finds no workspace stored, so it is
      * made to delete every tenant it holds rule groups or an Alertmanager configuration of. Another Floci's container
-     * and volume under the names stay, since their workspaces are not this one's.
+     * and volume under the names stay, since their workspaces are not this one's, and so does the volume that a Floci on
+     * another state directory created on this port.
      */
     private void removeData() {
         if (!ContainerStorageHelper.isNamedVolumeMode(config)) {
@@ -536,6 +570,9 @@ public class CortexSidecarManager implements ContainerTeardown {
         String name = containerName();
         lifecycleManager.ownContainerId(name, labels -> ContainerStorageHelper.isAdoptable(config, labels, SERVICE))
                 .ifPresent(lifecycleManager::removeIfExistsStrict);
+        if (isVolumeLeftToAnotherState()) {
+            return;
+        }
         VolumeRemoval removal = lifecycleManager.removeOwnedVolumeOutcome(dataVolume());
         // A container still under the name is another Floci's. A volume from before owner labels may be in use by it.
         if (removal == VolumeRemoval.FAILED && lifecycleManager.findByName(name).isEmpty()) {

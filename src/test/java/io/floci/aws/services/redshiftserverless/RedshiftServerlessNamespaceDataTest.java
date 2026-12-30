@@ -22,6 +22,7 @@ import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
 import io.quarkus.runtime.ShutdownEvent;
+import io.quarkus.runtime.StartupEvent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -36,6 +37,8 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -46,12 +49,12 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -412,15 +415,56 @@ class RedshiftServerlessNamespaceDataTest {
     void theDataOfAMemoryRunGoesWhenItStopsAndNobodyElses() throws IOException {
         namespaceWithATable();
         service.deleteWorkgroup(WORKGROUP, REGION);
-        Path ofAnotherFloci = Files.writeString(files().getFirst().resolveSibling("another.sql"), TABLE);
-
-        doReturn(false).when(namespaces).isInMemory();
+        List<Path> kept = files();
         service.onStop(new ShutdownEvent());
-        assertEquals(2, files().size());
+        assertEquals(kept, files());
 
-        doReturn(true).when(namespaces).isInMemory();
+        when(config.storage().mode()).thenReturn("memory");
+        createWorkgroup(WORKGROUP);
+        service.deleteWorkgroup(WORKGROUP, REGION);
+        Path own = saved(kept);
+        assertEquals(TABLE, Files.readString(own));
         service.onStop(new ShutdownEvent());
-        assertEquals(List.of(ofAnotherFloci), files());
+        assertFalse(Files.exists(own));
+
+        // One that was killed leaves its data to the next.
+        Files.writeString(Files.createDirectories(own.getParent()).resolve("killed.sql"), TABLE);
+        service.onStart(new StartupEvent());
+        assertFalse(Files.exists(own.getParent()));
+        assertTrue(files().containsAll(kept));
+    }
+
+    /** Its records can be another run's, read from the seed files, whose data that run needs again. */
+    @Test
+    void aMemoryRunReadsTheDataAnotherRunKeptAndLeavesIt() throws IOException {
+        namespaceWithATable();
+        service.createSnapshot("nightly", NAMESPACE, null, Map.of(), REGION);
+        service.createSnapshot("weekly", NAMESPACE, 7, Map.of(), REGION);
+        service.deleteWorkgroup(WORKGROUP, REGION);
+        List<Path> kept = files();
+        assertEquals(3, kept.size());
+        Path nightly = Path.of(service.getSnapshot("nightly", REGION).getSqlDump());
+        when(config.storage().mode()).thenReturn("memory");
+        RedshiftContainerManager manager = mock(RedshiftContainerManager.class, containers);
+        service = start(manager);
+
+        service.createSnapshot("of-the-data", NAMESPACE, null, Map.of(), REGION);
+        assertEquals(TABLE, Files.readString(Path.of(service.getSnapshot("of-the-data", REGION).getSqlDump())));
+        createWorkgroup(WORKGROUP);
+        assertEquals(TABLE, containers.databases.get(Containers.id(WORKGROUP)));
+        service.restoreFromSnapshot(NAMESPACE, WORKGROUP, "nightly", null, REGION);
+        verify(manager).readContents(eq(ACCOUNT), any(), any(), any(), eq(nightly), any());
+        service.deleteSnapshot("nightly", REGION);
+        service.expireSnapshots(Instant.now().plus(8, ChronoUnit.DAYS), entry -> { });
+        assertTrue(service.findSnapshot("weekly", REGION).isEmpty());
+        service.deleteWorkgroup(WORKGROUP, REGION);
+        service.deleteNamespace(NAMESPACE, REGION);
+        assertTrue(files().containsAll(kept));
+
+        service.purgeAccount(ACCOUNT);
+        service.clear();
+        assertTrue(files().containsAll(kept));
+        assertTrue(files().stream().filter(file -> !kept.contains(file)).noneMatch(this::isSql));
     }
 
     @Test
@@ -454,6 +498,17 @@ class RedshiftServerlessNamespaceDataTest {
     private void createWorkgroup(String name) {
         service.createWorkgroup(name, NAMESPACE, new WorkgroupSettings(null, null, null, null, null, null, null, null,
                 null, null, null, null), null, REGION);
+    }
+
+    /** The one file with data that is not among {@code kept}. */
+    private Path saved(List<Path> kept) throws IOException {
+        List<Path> own = files().stream().filter(file -> !kept.contains(file) && isSql(file)).toList();
+        assertEquals(1, own.size(), own::toString);
+        return own.getFirst();
+    }
+
+    private boolean isSql(Path file) {
+        return file.toString().endsWith(".sql");
     }
 
     private List<Path> files() throws IOException {

@@ -143,8 +143,7 @@ public final class JsonPutObject {
     private static String text(SentRequest request, String member) {
         JsonNode node = request.body() == null ? null : request.body().path(member);
         if (node != null && node.isContainer()) {
-            throw new AwsException("InvalidArgument", member + " must be a string.", 400,
-                    Map.of("ArgumentName", member));
+            throw S3ArgumentRefusals.invalidArgument(member + " must be a string.", member, null);
         }
         return request.value(member);
     }
@@ -176,14 +175,12 @@ public final class JsonPutObject {
     /** A mode and a retain-until date come together, the mode is GOVERNANCE or COMPLIANCE, a legal hold ON or OFF. */
     private static void checkObjectLockMembers(String mode, String retainUntil, String legalHold) {
         if ((mode == null) != (retainUntil == null)) {
-            throw new AwsException("InvalidArgument",
-                    "x-amz-object-lock-retain-until-date and x-amz-object-lock-mode must both be supplied", 400,
-                    Map.of("ArgumentName",
-                            mode == null ? "x-amz-object-lock-mode" : "x-amz-object-lock-retain-until-date"));
+            throw S3ArgumentRefusals.invalidArgument(
+                    "x-amz-object-lock-retain-until-date and x-amz-object-lock-mode must both be supplied",
+                    mode == null ? "x-amz-object-lock-mode" : "x-amz-object-lock-retain-until-date", null);
         }
         if (mode != null && !"GOVERNANCE".equals(mode) && !"COMPLIANCE".equals(mode)) {
-            throw new AwsException("InvalidArgument", "Unknown wormMode directive.", 400,
-                    Map.of("ArgumentName", "x-amz-object-lock-mode", "ArgumentValue", mode));
+            throw S3ArgumentRefusals.invalidArgument("Unknown wormMode directive.", "x-amz-object-lock-mode", mode);
         }
         S3ObjectLockSettings.requireLegalHoldHeader(legalHold);
     }
@@ -266,7 +263,6 @@ public final class JsonPutObject {
     }
 
     private static AwsException metadataNotStrings() {
-        return new AwsException("InvalidArgument", "Metadata must be a map of strings.", 400,
-                Map.of("ArgumentName", "Metadata"));
+        return S3ArgumentRefusals.invalidArgument("Metadata must be a map of strings.", "Metadata", null);
     }
 }

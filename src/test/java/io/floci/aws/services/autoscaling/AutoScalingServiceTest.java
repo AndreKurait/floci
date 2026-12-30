@@ -18,7 +18,6 @@ import io.floci.aws.services.autoscaling.model.LaunchConfigurationOptions;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.autoscaling.model.ScalingPolicy;
-import io.floci.aws.services.autoscaling.model.ScalingPolicyOptions;
 import io.floci.aws.services.autoscaling.model.ScheduledAction;
 import io.floci.aws.services.autoscaling.model.WarmPoolConfiguration;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -240,6 +239,15 @@ class AutoScalingServiceTest {
                 0,
                 List.of("Default"),
                 Map.of(), Map.of(), AsgOptionalFields.none());
+    }
+
+    @Test
+    void aGroupKeepsADefaultCooldownOfZero() {
+        AutoScalingGroup group = service.createAutoScalingGroup(REGION, "no-cooldown", null, "lt-original", null, "1",
+                null, 0, 3, 1, 0, List.of("us-east-1a"), List.of("subnet-12345678"), List.of(), List.of(), "EC2", 0,
+                List.of("Default"), Map.of(), Map.of(), AsgOptionalFields.none());
+
+        assertEquals(0, group.getDefaultCooldown());
     }
 
     @Test
@@ -1883,6 +1891,19 @@ class AutoScalingServiceTest {
         assertEquals(1, service.describePolicies(REGION, "test-asg::other", null).size());
     }
 
+    /** One stored before it was refused stays while the policy keeps it. */
+    @Test
+    void anAdjustmentTypeOfNoKindIsRefusedUnlessThePolicyHasIt() {
+        service.putScalingPolicy(REGION, "test-asg", "policy", "SimpleScaling", "Typo", 1, 300, null, null);
+
+        service.requireAdjustmentType(REGION, "test-asg", "policy", "Typo");
+        service.requireAdjustmentType(REGION, "test-asg", "policy", "ExactCapacity");
+        for (String[] refused : new String[][] {{"policy", "Other"}, {"another", "Typo"}}) {
+            assertEquals("ValidationError", assertThrows(AwsException.class, () -> service.requireAdjustmentType(
+                    REGION, "test-asg", refused[0], refused[1])).getErrorCode(), refused[0]);
+        }
+    }
+
     @Test
     void deletingPolicyMatchesRegionAndRequestedGroup() {
         createGroup("us-west-2", "test-asg");
@@ -1906,11 +1927,7 @@ class AutoScalingServiceTest {
     }
 
     private static ScalingPolicy.StepAdjustment step(Double lower, Double upper, Integer adjustment) {
-        ScalingPolicy.StepAdjustment step = new ScalingPolicy.StepAdjustment();
-        step.setMetricIntervalLowerBound(lower);
-        step.setMetricIntervalUpperBound(upper);
-        step.setScalingAdjustment(adjustment);
-        return step;
+        return new ScalingPolicy.StepAdjustment(lower, upper, adjustment);
     }
 
     private static ScalingPolicy.PredictiveScalingConfiguration predictive(Double targetValue) {
@@ -1925,9 +1942,9 @@ class AutoScalingServiceTest {
         return configuration;
     }
 
-    private ScalingPolicy putPolicy(ScalingPolicyOptions options) {
+    private ScalingPolicy putPolicy(ScalingPolicy.Steps steps, ScalingPolicy.PredictiveScalingConfiguration predictive) {
         return service.putScalingPolicy(REGION, "test-asg", "policy", "StepScaling", "ChangeInCapacity",
-                0, 300, null, null, options);
+                null, null, null, null, steps, predictive);
     }
 
     @Test
@@ -1938,15 +1955,15 @@ class AutoScalingServiceTest {
         predictive.setSchedulingBufferTime(120);
         predictive.setMaxCapacityBuffer(15);
 
-        putPolicy(new ScalingPolicyOptions("Maximum", 3,
-                List.of(step(0.0, 10.0, 1), step(10.0, null, 2)), predictive));
+        putPolicy(new ScalingPolicy.Steps(List.of(step(0.0, 10.0, 1), step(10.0, null, 2)), 3, "Maximum", null),
+                predictive);
 
         ScalingPolicy stored = service.describePolicies(REGION, "test-asg", null).getFirst();
         assertEquals("Maximum", stored.getMetricAggregationType());
         assertEquals(3, stored.getMinAdjustmentMagnitude());
         assertEquals(2, stored.getStepAdjustments().size());
-        assertEquals(10.0, stored.getStepAdjustments().get(1).getMetricIntervalLowerBound());
-        assertNull(stored.getStepAdjustments().get(1).getMetricIntervalUpperBound());
+        assertEquals(10.0, stored.getStepAdjustments().get(1).metricIntervalLowerBound());
+        assertNull(stored.getStepAdjustments().get(1).metricIntervalUpperBound());
         assertEquals("ForecastOnly", stored.getPredictiveScalingConfiguration().getMode());
         assertEquals(15, stored.getPredictiveScalingConfiguration().getMaxCapacityBuffer());
         assertEquals(40.0, stored.getPredictiveScalingConfiguration().getMetricSpecifications().getFirst().getTargetValue());
@@ -1954,9 +1971,9 @@ class AutoScalingServiceTest {
 
     @Test
     void aPutThatLeavesTheSettingsOutClearsWhatThePolicyHeld() {
-        putPolicy(new ScalingPolicyOptions("Average", 2, List.of(step(0.0, null, 1)), predictive(50.0)));
+        putPolicy(new ScalingPolicy.Steps(List.of(step(0.0, null, 1)), 2, "Average", null), predictive(50.0));
 
-        putPolicy(null);
+        putPolicy(ScalingPolicy.Steps.NONE, null);
 
         ScalingPolicy stored = service.describePolicies(REGION, "test-asg", null).getFirst();
         assertNull(stored.getMetricAggregationType());
@@ -1969,7 +1986,7 @@ class AutoScalingServiceTest {
     void scalingPolicyWithAnUnknownAggregationTypeIsRefusedAndStoresNothing() {
 
         AwsException error = assertThrows(AwsException.class,
-                () -> putPolicy(new ScalingPolicyOptions("Median", null, List.of(), null)));
+                () -> putPolicy(new ScalingPolicy.Steps(List.of(), null, "Median", null), null));
 
         assertEquals("ValidationError", error.getErrorCode());
         assertTrue(error.getMessage().contains("metricAggregationType"), error.getMessage());
@@ -1980,7 +1997,7 @@ class AutoScalingServiceTest {
     void aStepWithoutAScalingAdjustmentIsRefused() {
 
         AwsException error = assertThrows(AwsException.class,
-                () -> putPolicy(new ScalingPolicyOptions(null, null, List.of(step(0.0, 5.0, null)), null)));
+                () -> putPolicy(new ScalingPolicy.Steps(List.of(step(0.0, 5.0, null)), null, null, null), null));
 
         assertEquals("ValidationError", error.getErrorCode());
         assertTrue(error.getMessage().contains("stepAdjustments.1.member.scalingAdjustment"), error.getMessage());
@@ -1995,7 +2012,7 @@ class AutoScalingServiceTest {
         predictive.setMaxCapacityBuffer(101);
 
         AwsException error = assertThrows(AwsException.class,
-                () -> putPolicy(new ScalingPolicyOptions(null, null, List.of(), predictive)));
+                () -> putPolicy(ScalingPolicy.Steps.NONE, predictive));
 
         assertEquals("ValidationError", error.getErrorCode());
         String message = error.getMessage();
@@ -2013,7 +2030,7 @@ class AutoScalingServiceTest {
         predictive.setMode("ForecastAndScale");
 
         AwsException error = assertThrows(AwsException.class,
-                () -> putPolicy(new ScalingPolicyOptions(null, null, List.of(), predictive)));
+                () -> putPolicy(ScalingPolicy.Steps.NONE, predictive));
 
         assertTrue(error.getMessage().contains("predictiveScalingConfiguration.metricSpecifications"),
                 error.getMessage());

@@ -46,9 +46,13 @@ public class CortexAdminClient {
     private static final Logger LOG = Logger.getLogger(CortexAdminClient.class);
     /** Cortex's Alertmanager configuration API, which takes a tenant's alert manager definition. */
     private static final String ALERTS = "/api/v1/alerts";
+    private static final String DELETE_RULES = "/ruler/delete_tenant_config";
+    private static final String DELETE_SAMPLES = "/purger/delete_tenant";
 
     private final CortexSidecarManager manager;
     private final HttpClient httpClient;
+    /** The tenants of {@link #foundAtStart} whose samples outlive this run. */
+    private volatile Set<String> seeded = Set.of();
 
     @Inject
     public CortexAdminClient(CortexSidecarManager manager) {
@@ -106,6 +110,22 @@ public class CortexAdminClient {
      */
     boolean keepsData() {
         return manager.keepsData();
+    }
+
+    /**
+     * Takes the tenants of the workspaces that were on record when Floci started. To a Floci in memory seed files gave
+     * them, and a Floci started on that state directory again has the workspaces. So a Cortex that
+     * {@link CortexSidecarManager#outlivesRecords outlives} them keeps what no record has: their samples, and what
+     * their Alertmanager holds. Their rule groups go, since Cortex evaluates them, and that Floci hands them over
+     * again.
+     */
+    void foundAtStart(Set<String> tenants) {
+        seeded = manager.outlivesRecords() ? Set.copyOf(tenants) : Set.of();
+    }
+
+    /** Whether a tenant that no workspace names can be another Floci's, which keeps its workspaces elsewhere. */
+    boolean holdsOthersTenants() {
+        return manager.holdsOthersTenants();
     }
 
     /** Gives the managed Cortex its runtime configuration; false for a Cortex Floci did not start. */
@@ -222,13 +242,14 @@ public class CortexAdminClient {
 
     /**
      * Deletes everything Cortex holds for the tenant: its rule groups, its alert manager definition and state, and its
-     * blocks. Best effort: AMP deletes a workspace's data in the background, so a part Cortex fails is logged, and
-     * whether every part was deleted is returned.
+     * blocks. Only its rule groups where the tenant is one of {@link #foundAtStart}. Best effort: AMP deletes a
+     * workspace's data in the background, so a part Cortex fails is logged, and whether every part was deleted is
+     * returned.
      */
     boolean deleteTenant(String url, String tenant) {
         boolean deleted = true;
-        for (String path : List.of("/ruler/delete_tenant_config", "/multitenant_alertmanager/delete_tenant_config",
-                "/purger/delete_tenant")) {
+        for (String path : seeded.contains(tenant) ? List.of(DELETE_RULES)
+                : List.of(DELETE_RULES, "/multitenant_alertmanager/delete_tenant_config", DELETE_SAMPLES)) {
             try {
                 send(url, tenant, "POST", path, null, false);
             } catch (AwsException e) {
@@ -241,11 +262,14 @@ public class CortexAdminClient {
 
     /**
      * Deletes the tenant's samples, its blocks, and nothing else of it: the data a workspace whose key AMP lost the use
-     * of loses for good. A refusal is logged.
+     * of loses for good. A refusal is logged. Those of a tenant of {@link #foundAtStart} stay.
      */
     void deleteSamples(String url, String tenant) {
+        if (seeded.contains(tenant)) {
+            return;
+        }
         try {
-            send(url, tenant, "POST", "/purger/delete_tenant", null, false);
+            send(url, tenant, "POST", DELETE_SAMPLES, null, false);
         } catch (AwsException e) {
             LOG.warnv("Cortex did not delete tenant {0}''s samples: {1}", tenant, e.getMessage());
         }

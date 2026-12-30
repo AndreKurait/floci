@@ -22,6 +22,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /** Provisions {@code AWS::Kinesis::Stream}. */
 @ApplicationScoped
 public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
@@ -386,10 +388,6 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
             throw CfnPropertyTypes.modelValidation(
                     "#/StreamEncryption/EncryptionType: failed validation constraint for keyword [enum])");
         }
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     /** The stream already on file under the prior name, or null when it does not exist. */

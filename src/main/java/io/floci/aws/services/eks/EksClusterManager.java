@@ -1217,16 +1217,20 @@ public class EksClusterManager
     }
 
     /**
-     * Attempts {@link #startCluster} and reports the k3s backend as unavailable instead of
+     * Attempts {@link #startCluster} for a new cluster and reports the k3s backend as unavailable instead of
      * propagating the failure, when the cause is that no Docker daemon is reachable from Floci:
      * Floci running inside Docker without a mounted socket, or a stopped daemon on the host. A
      * failure raised while the daemon <em>is</em> reachable is a genuine provisioning error and
      * still propagates, so a cluster only reaches FAILED for a reason AWS would also fail on.
      *
+     * <p>What {@link FlociOwnership#keptByAnotherState another state directory} keeps under the cluster's name fails it
+     * too: the new node would start on the data of that directory's cluster.
+     *
      * @return true when the k3s container was created and started
      */
     public boolean tryStartCluster(Cluster cluster) {
         try {
+            requireNotKeptByAnotherState(clusterResourceName(cluster));
             startCluster(cluster);
             return true;
         } catch (RuntimeException e) {
@@ -1239,6 +1243,24 @@ public class EksClusterManager
                     + "to the endpoint it reports.", e.getMessage(), cluster.getName());
             return false;
         }
+    }
+
+    /**
+     * Fails where another state directory keeps the data volume or the node under {@code name}, for a cluster that has
+     * neither yet, as where a run in memory has kept the volume of a cluster that a seed file named. Docker says whose
+     * they are, or it fails too.
+     */
+    private void requireNotKeptByAnotherState(String name) {
+        Optional<Map<String, String>> volume = lifecycleManager.tryVolumeLabels(name);
+        if (volume.isEmpty() && !Optional.of(false).equals(lifecycleManager.tryVolumePresent(name))) {
+            throw new IllegalStateException("Could not read the labels of volume " + name + "; it is kept");
+        }
+        if (volume.isPresent() && (FlociOwnership.keptByAnotherState(config, volume.get())
+                || FlociOwnership.seededVolume(config, name, volume.get()))) {
+            throw new IllegalStateException("The volume " + name + " has the data of another cluster"
+                    + FlociOwnership.usedAgain(volume.get(), "docker rm -f -v " + name + "; docker volume rm " + name));
+        }
+        lifecycleManager.flociCreatedContainerId(name, labels -> !FlociOwnership.keptByAnotherState(config, labels));
     }
 
     /**
@@ -1746,7 +1768,8 @@ public class EksClusterManager
      * as they were. A survivor whose node capacity changed, or that is not on the Docker network
      * Floci now uses, is replaced on the same volume. When the container is gone, the cluster is
      * recreated via {@link #startCluster}, on the API server port its endpoint names if that port is
-     * still free; the named k3s data volume is reused if it survived.
+     * still free; the named k3s data volume is reused if it survived. A cluster that was never ready, such as one
+     * created while no Docker answered, takes neither from another state directory, as {@link #tryStartCluster} says.
      * Callers should put the cluster back into CREATING so the readiness poller re-verifies the API
      * server and re-extracts the certificate authority before marking it ACTIVE again.
      */
@@ -1756,6 +1779,9 @@ public class EksClusterManager
             cluster.setDockerName(resolveRestoredDockerName(cluster));
         }
         String containerName = cluster.getDockerName();
+        if (cluster.getContainerId() == null && neverReady(cluster)) {
+            requireNotKeptByAnotherState(containerName);
+        }
         Optional<Container> existing = lifecycleManager.findByName(containerName);
         if (existing.isEmpty()) {
             LOG.infov("No surviving k3s container for EKS cluster {0}; recreating it "
@@ -5385,8 +5411,8 @@ public class EksClusterManager
     /**
      * Removes the cluster's k3s data volume, after checking that it is the one this Floci made for this cluster: the
      * cluster's exact Docker name, carrying this Floci's owner label and the cluster's identity labels (service, name,
-     * account and Region). A volume under the name with any other labels is kept, and the removal fails, so the node
-     * isn't made again on data it might not own. One already gone needs nothing removed.
+     * account and Region). A volume under the name with any other labels, or that another state directory keeps, stays,
+     * and the removal fails, so the node isn't made again on data it might not own. One already gone needs nothing removed.
      */
     void removeClusterDataVolume(Cluster cluster) {
         String volumeName = cluster.getDockerName();
@@ -5401,6 +5427,10 @@ public class EksClusterManager
                 return;
             }
             throw new IllegalStateException("Could not read the labels of volume " + volumeName + "; it is kept");
+        }
+        if (FlociOwnership.keptByAnotherState(config, labels.get())
+                || FlociOwnership.seededVolume(config, volumeName, labels.get())) {
+            throw new IllegalStateException("Volume " + volumeName + " belongs to another state directory; it is kept");
         }
         if (FlociOwnership.owns(config, labels.get())) {
             expected.remove(ContainerStorageHelper.OWNER_LABEL);

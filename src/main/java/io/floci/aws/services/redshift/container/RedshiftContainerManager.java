@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.container;
 
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.exception.NotModifiedException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
@@ -67,6 +68,8 @@ public class RedshiftContainerManager {
     private final long retryBackoffMillis;
     private final Map<String, RedshiftContainerHandle> containers = new ConcurrentHashMap<>();
     private final Map<String, String> adoptedContainers = new ConcurrentHashMap<>();
+    /** The clusters and workgroups named to {@link #seeded}, as in {@link #containerKey}. */
+    private final Set<String> seeded = ConcurrentHashMap.newKeySet();
 
     @Inject
     public RedshiftContainerManager(ContainerBuilder containerBuilder,
@@ -115,8 +118,10 @@ public class RedshiftContainerManager {
         if (isHeld(accountId, clusterIdentifier)) {
             stop(accountId, clusterIdentifier);
         }
+        requireSeededGone(accountId, clusterIdentifier);
         // Only the current name: adoptOrStart does not look for legacy-named survivors. A name that another Floci's
-        // container holds, or that of another state directory, fails the start, and the container is kept.
+        // container holds, or that of another state directory, fails the start, and the container is kept. So does one
+        // from before owner labels: no record names it here, and it may be the only copy of another Floci's cluster.
         ContainerStorageHelper.removeStaleDataContainerStrict(config, lifecycleManager, containerName);
 
         String effectiveDb = (databaseName != null && !databaseName.isBlank()) ? databaseName : DEFAULT_DATABASE;
@@ -150,6 +155,32 @@ public class RedshiftContainerManager {
         ContainerInfo info = lifecycleManager.createAndStartEphemeral(spec);
         return initializeAndRegisterHandle(info, accountId, clusterIdentifier, masterUsername, containerName, enginePort,
                 effectiveDb, true);
+    }
+
+    /**
+     * Names a cluster or workgroup whose record is kept in memory but was read from the files of a state directory at
+     * the start ({@code storage.memory.load-on-start}). The record ends with this run at the latest, and its container
+     * has the only copy of the data. So it is stopped and kept whatever ends the record, and a Floci started on the
+     * directory takes it over again.
+     */
+    public void seeded(String accountId, String clusterIdentifier) {
+        seeded.add(containerKey(accountId, clusterIdentifier));
+    }
+
+    /** Fails while a {@link #seeded} container has the name. Once it is gone, what starts there is this run's own. */
+    private void requireSeededGone(String accountId, String clusterIdentifier) {
+        String key = containerKey(accountId, clusterIdentifier);
+        if (!seeded.contains(key)) {
+            return;
+        }
+        String containerName = containerName(accountId, clusterIdentifier);
+        if (lifecycleManager.flociCreatedContainerId(containerName, labels -> true).isPresent()) {
+            throw new IllegalStateException("The name is taken by the container " + containerName + ", which has the"
+                    + " data of the state directory that Floci read its records from when it started. A Floci started"
+                    + " on that directory uses it again, so remove it (docker rm -f -v " + containerName + ") only to"
+                    + " give up that data, or choose another name");
+        }
+        seeded.remove(key);
     }
 
     private static void requirePositiveLimit(Optional<Integer> limit, String property) {
@@ -201,20 +232,24 @@ public class RedshiftContainerManager {
         String id = handle != null ? handle.getContainerId() : adoptedContainers.get(key);
         if (id == null) {
             id = ContainerStorageHelper.staleExactNameContainerId(config, lifecycleManager,
-                    containerName(accountId, clusterIdentifier)).orElse(null);
+                    containerName(accountId, clusterIdentifier), "redshift").orElse(null);
         }
         if (id != null) {
-            try {
-                lifecycleManager.getDockerClient().stopContainerCmd(id).withTimeout(30).exec();
-            } catch (NotModifiedException alreadyStopped) {
-                LOG.debugv("Redshift container {0} was already stopped", id);
-            }
+            stopPostgres(id);
         }
         if (handle != null && handle.getLogStream() != null) {
             lifecycleManager.closeLogStreamAfterContainerStop(handle.getLogStream());
             handle.setLogStream(null);
         }
         containers.remove(key);
+    }
+
+    private void stopPostgres(String containerId) {
+        try {
+            lifecycleManager.getDockerClient().stopContainerCmd(containerId).withTimeout(30).exec();
+        } catch (NotModifiedException alreadyStopped) {
+            LOG.debugv("Redshift container {0} was already stopped", containerId);
+        }
     }
 
     /** Resumes only the existing data-bearing container; never creates an empty replacement. */
@@ -315,6 +350,7 @@ public class RedshiftContainerManager {
         return handle;
     }
 
+    /** Removes a cluster's container with its data, or only stops the one of a {@link #seeded} cluster. */
     public void stop(String accountId, String clusterIdentifier) {
         String key = containerKey(accountId, clusterIdentifier);
         RedshiftContainerHandle handle = containers.get(key);
@@ -323,14 +359,23 @@ public class RedshiftContainerManager {
         if (handle != null) {
             lifecycleManager.readLogBeforeRemoval(handle.getLogStream());
         }
-        if (containerId != null) {
-            lifecycleManager.removeIfExistsStrict(containerId, true);
-        } else {
+        if (containerId == null) {
             // Nothing registered or adopted: only a container this Floci created under the name goes, by its ID, and
             // another's is left alone.
-            ContainerStorageHelper.ownExactNameContainerId(config, lifecycleManager,
-                            containerName(accountId, clusterIdentifier))
-                    .ifPresent(id -> lifecycleManager.removeIfExistsStrict(id, true));
+            containerId = ContainerStorageHelper.ownExactNameContainerId(config, lifecycleManager,
+                    containerName(accountId, clusterIdentifier), "redshift").orElse(null);
+        }
+        if (containerId != null && seeded.contains(key)) {
+            try {
+                stopPostgres(containerId);
+                LOG.infov("Stopped Redshift container {0} and kept it: it has the data of the state directory that"
+                        + " Floci read its record from. Remove it yourself if that directory is gone: docker rm -v {0}",
+                        containerName(accountId, clusterIdentifier));
+            } catch (NotFoundException removedByHand) {
+                LOG.debugv("Redshift container {0} is gone, so there is nothing to keep", containerId);
+            }
+        } else if (containerId != null) {
+            lifecycleManager.removeIfExistsStrict(containerId, true);
         }
         releaseHandle(key, handle);
         if (containerId != null && containerId.equals(adoptedId)) {

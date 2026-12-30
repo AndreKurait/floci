@@ -1,9 +1,13 @@
 package io.floci.aws.services.autoscaling;
 
+import io.floci.aws.core.common.AvailabilityZoneIds;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.autoscaling.AutoScalingLaunchRequests.Template;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -21,8 +25,9 @@ import java.util.Set;
  * template that is the latest or default version at that time before proceeding with the request." The launches after
  * it are the service-linked role's. An update or a refresh is checked for the launch template it names, and for the
  * group's own where that is at its latest or default version. An update that gives the group nothing but other sizes
- * is not checked, as {@code SetDesiredCapacity} is not. A launch configuration needs no such right. With IAM
- * enforcement off nothing is checked.
+ * is not checked, as {@code SetDesiredCapacity} is not. A launch configuration needs no such right. A
+ * {@code LaunchInstances} request needs the right to make a fleet from the group's launch template instead
+ * ({@link #requireFleet}). With IAM enforcement off nothing is checked.
  *
  * @see AutoScalingLaunchRequests
  */
@@ -38,13 +43,15 @@ public class AutoScalingLaunchAccess {
     private final ForwardedRequestAuthorizer requests;
     private final AutoScalingService autoScaling;
     private final RegionResolver regionResolver;
+    private final Ec2Service ec2;
 
     @Inject
     public AutoScalingLaunchAccess(ForwardedRequestAuthorizer requests, AutoScalingService autoScaling,
-                                   RegionResolver regionResolver) {
+                                   RegionResolver regionResolver, Ec2Service ec2) {
         this.requests = requests;
         this.autoScaling = autoScaling;
         this.regionResolver = regionResolver;
+        this.ec2 = ec2;
     }
 
     /**
@@ -52,6 +59,10 @@ public class AutoScalingLaunchAccess {
      * where they may not make a launch it has the group make.
      */
     public void require(Caller caller, String action, MultivaluedMap<String, String> request, String region) {
+        if ("LaunchInstances".equals(action)) {
+            requireFleet(caller, request, region);
+            return;
+        }
         for (SentRequest launch : launches(action, request, region)) {
             requests.madeForRefusal(caller, null, "ec2:RunInstances", launch,
                     regionResolver.partitionForRegion(region), region, regionResolver.getAccountId())
@@ -59,6 +70,51 @@ public class AutoScalingLaunchAccess {
                         throw AutoScalingLaunchRequests.notAuthorized(launch, refusal);
                     });
         }
+    }
+
+    /**
+     * Refuses {@code caller} a LaunchInstances {@code request} where they may not read the launch template it launches
+     * from or make the fleet it launches with: "You must have permissions for the following IAM actions:
+     * {@code autoscaling:LaunchInstances}, {@code ec2:CreateFleet}, {@code ec2:DescribeLaunchTemplateVersions}", as the
+     * user guide's page on launching instances with synchronous provisioning has it. That list has nothing of what
+     * else a fleet made directly is checked for, its launches and the roles it passes. The fleet is checked in each
+     * subnet the request may launch in. A group there is none of, or of a launch configuration, is the operation's to
+     * refuse.
+     */
+    private void requireFleet(Caller caller, MultivaluedMap<String, String> request, String region) {
+        AutoScalingGroup group = group(request, region);
+        List<Template> templates = group == null ? List.of() : AutoScalingLaunchRequests.of(group);
+        if (templates.isEmpty()) {
+            return;
+        }
+        templates.forEach(template -> requireOwnAction(caller, "ec2:DescribeLaunchTemplateVersions",
+                AutoScalingLaunchRequests.read(template), region));
+        AutoScalingLaunchRequests.fleets(templates, launchedIn(group, request, region), group.getAvailabilityZones())
+                .forEach(fleet -> requireOwnAction(caller, "ec2:CreateFleet", fleet, region));
+    }
+
+    private void requireOwnAction(Caller caller, String operation, SentRequest request, String region) {
+        requests.ownActionMadeForRefusal(caller, null, operation, request, regionResolver.partitionForRegion(region),
+                region, regionResolver.getAccountId()).ifPresent(refusal -> {
+                    throw new AwsException("AccessDenied", refusal, 403);
+                });
+    }
+
+    /**
+     * The subnets a LaunchInstances {@code request} may launch in: those it names, or else those of {@code group}, in
+     * the zones it names. None for a group with no subnets, or where the operation refuses the zones.
+     */
+    private List<String> launchedIn(AutoScalingGroup group, MultivaluedMap<String, String> request, String region) {
+        List<String> named = AutoScalingQueryHandler.indexedMembers(request, "SubnetIds");
+        List<String> zones = AutoScalingQueryHandler.indexedMembers(request, "AvailabilityZones");
+        List<String> zoneIds = AutoScalingQueryHandler.indexedMembers(request, "AvailabilityZoneIds");
+        if (!named.isEmpty() || group.getSubnetIds().isEmpty() || zones.isEmpty() && zoneIds.isEmpty()) {
+            return named.isEmpty() ? group.getSubnetIds() : named;
+        }
+        return ec2.subnetMetadata(region, group.getSubnetIds()).stream()
+                .filter(subnet -> zones.contains(subnet.getAvailabilityZone())
+                        || zoneIds.contains(AvailabilityZoneIds.forZoneName(region, subnet.getAvailabilityZone())))
+                .map(Subnet::getSubnetId).toList();
     }
 
     private List<SentRequest> launches(String action, MultivaluedMap<String, String> request, String region) {

@@ -99,6 +99,7 @@ import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.deleteInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
@@ -2937,10 +2938,6 @@ public class IotService {
         updated.putAll(sent);
         updated.values().removeIf(String::isEmpty);
         return updated;
-    }
-
-    private String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private void validateJobExecutionStatus(String status) {

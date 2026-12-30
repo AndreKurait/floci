@@ -45,6 +45,8 @@ public class DsqlDataPlane {
     private final Set<String> wanted = ConcurrentHashMap.newKeySet();
     // The clusters whose database this process started and has not removed yet, whether it serves them or not.
     private final Set<String> held = ConcurrentHashMap.newKeySet();
+    // The clusters of foundAtStart, whose databases outlive this run.
+    private final Set<String> seeded = ConcurrentHashMap.newKeySet();
     // The starts and deletions still running, which a shutdown and a reset wait for.
     private final Set<Thread> working = ConcurrentHashMap.newKeySet();
     // Whether a cluster is still wanted and its route are changed together, so a deletion during a
@@ -59,6 +61,17 @@ public class DsqlDataPlane {
         this.memoryStorage = "memory".equals(config.storage().mode());
         this.databases = databases;
         this.endpoint = endpoint;
+    }
+
+    /**
+     * Takes a cluster that was on record when Floci started. To a Floci in memory a seed file gave it, and a Floci
+     * started on that state directory again has the cluster. So whatever ends the cluster in this run leaves its data
+     * and its roles.
+     */
+    void foundAtStart(DsqlCluster cluster) {
+        if (memoryStorage) {
+            seeded.add(cluster.getArn());
+        }
     }
 
     /** Starts the cluster's database, then reports whether it is ready to serve. */
@@ -186,7 +199,7 @@ public class DsqlDataPlane {
     private boolean remove(DsqlCluster cluster, boolean failed, Consumer<List<String>> persistPendingRoles) {
         List<String> roles;
         try {
-            roles = databases.rolesToDrop(cluster);
+            roles = rolesToDrop(cluster);
         } catch (SQLException | RuntimeException e) {
             LOG.warnv(e, "The roles of DSQL cluster {0} could not be listed", cluster.getIdentifier());
             return failed && finishesAnyway(cluster);
@@ -214,7 +227,7 @@ public class DsqlDataPlane {
      */
     private void drop(DsqlCluster cluster) {
         try {
-            List<String> roles = databases.rolesToDrop(cluster);
+            List<String> roles = rolesToDrop(cluster);
             if (!roles.isEmpty()) {
                 cluster.setPendingBackendRoles(roles);
             }
@@ -224,9 +237,18 @@ public class DsqlDataPlane {
         stop(cluster, true);
     }
 
+    private List<String> rolesToDrop(DsqlCluster cluster) throws SQLException {
+        return seeded.contains(cluster.getArn()) ? List.of() : databases.rolesToDrop(cluster);
+    }
+
     private boolean stop(DsqlCluster cluster, boolean dropData) {
+        boolean kept = dropData && seeded.contains(cluster.getArn());
         try {
-            databases.stop(cluster, dropData);
+            databases.stop(cluster, dropData && !kept);
+            if (kept) {
+                LOG.infov("Kept the database of DSQL cluster {0}: a Floci started on the state directory that this one"
+                        + " read its records from uses it again", cluster.getIdentifier());
+            }
             held.remove(cluster.getArn());
             return true;
         } catch (RuntimeException e) {

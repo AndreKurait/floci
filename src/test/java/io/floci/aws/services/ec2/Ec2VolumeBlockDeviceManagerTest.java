@@ -1418,6 +1418,47 @@ class Ec2VolumeBlockDeviceManagerTest {
         verify(lifecycleManager).stopAndRemove(HELPER_ID, null, 0);
     }
 
+    /** The next run that reads the seed files finds the storage they name, whichever way this run lets a record go. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theStorageThatSeedFilesNameStays(boolean shutdown) {
+        listedVolumes(List.of(ownVolume("vol-managed")));
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        Instance ended = new Instance();
+        ended.setInstanceId("i-0123456789abcdef2");
+        ended.setState(InstanceState.terminated());
+        ended.setLocalDiskGib(442);
+        Volume managed = new Volume();
+        managed.setVolumeId("vol-managed");
+        managed.setManagedFilesystem("ext4");
+        manager.seeded(List.of("vol-seed", "vol-gone", "vol-managed", "vol-0123456789abcdef2"),
+                List.of("snap-seed", "snap-gone"));
+
+        manager.detachVolume(managed, ended, "/dev/xvdf");
+        manager.deleteManagedVolume(managed, "000000000000");
+        manager.deleteLocalDisk(ended);
+        assertTrue(manager.deleteSnapshotData("snap-gone"));
+        assertEquals(List.of(), commands);
+        assertTrue(manager.deleteVolume("vol-gone"));
+        manager.stored(List.of("vol-own", "vol-seed", "vol-managed"), List.of("snap-own", "snap-seed"));
+        if (shutdown) {
+            manager.beginShutdown();
+            manager.attachedAtShutdown(Map.of());
+            manager.forgottenAtShutdown(List.of("vol-own", "vol-seed", "vol-managed"), List.of("snap-own", "snap-seed"));
+        }
+        manager.stopManagedContainers();
+        if (!shutdown) {
+            manager.clear();
+        }
+
+        assertEquals(List.of("/volumes/snapshots/snap-own.raw.zst", "/volumes/vol-own.raw"), commands.stream()
+                .filter(command -> command.get(2).contains("rm -f"))
+                .flatMap(List::stream).filter(argument -> argument.startsWith("/volumes/")).sorted().toList());
+        assertTrue(commands.stream().anyMatch(command -> "release".equals(command.get(3))
+                && command.contains("/volumes/vol-seed.raw")), commands::toString);
+        verify(dockerClient, never()).removeVolumeCmd(anyString());
+    }
+
     /**
      * The storage of the volumes and snapshots whose records end with the process ends with it. A volume in use, one
      * whose Docker volume Docker does not remove and one whose loop device does not detach keep theirs. So does what no
@@ -1758,13 +1799,18 @@ class Ec2VolumeBlockDeviceManagerTest {
         verify(lifecycleManager).stopAndRemove(HELPER_ID, null, 0);
     }
 
-    /** The record of a deleted snapshot is gone though its file could not be deleted, so the next reset tries again. */
+    /**
+     * The record of a deleted snapshot is gone though its file could not be deleted, so the next reset tries again. The
+     * file of a volume that a seed file names stays.
+     */
     @Test
     void aResetDeletesAFileThatADeleteLeft() {
+        manager.seeded(List.of("vol-seed"), List.of());
         ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 1, "read-only file system", "");
         assertFalse(manager.deleteSnapshotData("snap-1"));
         assertFalse(manager.deleteVolume("vol-1"));
         assertFalse(manager.deleteVolume("vol-2"));
+        assertFalse(manager.deleteVolume("vol-seed"));
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
         assertTrue(manager.deleteVolume("vol-2"));
 

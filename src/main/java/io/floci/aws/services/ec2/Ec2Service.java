@@ -2134,6 +2134,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     // Firewall restoration can call this service through CDI, so Ec2StartupHook runs it after construction.
     void restoreMetadataRegistrations() {
+        keepWhatSeedFilesName();
         runInstancesReplay.recoverPending(recovery -> RequestScopes.runAs(recovery.account(), recovery.region(),
                 () -> compensateRunInstances(recovery.region(), recovery.allocations())));
         migrateTagsToRegionKeys();
@@ -4910,6 +4911,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     private final Object imageRegistryLock = new Object();
     private final SnapshotFileHolds snapshotFileHolds = new SnapshotFileHolds();
+    /** The volumes that seed files name ({@link #keepWhatSeedFilesName}). */
+    private volatile Set<String> seededVolumes = Set.of();
 
     /** The volume id AWS reports on a snapshot made by CopySnapshot, which has no source volume. */
     static final String COPIED_SNAPSHOT_VOLUME_ID = "vol-ffffffff";
@@ -11163,7 +11166,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * they outlive the process as orphans. Persistent instances flip to {@code stopped},
      * keeping the container so StartInstances can revive it after a restart. Memory-only
      * instances are removed synchronously, including containers already stopped, because
-     * their tracking records cannot survive the process.
+     * their tracking records cannot survive the process; those that seed files name stop.
      * Runs during the ShutdownEvent phase, so the state change is captured by the final flush.
      * On the process shutdown ({@link #beginShutdown}), an instance EKS manages (an Auto Mode node, operator
      * {@code eks.amazonaws.com}) keeps running when EKS keeps its clusters running on shutdown: it is one of a
@@ -11182,7 +11185,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (!config.services().ec2().enabled() || config.services().ec2().mock()) {
             return;
         }
-        boolean ephemeral = "memory".equals(config.storage().services().ec2().mode().orElse(config.storage().mode()));
+        boolean ephemeral = keepsRecordsInMemory();
         List<AccountAwareStorageBackend.AccountEntry<Instance>> stopping = new ArrayList<>();
         for (AccountAwareStorageBackend.AccountEntry<Instance> entry : entriesOfEveryAccount(instances)) {
             Instance inst = entry.value();
@@ -11201,6 +11204,39 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 "Could not stop every EC2 instance");
         if (shuttingDown.get() && volumeBlockDeviceManager != null) {
             reportVolumesForShutdown(ephemeral);
+        }
+    }
+
+    private boolean keepsRecordsInMemory() {
+        return "memory".equals(config.storage().services().ec2().mode().orElse(config.storage().mode()));
+    }
+
+    /**
+     * Before this run stores anything: what EC2 has in memory by now came from seed files
+     * ({@code floci.storage.memory.load-on-start}), which a later run reads again. So this one leaves in Docker what they
+     * name, whichever way it lets a record go: at its end, by a reset, with an account, or as a caller asks.
+     */
+    private void keepWhatSeedFilesName() {
+        if (config.services().ec2().mock() || !keepsRecordsInMemory()) {
+            return;
+        }
+        Map<String, String> guests = entriesOfEveryAccount(instances).stream()
+                .map(AccountAwareStorageBackend.AccountEntry::value)
+                .filter(instance -> instance != null && instance.getDockerContainerId() != null)
+                .collect(Collectors.toMap(Instance::getInstanceId, Instance::getDockerContainerId, (one, other) -> one));
+        if (containerManager != null) {
+            containerManager.seeded(guests, entriesOfEveryAccount(registeredImages).stream()
+                    .map(AccountAwareStorageBackend.AccountEntry::value)
+                    .filter(Objects::nonNull).map(Image::getDockerImage).filter(Objects::nonNull)
+                    .collect(Collectors.toSet()));
+        }
+        if (vpcNetworkManager != null) {
+            vpcNetworkManager.seeded(guests.keySet());
+        }
+        if (volumeBlockDeviceManager != null) {
+            List<String> volumeIds = storedVolumeIds();
+            seededVolumes = Set.copyOf(volumeIds);
+            volumeBlockDeviceManager.seeded(volumeIds, storedSnapshotIds());
         }
     }
 
@@ -11460,6 +11496,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         for (String id : instanceIds) {
             Instance inst = requireStartableInstance(region, id);
             InstanceState prev = inst.getState();
+            Instant prevLaunchTime = inst.getLaunchTime();
             // Only a stopped instance is started. One that is running, or still launching, is left
             // as it is: starting its container again would end with a live instance marked stopped.
             boolean startable = "stopped".equals(prev.getName()) || "stopping".equals(prev.getName());
@@ -11470,20 +11507,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     String prevReasonCode = inst.getStateReasonCode();
                     String prevReasonMessage = inst.getStateReasonMessage();
                     List<String> prevStartDevices = inst.getStartBlockDevices();
-                    Instant prevLaunchTime = inst.getLaunchTime();
                     InstanceState pending = InstanceState.pending();
                     undoStart = () -> {
                         // Whatever moved the instance on meanwhile, such as a termination, keeps its state.
                         if (inst.compareAndSetState(pending, prev)) {
+                            inst.setLaunchTime(prevLaunchTime);
                             inst.setStartBlockDevices(prevStartDevices);
                             inst.setStateReasonCode(prevReasonCode);
                             inst.setStateReasonMessage(prevReasonMessage);
-                            inst.setLaunchTime(prevLaunchTime);
                             instances.put(key(region, id), inst);
                         }
                     };
                     inst.setState(pending);
-                    recordLaunchOfStart(inst);
+                    // LaunchTime is the time of the last launch, which this start now is.
+                    keepAttachTimes(inst);
+                    inst.setLaunchTime(clock.instant());
                     inst.setStateReasonCode(null);
                     inst.setStateReasonMessage(null);
                     inst.setStartBlockDevices(nonRootDevices(inst, instanceVolumeAttachments(List.of(inst))
@@ -11519,6 +11557,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
                 if (startable) {
                     String accountId = callerAccountId();
+                    // A container that does not start leaves the instance stopped, with the launch before this one.
                     containerManager.start(inst, () ->
                             RequestScopes.runAs(accountId, region, () -> {
                                 verifyInstanceMounts(region, inst);
@@ -11526,7 +11565,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                     volumeBlockDeviceManager.eraseLocalDisk(inst);
                                 }
                             }), () ->
-                            RequestScopes.runAs(accountId, region, () -> completeContainerStart(region, inst)));
+                            RequestScopes.runAs(accountId, region, () -> completeContainerStart(region, inst)),
+                            () -> inst.setLaunchTime(prevLaunchTime));
                 }
             }
             instances.put(key(region, id), inst);
@@ -11543,19 +11583,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * LaunchTime is "the time that the instance was last launched", so a start moves it. The interfaces stayed
-     * attached meanwhile: one stored before it had an attach time of its own keeps the launch's.
+     * Stores the attach time on each interface that has none. Such an interface reports the launch time, which a
+     * start is about to move.
      */
-    private void recordLaunchOfStart(Instance instance) {
-        if (instance.getLaunchTime() != null) {
-            String attached = ISO_FMT.format(instance.getLaunchTime());
-            for (InstanceNetworkInterface eni : instance.getNetworkInterfaces()) {
-                if (eni.getAttachTime() == null) {
-                    eni.setAttachTime(attached);
-                }
+    private static void keepAttachTimes(Instance instance) {
+        if (instance.getLaunchTime() == null || instance.getNetworkInterfaces() == null) {
+            return;
+        }
+        String attachedAt = ISO_FMT.format(instance.getLaunchTime());
+        for (InstanceNetworkInterface eni : instance.getNetworkInterfaces()) {
+            if (eni.getAttachTime() == null) {
+                eni.setAttachTime(attachedAt);
             }
         }
-        instance.setLaunchTime(clock.instant());
     }
 
     /** Leaves an instance whose firewall could not be restored stopped, its workload never started. */
@@ -13493,9 +13533,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As {@link #withCurrentClusterNode}, for IAM, which reads what EC2 holds without changing it: the copy and the
-     * node its cluster serves now are read without the tag lookup that moves tags stored before they were regional,
-     * and the node's own record is left as its cluster keeps it.
+     * Read-only counterpart to {@link #withCurrentClusterNode} for IAM resource checks and network interface
+     * attribute lookups. When the cluster still serves the node, it combines copies of the two records without
+     * migrating legacy tags or modifying the cluster's record.
      */
     private Instance heldInstance(String accountId, String region, Instance stored) {
         if (!stored.isClusterNodeCopy()) {
@@ -33394,6 +33434,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         att.setStatus("attached");
         att.setInstanceId(inst.getInstanceId());
         att.setInstanceOwnerId(eni.getOwnerId());
+        // The interface was attached at the first launch; a later start moves only the launch time.
         if (eni.getAttachTime() != null) {
             att.setAttachTime(eni.getAttachTime());
         } else if (inst.getLaunchTime() != null) {
@@ -36017,7 +36058,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private void deleteVolumeStorage(Volume vol, boolean logicalRoot) {
         // A guest VM had it: its backing file, which the loop-device path may not know, goes through the store.
         Ec2GuestVmVolumes guestStore = !logicalRoot && vol.isGuestVmBacking() && !config.services().ec2().mock()
-                ? guestVmVolumes() : null;
+                && !seededVolumes.contains(vol.getVolumeId()) ? guestVmVolumes() : null;
         if (guestStore != null) {
             guestStore.requireUnused(vol.getVolumeId());
         }

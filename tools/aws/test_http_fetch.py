@@ -1,6 +1,7 @@
 import io
 import socket
 import urllib.error
+import urllib.request
 from datetime import datetime
 from http.client import HTTPResponse, RemoteDisconnected
 
@@ -267,6 +268,53 @@ def test_each_page_is_asked_for_when_no_directory_is_named(monkeypatch):
 
     assert [get(URL, open_url=opener) for _ in range(2)] == [b"before", b"after"]
     assert opener.requests == [URL, URL]
+
+
+def test_a_request_to_github_carries_the_token_where_it_is_set_and_no_other_does(monkeypatch):
+    seen = []
+
+    def opener(request, timeout):
+        seen.append((request.full_url, request.get_header("Authorization"),
+                     request.unredirected_hdrs.get("Authorization")))
+        return io.BytesIO(b"the page")
+
+    monkeypatch.delenv(http_fetch.PAGES_VARIABLE, raising=False)
+    monkeypatch.setenv(http_fetch.GITHUB_TOKEN_VARIABLE, "job-token")
+    for url in ("https://api.github.com/repos/aws/aws-emulator/contents/x",
+                "https://raw.githubusercontent.com/aws/aws-emulator/main/x",
+                "https://codeload.github.com/aws/api-models-aws/tar.gz/refs/heads/main",
+                "http://api.github.com/repos/aws/x", "https://docs.aws.amazon.com/x.html",
+                "https://api.github.com.pages.test/x"):
+        get(url, open_url=opener)
+    get("https://api.github.com/x", headers={"Authorization": "Bearer mine"}, open_url=opener)
+    monkeypatch.setenv(http_fetch.GITHUB_TOKEN_VARIABLE, "")
+    get("https://api.github.com/y", open_url=opener)
+    monkeypatch.delenv(http_fetch.GITHUB_TOKEN_VARIABLE)
+    get("https://api.github.com/z", open_url=opener)
+
+    # GitHub's hosts alone, over HTTPS, get the token, and none follows a redirect to another host.
+    assert seen == [
+        ("https://api.github.com/repos/aws/aws-emulator/contents/x", "Bearer job-token", "Bearer job-token"),
+        ("https://raw.githubusercontent.com/aws/aws-emulator/main/x", "Bearer job-token", "Bearer job-token"),
+        ("https://codeload.github.com/aws/api-models-aws/tar.gz/refs/heads/main", "Bearer job-token",
+         "Bearer job-token"),
+        ("http://api.github.com/repos/aws/x", None, None),
+        ("https://docs.aws.amazon.com/x.html", None, None),
+        ("https://api.github.com.pages.test/x", None, None),
+        ("https://api.github.com/x", "Bearer mine", None),
+        ("https://api.github.com/y", None, None),
+        ("https://api.github.com/z", None, None)]
+
+
+def test_a_redirect_is_followed_without_the_token():
+    request = urllib.request.Request("https://api.github.com/x", headers={"User-Agent": "floci-tools"})
+    request.add_unredirected_header("Authorization", "Bearer job-token")
+
+    followed = urllib.request.HTTPRedirectHandler().redirect_request(
+        request, None, 302, "Found", {}, "https://objects.example.test/archive")
+
+    assert followed.get_header("User-agent") == "floci-tools"
+    assert not followed.has_header("Authorization")
 
 
 def test_every_try_carries_the_headers_given():

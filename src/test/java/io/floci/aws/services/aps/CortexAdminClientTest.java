@@ -9,6 +9,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -220,6 +222,27 @@ class CortexAdminClientTest {
         assertEquals(List.of("/ruler/delete_tenant_config", "/multitenant_alertmanager/delete_tenant_config",
                 "/purger/delete_tenant"), received.stream().map(Received::rawPath).toList());
         assertTrue(received.stream().allMatch(request -> TENANT.equals(request.tenant())));
+    }
+
+    // Catches: a run in memory deletes the samples of a workspace on its state directory from a Cortex that goes on.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aCortexThatOutlivesTheRecordsKeepsTheSamplesOfTheTenantsFoundAtTheStart(boolean outlives) {
+        when(manager.outlivesRecords()).thenReturn(outlives);
+        client.foundAtStart(Set.of(TENANT));
+
+        assertTrue(client.deleteTenant(url, TENANT));
+        client.deleteSamples(url, TENANT);
+
+        List<String> whole = List.of("/ruler/delete_tenant_config", "/multitenant_alertmanager/delete_tenant_config",
+                "/purger/delete_tenant", "/purger/delete_tenant");
+        assertEquals(outlives ? List.of("/ruler/delete_tenant_config") : whole,
+                received.stream().map(Received::rawPath).toList());
+
+        received.clear();
+        assertTrue(client.deleteTenant(url, "111111111111_ws-made"));
+        client.deleteSamples(url, "111111111111_ws-made");
+        assertEquals(whole, received.stream().map(Received::rawPath).toList());
     }
 
     @Test

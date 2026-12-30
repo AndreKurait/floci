@@ -183,6 +183,36 @@ class MemoryDbServiceTest {
         assertEquals(List.of(), List.copyOf(service.describeClusters(null, "us-east-1")));
     }
 
+    @Test
+    void aTagCallBesideADeleteDoesNotStoreTheClusterAgain() throws InterruptedException {
+        AtomicReference<Thread> besideTheNextWrite = new AtomicReference<>();
+        InMemoryStorage<String, Cluster> clusters = new InMemoryStorage<>() {
+            @Override
+            public void put(String key, Cluster cluster) {
+                Thread beside = besideTheNextWrite.getAndSet(null);
+                if (beside != null) {
+                    beside.start();
+                    while (beside.isAlive() && beside.getState() != Thread.State.BLOCKED) {
+                        Thread.onSpinWait();
+                    }
+                }
+                super.put(key, cluster);
+            }
+        };
+        service = new MemoryDbService(containerManager, proxyManager, sigV4Validator,
+                new InMemoryStorageFactory("000000000000").withStore("memorydb-clusters.json", clusters),
+                config, regionResolver, groups);
+        String arn = service.createCluster(openCluster("orders"), "us-east-1").getArn();
+        Thread delete = new Thread(() -> service.deleteCluster("orders", "us-east-1"));
+        besideTheNextWrite.set(delete);
+
+        service.tagResource(arn, Map.of("team", "orders"));
+        delete.join();
+
+        assertNull(besideTheNextWrite.get());
+        assertEquals(List.of(), List.copyOf(service.describeClusters(null, "us-east-1")));
+    }
+
     private static Cluster openCluster(String name) {
         Cluster spec = new Cluster();
         spec.setName(name);

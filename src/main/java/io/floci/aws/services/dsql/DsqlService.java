@@ -48,6 +48,8 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * Aurora DSQL's control plane: clusters, their tags and resource policies. Each cluster's
  * database is run by {@link DsqlDataPlane}, which reports when it is ready; until then a cluster
@@ -521,6 +523,7 @@ public class DsqlService implements Resettable, AccountPurgeable {
             String accountId = cluster.getAccountId();
             String region = cluster.getRegion();
             String identifier = cluster.getIdentifier();
+            dataPlane.foundAtStart(cluster);
             if (DELETING.equals(cluster.getStatus())) {
                 // Whether it had FAILED is not kept, so its deletion waits for the server as any other.
                 dataPlane.deprovision(cluster, false,
@@ -832,10 +835,6 @@ public class DsqlService implements Resettable, AccountPurgeable {
 
     private static String key(String region, String identifier) {
         return region + "::" + identifier;
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     /**

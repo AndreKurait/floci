@@ -36,14 +36,14 @@ class CognitoIdentitySessionOwnershipTest {
                 sessions, new RegionResolver(region, caller));
         InMemoryStorageFactory factory = new InMemoryStorageFactory(owner);
         CognitoIdentityService identities = new CognitoIdentityService(factory, new RegionResolver(region, owner));
-        CognitoIdentityTokens tokens = new CognitoIdentityTokens(
-                factory, mapper, new WebIdentityTokenVerifier(mapper), identities);
+        CognitoIdentityTokens tokens = new CognitoIdentityTokens(mapper, new WebIdentityTokenVerifier(mapper),
+                identities);
         IdentityPool spec = new IdentityPool();
         spec.setIdentityPoolName("public_tagged");
         spec.setDeveloperProviderName(developer);
         spec.setAllowClassicFlow(true);
         IdentityPool pool = identities.createIdentityPool(spec, region);
-        CognitoIdentityService.DeveloperOpenIdToken issued = identities.getOpenIdTokenForDeveloperIdentity(
+        CognitoIdentityService.OpenIdToken issued = identities.getOpenIdTokenForDeveloperIdentity(
                 pool.getIdentityPoolId(), null, Map.of(developer, "user"), Map.of("environment", "test"), 900L, region);
         String roleArn = "arn:aws:iam::" + owner + ":role/tagged";
         String trust = "{\"Statement\":{\"Effect\":\"Allow\","

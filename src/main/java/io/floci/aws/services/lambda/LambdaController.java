@@ -54,6 +54,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * AWS Lambda API REST endpoints.
  * All endpoints are under /2015-03-31 matching the AWS Lambda API version.
@@ -322,10 +324,10 @@ public class LambdaController {
         String qualifier = uriInfo.getQueryParameters().getFirst("Qualifier");
         String region = regionResolver.resolveRegion(headers);
         String invocationTypeHeader = headers.getHeaderString("X-Amz-Invocation-Type");
-        String logType = headers.getHeaderString("X-Amz-Log-Type");
+        String logTypeHeader = headers.getHeaderString("X-Amz-Log-Type");
         String tenantId = headers.getHeaderString(LambdaTenancy.TENANT_HEADER);
-        LambdaService.validateInvokeArguments(emptyAsAbsent(logType), emptyAsAbsent(invocationTypeHeader), qualifier,
-                tenantId);
+        LambdaService.validateInvokeArguments(blankToNull(logTypeHeader), blankToNull(invocationTypeHeader),
+                qualifier, tenantId);
         InvocationType type = InvocationType.parse(invocationTypeHeader);
 
         int payloadSize = payload != null ? payload.length : 0;
@@ -347,8 +349,7 @@ public class LambdaController {
                 ? decodeClientContext(objectMapper, headers.getHeaderString("X-Amz-Client-Context")) : null;
         String durableExecutionName = headers.getHeaderString("X-Amz-Durable-Execution-Name");
 
-        boolean logTail = type == InvocationType.RequestResponse
-                && "Tail".equals(logType);
+        boolean logTail = type == InvocationType.RequestResponse && "Tail".equals(logTypeHeader);
         InvokeResult result = tenantId != null
                 ? lambdaService.invoke(region, functionName, qualifier, payload, type, clientContext,
                         durableExecutionName, headers.getHeaderString("X-Amzn-Trace-Id"), logTail, tenantId)
@@ -387,11 +388,6 @@ public class LambdaController {
         }
 
         return builder.build();
-    }
-
-    /** An empty header selects the default, like one the request leaves out. */
-    private static String emptyAsAbsent(String header) {
-        return header == null || header.isBlank() ? null : header;
     }
 
     static String decodeClientContext(ObjectMapper objectMapper, String encoded) {
