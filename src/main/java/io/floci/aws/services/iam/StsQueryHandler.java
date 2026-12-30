@@ -1616,8 +1616,11 @@ public class StsQueryHandler {
             return missingPolicy;
         }
 
+        // "Your role session lasts for the duration that you specify, or until the time specified in the SAML
+        // authentication response's SessionNotOnOrAfter value, whichever is shorter."
         Instant requestedExpiration = clock.instant().plusSeconds(durationSeconds);
-        Instant expiration = verified.expiration().isBefore(requestedExpiration) ? verified.expiration() : requestedExpiration;
+        Instant expiration = verified.sessionEnd() != null && verified.sessionEnd().isBefore(requestedExpiration)
+                ? verified.sessionEnd() : requestedExpiration;
         String accessKeyId = "ASIA" + randomId(16);
         String secretKey = randomSecret(40);
         String sessionToken = sessionToken(params);

@@ -99,7 +99,13 @@ trade-in token, and the model is what is in hand, so the blank is read as the va
 `AssumeRoleWithSAML` is refused with `AccessDenied` on a role IAM Identity Center manages, one whose name starts
 with `AWSReservedSSO_`, whatever its trust policy says.
 
-SAML role sessions reject `DurationSeconds` above the target role maximum. Accepted requests retain the shorter assertion expiration.
+SAML role sessions reject `DurationSeconds` above the target role maximum. The session lasts for it, or until
+the `SessionNotOnOrAfter` of the assertion's authentication statement or the end of its
+`https://aws.amazon.com/SAML/Attributes/SessionDuration`, whichever comes first. The `NotOnOrAfter` of the
+assertion's conditions says until when it is taken and does not shorten the session, as AWS's evaluation suite
+records it. An assertion whose `SessionNotOnOrAfter` has passed, or whose `SessionDuration` is no number from
+900 to 43200, the range the IAM User Guide gives, is refused with `InvalidIdentityToken`, which is Floci's
+reading, as no AWS page says what AWS answers.
 
 A SAML role session is named after the assertion's `https://aws.amazon.com/SAML/Attributes/RoleSessionName`
 attribute, which is also the `sts:RoleSessionName` the role's trust policy reads. A value outside
