@@ -31,11 +31,11 @@ public class IamAccessKeyCfnProvisioner extends UntaggedCfnLifecycle {
     private static final List<String> STATUS_VALUES = List.of("Active", "Inactive", "Expired");
     static final String SERIAL_ATTR = "__FlociAccessKeySerial";
 
-    private final CfnIam iam;
+    private final CfnIam iamService;
 
     @Inject
-    public IamAccessKeyCfnProvisioner(CfnIam iam) {
-        this.iam = iam;
+    public IamAccessKeyCfnProvisioner(CfnIam iamService) {
+        this.iamService = iamService;
     }
 
     @Override
@@ -72,19 +72,19 @@ public class IamAccessKeyCfnProvisioner extends UntaggedCfnLifecycle {
             // as-is, the way AWS applies only the properties the template changed (so a key
             // deactivated out of band is not silently reactivated by an unrelated update).
             if (status != null) {
-                change(r, ctx, () -> iam.updateAccessKey(userName, ctx.priorPhysicalId(), status));
+                change(r, ctx, () -> iamService.updateAccessKey(userName, ctx.priorPhysicalId(), status));
             }
             return;
         }
 
-        AccessKey key = iam.createAccessKey(userName);
+        AccessKey key = iamService.createAccessKey(userName);
         r.setPhysicalId(key.getAccessKeyId());
         r.getAttributes().put("Id", key.getAccessKeyId());
         r.getAttributes().put("SecretAccessKey", key.getSecretAccessKey());
         r.getAttributes().put(SERIAL_ATTR, serial);
         // A new key is Active; only touch it when the template asked for something else.
         if (status != null && !"Active".equals(status)) {
-            iam.updateAccessKey(userName, key.getAccessKeyId(), status);
+            iamService.updateAccessKey(userName, key.getAccessKeyId(), status);
         }
     }
 
@@ -94,7 +94,7 @@ public class IamAccessKeyCfnProvisioner extends UntaggedCfnLifecycle {
     }
 
     private boolean createOnlyChanged(StackResource r, ProvisionContext ctx, String userName, String serial) {
-        String priorUser = iam.findUserNameByAccessKeyId(ctx.priorPhysicalId()).orElse(null);
+        String priorUser = iamService.findUserNameByAccessKeyId(ctx.priorPhysicalId()).orElse(null);
         String priorSerial = r.getAttributes().getOrDefault(SERIAL_ATTR, "");
         // A missing prior user means the old key is already gone, so a fresh one is created.
         return priorUser == null || !priorUser.equals(userName) || !priorSerial.equals(serial);
@@ -104,22 +104,22 @@ public class IamAccessKeyCfnProvisioner extends UntaggedCfnLifecycle {
     public void delete(String resourceType, String physicalId, String region) {
         // The owning user is recovered from the key id so both the stack-delete and the
         // replacement-cleanup paths can delete by physical id alone.
-        iam.findUserNameByAccessKeyId(physicalId).ifPresent(userName ->
+        iamService.findUserNameByAccessKeyId(physicalId).ifPresent(userName ->
                 CfnDeletes.safeDelete("IAM access key", physicalId,
-                        () -> iam.deleteAccessKey(userName, physicalId), "NoSuchEntity"));
+                        () -> iamService.deleteAccessKey(userName, physicalId), "NoSuchEntity"));
     }
 
     @Override
     Object held(String resourceType, String accessKeyId, String region) {
-        String userName = iam.findUserNameByAccessKeyId(accessKeyId).orElseThrow();
-        String status = iam.listAccessKeys(userName).stream()
+        String userName = iamService.findUserNameByAccessKeyId(accessKeyId).orElseThrow();
+        String status = iamService.listAccessKeys(userName).stream()
                 .filter(key -> accessKeyId.equals(key.getAccessKeyId())).findFirst().orElseThrow().getStatus();
         return Map.of("UserName", userName, "Status", status);
     }
 
     @Override
     void restore(String resourceType, String accessKeyId, JsonNode held, String region) {
-        iam.updateAccessKey(text(held, "UserName"), accessKeyId, text(held, "Status"));
+        iamService.updateAccessKey(text(held, "UserName"), accessKeyId, text(held, "Status"));
     }
 
     @Override

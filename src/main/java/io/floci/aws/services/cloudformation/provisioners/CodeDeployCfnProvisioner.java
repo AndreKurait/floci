@@ -69,11 +69,11 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
     private static final Set<String> CONFIG_LONG_FIELDS = Set.of(
             "FirstZoneMonitorDurationInSeconds", "MonitorDurationInSeconds");
 
-    private final CodeDeployService service;
+    private final CodeDeployService codeDeployService;
 
     @Inject
-    public CodeDeployCfnProvisioner(CodeDeployService service) {
-        this.service = service;
+    public CodeDeployCfnProvisioner(CodeDeployService codeDeployService) {
+        this.codeDeployService = codeDeployService;
     }
 
     @Override
@@ -144,8 +144,10 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
         return switch (resourceType) {
-            case APPLICATION -> properties.identifying(id -> service.getApplication(region, id.getFirst()) != null);
-            case CONFIG -> properties.identifying(id -> service.getDeploymentConfig(region, id.getFirst()) != null);
+            case APPLICATION -> properties.identifying(
+                    id -> codeDeployService.getApplication(region, id.getFirst()) != null);
+            case CONFIG -> properties.identifying(
+                    id -> codeDeployService.getDeploymentConfig(region, id.getFirst()) != null);
             default -> Optional.empty();
         };
     }
@@ -181,12 +183,12 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
         String name = ctx.changes(CONFIG, props, explicitName, resource.getLogicalId(), CONFIG_NAME_MAX_LENGTH,
                 false, UnaryOperator.identity(), stub).name();
         if (ctx.reusesPriorEntity(name) && !stub) {
-            service.getDeploymentConfig(ctx.region(), name);
+            codeDeployService.getDeploymentConfig(ctx.region(), name);
             resource.getAttributes().put(UNCHANGED_CONFIG_ATTR, "true");
             return;
         }
         ctx.requireCreate(resource, props);
-        service.createDeploymentConfig(ctx.region(), name, hosts, platform, traffic, zones);
+        codeDeployService.createDeploymentConfig(ctx.region(), name, hosts, platform, traffic, zones);
         resource.setPhysicalId(name);
         if (stub) {
             resource.getAttributes().remove("Arn");
@@ -276,8 +278,8 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
             updateTagsInPlace(r, ctx, name, tags);
         } else {
             ctx.requireCreate(r, props);
-            service.createApplication(ctx.region(), name, ctx.resolveOptionalWritten(props, "ComputePlatform"),
-                    toTagList(tags));
+            codeDeployService.createApplication(ctx.region(), name,
+                    ctx.resolveOptionalWritten(props, "ComputePlatform"), toTagList(tags));
             if (reuses) {
                 // The application the update started from is gone, so this one is the update's to undo.
                 CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT_ATTR);
@@ -307,19 +309,20 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
         boolean applicationChanged = existing(resource, ctx)
                 && !application.equals(resource.getAttributes().get(APPLICATION_ATTR));
         String name = name(resource, props, "DeploymentGroupName", applicationChanged, ctx);
-        String arn = service.deploymentGroupArn(ctx.region(), application, name);
+        String arn = codeDeployService.deploymentGroupArn(ctx.region(), application, name);
         Map<String, Object> fields = groupFields(props, ctx);
         if (existing(resource, ctx) && ctx.reusesPriorEntity(name)) {
-            DeploymentGroup current = service.getDeploymentGroup(ctx.region(), application, name);
+            DeploymentGroup current = codeDeployService.getDeploymentGroup(ctx.region(), application, name);
             snapshot(resource, ctx.region(), arn, current);
             String desiredConfig = config;
             CfnRollback.guarded(resource, ctx, false, () -> {}, () -> restore(resource), () -> {
-                service.updateDeploymentGroup(ctx.region(), application, name, null, desiredConfig, role, fields);
+                codeDeployService.updateDeploymentGroup(ctx.region(), application, name, null, desiredConfig, role,
+                        fields);
                 MovedTags.move(resource, props, ctx, arn, this::tagCalls);
             });
         } else {
             ctx.requireCreate(resource, props);
-            service.createDeploymentGroup(ctx.region(), application, name, config, role, fields, List.of());
+            codeDeployService.createDeploymentGroup(ctx.region(), application, name, config, role, fields, List.of());
             resource.setPhysicalId(name);
             resource.getAttributes().put(APPLICATION_ATTR, application);
             rememberApplication(resource, name, application);
@@ -447,8 +450,10 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
             for (String property : GROUP_FIELDS) {
                 fields.putIfAbsent(apiName(property), null);
             }
-            service.updateDeploymentGroup(JsonNodes.asText(snapshot.path("region")), JsonNodes.asText(group.path("applicationName")),
-                    JsonNodes.asText(group.path("deploymentGroupName")), null, JsonNodes.asText(group.path("deploymentConfigName")),
+            codeDeployService.updateDeploymentGroup(JsonNodes.asText(snapshot.path("region")),
+                    JsonNodes.asText(group.path("applicationName")),
+                    JsonNodes.asText(group.path("deploymentGroupName")), null,
+                    JsonNodes.asText(group.path("deploymentConfigName")),
                     JsonNodes.asText(group.path("serviceRoleArn")), fields);
         }
         if (snapshot.has("tags")) {
@@ -464,13 +469,13 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private Map<String, String> tags(String arn) {
-        return service.listTagsForResource(arn).stream()
+        return codeDeployService.listTagsForResource(arn).stream()
                 .collect(Collectors.toMap(tag -> tag.get("Key"), tag -> tag.get("Value")));
     }
 
     private MovedTags.Calls tagCalls(String arn, String region) {
-        return new MovedTags.Calls(() -> tags(arn), keys -> service.untagResource(arn, keys),
-                tags -> service.tagResource(arn, toTagList(tags)));
+        return new MovedTags.Calls(() -> tags(arn), keys -> codeDeployService.untagResource(arn, keys),
+                tags -> codeDeployService.tagResource(arn, toTagList(tags)));
     }
 
     /**
@@ -502,15 +507,15 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
         }
         CfnDeletes.safeDelete(type, id, () -> {
             if (APPLICATION.equals(type)) {
-                service.deleteApplication(region, id);
+                codeDeployService.deleteApplication(region, id);
             } else if (GROUP.equals(type)) {
                 String application = JsonNodes.asText(applications(resource).path(id), null);
                 if (application == null) {
                     throw new IllegalStateException("Missing application identity for CodeDeploy group " + id);
                 }
-                service.deleteDeploymentGroup(region, application, id);
+                codeDeployService.deleteDeploymentGroup(region, application, id);
             } else if (CONFIG.equals(type)) {
-                service.deleteDeploymentConfig(region, id);
+                codeDeployService.deleteDeploymentConfig(region, id);
             } else {
                 throw new IllegalArgumentException("Unsupported CodeDeploy resource type " + type);
             }
@@ -544,9 +549,9 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
     static final String TAG_KEYS_ATTR = "__FlociCodeDeployTagKeys";
 
     private void updateTagsInPlace(StackResource r, ProvisionContext ctx, String name, Map<String, String> desired) {
-        String arn = service.applicationArn(ctx.region(), name);
+        String arn = codeDeployService.applicationArn(ctx.region(), name);
         Map<String, String> current = new HashMap<>();
-        service.listTagsForResource(arn).forEach(t -> current.put(t.get("Key"), t.get("Value")));
+        codeDeployService.listTagsForResource(arn).forEach(t -> current.put(t.get("Key"), t.get("Value")));
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("name", name);
@@ -559,7 +564,7 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
 
     private boolean applicationExists(String region, String name) {
         try {
-            service.getApplication(region, name);
+            codeDeployService.getApplication(region, name);
             return true;
         } catch (AwsException e) {
             if ("ApplicationDoesNotExistException".equals(e.getErrorCode())) {
@@ -570,13 +575,14 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restoreTags(JsonNode snapshot) {
-        String arn = service.applicationArn(JsonNodes.asText(snapshot.path("region")), JsonNodes.asText(snapshot.path("name")));
+        String arn = codeDeployService.applicationArn(JsonNodes.asText(snapshot.path("region")),
+                JsonNodes.asText(snapshot.path("name")));
         reconcileTags(arn, Ec2Tags.touchedKeys(snapshot), CfnRollback.snapshotTags(snapshot));
     }
 
     private void reconcileTags(String arn, Collection<String> managedKeys, Map<String, String> desired) {
-        CfnRollback.reconcileTags(managedKeys, desired, dropped -> service.untagResource(arn, dropped),
-                added -> service.tagResource(arn, toTagList(added)));
+        CfnRollback.reconcileTags(managedKeys, desired, dropped -> codeDeployService.untagResource(arn, dropped),
+                added -> codeDeployService.tagResource(arn, toTagList(added)));
     }
 
     private static List<Map<String, String>> toTagList(Map<String, String> tags) {
@@ -585,6 +591,6 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         CfnDeletes.safeDelete("CodeDeploy application", physicalId,
-                () -> service.deleteApplication(region, physicalId), "ApplicationDoesNotExistException");
+                () -> codeDeployService.deleteApplication(region, physicalId), "ApplicationDoesNotExistException");
     }
 }
