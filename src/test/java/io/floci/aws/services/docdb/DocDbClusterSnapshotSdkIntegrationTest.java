@@ -92,7 +92,10 @@ class DocDbClusterSnapshotSdkIntegrationTest {
                 String ownerArn = owner.describeDBClusterSnapshots(request -> request
                         .dbClusterSnapshotIdentifier(snapshot)).dbClusterSnapshots().getFirst().dbClusterSnapshotArn();
                 for (DocDbClient foreign : new DocDbClient[]{otherAccount, otherRegion}) {
-                    assertError("DBClusterSnapshotNotFoundFault", () -> foreign.restoreDBClusterFromSnapshot(request ->
+                    // A request for another account's resource needs that account's permission too, and nobody shared
+                    // this snapshot: it is refused before the snapshot is looked for.
+                    String refusal = foreign == otherAccount ? "AccessDenied" : "DBClusterSnapshotNotFoundFault";
+                    assertError(refusal, () -> foreign.restoreDBClusterFromSnapshot(request ->
                             request.dbClusterIdentifier(target).snapshotIdentifier(ownerArn).engine("docdb")));
                     assertError("DBClusterNotFoundFault", () -> foreign.describeDBClusters(request ->
                             request.dbClusterIdentifier(target)));
