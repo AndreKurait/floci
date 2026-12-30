@@ -2594,6 +2594,19 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         validateRoleName(roleName);
         IamPolicyDocuments.checkTrustPolicy(policyDocument);
         requireTrustPolicyWithinQuota(policyDocument);
+        return writeAssumeRolePolicy(roleName, policyDocument);
+    }
+
+    /**
+     * The same for a trust policy the role had before, which a stack going back to an earlier state writes from its
+     * template. It is taken as it was, as {@link #restoreAssumeRolePolicy} takes it, and its principals are bound.
+     */
+    public String updateFormerAssumeRolePolicy(String roleName, String policyDocument) {
+        validateRoleName(roleName);
+        return writeAssumeRolePolicy(roleName, policyDocument);
+    }
+
+    private String writeAssumeRolePolicy(String roleName, String policyDocument) {
         synchronized (resourceNameLock) {
             IamRole role = getRole(roleName);
             requireModifiable(role, roleName, "UpdateAssumeRolePolicy");

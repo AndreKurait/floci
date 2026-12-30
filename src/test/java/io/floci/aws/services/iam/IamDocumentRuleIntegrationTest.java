@@ -200,6 +200,31 @@ class IamDocumentRuleIntegrationTest {
         assertEquals(before, trustPolicyOf(roleName));
     }
 
+    /**
+     * AWS's evaluation suite records both refusals (check cognito-trust-without-an-aud-condition-rejected-by-iam), that
+     * no role is made and that the role updated keeps the policy it had.
+     */
+    @Test
+    void aTrustPolicyForIdentityPoolsNamesThePool() {
+        String pools = "cognito-identity.amazonaws.com";
+        String open = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Federated\":\""
+                + pools + "\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":{"
+                + "\"ForAnyValue:StringLike\":{\"" + pools + ":amr\":\"unauthenticated\"}}}]}";
+        String message = "Trust policy with trusted principal " + pools + " must evaluate, using StringEquals, "
+                + "StringLike or StringEqualsIgnoreCase, " + pools + ":aud which is not scoped to all.";
+        String refused = unique("document-rule-pools");
+        expectMalformed(iam("CreateRole").formParam("RoleName", refused)
+                .formParam("AssumeRolePolicyDocument", open), message);
+        iam("GetRole").formParam("RoleName", refused).when().post("/").then().statusCode(404);
+
+        String roleName = createRoleWith(unique("document-rule-pool"), open.replace("\"Condition\":{",
+                "\"Condition\":{\"StringEquals\":{\"" + pools + ":aud\":\"us-east-1:one\"},"));
+        String before = trustPolicyOf(roleName);
+        expectMalformed(iam("UpdateAssumeRolePolicy").formParam("RoleName", roleName)
+                .formParam("PolicyDocument", open), message);
+        assertEquals(before, trustPolicyOf(roleName));
+    }
+
     private static String trustPolicyOf(String roleName) {
         return iam("GetRole").formParam("RoleName", roleName).when().post("/").then().statusCode(200)
                 .extract().path("GetRoleResponse.GetRoleResult.Role.AssumeRolePolicyDocument");
