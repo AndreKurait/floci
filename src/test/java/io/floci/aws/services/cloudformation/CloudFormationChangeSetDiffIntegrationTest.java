@@ -10,19 +10,24 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudformation.SsmParameterTestSupport.deleteParameter;
 import static io.floci.aws.services.cloudformation.SsmParameterTestSupport.putParameter;
 import static io.floci.aws.testing.CfnRequests.cfn;
+import static io.floci.aws.testing.CfnRequests.physicalIdUnauthenticated;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * Covers three ways {@code computeChangeSetChanges} previously misreported a change set's diff:
@@ -1096,6 +1101,14 @@ class CloudFormationChangeSetDiffIntegrationTest {
         }
     }
 
+    /** An SSM parameter, the value of which another resource reads for a create-only property. */
+    private static final String SOURCE =
+            ",\"Source\":{\"Type\":\"AWS::SSM::Parameter\",\"Properties\":{\"Type\":\"String\",\"Value\":\"%s\"}}";
+    private static final String READS_SOURCE = "\"%s\":{\"Fn::GetAtt\":[\"Source\",\"Value\"]}";
+    /** A managed policy, whose Description is create-only. */
+    private static final String POLICY = "%s,\"PolicyDocument\":{\"Version\":\"2012-10-17\",\"Statement\":[{"
+            + "\"Sid\":\"%s\",\"Effect\":\"Allow\",\"Action\":\"s3:ListAllMyBuckets\",\"Resource\":\"*\"}]}";
+
     /** Details are "Attribute|Name|RequiresRecreation|ChangeSource|Evaluation|CausingEntity", empty when absent. */
     private static String template(String type, String props, String... extraResources) {
         return "{\"Parameters\":{\"P\":{\"Type\":\"String\",\"Default\":\"v1\"},\"Env\":{\"Type\":\"String\",\"Default\":\"prod\"}},\"Conditions\":{\"C\":{\"Fn::Equals\":[{\"Ref\":\"Env\"},\"prod\"]}},\"Resources\":{\"R\":{\"Type\":\""
@@ -1236,6 +1249,17 @@ class CloudFormationChangeSetDiffIntegrationTest {
                 List.of("Properties"), List.of("Properties|LaunchTemplate|Never|ResourceAttribute|Dynamic|Lt.LatestVersionNumber"),
                 "False", true, "R", launchTemplate.formatted("ami-12345678").replace("cs-det-lt", "cs-det-lt-sub"),
                 launchTemplate.formatted("ami-87654321").replace("cs-det-lt", "cs-det-lt-sub")),
+            new DetailsRow("create-only-get-att-of-a-changed-resource", "AWS::IAM::ManagedPolicy",
+                POLICY.formatted("\"Description\":\"one\"", "a"),
+                POLICY.formatted(READS_SOURCE.formatted("Description"), "a"), null, List.of("Properties"),
+                List.of("Properties|Description|Always|DirectModification|Dynamic|",
+                        "Properties|Description|Always|ResourceAttribute|Dynamic|Source.Value"),
+                "Conditional", true, "R", SOURCE.formatted("two"), SOURCE.formatted("one")),
+            new DetailsRow("create-only-get-att-of-an-unchanged-resource", "AWS::IAM::ManagedPolicy",
+                POLICY.formatted("\"Description\":\"one\"", "a"),
+                POLICY.formatted(READS_SOURCE.formatted("Description"), "a"), null, List.of("Properties"),
+                List.of("Properties|Description|Always" + direct),
+                "True", true, "R", SOURCE.formatted("two"), SOURCE.formatted("two")),
             new DetailsRow("name-derived-create-only", "AWS::IAM::Group", "\"GroupName\":\"cs-det-g-a\"",
                 "\"GroupName\":\"cs-det-g-b\"", null, List.of("Properties"), List.of("Properties|GroupName|Always" + direct),
                 "True", true),
@@ -1268,7 +1292,7 @@ class CloudFormationChangeSetDiffIntegrationTest {
             }
             List<String> scope = rc.child("Scope").children().stream().map(XmlParser.XmlElement::text).sorted().toList();
             List<String> details = detailsOf(rc);
-            boolean recreates = row.details().stream().anyMatch(d -> d.contains("|Always|"));
+            boolean recreates = row.details().stream().anyMatch(d -> d.contains("|Always|") && d.contains("|Static|"));
             boolean staticDirect = details.stream().anyMatch(d -> d.endsWith("|DirectModification|Static|"));
             boolean detailsOk = row.exact() ? details.equals(row.details().stream().sorted().toList())
                     : details.containsAll(row.details()) && !staticDirect;
@@ -1278,6 +1302,72 @@ class CloudFormationChangeSetDiffIntegrationTest {
             }
         }
         assertEquals(List.of(), failures);
+    }
+
+    /** The value is known only once the update changed the parameter, so it decides during the update. */
+    @ParameterizedTest
+    @CsvSource({"one, true", "three, false"})
+    void aCreateOnlyValueReadFromAChangedResourceReplacesOnlyWhereItDiffers(String value, boolean kept) {
+        String stackName = "cs-diff-changed-source-" + value;
+        String type = "AWS::IAM::ManagedPolicy";
+        createStack(stackName, template(type, POLICY.formatted("\"Description\":\"one\"", "a"),
+                SOURCE.formatted("two")));
+        String policy = physicalIdUnauthenticated(stackName, "R");
+
+        updateStack(stackName, template(type, POLICY.formatted(READS_SOURCE.formatted("Description"), "a"),
+                SOURCE.formatted(value)));
+
+        assertEquals(kept, policy.equals(physicalIdUnauthenticated(stackName, "R")));
+    }
+
+    @Test
+    void aResourceWithoutPropertiesIsReplacedByTheFirstCreateOnlyValue() {
+        String stackName = "cs-diff-first-value";
+        String type = "AWS::SQS::Queue";
+        String reads = READS_SOURCE.formatted("FifoQueue");
+        createStack(stackName, template(type, reads, SOURCE.formatted("false"))
+                .replace(",\"Properties\":{" + reads + "}", ""));
+        String queue = physicalIdUnauthenticated(stackName, "R");
+
+        updateStack(stackName, template(type, reads, SOURCE.formatted("true")));
+
+        assertNotEquals(queue, physicalIdUnauthenticated(stackName, "R"));
+    }
+
+    /** A parameter gives its text for the boolean that the queue was made with. */
+    @Test
+    void aCreateOnlyBooleanStaysWhereAParameterGivesItsText() {
+        String stackName = "cs-diff-boolean-as-text";
+        String type = "AWS::SQS::Queue";
+        createStack(stackName, template(type, "\"FifoQueue\":true"));
+        String queue = physicalIdUnauthenticated(stackName, "R");
+
+        updateStack(stackName, template(type, "\"FifoQueue\":{\"Ref\":\"P\"},\"VisibilityTimeout\":40")
+                .replace("\"Default\":\"v1\"", "\"Default\":\"true\""));
+
+        assertEquals(queue, physicalIdUnauthenticated(stackName, "R"));
+    }
+
+    @Test
+    void aCreateOnlyValueReplacesAlsoWhereAnotherPropertyReadWhatIsGone() {
+        String stackName = "cs-diff-gone-sid";
+        String type = "AWS::IAM::ManagedPolicy";
+        String reads = READS_SOURCE.formatted("Description");
+        putParameter(stackName);
+        createStack(stackName, template(type, POLICY.formatted(reads, "{{resolve:ssm:" + stackName + "}}"),
+                SOURCE.formatted("one")));
+        String policy = physicalIdUnauthenticated(stackName, "R");
+        deleteParameter(stackName);
+
+        updateStack(stackName, template(type, POLICY.formatted(reads, "a"), SOURCE.formatted("two")));
+
+        assertNotEquals(policy, physicalIdUnauthenticated(stackName, "R"));
+    }
+
+    private void updateStack(String stackName, String template) {
+        stacksToDelete.add(stackName);
+        cfn("UpdateStack", stackName).formParam("TemplateBody", template).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
     }
 
     /** ResourceChange.Scope and Details are documented "for the Modify action" only. */
