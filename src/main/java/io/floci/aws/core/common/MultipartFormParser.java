@@ -34,14 +34,15 @@ public final class MultipartFormParser {
     public record FilePart(String fieldName, String filename, String contentType, byte[] content) {}
 
     /**
-     * {@code fields} excludes the file part. {@code fileOrNull} is the raw, possibly-absent
+     * {@code fields} excludes the file part, {@code fileParts} counts the parts that name a file, of which the last is
+     * kept. {@code fileOrNull} is the raw, possibly-absent
      * backing value; {@link #file()} is the public accessor and is never {@code null} itself.
      * The component can't be named {@code file} and still have an {@code Optional}-returning
      * accessor of that name: a record's generated accessor must return exactly the component's
      * declared type, so an {@code Optional<FilePart>} component would make {@code file()} itself
      * return {@code Optional<FilePart>} directly, which is the field AGENTS.md forbids.
      */
-    public record ParsedForm(Map<String, String> fields, FilePart fileOrNull) {
+    public record ParsedForm(Map<String, String> fields, FilePart fileOrNull, int fileParts) {
         public Optional<FilePart> file() {
             return Optional.ofNullable(fileOrNull);
         }
@@ -65,9 +66,15 @@ public final class MultipartFormParser {
         return Optional.empty();
     }
 
+    /**
+     * Reads a form as S3 reads a browser POST: its guide says "The file or content must be the last field in the form",
+     * and of a field after it, in its example, "The elements after this will be ignored". So a text field after the
+     * file is not read.
+     */
     public static ParsedForm parse(byte[] body, String boundary) {
         Map<String, String> fields = new LinkedHashMap<>();
         FilePart file = null;
+        int fileParts = 0;
 
         byte[] boundaryBytes = ("--" + boundary).getBytes(StandardCharsets.UTF_8);
         for (byte[] part : splitParts(body, boundaryBytes, partEndDelimiter(boundary))) {
@@ -93,11 +100,12 @@ public final class MultipartFormParser {
                 String partContentType = extractHeaderValue(headers, "Content-Type");
                 file = new FilePart(fieldName, filename,
                         partContentType == null ? null : partContentType.trim(), partBody);
-            } else {
+                fileParts++;
+            } else if (file == null) {
                 fields.put(fieldName, new String(partBody, StandardCharsets.UTF_8));
             }
         }
-        return new ParsedForm(fields, file);
+        return new ParsedForm(fields, file, fileParts);
     }
 
     /**

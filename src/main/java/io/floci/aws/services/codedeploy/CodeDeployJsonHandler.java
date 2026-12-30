@@ -2,6 +2,7 @@ package io.floci.aws.services.codedeploy;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
+import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -25,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 
 @ApplicationScoped
 public class CodeDeployJsonHandler {
@@ -445,13 +447,23 @@ public class CodeDeployJsonHandler {
 
     private Response listDeploymentTargets(JsonNode req, String region) {
         String deploymentId = JsonNodes.asText(req.path("deploymentId"), null);
-        Map<String, List<String>> targetFilters = new TreeMap<>();
-        req.path("targetFilters").properties()
-                .forEach(filter -> targetFilters.put(filter.getKey(), JsonNodes.asTexts(filter.getValue())));
-        String token = nextToken(req);
-        List<String> targetIds = service.listDeploymentTargets(region, deploymentId, targetFilters);
-        return pagedList("targetIds", service.page("ListDeploymentTargets", region,
-                deploymentId + targetFilters, targetIds, token), new HashMap<>());
+        Deployment deployment = service.requireTargetDeployment(region, deploymentId);
+        JsonNode input = req.path("targetFilters");
+        if (req.hasNonNull("targetFilters") && !input.isObject()) {
+            return JsonErrorResponseUtils.createSerializationErrorResponse();
+        }
+        Map<String, Set<String>> filters = new TreeMap<>();
+        for (Map.Entry<String, JsonNode> entry : input.properties()) {
+            JsonNode values = entry.getValue();
+            if (!values.isArray() || values.valueStream().anyMatch(value -> !value.isString())) {
+                return JsonErrorResponseUtils.createSerializationErrorResponse();
+            }
+            filters.put(entry.getKey(), new TreeSet<>(JsonNodes.asTexts(values)));
+        }
+        List<String> ids = service.listDeploymentTargets(region, deployment, filters);
+        String scope = mapper.writeValueAsString(List.of(deploymentId, filters));
+        return pagedList("targetIds", service.page("ListDeploymentTargets", region, scope, ids, nextToken(req)),
+                new HashMap<>());
     }
 
     private Response batchGetDeploymentTargets(JsonNode req, String region) {

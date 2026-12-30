@@ -146,7 +146,7 @@ public class RedshiftQueryHandler {
             }
             String multiAz = params.getFirst("MultiAZ");
             if (hasParameterGroup || multiAz != null || publiclyAccessible != null || !settings.isEmpty()) {
-                cluster = applyToNewCluster(identifier, parameterGroupName, null,
+                cluster = applyToNewCluster(cluster, parameterGroupName, null,
                         multiAz == null ? null : Boolean.valueOf(multiAz), publiclyAccessible, settings);
             }
             String xml = new XmlBuilder()
@@ -348,7 +348,7 @@ public class RedshiftQueryHandler {
                     : service.restoreFromClusterSnapshot(clusterIdentifier, snapshot.name(), snapshot.cluster(),
                             ownerAccount, nodeType, subnetGroupName, false, null, region, caller);
             if (!vpcSecurityGroupIds.isEmpty() || publiclyAccessible != null || !settings.isEmpty()) {
-                cluster = applyToNewCluster(clusterIdentifier, null,
+                cluster = applyToNewCluster(cluster, null,
                         vpcSecurityGroupIds.isEmpty() ? null : vpcSecurityGroupIds, null, publiclyAccessible, settings);
             }
             String xml = new XmlBuilder()
@@ -1325,11 +1325,13 @@ public class RedshiftQueryHandler {
 
     /**
      * Applies the settings a create or restore names beside the cluster itself. Refused, as when the parameter group
-     * was deleted meanwhile, the request fails as a whole and leaves no cluster.
+     * was deleted meanwhile, the request fails as a whole and leaves no cluster of its own.
      */
-    private Cluster applyToNewCluster(String identifier, String parameterGroupName, List<String> vpcSecurityGroupIds,
+    private Cluster applyToNewCluster(Cluster created, String parameterGroupName, List<String> vpcSecurityGroupIds,
                                       Boolean multiAz, Boolean publiclyAccessible, RedshiftClusterSettings settings) {
+        String identifier = created.getClusterIdentifier();
         try {
+            service.requireCreated(created);
             Cluster cluster = null;
             if (parameterGroupName != null && !parameterGroupName.isBlank() || vpcSecurityGroupIds != null
                     || multiAz != null || publiclyAccessible != null) {
@@ -1339,7 +1341,7 @@ public class RedshiftQueryHandler {
             return settings.isEmpty() ? cluster : service.applyClusterSettings(identifier, settings);
         } catch (AwsException refused) {
             try {
-                service.deleteCluster(identifier);
+                service.deleteCreated(created);
             } catch (RuntimeException cleanupFailure) {
                 refused.addSuppressed(cleanupFailure);
             }

@@ -394,7 +394,67 @@ class CodeDeployServiceTest {
                 Map.of("appSpecContent", Map.of("content", "os: linux")), null);
 
         assertEquals(Set.of("matching-onprem", "untagged-onprem"),
-                Set.copyOf(service.listDeploymentTargets(REGION, deploymentId, Map.of())));
+                Set.copyOf(service.listDeploymentTargets(REGION, deploymentId)));
+    }
+
+    @Test
+    void listDeploymentTargetsFiltersBeforePagingAndScopesTheToken() throws Exception {
+        List<String> names = IntStream.rangeClosed(0, 100).mapToObj(i -> "node-%03d".formatted(i)).toList();
+        names.forEach(name -> service.registerOnPremisesInstance(REGION, name, null, null));
+        service.createApplication(REGION, "targets", "Server", null);
+        service.createDeploymentGroup(REGION, "targets", "group", null, ROLE_ARN, null, null);
+        String id = service.createDeployment(REGION, "targets", "group", null, SERVER_REVISION, null);
+        assertEquals("Succeeded", awaitTerminal(id, Duration.ofSeconds(5)).getStatus());
+
+        Map<String, List<String>> filters = Map.of("TargetStatus", List.of("Failed", "Succeeded"));
+        JsonNode first = listTargets(id, filters, null);
+        assertEquals(JSON.valueToTree(names.subList(0, 100)), first.get("targetIds"));
+        assertEquals(first, listTargets(id, Map.of("TargetStatus", List.of("Succeeded", "Failed")), null));
+        assertTrue(first.hasNonNull("nextToken"));
+        String token = first.get("nextToken").stringValue();
+        assertEquals(JSON.valueToTree(Map.of("targetIds", names.subList(100, 101))),
+                listTargets(id, filters, token));
+        assertEquals(JSON.valueToTree(Map.of("targetIds", List.of())),
+                listTargets(id, Map.of("TargetStatus", List.of("Failed")), null));
+
+        assertEquals("SerializationException", listTargets(id, Map.of("TargetStatus", "Failed"), null)
+                .path("__type").stringValue());
+        String other = service.createDeployment(REGION, "targets", "group", null, SERVER_REVISION, null);
+        assertRefused("InvalidNextTokenException", "Invalid nextToken.", () -> listTargets(other, filters, token));
+        assertRefused("InvalidNextTokenException", "Invalid nextToken.",
+                () -> listTargets(id, Map.of("TargetStatus", List.of("Succeeded")), token));
+    }
+
+    @Test
+    void listDeploymentTargetsChecksTheDeploymentBeforeTheTokenAndFilters() {
+        assertRefused("DeploymentIdRequiredException", "At least one deployment ID must be specified.",
+                () -> listTargets(null, Map.of(), "broken"));
+        assertRefused("DeploymentDoesNotExistException", "The deployment missing could not be found",
+                () -> listTargets("missing", Map.of("Bad", List.of("Bad")), "broken"));
+        service.createApplication(REGION, "empty", "Server", null);
+        service.createDeploymentGroup(REGION, "empty", "group", null, ROLE_ARN, null, null);
+        String id = service.createDeployment(REGION, "empty", "group", null, SERVER_REVISION, null);
+        assertRefused("InvalidNextTokenException", "Invalid nextToken.", () -> listTargets(id, Map.of(), "broken"));
+        assertRefused("InvalidTargetFilterNameException", "Status is not a valid target filter name.",
+                () -> listTargets(id, Map.of("Status", List.of("Succeeded")), null));
+        assertRefused("InvalidInstanceStatusException", "Invalid instance status: Bad",
+                () -> listTargets(id, Map.of("TargetStatus", List.of("Bad")), null));
+        assertRefused("InvalidInstanceTypeException",
+                "An invalid instance type was specified for instances in a blue/green deployment. "
+                        + "Valid values include \"Blue\" for an original environment and \"Green\" for a replacement environment.",
+                () -> listTargets(id, Map.of("ServerInstanceLabel", List.of("Red")), null));
+        assertRefused("InvalidDeploymentInstanceTypeException",
+                "An instance type was specified for an in-place deployment. "
+                        + "Instance types are supported for blue/green deployments only.",
+                () -> listTargets(id, Map.of("ServerInstanceLabel", List.of("Green")), null));
+    }
+
+    private JsonNode listTargets(String id, Map<String, ?> filters, String token) throws Exception {
+        CodeDeployJsonHandler handler = new CodeDeployJsonHandler(service, JSON,
+                mock(CodeDeployAgentJsonHandler.class));
+        JsonNode request = JSON.createObjectNode().put("deploymentId", id).put("nextToken", token)
+                .set("targetFilters", JSON.valueToTree(filters));
+        return JSON.valueToTree(handler.handle("ListDeploymentTargets", request, REGION).getEntity());
     }
 
     @Test
@@ -419,7 +479,7 @@ class CodeDeployServiceTest {
                 Map.of("appSpecContent", Map.of("content", "os: linux")), null);
 
         assertEquals(Set.of("team-only", "role-only", "both"),
-                Set.copyOf(service.listDeploymentTargets(REGION, deploymentId, Map.of())));
+                Set.copyOf(service.listDeploymentTargets(REGION, deploymentId)));
     }
 
     @Test
@@ -431,10 +491,10 @@ class CodeDeployServiceTest {
         assertAll(
                 () -> assertEquals(List.of("myFunc:live"), listTargets(deploymentId, Map.of())),
                 () -> assertEquals(List.of("myFunc:live"),
-                        listTargets(deploymentId, Map.of("TargetStatus", List.of("Succeeded")))),
+                        listTargets(deploymentId, Map.of("TargetStatus", Set.of("Succeeded")))),
                 () -> assertEquals(List.of("myFunc:live"),
-                        listTargets(deploymentId, Map.of("TargetStatus", List.of("Failed", "Succeeded")))),
-                () -> assertEquals(List.of(), listTargets(deploymentId, Map.of("TargetStatus", List.of("Failed")))));
+                        listTargets(deploymentId, Map.of("TargetStatus", Set.of("Failed", "Succeeded")))),
+                () -> assertEquals(List.of(), listTargets(deploymentId, Map.of("TargetStatus", Set.of("Failed")))));
     }
 
     @ParameterizedTest
@@ -448,27 +508,11 @@ class CodeDeployServiceTest {
         createLambdaAppAndGroup("filter-refusal-app", "group");
         String deploymentId = createLambdaDeployment("filter-refusal-app", "group", null, null);
 
-        assertRefused(code, message, () -> listTargets(deploymentId, Map.of(key, List.of(value))));
+        assertRefused(code, message, () -> listTargets(deploymentId, Map.of(key, Set.of(value))));
     }
 
-    @Test
-    void aServerInstanceLabelFilterKeepsNoInPlaceTarget() {
-        service.registerOnPremisesInstance(REGION, "in-place-onprem", null, null);
-        service.addTagsToOnPremisesInstances(REGION, List.of("in-place-onprem"),
-                List.of(Map.of("Key", "team", "Value", "red")));
-        service.createApplication(REGION, "in-place-app", "Server", null);
-        service.createDeploymentGroup(REGION, "in-place-app", "group", null, ROLE_ARN,
-                Map.of("onPremisesInstanceTagFilters", List.of(Map.of("Key", "team", "Value", "red"))), null);
-        String deploymentId = service.createDeployment(REGION, "in-place-app", "group", null, SERVER_REVISION, null);
-
-        assertAll(
-                () -> assertEquals(List.of("in-place-onprem"), listTargets(deploymentId, Map.of())),
-                () -> assertEquals(List.of(),
-                        listTargets(deploymentId, Map.of("ServerInstanceLabel", List.of("Blue", "Green")))));
-    }
-
-    private List<String> listTargets(String deploymentId, Map<String, List<String>> targetFilters) {
-        return service.listDeploymentTargets(REGION, deploymentId, targetFilters);
+    private List<String> listTargets(String deploymentId, Map<String, Set<String>> targetFilters) {
+        return service.listDeploymentTargets(REGION, service.requireTargetDeployment(REGION, deploymentId), targetFilters);
     }
 
     @Test
@@ -508,7 +552,7 @@ class CodeDeployServiceTest {
                 Map.of("ec2TagFilters", filters), null);
         String deploymentId = service.createDeployment(REGION, appName, "group", null,
                 Map.of("appSpecContent", Map.of("content", "os: linux")), null);
-        return Set.copyOf(service.listDeploymentTargets(REGION, deploymentId, Map.of()));
+        return Set.copyOf(service.listDeploymentTargets(REGION, deploymentId));
     }
 
     private void stubEc2Instances() {
@@ -558,7 +602,7 @@ class CodeDeployServiceTest {
         account.set("999999999999");
         assertTrue(scoped.listDeployments(REGION, null, null, null).isEmpty());
         assertThrows(AwsException.class, () -> scoped.getDeployment(REGION, id));
-        assertThrows(AwsException.class, () -> scoped.listDeploymentTargets(REGION, id, Map.of()));
+        assertThrows(AwsException.class, () -> scoped.listDeploymentTargets(REGION, id));
         assertThrows(AwsException.class, () -> scoped.getDeploymentTarget(REGION, id, "instance-1"));
         assertThrows(AwsException.class, () -> scoped.stopDeployment(REGION, id));
         account.set(ACCOUNT_ID);
