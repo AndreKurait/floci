@@ -459,14 +459,34 @@ class RedshiftQueryHandlerTest {
         params.putSingle("MasterUsername", "admin");
         params.putSingle("MasterUserPassword", "pw");
         params.putSingle("ClusterParameterGroupName", "custom-pg");
-        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(new Cluster());
+        Cluster created = availableCluster("c1");
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(created);
         when(service.modifyCluster("c1", null, null, null, "custom-pg", null, null, null, null)).thenThrow(
                 new AwsException("ClusterParameterGroupNotFound", "Cluster parameter group custom-pg not found", 404));
 
         AwsException refused = assertThrows(AwsException.class, () -> handler.handle("CreateCluster", params));
 
         assertEquals("ClusterParameterGroupNotFound", refused.getErrorCode());
-        verify(service).deleteCluster("c1");
+        verify(service).deleteCreated(created);
+    }
+
+    @Test
+    void createClusterAppliesItsParameterGroupToNoOtherClusterOfTheName() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("ClusterParameterGroupName", "custom-pg");
+        Cluster created = availableCluster("c1");
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(created);
+        doThrow(new AwsException("ClusterNotFound", "Cluster c1 not found", 404)).when(service).requireCreated(created);
+
+        AwsException refused = assertThrows(AwsException.class, () -> handler.handle("CreateCluster", params));
+
+        assertEquals("ClusterNotFound", refused.getErrorCode());
+        verify(service, never()).modifyCluster(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1232,7 +1252,7 @@ class RedshiftQueryHandlerTest {
 
         assertThrows(AwsException.class, () -> handler.handle("RestoreFromClusterSnapshot", params));
 
-        verify(service).deleteCluster("restored");
+        verify(service).deleteCreated(any());
     }
 
     private Cluster publicCluster(String identifier) {

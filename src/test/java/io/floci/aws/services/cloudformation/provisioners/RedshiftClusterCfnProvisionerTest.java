@@ -496,7 +496,7 @@ class RedshiftClusterCfnProvisionerTest {
                 {"ClusterIdentifier":"restored","SnapshotIdentifier":"backup","NodeType":"ra3.large",
                  "PubliclyAccessible":"true"}"""), ctx(null)));
 
-        verify(service).deleteCluster("restored");
+        verify(service).deleteCreated(any());
     }
 
     @Test
@@ -704,7 +704,7 @@ class RedshiftClusterCfnProvisionerTest {
                 {"ClusterIdentifier":"restored","SnapshotIdentifier":"backup","NodeType":"ra3.large",
                  "ClusterParameterGroupName":"params"}"""), ctx(null)));
 
-        verify(service).deleteCluster("restored");
+        verify(service).deleteCreated(any());
         assertNull(resource.getPhysicalId());
     }
 
@@ -790,7 +790,7 @@ class RedshiftClusterCfnProvisionerTest {
                 {"ClusterIdentifier":"restored","SnapshotIdentifier":"backup","NodeType":"ra3.large",
                  "Tags":[{"Key":"env","Value":"restore"}]}"""), ctx(null)));
 
-        verify(service).deleteCluster("restored");
+        verify(service).deleteCreated(any());
         assertNull(resource.getPhysicalId());
     }
 
@@ -2280,7 +2280,7 @@ class RedshiftClusterCfnProvisionerTest {
                 json(template("\"EnhancedVpcRouting\":true")), ctx(null)));
 
         // Catches: a cluster left behind, unnamed by the stack, when a setting fails on create.
-        verify(service).deleteCluster("warehouse");
+        verify(service).deleteCreated(any());
     }
 
     @Test
