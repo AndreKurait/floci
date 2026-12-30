@@ -16032,8 +16032,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (!"Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())) {
             return null;
         }
-        String region = endpoint.getRegion();
-        String serviceToken = endpointServiceToken(endpoint.getServiceName(), region);
+        return awsServicePrivateDnsName(endpoint.getServiceName(), endpoint.getRegion());
+    }
+
+    /**
+     * The private DNS name of the interface endpoints of an AWS service, such as
+     * {@code api.ecr.<region>.amazonaws.com} for {@code com.amazonaws.<region>.ecr.api}, or null for an
+     * endpoint service ({@code vpce-svc-*}) and for the services AWS serves no private name for.
+     * DescribeVpcEndpoints reports it as the private DnsEntry and DescribeVpcEndpointServices as the
+     * service's PrivateDnsName, so both agree.
+     */
+    static String awsServicePrivateDnsName(String serviceName, String region) {
+        String serviceToken = endpointServiceToken(serviceName, region);
         String privateName = serviceToken.startsWith("vpce-svc-") ? ""
                 : PRIVATE_DNS_NAMES.getOrDefault(serviceToken, serviceToken);
         return privateName.isEmpty() ? null : privateName + "." + region + "." + AwsRegions.dnsSuffixFor(region);
