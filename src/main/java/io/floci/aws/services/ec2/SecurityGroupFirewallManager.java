@@ -2245,9 +2245,13 @@ public class SecurityGroupFirewallManager
             unnamedDevices.computeIfAbsent(primary.helperId(), ignored -> new UnnamedDevices())
                     .devices.add(removed.device().device());
         }
-        reconcileAll();
-        if (primary != null && vpcRouting != null && !vpcRouting.isUnsatisfied()) {
-            vpcRouting.get().detachInterface(primary.endpoint(), attachedEniId, closedDevices(primary));
+        try {
+            reconcileAll();
+        } finally {
+            // Also after a pass that failed: the next device gets this one's name, and must not get its routes.
+            if (primary != null && vpcRouting != null && !vpcRouting.isUnsatisfied()) {
+                vpcRouting.get().detachInterface(primary.endpoint(), attachedEniId, closedDevices(primary));
+            }
         }
     }
 
