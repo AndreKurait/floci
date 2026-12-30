@@ -120,6 +120,11 @@ class RdsContainerManagerPostgresTest {
         execPsql(sourceContainerId, MASTER_USER, DB_NAME,
                 "CREATE TABLE probe (id serial PRIMARY KEY, value text);"
                         + "INSERT INTO probe (value) VALUES ('round-trip-test');");
+        // 0x81 is no character in WIN1252, so PostgreSQL has no UTF-8 for it.
+        execPsql(sourceContainerId, MASTER_USER, DB_NAME, "CREATE DATABASE western ENCODING 'WIN1252' "
+                + "LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0");
+        execPsql(sourceContainerId, MASTER_USER, "western",
+                "CREATE TABLE probe AS SELECT chr(233) || chr(129) AS value;");
 
         // 3. Dump using the production code path
         RdsContainerManager manager = createManager();
@@ -142,6 +147,8 @@ class RdsContainerManagerPostgresTest {
                 "SELECT value FROM probe WHERE id = 1");
         assertEquals("round-trip-test", result.trim(),
                 "Restored database should contain the probe row");
+        assertEquals("e981", queryPsql(targetContainerId, MASTER_USER, "western",
+                "SELECT encode(convert_to(value, 'WIN1252'), 'hex') FROM probe").trim());
         assertEquals("rds_iam\nrds_replication", queryPsql(targetContainerId, MASTER_USER, DB_NAME,
                 "SELECT rolname FROM pg_roles WHERE rolname IN ('rds_iam', 'rds_replication') ORDER BY 1").trim(),
                 "A dump without the predefined roles should restore with them");

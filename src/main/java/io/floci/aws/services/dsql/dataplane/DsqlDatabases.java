@@ -1,6 +1,7 @@
 package io.floci.aws.services.dsql.dataplane;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -76,11 +77,12 @@ public class DsqlDatabases {
     /** A superuser connection to the cluster's database, for what the endpoint checks itself. */
     public static Connection superuser(Backend backend) throws SQLException {
         String password = backend.superuserPassword() == null ? "" : backend.superuserPassword();
-        return JdbcConnections.open(backend.jdbcUrl(), backend.superuser(), password);
+        return PostgresSuperuserSession.catalogOnly(
+                JdbcConnections.open(backend.jdbcUrl(), backend.superuser(), password));
     }
 
-    /** A connection to {@code url} through PgJDBC. */
+    /** A connection of Floci's own to {@code url} through PgJDBC. */
     public static Connection connect(String url, Properties properties) throws SQLException {
-        return JdbcConnections.open(url, properties);
+        return PostgresSuperuserSession.catalogOnly(JdbcConnections.open(url, properties));
     }
 }

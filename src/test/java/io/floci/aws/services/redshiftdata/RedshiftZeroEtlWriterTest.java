@@ -8,8 +8,12 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.RedshiftZeroEtlEndpoints;
 import io.floci.aws.services.redshift.model.Cluster;
+import io.floci.aws.services.redshiftdata.RedshiftZeroEtlWriter.ReplicatedTable;
+import io.floci.aws.services.redshiftdata.RedshiftZeroEtlWriter.RowChange;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
+import io.floci.aws.testing.AwsRefusals;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -25,6 +29,7 @@ import java.sql.Types;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -34,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.*;
 
 class RedshiftZeroEtlWriterTest {
@@ -51,6 +57,7 @@ class RedshiftZeroEtlWriterTest {
         when(redshiftService.describeClustersForAccount("111111111111", "warehouse")).thenReturn(List.of(cluster));
         when(connectionFactory.open(any())).thenReturn(connection);
         when(connection.createStatement()).thenReturn(statement);
+        tableOf(connection, true);
 
         RedshiftZeroEtlWriter writer = new RedshiftZeroEtlWriter(redshiftService,
                 mock(RedshiftZeroEtlEndpoints.class), connectionFactory, objectMapper);
@@ -70,7 +77,9 @@ class RedshiftZeroEtlWriterTest {
         PreparedStatement statement = mock(PreparedStatement.class);
         when(redshiftService.describeClustersForAccount("111111111111", "warehouse")).thenReturn(List.of(cluster()));
         when(connectionFactory.open(any())).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(mock(Statement.class));
         when(connection.prepareStatement(contains("ON CONFLICT (event_id) DO NOTHING"))).thenReturn(statement);
+        tableOf(connection, true);
 
         JsonNode first = record("event-1", "000000000000000000001");
         JsonNode second = record("event-2", "000000000000000000002");
@@ -92,7 +101,125 @@ class RedshiftZeroEtlWriterTest {
         verify(statement, times(2)).setString(7, "{\"id\":\"1\"}");
         verify(statement, times(2)).setNull(8, Types.VARCHAR);
         verify(statement, times(2)).setString(9, "{\"value\":\"new\"}");
-        verify(connection).close();
+        InOrder inOrder = inOrder(connection, statement);
+        inOrder.verify(connection).setAutoCommit(false);
+        inOrder.verify(statement, times(2)).executeUpdate();
+        inOrder.verify(connection).commit();
+        inOrder.verify(connection).close();
+    }
+
+    /** What is defined on a table a user made runs in the session that writes to it, so none does. */
+    @Test
+    void writesIntoNoTableThatFlociDidNotMake() throws Exception {
+        RedshiftService redshiftService = mock(RedshiftService.class);
+        when(redshiftService.describeClustersForAccount("111111111111", "warehouse")).thenReturn(List.of(cluster()));
+        Connection connection = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        PreparedStatement write = mock(PreparedStatement.class);
+        when(connection.createStatement()).thenReturn(statement);
+        when(connection.prepareStatement(any())).thenReturn(write);
+        PreparedStatement look = tableOf(connection, false);
+        RedshiftDataConnectionFactory connectionFactory = mock(RedshiftDataConnectionFactory.class);
+        when(connectionFactory.open(any())).thenReturn(connection);
+        RedshiftZeroEtlWriter writer = new RedshiftZeroEtlWriter(redshiftService,
+                mock(RedshiftZeroEtlEndpoints.class), connectionFactory, JacksonConfig.jsonMapper());
+        JsonNode keys = JacksonConfig.jsonMapper().readTree("{\"id\":{\"S\":\"1\"}}");
+
+        assertNotOwn("public.landing", () -> writer.createLandingTable("111111111111", WAREHOUSE_ARN, "landing"));
+        assertNotOwn("public.landing", () -> writer.writeBatch("111111111111", WAREHOUSE_ARN, "landing",
+                List.of(record("event-1", "1"))));
+        assertNotOwn("public.\"orders\"",
+                () -> writer.resetCurrentStateTable("111111111111", WAREHOUSE_ARN, orders()));
+        assertNotOwn("public.\"orders\"", () -> writer.applyChanges("111111111111", WAREHOUSE_ARN, orders(),
+                List.of(new RedshiftZeroEtlCurrentState.Change(keys, null))));
+
+        InOrder inOrder = inOrder(connection, statement, look);
+        inOrder.verify(look).executeQuery();
+        for (String table : List.of("public.landing", "public.\"orders\"", "public.\"orders\"")) {
+            inOrder.verify(connection).setAutoCommit(false);
+            inOrder.verify(statement).execute("LOCK TABLE " + table + " IN ROW EXCLUSIVE MODE");
+            inOrder.verify(look).executeQuery();
+        }
+        verify(write, never()).executeUpdate();
+        verify(statement, never()).executeUpdate(startsWith("TRUNCATE"));
+        verify(connection, never()).commit();
+        verify(connection, times(4)).close();
+    }
+
+    static void assertNotOwn(String table, Executable write) {
+        AwsRefusals.assertRefused("InvalidParameterValue", "Table " + table
+                + " is not one that a zero-ETL integration created, so none will write into it.", write);
+    }
+
+    /** Stubs the look at the table a write names, in a schema that is there: whether it is one Floci made. */
+    static PreparedStatement tableOf(Connection connection, boolean floci) throws SQLException {
+        schemaOf(connection, true);
+        return look(connection, "SELECT obj_description", floci);
+    }
+
+    /** Stubs the hold on the schema of the table a write names: whether there is one of that name. */
+    static PreparedStatement schemaOf(Connection connection, boolean there) throws SQLException {
+        return look(connection, "SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = ? FOR SHARE", there);
+    }
+
+    private static PreparedStatement look(Connection connection, String sql, boolean found) throws SQLException {
+        PreparedStatement look = mock(PreparedStatement.class);
+        ResultSet row = mock(ResultSet.class);
+        doReturn(look).when(connection).prepareStatement(startsWith(sql));
+        when(look.executeQuery()).thenReturn(row);
+        when(row.next()).thenReturn(found);
+        return look;
+    }
+
+    /**
+     * A name without a schema in the writer's SQL is PostgreSQL's own, so its tables are named with theirs, and a
+     * row it writes acts on no table that refers to it.
+     */
+    @Test
+    void eachSessionOnTheTargetLooksIntoPgCatalogAloneAndWritesToItsTableAlone() throws Exception {
+        RedshiftService redshiftService = mock(RedshiftService.class);
+        when(redshiftService.describeClustersForAccount("111111111111", "warehouse")).thenReturn(List.of(cluster()));
+        ResultSet noMark = mock(ResultSet.class);
+        when(noMark.next()).thenReturn(true);
+        PreparedStatement prepared = mock(PreparedStatement.class);
+        when(prepared.executeQuery()).thenReturn(noMark);
+        List<Statement> sessions = new ArrayList<>();
+        RedshiftDataConnectionFactory connectionFactory = mock(RedshiftDataConnectionFactory.class);
+        when(connectionFactory.open(any())).thenAnswer(call -> {
+            Statement statement = mock(Statement.class);
+            Connection connection = mock(Connection.class);
+            when(connection.createStatement()).thenReturn(statement);
+            when(connection.prepareStatement(any())).thenAnswer(sql -> {
+                verify(statement).execute("SET search_path = pg_catalog, pg_temp");
+                verify(statement).execute("SET session_replication_role = replica");
+                return prepared;
+            });
+            sessions.add(statement);
+            return connection;
+        });
+        RedshiftZeroEtlWriter writer = new RedshiftZeroEtlWriter(redshiftService,
+                mock(RedshiftZeroEtlEndpoints.class), connectionFactory, JacksonConfig.jsonMapper());
+        JsonNode keys = JacksonConfig.jsonMapper().readTree("{\"id\":{\"S\":\"1\"}}");
+
+        writer.createLandingTable("111111111111", WAREHOUSE_ARN, "landing");
+        writer.writeBatch("111111111111", WAREHOUSE_ARN, "landing", List.of(record("event-1", "1")));
+        writer.createCurrentStateTable("111111111111", WAREHOUSE_ARN, orders(), "one");
+        writer.resetCurrentStateTable("111111111111", WAREHOUSE_ARN, orders());
+        writer.applyChanges("111111111111", WAREHOUSE_ARN, orders(),
+                List.of(new RedshiftZeroEtlCurrentState.Change(keys, null)));
+        writer.applyRowChanges("111111111111", WAREHOUSE_ARN, "analytics", List.of(new RowChange(
+                RowChange.Kind.TRUNCATE, new ReplicatedTable("sales", "lines", List.of(), List.of()), List.of(),
+                List.of())));
+
+        assertEquals(6, sessions.size());
+        for (Statement session : sessions) {
+            InOrder inOrder = inOrder(session);
+            inOrder.verify(session).execute("SET search_path = pg_catalog, pg_temp");
+            inOrder.verify(session).close();
+            inOrder.verify(session).execute("SET session_replication_role = replica");
+            inOrder.verify(session).close();
+        }
+        verify(sessions.getFirst()).executeUpdate(startsWith("CREATE TABLE IF NOT EXISTS public.landing ("));
     }
 
     /** A target whose {@code public.orders} is absent ({@code owner} null, {@code exists} false) or held as given. */
@@ -115,6 +242,7 @@ class RedshiftZeroEtlWriterTest {
             when(ownerRow.next()).thenReturn(true);
             when(ownerRow.getBoolean(1)).thenReturn(exists);
             when(ownerRow.getString(2)).thenReturn(owner);
+            schemaOf(connection, true);
             if (columns.length > 0) {
                 columnsOf(connection, columns);
             }
@@ -233,8 +361,11 @@ class RedshiftZeroEtlWriterTest {
 
         target.writer.resetCurrentStateTable("111111111111", WAREHOUSE_ARN, orders());
 
-        verify(target.statement).executeUpdate("TRUNCATE TABLE public.\"orders\"");
-        verify(target.connection).close();
+        InOrder inOrder = inOrder(target.connection, target.statement);
+        inOrder.verify(target.connection).setAutoCommit(false);
+        inOrder.verify(target.statement).executeUpdate("TRUNCATE TABLE public.\"orders\"");
+        inOrder.verify(target.connection).commit();
+        inOrder.verify(target.connection).close();
     }
 
     @Test
@@ -283,8 +414,10 @@ class RedshiftZeroEtlWriterTest {
         PreparedStatement delete = mock(PreparedStatement.class);
         when(redshiftService.describeClustersForAccount("111111111111", "warehouse")).thenReturn(List.of(cluster()));
         when(connectionFactory.open(any())).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(mock(Statement.class));
         when(connection.prepareStatement(contains("ON CONFLICT"))).thenReturn(upsert);
         when(connection.prepareStatement(contains("DELETE FROM"))).thenReturn(delete);
+        tableOf(connection, true);
         ObjectNode keys = JacksonConfig.jsonMapper().createObjectNode();
         keys.putObject("id").put("S", "1");
         ObjectNode item = JacksonConfig.jsonMapper().createObjectNode();
@@ -316,7 +449,9 @@ class RedshiftZeroEtlWriterTest {
         PreparedStatement upsert = mock(PreparedStatement.class);
         when(redshiftService.describeClustersForAccount("111111111111", "warehouse")).thenReturn(List.of(cluster()));
         when(connectionFactory.open(any())).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(mock(Statement.class));
         when(connection.prepareStatement(any())).thenReturn(upsert);
+        tableOf(connection, true);
         when(upsert.executeUpdate()).thenThrow(new SQLException("relation \"public.orders\" does not exist"));
         ObjectNode keys = JacksonConfig.jsonMapper().createObjectNode();
         keys.putObject("id").put("S", "1");
@@ -350,6 +485,7 @@ class RedshiftZeroEtlWriterTest {
         RedshiftDataConnectionFactory connectionFactory = mock(RedshiftDataConnectionFactory.class);
         Connection connection = mock(Connection.class);
         when(connection.createStatement()).thenReturn(mock(Statement.class));
+        tableOf(connection, true);
         when(endpoints.targetWorkgroup("111111111111", namespaceArn)).thenReturn(
                 new RedshiftServerlessService.WorkgroupTarget(
                         "arn:aws:redshift-serverless:us-east-1:111111111111:workgroup/analytics", "analytics",

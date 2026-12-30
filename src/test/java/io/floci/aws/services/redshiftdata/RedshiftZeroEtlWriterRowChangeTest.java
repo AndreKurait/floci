@@ -9,12 +9,18 @@ import io.floci.aws.services.redshiftdata.RedshiftZeroEtlWriter.ReplicatedTable;
 import io.floci.aws.services.redshiftdata.RedshiftZeroEtlWriter.RowChange;
 import io.floci.aws.services.redshiftdata.RedshiftZeroEtlWriter.TargetUnavailableException;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
+import io.floci.aws.testing.AwsRefusals;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import org.postgresql.PGConnection;
+import org.postgresql.copy.CopyManager;
 
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Types;
 import java.util.List;
 
@@ -25,6 +31,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -54,6 +61,8 @@ class RedshiftZeroEtlWriterRowChangeTest {
                         "admin", "secret", "admin"));
         RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         when(factory.open(any())).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(mock(Statement.class));
+        RedshiftZeroEtlWriterTest.tableOf(connection, true);
         return new RedshiftZeroEtlWriter(mock(RedshiftService.class), endpoints, factory, JacksonConfig.jsonMapper());
     }
 
@@ -122,6 +131,75 @@ class RedshiftZeroEtlWriterRowChangeTest {
         order.verify(connection).commit();
         order.verify(connection).close();
         verify(connection, never()).rollback();
+    }
+
+    /** The schema's owner may replace a table in it, so both are held and looked at once a transaction. */
+    @Test
+    void applyRowChangesWritesToATableItHoldsAndThatFlociMade() throws SQLException {
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        when(connection.prepareStatement(anyString())).thenReturn(statement);
+        RedshiftZeroEtlWriter writer = writerWith(connection);
+        PreparedStatement ownTable = RedshiftZeroEtlWriterTest.tableOf(connection, true);
+        PreparedStatement schema = RedshiftZeroEtlWriterTest.schemaOf(connection, true);
+        Statement lock = connection.createStatement();
+        RowChange truncate = new RowChange(RowChange.Kind.TRUNCATE, LINES, List.of(), List.of());
+
+        writer.applyRowChanges(ACCOUNT_ID, TARGET_ARN, "analytics", List.of(truncate, truncate));
+
+        InOrder order = inOrder(schema, lock, ownTable, statement);
+        order.verify(schema).setString(1, "sales");
+        order.verify(schema).executeQuery();
+        order.verify(lock).execute("LOCK TABLE \"sales\".\"order lines\" IN ROW EXCLUSIVE MODE");
+        order.verify(ownTable).setString(1, "\"sales\".\"order lines\"");
+        order.verify(ownTable).executeQuery();
+        order.verify(statement, times(2)).executeUpdate();
+        verify(ownTable).executeQuery();
+
+        RedshiftZeroEtlWriterTest.tableOf(connection, false);
+        RedshiftZeroEtlWriterTest.assertNotOwn("\"sales\".\"order lines\"",
+                () -> writer.applyRowChanges(ACCOUNT_ID, TARGET_ARN, "analytics", List.of(truncate)));
+        verify(statement, times(2)).executeUpdate();
+        verify(connection).rollback();
+    }
+
+    @Test
+    void applyRowChangesWritesNothingWhereTheSchemaWasRenamed() throws SQLException {
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        when(connection.prepareStatement(anyString())).thenReturn(statement);
+        RedshiftZeroEtlWriter writer = writerWith(connection);
+        RedshiftZeroEtlWriterTest.schemaOf(connection, false);
+
+        AwsRefusals.assertRefused("InternalFailure", 500,
+                "Could not replicate changes into database analytics: schema \"sales\" does not exist",
+                () -> writer.applyRowChanges(ACCOUNT_ID, TARGET_ARN, "analytics",
+                        List.of(new RowChange(RowChange.Kind.TRUNCATE, LINES, List.of(), List.of()))));
+
+        verify(connection).rollback();
+        verify(statement, never()).executeUpdate();
+    }
+
+    @Test
+    void aTableIsLoadedIntoASchemaThatIsHeld() throws Exception {
+        Connection connection = mock(Connection.class);
+        RedshiftZeroEtlWriter writer = writerWith(connection);
+        PreparedStatement schema = RedshiftZeroEtlWriterTest.schemaOf(connection, true);
+        Statement statement = connection.createStatement();
+        PGConnection driver = mock(PGConnection.class);
+        CopyManager copy = mock(CopyManager.class);
+        when(connection.unwrap(PGConnection.class)).thenReturn(driver);
+        when(driver.getCopyAPI()).thenReturn(copy);
+        InputStream rows = new ByteArrayInputStream(new byte[0]);
+
+        writer.loadTable(ACCOUNT_ID, TARGET_ARN, "analytics", LINES, rows);
+
+        InOrder order = inOrder(statement, schema, copy, connection);
+        order.verify(statement).executeUpdate("CREATE SCHEMA IF NOT EXISTS \"sales\"");
+        order.verify(schema).executeQuery();
+        order.verify(statement).executeUpdate("DROP TABLE IF EXISTS \"sales\".\"order lines\"");
+        order.verify(copy).copyIn("COPY \"sales\".\"order lines\" FROM STDIN WITH (FORMAT csv)", rows);
+        order.verify(connection).commit();
     }
 
     @Test

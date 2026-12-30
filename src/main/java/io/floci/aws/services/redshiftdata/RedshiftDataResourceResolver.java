@@ -349,6 +349,12 @@ class RedshiftDataResourceResolver {
                        SpectrumSession spectrum) {
             this(arn, host, port, database, user, password, spectrum, null);
         }
+
+        /** This target's {@code database}, signed in to as {@code role}; null is the target's own user. */
+        DatabaseTarget signingInAs(String role, String database) {
+            return new DatabaseTarget(arn, host, port, database, user, password, spectrum, cluster, auditUser,
+                    workgroupName, role == null ? null : new DbIdentity(role, false, List.of()), backendKey);
+        }
     }
 
 }

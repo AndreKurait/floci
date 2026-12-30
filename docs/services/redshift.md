@@ -357,7 +357,10 @@ and cannot use `MANIFEST`, access keys, `MAXERROR` or `IGNOREALLERRORS`. Names c
 must fit in 127 UTF-8 bytes. A database holds at most 200 jobs, including when jobs are created concurrently.
 Simple Query, Extended Query and the Redshift Data API are supported. Transaction restrictions are checked when a job
 command executes, including when a prepared statement is reused. Regular users can manage their own jobs
-and see their own rows in `sys_copy_job`; superusers can see all rows.
+and see their own rows in `sys_copy_job`; superusers can see and run all of them. A job loads in a session that
+signs in as its owner, with the owner's permissions and settings, whether an S3 event integration or a
+superuser's `COPY JOB RUN` starts it. A run that a superuser starts of another user's job therefore commits by
+itself: inside a transaction block, which `BatchExecuteStatement` is as well, it is refused with SQLSTATE `25001`.
 
 COPY options are stored for execution time, including formats the ordinary COPY simulator does not yet
 implement. The COPY JOB restrictions above are checked at creation time.
@@ -710,8 +713,11 @@ SELECT id, value->'note'->>'S' AS note FROM public."orders";
   of the source marked is dropped and made afresh by the next one, so an item deleted from the source in
   between does not survive and a source made again with other keys, or the same key name under another
   type, does not meet its predecessor's columns. A table nobody marked, one the user already has under that
-  name, is refused and left alone, and so is one that another integration still running marked (two
-  sources sharing a table name, such as the same name in two Regions, cannot share one target table).
+  name, is refused and left alone, whatever comment a database user gives a table of their own. So is one
+  that another integration still running marked (two sources sharing a table name, such as the same name in
+  two Regions, cannot share one target table), and a table with a trigger or a rule.
+- A foreign key of another table that refers to the integration's does nothing when the integration changes
+  or deletes a row, as Redshift enforces none.
 - The current-state table never holds back the landing log. A projection that cannot be written (a
   refused table, a table dropped under the integration, an unreachable target) is logged as a warning
   once, and the integration keeps landing and checkpointing its records. Each poll tries to make the table

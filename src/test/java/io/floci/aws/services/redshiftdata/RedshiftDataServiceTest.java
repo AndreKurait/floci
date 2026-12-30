@@ -42,6 +42,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -125,6 +127,18 @@ class RedshiftDataServiceTest {
             ObjectNode result = service.getStatementResult(idOf(id));
             assertEquals("saved_job", result.path("Records").get(0).get(1).path("stringValue").asString());
         }
+    }
+
+    /** A run of another user's job commits in a session of its owner, and is refused inside a transaction block. */
+    @Test
+    void aCopyJobRunOpensNoTransactionOfItsOwn() throws SQLException {
+        Connection connection = spy(JdbcConnections.open(jdbcUrl, "sa", ""));
+        when(factory.open(any())).thenReturn(connection);
+
+        service.executeStatement(req("COPY JOB RUN ingest"), REGION);
+
+        verify(connection).prepareStatement("COPY JOB RUN ingest");
+        verify(connection, never()).setAutoCommit(false);
     }
 
     @Test

@@ -93,6 +93,10 @@ public class RedshiftInterceptingBridge {
     private final CopyBackendSession copyBackend;
     private Consumer<CopyLoadError> loadErrorSink;
 
+    void jobOwners(CopyJobRunner.JobOwners owners) {
+        copyBackend.jobOwners(owners);
+    }
+
     void loadErrorSink(Consumer<CopyLoadError> sink) {
         loadErrorSink = sink;
         copyBackend.loadErrorSink(sink);
@@ -397,7 +401,7 @@ public class RedshiftInterceptingBridge {
                 case CopyStatementParser.S3CopyJobRun run -> CopyEtlLoader.runSimple(
                         client, backend, run, s3Service, iamService, roleCaller,
                         coordinator.lastReadyStatus(), status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}),
-                        loadErrorSink, parquetWriter);
+                        loadErrorSink, parquetWriter, copyBackend.jobOwners());
                 case CopyStatementParser.S3CopyFrom copy -> loadErrorSink != null ? CopyEtlLoader.runSimple(
                         client, backend, copy, s3Service, iamService, roleCaller, coordinator.lastReadyStatus(),
                         status -> coordinator.onBackendFrame('Z', new byte[]{(byte) status}), loadErrorSink, parquetWriter)
