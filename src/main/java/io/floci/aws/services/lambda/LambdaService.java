@@ -5125,7 +5125,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             throw new AwsException("InvalidParameterValueException",
                     "Specified versions must be associated with the same execution role", 400);
         }
-        if (!deadLetterTarget(primary).equals(deadLetterTarget(weighted))) {
+        if (!Objects.equals(nonBlank(primary.getDeadLetterTargetArn()), nonBlank(weighted.getDeadLetterTargetArn()))) {
             throw new AwsException("InvalidParameterValueException",
                     "Specified versions must be configured with the same DLQ target", 400);
         }
@@ -5135,11 +5135,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         String arn = LambdaArnUtils.unqualifiedArn(fn.getFunctionArn()) + ":" + version;
         return functionStore.get(region, fn.getFunctionName(), version)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Function not found: " + arn, 404));
-    }
-
-    /** An update clears the queue with an empty ARN, which is no queue as much as one never set. */
-    private static String deadLetterTarget(LambdaFunction version) {
-        return Objects.requireNonNullElse(version.getDeadLetterTargetArn(), "");
     }
 
     /**
