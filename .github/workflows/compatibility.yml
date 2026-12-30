@@ -1,5 +1,8 @@
 name: Compatibility Tests
 'on':
+  push:
+    branches:
+    - candidate/compat-*
   pull_request:
     types:
     - opened
@@ -148,7 +151,7 @@ jobs:
   build-native:
     name: Build native floci image (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 50
     if: |-
       github.event_name != 'pull_request' || (
         github.event.pull_request.draft == false &&
@@ -156,7 +159,7 @@ jobs:
         github.event.action != 'edited'
       )
     concurrency:
-      group: floci-compat-native-build
+      group: floci-compat-native-build-candidate
       cancel-in-progress: false
       queue: max
     strategy:
@@ -192,10 +195,14 @@ jobs:
       env:
         MAVEN_RETRY_BUDGET_SECONDS: '300'
       run: python3 .github/ci/maven_compile.py -f compatibility-tests/clock/pom.xml clean install -B -ntp
+    - name: Grow the swap
+      run: |
+        sudo fallocate -l 8G /native-build.swap && sudo chmod 600 /native-build.swap && sudo mkswap /native-build.swap && sudo swapon /native-build.swap || true
+        free -g
     - name: Build native executable (quick build)
       env:
         MAVEN_RETRY_BUDGET_SECONDS: '300'
-      run: python3 .github/ci/maven_compile.py clean package -Pcompat-clock -Dnative -Dmaven.test.skip=true -B -Dquarkus.native.additional-build-args-append="-Ob,-H:-AOTSingleCallsiteInline"
+      run: python3 .github/ci/maven_compile.py clean package -Pcompat-clock -Dnative -Dmaven.test.skip=true -B -Dquarkus.native.native-image-xmx=13g -Dquarkus.native.additional-build-args-append="-Ob,-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=30,-H:-UnlockExperimentalVMOptions"
     - name: Record native build size
       run: |
         python3 - "$GITHUB_STEP_SUMMARY" "${{ matrix.arch }}" <<'PY'
