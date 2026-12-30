@@ -1381,6 +1381,12 @@ public class AutoScalingService implements PassedRoleLookup {
             }
             List<String> detached = asg.getInstances().stream().map(AsgInstance::getInstanceId)
                     .filter(instanceIds::contains).toList();
+            int desired = asg.getDesiredCapacity();
+            int newDesired = decrementDesiredCapacity ? desired - detached.size() : desired;
+            if (newDesired != desired && newDesired < asg.getMinSize()) {
+                throw desiredCapacityOutOfBounds(asg,
+                        "To detach " + detached.size() + (detached.size() == 1 ? " instance" : " instances"));
+            }
             InstanceRefresh refresh = activeInstanceRefresh(asg);
             if (!detached.isEmpty()) {
                 if (asg.isEksManaged()) {
@@ -1397,10 +1403,7 @@ public class AutoScalingService implements PassedRoleLookup {
             }
             releaseRefreshOwnership(refresh, detached);
             asg.getInstances().removeIf(i -> instanceIds.contains(i.getInstanceId()));
-            if (decrementDesiredCapacity) {
-                int newDesired = Math.max(asg.getMinSize(), asg.getDesiredCapacity() - detached.size());
-                asg.setDesiredCapacity(newDesired);
-            }
+            asg.setDesiredCapacity(newDesired);
             groups.put(key, asg);
         }
     }
@@ -1409,13 +1412,20 @@ public class AutoScalingService implements PassedRoleLookup {
                                                      boolean decrementDesiredCapacity) {
         updateGroupOfInstance(region, instanceId, asg -> {
             refuseForEksGroup(asg);
+            AsgInstance member = asg.getInstances().stream()
+                    .filter(i -> instanceId.equals(i.getInstanceId())).findFirst()
+                    .orElseThrow(() -> instanceNotFound(instanceId));
+            // A request repeated for a member that is terminating already is taken at the minimum too.
+            if (decrementDesiredCapacity && asg.getDesiredCapacity() <= asg.getMinSize()
+                    && !"Terminating".equals(member.getLifecycleState())) {
+                throw new AwsException("ValidationError", "Currently, desiredSize equals minSize (" + asg.getMinSize()
+                        + "). Terminating instance without replacement will violate group's min size constraint. "
+                        + "Either set shouldDecrementDesiredCapacity flag to false or lower group's min size.", 400);
+            }
             InstanceRefresh refresh = activeInstanceRefresh(asg);
             completeInstanceRefreshIfSettled(region, asg.getAutoScalingGroupName(), asg);
             releaseRefreshOwnership(refresh, List.of(instanceId));
-            asg.getInstances().stream()
-                    .filter(i -> instanceId.equals(i.getInstanceId()))
-                    .findFirst()
-                    .ifPresent(i -> i.setLifecycleState("Terminating"));
+            member.setLifecycleState("Terminating");
             if (decrementDesiredCapacity) {
                 int newDesired = Math.max(asg.getMinSize(), asg.getDesiredCapacity() - 1);
                 asg.setDesiredCapacity(newDesired);
@@ -1544,11 +1554,15 @@ public class AutoScalingService implements PassedRoleLookup {
 
     private static void requireDesiredCapacityWithinBounds(AutoScalingGroup asg, int newDesired, String change) {
         if (newDesired < asg.getMinSize() || newDesired > asg.getMaxSize()) {
-            throw new AwsException("ValidationError", "AutoScalingGroup " + asg.getAutoScalingGroupName()
-                    + " has min-size=" + asg.getMinSize() + ", max-size=" + asg.getMaxSize()
-                    + ", and desired-size=" + asg.getDesiredCapacity() + ". " + change
-                    + ", please update the AutoScalingGroup sizes appropriately.", 400);
+            throw desiredCapacityOutOfBounds(asg, change);
         }
+    }
+
+    private static AwsException desiredCapacityOutOfBounds(AutoScalingGroup asg, String change) {
+        return new AwsException("ValidationError", "AutoScalingGroup " + asg.getAutoScalingGroupName()
+                + " has min-size=" + asg.getMinSize() + ", max-size=" + asg.getMaxSize()
+                + ", and desired-size=" + asg.getDesiredCapacity() + ". " + change
+                + ", please update the AutoScalingGroup sizes appropriately.", 400);
     }
 
     /** Cancels the standby activity of each member that leaves the group, or its move, while the move is in progress. */

@@ -26,6 +26,7 @@ import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackedMap;
 import org.junit.jupiter.api.BeforeEach;
@@ -1118,19 +1119,55 @@ class AutoScalingServiceTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void removalPreservesMinimumCapacityAndOtherRefreshes(boolean terminate) {
+    void removalBelowTheMinimumIsRefusedAndChangesNothing(boolean terminate) {
+        InstanceRefresh refresh = replacementRefresh("InService");
+        AutoScalingGroup group = service.describeAutoScalingGroups(REGION, List.of("test-asg")).getFirst();
+        group.setMinSize(1);
+
+        AwsRefusals.assertRefused("ValidationError", 400, terminate
+                ? "Currently, desiredSize equals minSize (1). Terminating instance without replacement will violate "
+                        + "group's min size constraint. Either set shouldDecrementDesiredCapacity flag to false or "
+                        + "lower group's min size."
+                : "AutoScalingGroup test-asg has min-size=1, max-size=3, and desired-size=1. To detach 1 instance, "
+                        + "please update the AutoScalingGroup sizes appropriately.",
+                () -> removeReplacement(terminate));
+
+        assertEquals(List.of("i-replacement:InService"), group.getInstances().stream()
+                .map(member -> member.getInstanceId() + ":" + member.getLifecycleState()).toList());
+        assertEquals(1, group.getDesiredCapacity());
+        assertEquals("InProgress", refresh.getStatus());
+        assertEquals(1, refresh.getReplacements().size());
+        verifyNoInteractions(service.ec2Service);
+
+        group.setMinSize(0);
+        removeReplacement(terminate);
+        assertEquals(0, group.getDesiredCapacity());
+    }
+
+    @Test
+    void aTerminationRepeatedAtTheMinimumIsTaken() {
+        replacementRefresh("InService");
+        AutoScalingGroup group = service.describeAutoScalingGroups(REGION, List.of("test-asg")).getFirst();
+        removeReplacement(true);
+
+        removeReplacement(true);
+
+        assertEquals(0, group.getDesiredCapacity());
+        assertEquals("Terminating", group.getInstances().getFirst().getLifecycleState());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void removalPreservesOtherRefreshes(boolean terminate) {
         service.createAutoScalingGroup(REGION, "other-asg", null, "lt-original", null, "1", null,
                 0, 3, 1, 300, List.of("us-east-1a"), List.of("subnet-12345678"), List.of(), List.of(),
                 "EC2", 0, List.of("Default"), Map.of(), Map.of(), AsgOptionalFields.none());
         InstanceRefresh refresh = replacementRefresh("InService");
-        AutoScalingGroup group = service.describeAutoScalingGroups(REGION, List.of("test-asg")).getFirst();
-        group.setMinSize(1);
         AutoScalingGroupFixture.addInstance(service, REGION, "other-asg", "i-other", "InService",
                 "lt-original", "1");
         InstanceRefresh other = service.startInstanceRefresh(REGION, "other-asg", new InstanceRefresh());
         removeReplacement(terminate);
         assertEquals("Successful", refresh.getStatus());
-        assertEquals(1, group.getDesiredCapacity());
         assertEquals("InProgress", other.getStatus());
         assertNull(other.getEndTime());
     }
