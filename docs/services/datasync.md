@@ -5,8 +5,8 @@
 **Endpoint:** `http://localhost:4566/` (SigV4 service `datasync`)
 
 DataSync's Smithy service shape is `FmrsService`, so that is the target prefix the SDK and
-the CLI send, not the service name. Floci emulates the management plane: agents, locations,
-tasks and tagging. The task-execution data plane is not emulated.
+the CLI send, not the service name. Floci emulates agents, locations, tasks and tagging, and
+runs task executions between two Amazon S3 buckets.
 
 ## Supported Actions
 
@@ -58,9 +58,14 @@ tasks and tagging. The task-execution data plane is not emulated.
 | `UpdateTask` | Change a task's name, options, filters, schedule or reporting |
 | `DeleteTask` | Delete a task |
 | `ListTasks` | Page through tasks, optionally filtered by `LocationId` or `CreationTime` |
-| `TagResource` | Tag an agent, location or task by ARN |
-| `UntagResource` | Remove tags from an agent, location or task by ARN |
-| `ListTagsForResource` | List an agent's, location's or task's tags |
+| `StartTaskExecution` | Copy from one S3 bucket to another, or queue the copy behind the task's running one |
+| `DescribeTaskExecution` | Read an execution's status, options, counters and the result of each phase |
+| `UpdateTaskExecution` | Change the `BytesPerSecond` of an execution that has not finished |
+| `CancelTaskExecution` | Stop an execution that has not finished |
+| `ListTaskExecutions` | Page through executions in the order they were started, optionally of one task |
+| `TagResource` | Tag an agent, location, task or task execution by ARN |
+| `UntagResource` | Remove tags from an agent, location, task or task execution by ARN |
+| `ListTagsForResource` | List an agent's, location's, task's or task execution's tags |
 <!-- floci:actions:end -->
 
 Agents report `ONLINE` and tasks report `AVAILABLE` on the first read after they are
@@ -104,6 +109,39 @@ mode it was created with and `UpdateTask` applies the same rule against that sto
 they require with `ValidationException`, naming every such member. A list that is empty or holds only nulls counts as
 left out.
 
+`CreateTask`, `UpdateTask` and `StartTaskExecution` refuse options that contradict each other:
+`TransferMode` `ALL` with `PreserveDeletedFiles` `REMOVE` or `OverwriteMode` `NEVER`, and, for a
+`BASIC` task, an `Atime` and `Mtime` that do not go together.
+
+## Task executions
+
+An execution between two S3 buckets really copies the objects, in the background. It goes through
+`LAUNCHING`, `PREPARING`, `TRANSFERRING` and `VERIFYING` to `SUCCESS` or `ERROR`, with no added
+delay, so a small copy may be over by the first `DescribeTaskExecution`. A task runs one execution
+at a time: another waits as `QUEUED`, or is refused when its `TaskQueueing` is `DISABLED`. The task
+reports `RUNNING` or `QUEUED` meanwhile. Executions left unfinished when Floci stops run again
+after a restart, once DataSync gets its first request. Deleting a task deletes its executions.
+
+| What | How Floci does it |
+|---|---|
+| Filters | The task's `Includes` and `Excludes`, or those given to `StartTaskExecution` for that run only |
+| `TransferMode` | `CHANGED` copies objects whose content, user metadata or tags differ, `ALL` copies everything |
+| `OverwriteMode` | `NEVER` leaves an object the destination already has, and counts it as skipped |
+| `PreserveDeletedFiles` | `REMOVE` deletes destination objects the source does not have, within the `Includes` when there are any |
+| `VerifyMode` | `ONLY_FILES_TRANSFERRED` compares the copied objects with their source again, `POINT_IN_TIME_CONSISTENT` every object the filters admit; a mismatch ends in `ERROR` |
+| `ObjectTags`, `ObjectMetadata` | `NONE` leaves out the tags or the user metadata |
+| Storage class | The destination location's, except that an object under 128 KiB stays in `STANDARD` for the infrequent access and archive classes, and an object already there keeps its own unless `TransferMode` is `ALL` |
+
+The content type, content encoding and content disposition are copied with the object. A change of one of them alone
+copies nothing, as on AWS. An object that cannot
+be read, such as an archived one or one encrypted with a customer-provided key, is left out: the
+rest is copied and the execution ends in `ERROR`. A bucket that cannot be listed ends it in the
+preparing phase with `FsS3UnableToConnectToEndpoint`.
+
+With IAM enforcement on, each location's `BucketAccessRoleArn` must trust DataSync and allow the
+calls the copy makes: listing the bucket, and reading, writing, tagging and deleting its objects. An object encrypted
+with an AWS KMS key also needs the role to be allowed the use of that key that S3 asks for.
+
 ## CloudFormation
 
 A stack makes `AWS::DataSync::Agent`, `AWS::DataSync::Task` and the eleven `AWS::DataSync::Location*` types. `Ref` returns
@@ -115,11 +153,16 @@ direct calls. The KMS key of a `CmkSecretConfig` is not checked, as Floci makes 
 
 ## Not emulated
 
-The task-execution data plane (`StartTaskExecution`, `DescribeTaskExecution`,
-`ListTaskExecutions`, `CancelTaskExecution` and `UpdateTaskExecution`) transfers real bytes
-between real storage systems, which floci has no way to model. These operations return
-`UnknownOperationException` rather than a stub success, so a caller fails fast instead of
-waiting on a transfer that will never progress.
+`StartTaskExecution` returns `InvalidRequestException` when either location is not an S3 bucket (an
+S3 access point included), and when the task or the request has a `ManifestConfig` or a
+`TaskReportConfig`. In a task execution:
+
+- `BytesPerSecond` is stored and returned, and does not slow the copy.
+- No logs are written to CloudWatch Logs, whatever the `LogLevel`.
+- `Content-Language` is not copied, since Floci's S3 does not keep it.
+- The folder counters, `FilesListed` and `FilesFailed` are not returned.
+
+A task's `Schedule` is stored and returned, and does not start executions.
 
 Credential members are accepted on create but never stored or returned: `Password`,
 `SecretKey`, Azure `SasConfiguration`, `KerberosKeytab` and `KerberosKrb5Conf`, plus the
@@ -166,6 +209,11 @@ aws datasync create-task \
   --name my-task
 
 aws datasync describe-task --task-arn arn:aws:datasync:us-east-1:000000000000:task/task-...
+
+aws datasync start-task-execution --task-arn arn:aws:datasync:us-east-1:000000000000:task/task-...
+
+aws datasync describe-task-execution \
+  --task-execution-arn arn:aws:datasync:us-east-1:000000000000:task/task-.../execution/exec-...
 
 aws datasync list-locations
 ```

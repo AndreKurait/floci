@@ -150,14 +150,14 @@ public final class ProvisionContexts {
     }
 
     /** As {@link #standalone}, for an update of which the stack says what it changes, as a stack's own does. */
-    static ProvisionContext changing(String type, String priorPhysicalId, JsonNode before, JsonNode after) {
+    public static ProvisionContext changing(String type, String priorPhysicalId, JsonNode before, JsonNode after) {
         return new ProvisionContext(CloudFormationTemplateEngine.standalone("000000000000", "us-east-1", "my-stack",
                 MAPPER, null), "us-east-1", "000000000000", "my-stack", priorPhysicalId, event -> {}, before,
                 PropertyChanges.between(type, true, before, after));
     }
 
     /** As {@link #changing}, for a stack that goes back to its last stable state, which has {@code after}. */
-    static ProvisionContext goingBack(String type, String priorPhysicalId, JsonNode before, JsonNode after) {
+    public static ProvisionContext goingBack(String type, String priorPhysicalId, JsonNode before, JsonNode after) {
         return new ProvisionContext(CloudFormationTemplateEngine.standalone("000000000000", "us-east-1", "my-stack",
                 MAPPER, null), "us-east-1", "000000000000", "my-stack", priorPhysicalId, event -> {}, before,
                 PropertyChanges.between(type, true, before, after).goingBack());

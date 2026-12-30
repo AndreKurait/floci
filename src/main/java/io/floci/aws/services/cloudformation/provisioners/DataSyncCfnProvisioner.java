@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.datasync.DataSyncService;
+import io.floci.aws.services.datasync.DataSyncTaskExecutions;
 import io.floci.aws.services.datasync.model.DataSyncAgent;
 import io.floci.aws.services.datasync.model.DataSyncTask;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -22,10 +23,12 @@ public class DataSyncCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String TASK = "AWS::DataSync::Task";
 
     private final DataSyncService dataSync;
+    private final DataSyncTaskExecutions taskExecutions;
 
     @Inject
-    public DataSyncCfnProvisioner(DataSyncService dataSync) {
+    public DataSyncCfnProvisioner(DataSyncService dataSync, DataSyncTaskExecutions taskExecutions) {
         this.dataSync = dataSync;
+        this.taskExecutions = taskExecutions;
     }
 
     @Override
@@ -78,10 +81,10 @@ public class DataSyncCfnProvisioner extends InPlaceCfnLifecycle {
                 "TaskReportConfig", "TaskMode");
         if (creates) {
             addTags(request, tags);
-            r.setPhysicalId(dataSync.createTask(request, ctx.region()).getTaskArn());
+            r.setPhysicalId(dataSync.createTask(request, ctx.region(), ctx.takesFormerValues()).getTaskArn());
         } else {
             request.put("TaskArn", r.getPhysicalId());
-            change(r, r.getPhysicalId(), tags, ctx, () -> dataSync.updateTask(request));
+            change(r, r.getPhysicalId(), tags, ctx, () -> dataSync.updateTask(request, ctx.takesFormerValues()));
         }
         DataSyncTask task = dataSync.getTask(r.getPhysicalId());
         r.getAttributes().put("TaskArn", task.getTaskArn());
@@ -132,7 +135,7 @@ public class DataSyncCfnProvisioner extends InPlaceCfnLifecycle {
             if (AGENT.equals(resourceType)) {
                 dataSync.deleteAgent(physicalId);
             } else {
-                dataSync.deleteTask(physicalId);
+                taskExecutions.deleteTask(physicalId);
             }
         });
     }
