@@ -2,7 +2,9 @@ package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.BuildImageResultCallback;
+import com.github.dockerjava.api.command.CreateNetworkCmd;
 import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.core.DefaultDockerClientConfig;
 import com.github.dockerjava.core.DockerClientImpl;
 import io.floci.aws.config.EmulatorConfig;
@@ -63,7 +65,7 @@ import static org.mockito.Mockito.when;
 @TestProfile(Ec2PublicPeerPacketIntegrationTest.RoutedVpc.class)
 @QuarkusTestResource(value = Ec2PublicPeerPacketIntegrationTest.ControlNetwork.class,
         restrictToAnnotatedClass = true)
-class Ec2PublicPeerPacketIntegrationTest {
+public class Ec2PublicPeerPacketIntegrationTest {
     public static class RoutedVpc implements QuarkusTestProfile {
         private static final String NAMESPACE = "ec2-public-peers-" + UUID.randomUUID();
 
@@ -542,10 +544,11 @@ class Ec2PublicPeerPacketIntegrationTest {
                 return Map.of();
             }
             try {
-                network = docker.createNetworkCmd().withName("floci-public-peer-control-" + UUID.randomUUID())
-                        .withInternal(true).exec().getId();
+                network = network(docker.createNetworkCmd().withName("floci-public-peer-control-" + UUID.randomUUID())
+                        .withInternal(true)).exec().getId();
                 String address = docker.inspectNetworkCmd().withNetworkId(network).exec()
-                        .getIpam().getConfig().getFirst().getGateway();
+                        .getIpam().getConfig().stream().map(Network.Ipam.Config::getGateway)
+                        .filter(gateway -> gateway != null && !gateway.contains(":")).findFirst().orElseThrow();
                 CurrentContainerNetworkResolver self = new CurrentContainerNetworkResolver(docker,
                         new ContainerDetector());
                 runner = self.resolveContainerId().orElse(null);
@@ -567,6 +570,10 @@ class Ec2PublicPeerPacketIntegrationTest {
                 }
                 throw failure;
             }
+        }
+
+        protected CreateNetworkCmd network(CreateNetworkCmd create) {
+            return create;
         }
 
         @Override
