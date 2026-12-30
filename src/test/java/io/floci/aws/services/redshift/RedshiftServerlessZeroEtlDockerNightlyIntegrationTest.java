@@ -63,16 +63,8 @@ class RedshiftServerlessZeroEtlDockerNightlyIntegrationTest {
         if (created) {
             return;
         }
-        tableArn = dynamoDb("CreateTable", """
-                {
-                  "TableName": "%s",
-                  "KeySchema": [{"AttributeName":"id","KeyType":"HASH"}],
-                  "AttributeDefinitions": [{"AttributeName":"id","AttributeType":"S"}],
-                  "BillingMode": "PAY_PER_REQUEST",
-                  "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "NEW_AND_OLD_IMAGES"}
-                }
-                """.formatted(TABLE)).path("TableDescription.TableArn");
-        putItem("before-integration");
+        tableArn = createTable(TABLE);
+        putItem(TABLE, "before-integration");
         namespaceArn = RestAssuredJsonUtils.awsAction("RedshiftServerless", "CreateNamespace", """
                 {"namespaceName":"%s","adminUsername":"admin","adminUserPassword":"%s","dbName":"%s"}
                 """.formatted(NAMESPACE, ADMIN_PASSWORD, DATABASE)).then().statusCode(200)
@@ -95,16 +87,8 @@ class RedshiftServerlessZeroEtlDockerNightlyIntegrationTest {
 
     @Test
     void aTableReplicatesIntoTheNamespaceWorkgroup() throws SQLException {
-        String response = redshift("CreateIntegration", "IntegrationName", "zetl-serverless",
-                "SourceArn", tableArn, "TargetArn", namespaceArn)
-                .then().statusCode(200)
-                .body(containsString("<SourceArn>" + tableArn + "</SourceArn>"))
-                .body(containsString("<TargetArn>" + namespaceArn + "</TargetArn>"))
-                .extract().body().asString();
-        String integrationArn = response.substring(response.indexOf("<IntegrationArn>") + "<IntegrationArn>".length(),
-                response.indexOf("</IntegrationArn>"));
-        String landingTable = "floci_zetl_"
-                + integrationArn.substring(integrationArn.lastIndexOf(':') + 1).replace('-', '_');
+        String integrationArn = createIntegration("zetl-serverless", tableArn);
+        String landingTable = "floci_zetl_" + integrationId(integrationArn).replace('-', '_');
         try {
             awaitLanded(landingTable, "before-integration", true);
             Awaitility.await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(500))
@@ -114,8 +98,43 @@ class RedshiftServerlessZeroEtlDockerNightlyIntegrationTest {
                             .body(containsString("<SourceArn>" + tableArn + "</SourceArn>"))
                             .body(containsString("<TargetArn>" + namespaceArn + "</TargetArn>")));
 
-            putItem("after-integration");
+            putItem(TABLE, "after-integration");
             awaitLanded(landingTable, "after-integration", false);
+        } finally {
+            redshift("DeleteIntegration", "IntegrationArn", integrationArn).then().statusCode(200);
+        }
+    }
+
+    /** The mark of the integration on a table that a user made does not make it the integration's. */
+    @Test
+    void aTableOfAUserIsLeftAloneWhateverMarkItCarries() throws SQLException {
+        String table = "zetl-owned-orders";
+        String sourceArn = createTable(table);
+        String owned = "public.\"" + table + "\"";
+        executeTarget("CREATE ROLE app", "CREATE TABLE " + owned + " (id text PRIMARY KEY, value jsonb NOT NULL)",
+                "ALTER TABLE " + owned + " OWNER TO app");
+        String integrationArn = createIntegration("zetl-owned", sourceArn);
+        String integrationId = integrationId(integrationArn);
+        String landingTable = "floci_zetl_" + integrationId.replace('-', '_');
+        try {
+            executeTarget("COMMENT ON TABLE " + owned + " IS 'floci-zetl-integration:" + integrationId + "'");
+            // A batch is projected as soon as it has landed, so the first is by the time the second lands.
+            for (String item : List.of("first", "second")) {
+                putItem(table, item);
+                awaitLanded(landingTable, item);
+            }
+            executeTarget("DO $$ BEGIN ASSERT NOT EXISTS (SELECT FROM " + owned + "); END $$");
+
+            // Nothing lands in the integration's own table while it has a trigger.
+            executeTarget("CREATE TABLE fired (id text)", "CREATE FUNCTION fire() RETURNS trigger LANGUAGE plpgsql AS "
+                    + "$$ BEGIN INSERT INTO public.fired VALUES (NEW.event_id); RETURN NEW; END $$",
+                    "CREATE TRIGGER fire BEFORE INSERT ON " + landingTable + " FOR EACH ROW EXECUTE FUNCTION fire()");
+            putItem(table, "third");
+            Awaitility.await().during(Duration.ofSeconds(3)).atMost(Duration.ofSeconds(10))
+                    .until(() -> landedEventIds(landingTable, "third").isEmpty());
+            executeTarget("DROP TRIGGER fire ON " + landingTable);
+            awaitLanded(landingTable, "third");
+            executeTarget("DO $$ BEGIN ASSERT NOT EXISTS (SELECT FROM fired); END $$");
         } finally {
             redshift("DeleteIntegration", "IntegrationArn", integrationArn).then().statusCode(200);
         }
@@ -139,6 +158,38 @@ class RedshiftServerlessZeroEtlDockerNightlyIntegrationTest {
                 .body(containsString("IntegrationTargetNotFoundFault"));
     }
 
+    private static String createTable(String name) {
+        return dynamoDb("CreateTable", """
+                {
+                  "TableName": "%s",
+                  "KeySchema": [{"AttributeName":"id","KeyType":"HASH"}],
+                  "AttributeDefinitions": [{"AttributeName":"id","AttributeType":"S"}],
+                  "BillingMode": "PAY_PER_REQUEST",
+                  "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "NEW_AND_OLD_IMAGES"}
+                }
+                """.formatted(name)).path("TableDescription.TableArn");
+    }
+
+    private String createIntegration(String name, String sourceArn) {
+        String response = redshift("CreateIntegration", "IntegrationName", name,
+                "SourceArn", sourceArn, "TargetArn", namespaceArn)
+                .then().statusCode(200)
+                .body(containsString("<SourceArn>" + sourceArn + "</SourceArn>"))
+                .body(containsString("<TargetArn>" + namespaceArn + "</TargetArn>"))
+                .extract().body().asString();
+        return response.substring(response.indexOf("<IntegrationArn>") + "<IntegrationArn>".length(),
+                response.indexOf("</IntegrationArn>"));
+    }
+
+    private static String integrationId(String integrationArn) {
+        return integrationArn.substring(integrationArn.lastIndexOf(':') + 1);
+    }
+
+    private void awaitLanded(String landingTable, String itemId) {
+        Awaitility.await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(500)).ignoreExceptions()
+                .until(() -> !landedEventIds(landingTable, itemId).isEmpty());
+    }
+
     private void awaitLanded(String landingTable, String itemId, boolean backfilled) {
         Awaitility.await()
                 .atMost(Duration.ofSeconds(30))
@@ -150,11 +201,8 @@ class RedshiftServerlessZeroEtlDockerNightlyIntegrationTest {
 
     /** Event ids of the landed records whose new image is the item with this id. */
     private List<String> landedEventIds(String landingTable, String itemId) throws SQLException {
-        // 127.0.0.1 rather than the advertised address: CI sets floci.emulator.hostname to a name
-        // that does not resolve from the test JVM.
-        String url = "jdbc:postgresql://127.0.0.1:" + endpointPort + "/" + DATABASE;
         List<String> eventIds = new ArrayList<>();
-        try (Connection connection = JdbcConnections.open(url, "admin", ADMIN_PASSWORD);
+        try (Connection connection = connectToTarget();
              Statement statement = connection.createStatement();
              ResultSet rows = statement.executeQuery("SELECT event_id, new_image_json FROM " + landingTable)) {
             while (rows.next()) {
@@ -166,10 +214,25 @@ class RedshiftServerlessZeroEtlDockerNightlyIntegrationTest {
         return eventIds;
     }
 
-    private static void putItem(String id) {
+    private Connection connectToTarget() throws SQLException {
+        // 127.0.0.1 rather than the advertised address: CI sets floci.emulator.hostname to a name
+        // that does not resolve from the test JVM.
+        return JdbcConnections.open("jdbc:postgresql://127.0.0.1:" + endpointPort + "/" + DATABASE, "admin",
+                ADMIN_PASSWORD);
+    }
+
+    private void executeTarget(String... statements) throws SQLException {
+        try (Connection connection = connectToTarget(); Statement statement = connection.createStatement()) {
+            for (String sql : statements) {
+                statement.execute(sql);
+            }
+        }
+    }
+
+    private static void putItem(String table, String id) {
         dynamoDb("PutItem", """
                 {"TableName": "%s", "Item": {"id": {"S": "%s"}}}
-                """.formatted(TABLE, id));
+                """.formatted(table, id));
     }
 
     private static ExtractableResponse<Response> dynamoDb(String action, String body) {

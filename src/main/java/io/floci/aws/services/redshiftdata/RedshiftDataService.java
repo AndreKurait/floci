@@ -673,7 +673,9 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
                             target.spectrum(), execution, true));
                     successfulUserChange(stored, target, sql, session);
                 } else {
-                    runOnConnection(stored, connection, sql, parameters, target.spectrum(), execution, false);
+                    // A run of another user's job commits in a session of its owner, so it opens no transaction here.
+                    runOnConnection(stored, connection, sql, parameters, target.spectrum(), execution,
+                            connection.getAutoCommit() && CopyJobSql.runName(sql) != null);
                     execution.commit(() -> {
                         if ((session == null || !session.inTransaction()) && !connection.getAutoCommit()) {
                             connection.commit();

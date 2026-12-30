@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds.proxy;
 
 import io.floci.aws.core.common.BackendAuthenticator;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import org.jboss.logging.Logger;
@@ -550,7 +551,7 @@ public class PostgresProtocolHandler {
             OutputStream adminOut = admin.getOutputStream();
             // The proxy reads this session's results and sends it SQL of its own, so it fixes the encoding.
             byte[] adminRejection = loginToBackend(adminIn, adminOut, superuser.user(), superuser.password(),
-                    database, Map.of("client_encoding", "UTF8"));
+                    database, Map.of("options", PostgresSuperuserSession.OPTIONS, "client_encoding", "UTF8"));
             List<byte[]> adminMessages = adminRejection != null ? List.of(adminRejection)
                     : readUntilReadyForQuery(adminIn);
             if (endsWithErrorResponse(adminMessages)) {
@@ -1214,7 +1215,8 @@ public class PostgresProtocolHandler {
             backend.setSoTimeout(timeoutMillis);
             InputStream in = backend.getInputStream();
             OutputStream out = backend.getOutputStream();
-            byte[] rejection = loginToBackend(in, out, superuser.user(), superuser.password(), database, Map.of());
+            byte[] rejection = loginToBackend(in, out, superuser.user(), superuser.password(), database,
+                    Map.of("options", PostgresSuperuserSession.OPTIONS));
             List<byte[]> messages = rejection != null ? List.of(rejection) : readUntilReadyForQuery(in);
             if (!endsWithErrorResponse(messages)) {
                 messages = runQuery(in, out, sql);

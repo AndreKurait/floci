@@ -1184,6 +1184,7 @@ class EcsTests {
         String secretFamily = family + "-secrets";
         TaskDefinition secretTaskDef = ecs.registerTaskDefinition(RegisterTaskDefinitionRequest.builder()
                 .family(secretFamily)
+                .executionRoleArn(TestFixtures.globalArn("iam", "000000000000", "role/ecs-secrets-execution"))
                 .containerDefinitions(ContainerDefinition.builder()
                         .name("app")
                         .image("alpine:latest")

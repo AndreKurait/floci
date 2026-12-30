@@ -3044,13 +3044,14 @@ launch creates one EBS volume for each device left, attached at that device:
   its first attach, while the instance starts; one made from a snapshot that holds none, and the
   root, start empty.
 - The root takes the AMI root's `VolumeType`, else `gp3`; other devices default to `gp2`, as `CreateVolume`
-  does. `Iops` applies only to `gp3`, `io1` and `io2` volumes and `Throughput` only to `gp3`. A request entry
-  that changes a template device's type keeps the template's `Iops` and `Throughput`: a type that takes them
-  gets them (a gp3 device's `Iops` stay on it as io1), one that doesn't is refused by `RunInstances` (above),
-  and a launch that doesn't check them drops them. One that changes an AMI device's type leaves the AMI's. A
-  `gp3` volume gets AWS's baseline for whichever of the two it leaves out, 3000 IOPS and 125 MiB/s, and a
-  `gp2` volume its baseline IOPS for its size, as `CreateVolume` and `ModifyVolume` give them. A volume is
-  encrypted when its entry or its snapshot says so, or when encryption by default is on.
+  does. `Iops` applies only to `gp3`, `gp3a`, `io1`, `io2` and `io2a` volumes and `Throughput` only to `gp3` and
+  `gp3a`, the types `CreateVolume` takes them for. A request entry that changes a template device's type keeps the
+  template's `Iops` and `Throughput`: a type that takes them gets them (a gp3 device's `Iops` stay on it as io1),
+  one that doesn't is refused by `RunInstances` (above), and a launch that doesn't check them drops them. One that
+  changes an AMI device's type leaves the AMI's. A `gp3` or `gp3a` volume gets AWS's baseline for whichever of the
+  two it leaves out, 3000 IOPS and 125 MiB/s, and a `gp2` volume its baseline IOPS for its size, as `CreateVolume`
+  and `ModifyVolume` give them; an `st1`, `sc1` or `standard` volume reports neither, as on AWS (measured). A volume
+  is encrypted when its entry or its snapshot says so, or when encryption by default is on.
 - `DeleteOnTermination` defaults to `true` for every device a launch creates. When the instance
   terminates, the volumes whose
   attachment says `true` are deleted, the root included, unless another instance still has them

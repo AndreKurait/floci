@@ -339,6 +339,43 @@ public final class CfnHandlerRequests {
         return needs == null ? Set.of() : needs.stream().map(Need::action).collect(Collectors.toSet());
     }
 
+    /**
+     * The properties of {@code resourceType}, and the parts of them, that anything here is read from or asked for, by
+     * the names its schema gives them, as {@code ContainerDefinitions[]/Privileged}. The property with its tags is one.
+     */
+    static Set<String> properties(String resourceType) {
+        ResourceType type = Holder.TYPES.get(resourceType);
+        Set<String> properties = new TreeSet<>();
+        if (type == null) {
+            return properties;
+        }
+        Writers writers = type.writers();
+        Stream.of(type.creating(), type.granting(), type.parts(), writers.writes(), writers.takes(), writers.drops())
+                .forEach(written -> properties.addAll(written.keySet()));
+        type.parts().values().forEach(properties::addAll);
+        properties.addAll(type.identifier());
+        properties.addAll(type.secrets());
+        properties.addAll(type.missing().propertyNames());
+        type.requests().values().forEach(request -> Stream.of(request.members(), request.conditions())
+                .forEach(members -> properties.addAll(members.values())));
+        Stream.of(type.needs().values(), type.creating().values(),
+                        type.granting().values().stream().flatMap(granting -> granting.values().stream()).toList())
+                .flatMap(Collection::stream).flatMap(List::stream).forEach(need -> {
+                    Stream.of(need.members(), need.conditions(), need.changed(), need.added(), need.taken())
+                            .forEach(members -> properties.addAll(members.values()));
+                    properties.addAll(need.with());
+                    properties.addAll(need.without());
+                    if (need.on() != null) {
+                        properties.add(need.on());
+                    }
+                });
+        String tags = tagPointer(resourceType);
+        if (tags != null) {
+            properties.add(LIST_ENTRY.matcher(tags.substring(1)).replaceAll(LIST_MEMBER));
+        }
+        return properties.stream().flatMap(CfnPropertyValues::either).collect(Collectors.toCollection(TreeSet::new));
+    }
+
     static boolean hasNeeds(String resourceType) {
         ResourceType type = Holder.TYPES.get(resourceType);
         return type != null && !type.needs().isEmpty();
@@ -419,16 +456,10 @@ public final class CfnHandlerRequests {
      * value is none a tag can be read from.
      */
     static Optional<Map<String, String>> tags(String resourceType, Function<String, JsonNode> properties) {
-        String pointer = tagPointer(resourceType);
-        if (pointer == null) {
+        if (tagPointer(resourceType) == null) {
             return Optional.empty();
         }
-        String holder = pointer.split("/")[1];
-        ObjectNode model = JacksonConfig.jsonMapper().createObjectNode();
-        JsonNode value = properties.apply(holder);
-        if (value != null) {
-            model.set(holder, value);
-        }
+        ObjectNode model = tagModel(resourceType, properties);
         boolean readable = tagValues(resourceType, model).stream().allMatch(given -> given.isMissingNode()
                 || given.isNull() || given.isObject() || given.isArray() && tags(given).size() == given.size());
         return readable ? Optional.of(tags(resourceType, model)) : Optional.empty();
@@ -452,6 +483,27 @@ public final class CfnHandlerRequests {
         return (list.isArray() ? list.valueStream() : Stream.of(list))
                 .filter(specification -> own.equals(JsonNodes.asText(specification.path("ResourceType"), own)))
                 .map(specification -> specification.at(pointer.substring(entry.end()))).toList();
+    }
+
+    /** The structures that {@code properties} list as the resource's tags, none for a map of them. */
+    static Stream<JsonNode> tagEntries(String resourceType, Function<String, JsonNode> properties) {
+        ObjectNode model = tagModel(resourceType, properties);
+        return tagValues(resourceType, model).stream().filter(JsonNode::isArray).flatMap(JsonNode::valueStream)
+                .filter(JsonNode::isObject);
+    }
+
+    /** The property of {@code properties} that has the tags of the type, alone. */
+    private static ObjectNode tagModel(String resourceType, Function<String, JsonNode> properties) {
+        ObjectNode model = JacksonConfig.jsonMapper().createObjectNode();
+        String pointer = tagPointer(resourceType);
+        if (pointer != null) {
+            String holder = pointer.split("/")[1];
+            JsonNode value = properties.apply(holder);
+            if (value != null) {
+                model.set(holder, value);
+            }
+        }
+        return model;
     }
 
     /** What a {@code TagSpecification} calls a resource of {@code resourceType}, as in client-vpn-endpoint. */

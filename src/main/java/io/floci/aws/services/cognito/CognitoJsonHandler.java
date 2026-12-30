@@ -71,13 +71,11 @@ public class CognitoJsonHandler {
         if (region != null && request.hasNonNull("UserPoolId") && !"UpdateAuthEventFeedback".equals(action)) {
             service.requireUserPoolInRegion(JsonNodes.asText(request.path("UserPoolId")), region);
         }
-        // The tag operations name the pool by ARN, and a domain is looked up by its name.
+        // The tag operations name the pool by ARN.
         if (region != null) {
             switch (action) {
                 case "TagResource", "UntagResource", "ListTagsForResource" ->
                         service.requireUserPoolArnInRegion(JsonNodes.asText(request.path("ResourceArn")), region);
-                case "DescribeUserPoolDomain" ->
-                        service.requireUserPoolDomainInRegion(JsonNodes.asText(request.path("Domain")), region);
                 default -> { }
             }
         }
@@ -109,7 +107,7 @@ public class CognitoJsonHandler {
             case "UpdateIdentityProvider" -> handleUpdateIdentityProvider(request);
             case "DeleteIdentityProvider" -> handleDeleteIdentityProvider(request);
             case "CreateUserPoolDomain" -> handleCreateUserPoolDomain(request);
-            case "DescribeUserPoolDomain" -> handleDescribeUserPoolDomain(request);
+            case "DescribeUserPoolDomain" -> handleDescribeUserPoolDomain(request, region);
             case "UpdateUserPoolDomain" -> handleUpdateUserPoolDomain(request);
             case "DeleteUserPoolDomain" -> handleDeleteUserPoolDomain(request);
             case "SetLogDeliveryConfiguration" -> handleSetLogDeliveryConfiguration(request);
@@ -611,10 +609,11 @@ public class CognitoJsonHandler {
         return response;
     }
 
-    private Response handleDescribeUserPoolDomain(JsonNode request) {
-        UserPoolDomain domain = service.describeUserPoolDomain(JsonNodes.asText(request.path("Domain")));
+    /** AWS answers an empty description for a domain that does not exist. */
+    private Response handleDescribeUserPoolDomain(JsonNode request, String region) {
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("DomainDescription", userPoolDomainToNode(domain));
+        response.set("DomainDescription", service.findUserPoolDomain(JsonNodes.asText(request.path("Domain")), region)
+                .map(this::userPoolDomainToNode).orElseGet(objectMapper::createObjectNode));
         return Response.ok(response).build();
     }
 

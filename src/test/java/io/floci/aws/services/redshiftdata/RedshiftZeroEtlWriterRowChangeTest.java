@@ -15,6 +15,7 @@ import org.mockito.InOrder;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Types;
 import java.util.List;
 
@@ -25,6 +26,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -54,6 +56,8 @@ class RedshiftZeroEtlWriterRowChangeTest {
                         "admin", "secret", "admin"));
         RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         when(factory.open(any())).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(mock(Statement.class));
+        RedshiftZeroEtlWriterTest.tableOf(connection, true);
         return new RedshiftZeroEtlWriter(mock(RedshiftService.class), endpoints, factory, JacksonConfig.jsonMapper());
     }
 
@@ -122,6 +126,34 @@ class RedshiftZeroEtlWriterRowChangeTest {
         order.verify(connection).commit();
         order.verify(connection).close();
         verify(connection, never()).rollback();
+    }
+
+    /** The schema's owner may replace a table in it, so the table is held and looked at once a transaction. */
+    @Test
+    void applyRowChangesWritesToATableItHoldsAndThatFlociMade() throws SQLException {
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        when(connection.prepareStatement(anyString())).thenReturn(statement);
+        RedshiftZeroEtlWriter writer = writerWith(connection);
+        PreparedStatement ownTable = RedshiftZeroEtlWriterTest.tableOf(connection, true);
+        Statement lock = connection.createStatement();
+        RowChange truncate = new RowChange(RowChange.Kind.TRUNCATE, LINES, List.of(), List.of());
+
+        writer.applyRowChanges(ACCOUNT_ID, TARGET_ARN, "analytics", List.of(truncate, truncate));
+
+        InOrder order = inOrder(lock, ownTable, statement);
+        order.verify(lock).execute("LOCK TABLE \"sales\".\"order lines\" IN ROW EXCLUSIVE MODE");
+        order.verify(ownTable).setString(1, "\"sales\".\"order lines\"");
+        order.verify(ownTable).executeQuery();
+        order.verify(statement, times(2)).executeUpdate();
+        verify(ownTable).executeQuery();
+
+        RedshiftZeroEtlWriterTest.tableOf(connection, false);
+        AwsException refused = assertThrows(AwsException.class,
+                () -> writer.applyRowChanges(ACCOUNT_ID, TARGET_ARN, "analytics", List.of(truncate)));
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        verify(statement, times(2)).executeUpdate();
+        verify(connection).rollback();
     }
 
     @Test

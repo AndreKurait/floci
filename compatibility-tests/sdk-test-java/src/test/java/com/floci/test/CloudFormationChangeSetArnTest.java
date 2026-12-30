@@ -72,7 +72,7 @@ class CloudFormationChangeSetArnTest {
         assertThatThrownBy(() -> cloudFormation.describeChangeSet(request -> request.changeSetName(firstArn)))
                 .isInstanceOf(CloudFormationException.class)
                 .satisfies(error -> assertThat(((CloudFormationException) error).awsErrorDetails().errorCode())
-                        .isEqualTo("ChangeSetNotFoundException"));
+                        .isEqualTo("ChangeSetNotFound"));
     }
 
     private String newStackName() {

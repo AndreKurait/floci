@@ -1210,13 +1210,12 @@ class KmsServiceTest {
         assertNotNull(kmsService.encrypt(keyId, plaintext, REGION));
     }
 
-    // Catches: a cancel that disables a key whose deletion nobody scheduled.
     @Test
-    void aKeyThatIsNotPendingDeletionHasNoDeletionToCancel() {
+    void cancelKeyDeletionRefusesAKeyThatIsNotPendingDeletion() {
         KmsKey key = kmsService.createKey(null, REGION);
 
-        AwsException refused = assertThrows(AwsException.class,
-                () -> kmsService.cancelKeyDeletion(key.getKeyId(), REGION));
+        AwsException refused = assertThrows(AwsException.class, () ->
+                kmsService.cancelKeyDeletion(key.getKeyId(), REGION));
 
         assertEquals("KMSInvalidStateException", refused.getErrorCode());
         assertEquals(key.getArn() + " is not pending deletion.", refused.getMessage());

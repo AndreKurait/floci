@@ -370,7 +370,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify identity-center-guide-fetch identity-center-guide-verify cross-account-pass-role-fetch cross-account-pass-role-verify lambda-source-refusals-fetch lambda-source-refusals-verify redshift-data-credentials-fetch redshift-data-credentials-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify memorydb-parameters-fetch memorydb-parameters-verify amazonmq-configurations-fetch amazonmq-configurations-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify codebuild-sharing-actions-fetch codebuild-sharing-actions-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-role-trust-fetch scheduler-role-trust-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify kinesisanalytics-maintenance-windows-fetch kinesisanalytics-maintenance-windows-verify rds-sqlserver-options-fetch rds-sqlserver-options-verify organizations-full-aws-access-fetch organizations-full-aws-access-verify \
+        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify identity-center-guide-fetch identity-center-guide-verify cross-account-pass-role-fetch cross-account-pass-role-verify lambda-source-refusals-fetch lambda-source-refusals-verify redshift-data-credentials-fetch redshift-data-credentials-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify memorydb-parameters-fetch memorydb-parameters-verify amazonmq-configurations-fetch amazonmq-configurations-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify sts-policy-arn-answers-fetch sts-policy-arn-answers-verify codebuild-sharing-actions-fetch codebuild-sharing-actions-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-role-trust-fetch scheduler-role-trust-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify kinesisanalytics-maintenance-windows-fetch kinesisanalytics-maintenance-windows-verify rds-sqlserver-options-fetch rds-sqlserver-options-verify organizations-full-aws-access-fetch organizations-full-aws-access-verify \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync ec2-instance-types-sync eks-access-policies-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -731,6 +731,12 @@ s3-policy-refusals-fetch: ## Read the size the S3 user guide limits each kind of
 
 s3-policy-refusals-verify: ## Fail when the pages, checks and record src/main/resources/aws/s3-policy-refusals.json vendors no longer say what the file does (network)
 	$(PYTHON) tools/aws/fetch_s3_policy_refusals.py --verify
+
+sts-policy-arn-answers-fetch: ## Read what AWS's evaluation suite records STS answering the managed session policies a request names, into src/main/resources/aws/sts-policy-arn-answers.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_sts_policy_arn_answers.py
+
+sts-policy-arn-answers-verify: ## Fail when AWS's evaluation suite no longer records what src/main/resources/aws/sts-policy-arn-answers.json says (network)
+	$(PYTHON) tools/aws/fetch_sts_policy_arn_answers.py --verify
 
 dynamodb-stream-view-type-fetch: ## Read what AWS says of changing a DynamoDB stream's view type into tools/aws/sources/dynamodb-stream-view-type.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_dynamodb_stream_view_type.py
@@ -2341,6 +2347,13 @@ CODEBUILD_SHARING_ACTIONS_PATHS := src/main/resources/aws/codebuild-sharing-acti
 # are reached through their importers.
 S3_POLICY_REFUSALS_PATHS := src/main/resources/aws/s3-policy-refusals.json tools/aws/fetch_s3_policy_refusals.py \
 	tools/aws/test_fetch_s3_policy_refusals.py tools/aws/requirements.txt
+# The fetcher places each answer by the limit the STS shapes give, the policy type's format the request resources table
+# gives and the bounds IAM's shapes give, so those tables are its sources too; it names each operation as botocore
+# does, so the pin is one as well, and the modules it imports are reached through their importers.
+STS_POLICY_ARN_ANSWERS_PATHS := src/main/resources/aws/sts-policy-arn-answers.json \
+	tools/aws/fetch_sts_policy_arn_answers.py tools/aws/test_fetch_sts_policy_arn_answers.py \
+	src/main/resources/aws/sts-request-shapes.json src/main/resources/aws/iam-request-shapes.json \
+	src/main/resources/aws/iam-request-resources.json tools/aws/requirements.txt
 REDSHIFT_ROLE_TRUST_PATHS := src/main/resources/aws/redshift-role-trust.json tools/aws/fetch_redshift_role_trust.py \
 	tools/aws/test_fetch_redshift_role_trust.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/fetch_bedrock_reranking_permissions.py tools/aws/fetch_bedrock_guardrail_conditions.py \
@@ -2476,6 +2489,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	check sam-policies-verify "$(SAM_POLICIES_PATHS)" "the policies the SAM translator writes"; \
 	check codebuild-sharing-actions-verify "$(CODEBUILD_SHARING_ACTIONS_PATHS)" "the actions a CodeBuild resource policy may allow"; \
 	check s3-policy-refusals-verify "$(S3_POLICY_REFUSALS_PATHS)" "what S3 answers a policy it refuses"; \
+	check sts-policy-arn-answers-verify "$(STS_POLICY_ARN_ANSWERS_PATHS)" "what STS answers the managed session policies a request names"; \
 	check dynamodb-stream-view-type-verify "$(DYNAMODB_STREAM_VIEW_TYPE_PATHS)" "what a DynamoDB stream allows of its view type"; \
 	check iam-principal-types-verify "$(IAM_PRINCIPAL_TYPES_PATHS)" "the principal types the IAM policy grammar gives"; \
 	check iam-access-denied-forms-verify "$(IAM_ACCESS_DENIED_FORMS_PATHS)" "the access denied messages AWS's evaluation suite records"; \

@@ -38,7 +38,8 @@ public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
     private static final String SNAPSHOT_ATTR = "__FlociEcrRegistryUpdateSnapshot";
     private static final int CACHE_RULE_PREFIX_MAX = 30;
     private static final ApiShapeConverter.Rules API_NAMES = new ApiShapeConverter.Rules(
-            Map.of("Key", "Key", "Value", "Value"), Set.of(), Set.of(), true);
+            Map.of("Key", "Key", "Value", "Value", "ImageTagMutabilityExclusionFilterType", "filterType",
+                    "ImageTagMutabilityExclusionFilterValue", "filter"), Set.of(), Set.of(), true);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** What an update of a template sends for a property to have it as a create without the property leaves it. */
     private static final JsonNode UNSET = MAPPER.readTree("""

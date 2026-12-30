@@ -4,6 +4,7 @@ import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PassedRoleNames;
+import io.floci.aws.services.cloudformation.CfnPropertySpellings;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -11,9 +12,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -256,7 +255,7 @@ final class CfnRoleRequests {
         if (roles == null || props == null) {
             return List.of();
         }
-        refuseOtherSpellings(roles.properties(), props);
+        CfnPropertySpellings.requireDeclared(roles.properties(), props);
         ObjectNode resolved = JsonNodeFactory.instance.objectNode();
         for (String property : roles.properties()) {
             if (props.hasNonNull(property)) {
@@ -271,7 +270,7 @@ final class CfnRoleRequests {
         List<RoleRequest> requests = roles.requests().apply(resolved);
         for (RoleRequest request : requests) {
             PassedRoleNames.misspelled(request.operation(), request.body()).ifPresent(name -> {
-                throw unclear("The type has no property " + name);
+                throw CfnPropertySpellings.undeclared(name);
             });
         }
         return requests;
@@ -286,14 +285,6 @@ final class CfnRoleRequests {
         return roles;
     }
 
-    private static void refuseOtherSpellings(List<String> properties, JsonNode props) {
-        for (String name : props.propertyNames()) {
-            if (!properties.contains(name) && properties.stream().anyMatch(name::equalsIgnoreCase)) {
-                throw unclear("The type has no property " + name);
-            }
-        }
-    }
-
     /** Refuses a list of texts where one role is expected, and two members whose names differ in case alone. */
     private static void refuseUnclearRoles(String name, JsonNode value, boolean oneText) {
         if (value.isArray()) {
@@ -305,13 +296,9 @@ final class CfnRoleRequests {
             }
             return;
         }
-        Set<String> names = new HashSet<>();
-        value.properties().forEach(member -> {
-            if (!names.add(member.getKey().toLowerCase(Locale.ROOT))) {
-                throw unclear("The value of " + name + " has the member " + member.getKey() + " twice");
-            }
-            refuseUnclearRoles(member.getKey(), member.getValue(), ROLE_MEMBER.matcher(member.getKey()).find());
-        });
+        CfnPropertySpellings.requireOneSpelling(value);
+        value.properties().forEach(member ->
+                refuseUnclearRoles(member.getKey(), member.getValue(), ROLE_MEMBER.matcher(member.getKey()).find()));
     }
 
     private static AwsException unclear(String reason) {

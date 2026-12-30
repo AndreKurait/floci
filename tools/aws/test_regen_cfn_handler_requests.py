@@ -432,6 +432,9 @@ def test_no_action_writes_a_changed_property_that_a_condition_key_reads_of_anoth
     # through what the key on another refuses. AWS lists two requests that attach a group's load balancers, of which
     # one has no such key. It lists `elasticache:EngineType` on creations alone, so a change of a group's engine by
     # ModifyReplicationGroup has no key for it, while the CreateCacheCluster that its update may need has.
+    # A create-only property never changes in place: its change is a replacement, which the create is asked for.
+    create_only = json.loads(
+        (r.REPO_ROOT / "src/main/resources/cloudformation/create-only-properties.json").read_text())
     either = {"autoscaling:AttachTrafficSources", "autoscaling:DetachTrafficSources"}
     creations = {("AWS::ElastiCache::ReplicationGroup", "Engine")}
     for resource_type, entry in json.loads(r.OUTPUT.read_text())["types"].items():
@@ -444,7 +447,8 @@ def test_no_action_writes_a_changed_property_that_a_condition_key_reads_of_anoth
         update = entry.get("needs", {}).get("update", [])
         read = {need["action"]: {name.split("/")[0].removesuffix("[]") for name in need.get("changed", {}).values()}
                 for need in update}
-        for name in set().union(*read.values()) - entry.get("granting", {}).keys():
+        for name in (set().union(*read.values()) - entry.get("granting", {}).keys()
+                     - set(create_only.get(resource_type, ()))):
             writers = [action for action, names in entry.get("writes", {}).items() if name in names] or list(read)
             assert all(name in read[action] for action in writers) != ((resource_type, name) in creations), \
                 (resource_type, name)

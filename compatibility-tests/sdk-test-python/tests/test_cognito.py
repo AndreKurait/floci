@@ -456,7 +456,7 @@ class TestCognitoDescribeUserPoolStandardAttributes:
         "sub", "name", "given_name", "family_name", "middle_name", "nickname",
         "preferred_username", "profile", "picture", "website", "email",
         "email_verified", "gender", "birthdate", "zoneinfo", "locale",
-        "phone_number", "phone_number_verified", "address", "updated_at",
+        "phone_number", "phone_number_verified", "address", "updated_at", "identities",
     ]
 
     def test_describe_user_pool_returns_all_standard_schema_attributes(self, cognito_client, unique_name):
@@ -468,7 +468,7 @@ class TestCognitoDescribeUserPoolStandardAttributes:
             schema = described["UserPool"]["SchemaAttributes"]
             names = [a["Name"] for a in schema]
 
-            assert len(schema) == 20
+            assert len(schema) == len(self.STANDARD_ATTRIBUTES)
             for attr in self.STANDARD_ATTRIBUTES:
                 assert attr in names, f"Missing standard attribute: {attr}"
 

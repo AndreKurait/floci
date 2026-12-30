@@ -51,9 +51,13 @@ class ApiGatewayRestApiImportRollbackTest {
                         .isEqualTo("ROLLBACK_COMPLETE");
                 StackResourceDetail failed = cloudFormation.describeStackResource(
                         request -> request.stackName(name).logicalResourceId("Api")).stackResourceDetail();
-                assertThat(failed.resourceStatus()).isEqualTo(ResourceStatus.CREATE_FAILED);
-                assertThat(failed.resourceStatusReason())
-                        .contains("Only one Authorizer or IAM authorization");
+                assertThat(failed.resourceStatus()).isEqualTo(ResourceStatus.DELETE_COMPLETE);
+                assertThat(cloudFormation.describeStackEvents(request -> request.stackName(name)).stackEvents())
+                        .filteredOn(event -> "Api".equals(event.logicalResourceId())
+                                && event.resourceStatus() == ResourceStatus.CREATE_FAILED)
+                        .singleElement()
+                        .satisfies(event -> assertThat(event.resourceStatusReason())
+                                .contains("Only one Authorizer or IAM authorization"));
                 failedApiId = failed.physicalResourceId();
                 assertThat(failedApiId).isNotBlank().isNotEqualTo(foreignId);
 
