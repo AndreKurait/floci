@@ -101,7 +101,7 @@ public class NativeDynamoDbJsonHandler {
 
     private final DynamoDbService dynamoDbService;
     private final NativeDynamoDbTableService tableService;
-    private final DynamoDbReplicaAutoScalingService replicaAutoScalingService;
+    private final DynamoDbReplicaAutoScalingService replicaAutoScaling;
     private final ObjectMapper objectMapper;
     private final EmulatorConfig config;
     private final boolean randomizeOrder;
@@ -116,10 +116,10 @@ public class NativeDynamoDbJsonHandler {
     public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
                                      ObjectMapper objectMapper, EmulatorConfig config,
                                      DynamoDbBulkOperationService bulkOperations,
-                                     DynamoDbReplicaAutoScalingService replicaAutoScalingService,
+                                     DynamoDbReplicaAutoScalingService replicaAutoScaling,
                                      DynamoDbCallerAccess callerAccess, DynamoDbCapacityMetrics capacityMetrics) {
         this(dynamoDbService, tableService, objectMapper, config,
-                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations, replicaAutoScalingService,
+                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations, replicaAutoScaling,
                 callerAccess, capacityMetrics);
     }
 
@@ -127,28 +127,28 @@ public class NativeDynamoDbJsonHandler {
     public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
                                      ObjectMapper objectMapper, EmulatorConfig config,
                                      DynamoDbBulkOperationService bulkOperations,
-                                     DynamoDbReplicaAutoScalingService replicaAutoScalingService,
+                                     DynamoDbReplicaAutoScalingService replicaAutoScaling,
                                      DynamoDbCallerAccess callerAccess) {
         this(dynamoDbService, tableService, objectMapper, config,
-                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations, replicaAutoScalingService,
+                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations, replicaAutoScaling,
                 callerAccess, null);
     }
 
     private NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
                                       ObjectMapper objectMapper, EmulatorConfig config, boolean randomizeOrder,
                                       DynamoDbBulkOperationService bulkOperations,
-                                      DynamoDbReplicaAutoScalingService replicaAutoScalingService,
+                                      DynamoDbReplicaAutoScalingService replicaAutoScaling,
                                       DynamoDbCallerAccess callerAccess, DynamoDbCapacityMetrics capacityMetrics) {
         this.dynamoDbService = dynamoDbService;
         this.tableService = tableService;
-        this.replicaAutoScalingService = replicaAutoScalingService;
+        this.replicaAutoScaling = replicaAutoScaling;
         this.capacityMetrics = capacityMetrics;
         this.objectMapper = objectMapper;
         this.config = config;
         this.randomizeOrder = randomizeOrder;
         this.partiQLHandler = new DynamoDbPartiQLHandler(dynamoDbService, objectMapper);
         this.bulkOperations = bulkOperations;
-        this.globalTableSettings = new DynamoDbGlobalTableSettings(replicaAutoScalingService, objectMapper);
+        this.globalTableSettings = new DynamoDbGlobalTableSettings(replicaAutoScaling, objectMapper);
         this.callerAccess = callerAccess;
     }
 
@@ -214,11 +214,11 @@ public class NativeDynamoDbJsonHandler {
         return switch (action) {
             case "DescribeTableReplicaAutoScaling" -> {
                 dynamoDbService.requireTableCallArn(textOrNull(request, "TableName"), region);
-                yield Response.ok(replicaAutoScalingService.describe(request, region)).build();
+                yield Response.ok(replicaAutoScaling.describe(request, region)).build();
             }
             case "UpdateTableReplicaAutoScaling" -> {
                 dynamoDbService.requireTableCallArn(textOrNull(request, "TableName"), region);
-                yield Response.ok(replicaAutoScalingService.update(request, region, caller)).build();
+                yield Response.ok(replicaAutoScaling.update(request, region, caller)).build();
             }
             case "CreateTable" -> handleCreateTable(request, region);
             case "DeleteTable" -> handleDeleteTable(request, region);
@@ -655,7 +655,7 @@ public class NativeDynamoDbJsonHandler {
             globalTableSettings.validate(request, table);
             ObjectNode autoScaling = globalTableSettings.autoScalingUpdate(request, table);
             autoScalingChanges = autoScaling == null ? null
-                    : replicaAutoScalingService.planSettings(autoScaling, region, caller);
+                    : replicaAutoScaling.planSettings(autoScaling, region, caller);
             ObjectNode tableUpdate = globalTableSettings.tableUpdate(request, table);
             if (tableUpdate != null) {
                 dynamoDbService.updateReplicaSettings(name, region,
