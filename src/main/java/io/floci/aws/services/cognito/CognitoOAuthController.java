@@ -423,7 +423,7 @@ public class CognitoOAuthController {
         } else if (trimToNull(redirectUri) != null) {
             AuthorizationRequest request = new AuthorizationRequest(responseType, clientId, redirectUri, scope,
                     state, nonce, codeChallenge, codeChallengeMethod, null, lang(requestContext));
-            AuthorizationCheck check = checkManagedLoginRequest(requestContext, request);
+            AuthorizationCheck check = checkAuthorizationRequest(requestContext, request);
             if (check.error() != null) {
                 return check.error();
             }
