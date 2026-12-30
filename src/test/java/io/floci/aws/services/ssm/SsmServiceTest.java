@@ -1071,6 +1071,20 @@ class SsmServiceTest {
     }
 
     @Test
+    void aDocumentStoredWithoutVersionsKeepsItsContentAsTheDefaultOne() {
+        String region = "us-east-1";
+        SsmDocument stored = ssmService.createDocument("Doc", "{\"a\":1}", "Command", region);
+        ssmService.updateDocument("Doc", "{\"a\":2}", region);
+        stored.setDefaultVersion(null);
+        stored.setVersions(null);
+        assertEquals(2, stored.getDefaultVersion());
+
+        SsmDocument updated = ssmService.updateDocument("Doc", "{\"a\":3}", region);
+        assertEquals(2, updated.getDefaultVersion());
+        assertEquals("{\"a\":2}", updated.getContentForVersion("2"));
+    }
+
+    @Test
     void updateDocumentSameContentThrowsDuplicateDocumentContent() {
         String region = "us-east-1";
         ssmService.createDocument("Doc", "{\"a\":1}", "Session", region);

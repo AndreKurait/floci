@@ -161,6 +161,7 @@ public class SsmJsonHandler {
             case "DeleteDocument" -> () -> handleDeleteDocument(request, region);
             case "CreateDocument" -> () -> handleCreateDocument(request, region);
             case "UpdateDocument" -> () -> handleUpdateDocument(request, region);
+            case "UpdateDocumentDefaultVersion" -> () -> handleUpdateDocumentDefaultVersion(request, region);
             // Document share permissions
             case "ModifyDocumentPermission" -> () -> handleModifyDocumentPermission(request, region);
             case "DescribeDocumentPermission" -> () -> handleDescribeDocumentPermission(request, region);
@@ -680,6 +681,13 @@ public class SsmJsonHandler {
      */
     static final Pattern DOCUMENT_NAME_OR_ARN = Pattern.compile("^[a-zA-Z0-9_\\-.:/]{3,128}$");
 
+    /** The pattern of UpdateDocumentDefaultVersion's {@code DocumentVersion}, as AWS's refusal words it. */
+    private static final Pattern DOCUMENT_VERSION_NUMBER = Pattern.compile("(^[1-9][0-9]*$)");
+
+    /** The pattern of the {@code DocumentVersion} of the other document requests, as AWS's refusal words it. */
+    private static final Pattern DOCUMENT_VERSION =
+            Pattern.compile("([$]LATEST|[$]DEFAULT|[$]APPROVED|[$]PENDING_REVIEW|^[1-9][0-9]*$)");
+
     private String requireDocumentName(JsonNode request) {
         return requireDocumentName(request, DOCUMENT_NAME);
     }
@@ -790,27 +798,28 @@ public class SsmJsonHandler {
         String name = requireDocumentNameOrArn(request);
         SsmDocument document = ssmService.getDocument(name, region);
 
-        String requestedVersion = request.hasNonNull("DocumentVersion") ? JsonNodes.asText(request.path("DocumentVersion")) : null;
-        String effectiveVersion = String.valueOf(document.getDocumentVersion());
-        String effectiveContent = document.getContent();
-
-        if (requestedVersion != null && !requestedVersion.isBlank()
-                && !"$LATEST".equals(requestedVersion) && !"$DEFAULT".equals(requestedVersion)) {
-            if (!document.hasRetainedContent(requestedVersion)) {
-                throw new AwsException("InvalidDocumentVersion",
-                        "The document version is not valid or does not exist.", 400);
-            }
-            effectiveVersion = requestedVersion;
-            effectiveContent = document.getContentForVersion(requestedVersion);
-        }
+        String effectiveVersion = readableVersion(request, document);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("Name", document.getName());
         response.put("DocumentType", document.getDocumentType());
         response.put("DocumentVersion", effectiveVersion);
-        response.put("Content", effectiveContent);
+        response.put("Content", document.getContentForVersion(effectiveVersion));
         response.put("Status", document.getStatus());
         return Response.ok(response).build();
+    }
+
+    private static String readableVersion(JsonNode request, SsmDocument document) {
+        String version = SsmService.versionNumber(document,
+                request.hasNonNull("DocumentVersion") ? JsonNodes.asText(request.path("DocumentVersion")) : null);
+        if (document.isDeletedVersion(version)) {
+            throw SsmService.missingDocumentVersion(document.getName(), version);
+        }
+        if (!document.hasRetainedContent(version)) {
+            throw new AwsException("InvalidDocumentVersion",
+                    "The document version is not valid or does not exist.", 400);
+        }
+        return version;
     }
 
     private Response handleCreateDocument(JsonNode request, String region) {
@@ -847,6 +856,25 @@ public class SsmJsonHandler {
         return Response.ok(documentDescriptionResponse(document)).build();
     }
 
+    private Response handleUpdateDocumentDefaultVersion(JsonNode request, String region) {
+        String name = requireDocumentName(request);
+        JsonNode version = request.path("DocumentVersion");
+        if (version.isMissingNode() || version.isNull()) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("documentVersion"));
+        }
+        String number = JsonNodes.asText(version);
+        if (!DOCUMENT_VERSION_NUMBER.matcher(number).matches()) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.Violations.WITHOUT_VALUES
+                    .pattern("documentVersion", number, DOCUMENT_VERSION_NUMBER.pattern()));
+        }
+        SsmDocument document = ssmService.updateDocumentDefaultVersion(name, number, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.putObject("Description")
+                .put("Name", document.getName())
+                .put("DefaultVersion", String.valueOf(document.getDefaultVersion()));
+        return Response.ok(response).build();
+    }
+
     private ObjectNode documentDescriptionResponse(SsmDocument document) {
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode description = objectMapper.createObjectNode();
@@ -855,7 +883,7 @@ public class SsmJsonHandler {
         description.put("DocumentVersion", String.valueOf(document.getDocumentVersion()));
         description.put("Status", document.getStatus());
         description.put("LatestVersion", String.valueOf(document.getDocumentVersion()));
-        description.put("DefaultVersion", String.valueOf(document.getDocumentVersion()));
+        description.put("DefaultVersion", String.valueOf(document.getDefaultVersion()));
         description.set("Tags", tagList(document.getTags()));
         response.set("DocumentDescription", description);
         return response;
@@ -941,7 +969,7 @@ public class SsmJsonHandler {
                 docNode.put("CreatedDate", EpochSeconds.fromInstant(d.getCreatedDate()));
             }
             docNode.put("DocumentType", d.getDocumentType());
-            docNode.put("DocumentVersion", String.valueOf(d.getDocumentVersion()));
+            docNode.put("DocumentVersion", String.valueOf(d.getDefaultVersion()));
             if (d.getOwner() != null) {
                 docNode.put("Owner", d.getOwner());
             }
@@ -2294,19 +2322,7 @@ public class SsmJsonHandler {
         String name = requireDocumentNameOrArn(request);
         SsmDocument document = ssmService.getDocument(name, region);
 
-        String requestedVersion = request.hasNonNull("DocumentVersion") ? JsonNodes.asText(request.path("DocumentVersion")) : null;
-        String effectiveVersion = String.valueOf(document.getDocumentVersion());
-        String effectiveContent = document.getContent();
-
-        if (requestedVersion != null && !requestedVersion.isBlank()
-                && !"$LATEST".equals(requestedVersion) && !"$DEFAULT".equals(requestedVersion)) {
-            if (!document.hasRetainedContent(requestedVersion)) {
-                throw new AwsException("InvalidDocumentVersion",
-                        "The document version is not valid or does not exist.", 400);
-            }
-            effectiveVersion = requestedVersion;
-            effectiveContent = document.getContentForVersion(requestedVersion);
-        }
+        String effectiveVersion = readableVersion(request, document);
 
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode documentNode = objectMapper.createObjectNode();
@@ -2316,9 +2332,10 @@ public class SsmJsonHandler {
         if ("Session".equals(document.getDocumentType())) {
             documentNode.put("SchemaVersion", document.getSchemaVersion());
         }
-        documentNode.put("DefaultVersion", String.valueOf(document.getDocumentVersion()));
+        documentNode.put("LatestVersion", String.valueOf(document.getDocumentVersion()));
+        documentNode.put("DefaultVersion", String.valueOf(document.getDefaultVersion()));
         documentNode.put("DocumentVersion", effectiveVersion);
-        documentNode.put("Content", effectiveContent);
+        documentNode.put("Content", document.getContentForVersion(effectiveVersion));
         documentNode.put("Status", document.getStatus());
         if (document.getCreatedDate() != null) {
             documentNode.put("CreatedDate", EpochSeconds.fromInstant(document.getCreatedDate()));
@@ -2330,7 +2347,21 @@ public class SsmJsonHandler {
 
     private Response handleDeleteDocument(JsonNode request, String region) {
         String name = requireDocumentName(request);
-        ssmService.deleteDocument(name, region);
+        if (request.hasNonNull("VersionName")) {
+            // Floci keeps no version names, so no version has the one given, and the document stays as it is.
+            ssmService.getDocument(name, region);
+            throw SsmService.missingDocumentVersion(name, JsonNodes.asText(request.path("VersionName")));
+        }
+        if (!request.hasNonNull("DocumentVersion")) {
+            ssmService.deleteDocument(name, region);
+            return Response.ok(objectMapper.createObjectNode()).build();
+        }
+        String version = JsonNodes.asText(request.path("DocumentVersion"));
+        if (!DOCUMENT_VERSION.matcher(version).matches()) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.Violations.WITHOUT_VALUES
+                    .pattern("documentVersion", version, DOCUMENT_VERSION.pattern()));
+        }
+        ssmService.deleteDocumentVersion(name, version, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 }
