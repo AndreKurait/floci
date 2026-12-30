@@ -2339,11 +2339,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
             finishCopy(instance);
         } catch (Exception e) {
-            try {
-                deleteDbInstance(instanceId, effectiveRegion);
-            } catch (Exception cleanupError) {
-                e.addSuppressed(cleanupError);
-            }
+            discardCreated(instance, e);
             AwsException awsEx = new AwsException("InvalidDBSnapshotState",
                     "Failed to restore snapshot: " + e.getMessage(), 400);
             awsEx.initCause(e);
@@ -2484,11 +2480,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
             finishCopy(instance);
         } catch (Exception e) {
-            try {
-                deleteDbInstance(targetId, effectiveRegion);
-            } catch (RuntimeException cleanupError) {
-                e.addSuppressed(cleanupError);
-            }
+            discardCreated(instance, e);
             AwsException failure = new AwsException("InvalidDBInstanceState",
                     "Failed to restore DB instance " + sourceId + " to " + targetId + ": "
                     + e.getMessage(), 400);
@@ -3260,11 +3252,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
             finishCopy(replica);
         } catch (Exception e) {
-            try {
-                deleteDbInstance(id, effectiveRegion);
-            } catch (RuntimeException cleanupError) {
-                e.addSuppressed(cleanupError);
-            }
+            discardCreated(replica, e);
             AwsException failure = new AwsException("InvalidDBInstanceState",
                     "Failed to initialise read replica " + id + " from " + sourceId + ": "
                     + e.getMessage(), 400);
@@ -3370,7 +3358,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                         null, false, false, effectiveRegion, caller);
             }
         } catch (RuntimeException e) {
-            discardCreatedCluster(effectiveRegion, id, request.deletionProtection(), e);
+            discardCreated(replica, e);
             if (e instanceof AwsException refusal) {
                 throw refusal;
             }
@@ -4177,7 +4165,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
             finishCopy(cluster);
         } catch (Exception e) {
-            discardCreatedCluster(effectiveRegion, clusterId, deletionProtection, e);
+            discardCreated(cluster, e);
             AwsException awsEx = new AwsException("InvalidDBClusterSnapshotStateFault",
                     "Failed to restore snapshot: " + e.getMessage(), 400);
             awsEx.initCause(e);
@@ -4304,7 +4292,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
             finishCopy(cluster);
         } catch (Exception e) {
-            discardCreatedCluster(effectiveRegion, clusterId, deletionProtection, e);
+            discardCreated(cluster, e);
             AwsException failure = new AwsException("InvalidDBClusterStateFault",
                     "Failed to restore DB cluster " + sourceId + " to " + clusterId + ": "
                     + e.getMessage(), 400);
@@ -4446,18 +4434,49 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return zones;
     }
 
-    private void discardCreatedCluster(String region, String clusterId, boolean deletionProtection, Exception cause) {
-        if (deletionProtection) {
-            try {
-                setDeletionProtection(region, clusterId, false);
-            } catch (Exception unprotectError) {
-                cause.addSuppressed(unprotectError);
-            }
-        }
+    /**
+     * Deletes a DB instance whose request can't finish it. It goes by its resource ID: someone may have deleted it
+     * meanwhile and made another one of its name.
+     */
+    private void discardCreated(DbInstance created, Exception cause) {
+        String region = regionResolver.regionOf(created.getDbInstanceArn());
+        String id = created.getDbInstanceIdentifier();
         try {
-            deleteDbCluster(clusterId, region);
-        } catch (Exception deleteError) {
-            cause.addSuppressed(deleteError);
+            withInstancePublication(id, region, () -> {
+                synchronized (this) {
+                    DbInstance stored = findInstanceForScope(currentAccountId(), region, id);
+                    if (stored != null && created.getDbiResourceId().equals(stored.getDbiResourceId())) {
+                        doDeleteDbInstance(id, region, true, null);
+                    }
+                }
+                return null;
+            });
+        } catch (Exception discardFailure) {
+            addSuppressedUnlessSelf(cause, discardFailure);
+        }
+    }
+
+    /** As {@link #discardCreated(DbInstance, Exception)}, for a DB cluster, whatever its deletion protection. */
+    void discardCreated(DbCluster created, Exception cause) {
+        String region = regionResolver.regionOf(created.getDbClusterArn());
+        String id = created.getDbClusterIdentifier();
+        try {
+            DbCluster stored = findClusterForScope(currentAccountId(), region, id);
+            while (stored != null && created.getDbClusterResourceId().equals(stored.getDbClusterResourceId())) {
+                synchronized (stored) {
+                    synchronized (this) {
+                        if (findClusterForScope(currentAccountId(), region, id) == stored) {
+                            stored.setDeletionProtection(false);
+                            putClusterForScope(currentAccountId(), region, id, stored);
+                            doDeleteDbCluster(id, region, true, null, false);
+                            return;
+                        }
+                    }
+                }
+                stored = findClusterForScope(currentAccountId(), region, id);
+            }
+        } catch (Exception discardFailure) {
+            addSuppressedUnlessSelf(cause, discardFailure);
         }
     }
 
@@ -11230,14 +11249,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 finishCopy(cluster);
             }
         } catch (Exception e) {
-            try {
-                if (deletionProtection) {
-                    setDeletionProtection(effectiveRegion, id, false);
-                }
-                deleteDbCluster(id, effectiveRegion);
-            } catch (RuntimeException cleanupError) {
-                e.addSuppressed(cleanupError);
-            }
+            discardCreated(cluster, e);
             if (e instanceof AwsException aws) {
                 throw aws;
             }
@@ -18736,11 +18748,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
             finishCopy(green);
         } catch (Exception e) {
-            try {
-                deleteDbInstance(greenId, region);
-            } catch (RuntimeException cleanupError) {
-                e.addSuppressed(cleanupError);
-            }
+            discardCreated(green, e);
             AwsException failure = new AwsException("InvalidDBInstanceState",
                     "Failed to initialise green DB instance " + greenId + " from " + blueId + ": "
                     + e.getMessage(), 400);

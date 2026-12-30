@@ -1767,10 +1767,7 @@ public class RdsQueryHandler {
                     service.createExpressWriter(region, id, RdsExpressConfiguration.writerIdentifier(id));
                 }
             } catch (AwsException e) {
-                if (protectedCluster) {
-                    service.setDeletionProtection(region, id, false);
-                }
-                service.deleteDbCluster(id, region);
+                service.discardCreated(cluster, e);
                 throw e;
             }
             if (enableHttpEndpoint) {

@@ -1228,7 +1228,7 @@ class RdsQueryHandlerTest {
 
         assertEquals(400, response.getStatus());
         assertTrue(((String) response.getEntity()).contains("<Code>DBClusterRoleAlreadyExists</Code>"));
-        verify(service).deleteDbCluster(eq("mycluster"), any());
+        verify(service).discardCreated(same(cluster), any());
     }
 
     @Test

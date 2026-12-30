@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -237,6 +238,10 @@ class RdsUnfinishedCopyTest {
     }
 
     private RdsService withSource(boolean cluster) {
+        return withSource(cluster, containers, disk);
+    }
+
+    private RdsService withSource(boolean cluster, RdsContainerManager containers, Disk disk) {
         RdsService service = service(containers, disk);
         if (cluster) {
             service.createDbCluster("source", "aurora-postgresql", "16.3", "admin", "password", "app", false, null);
@@ -494,6 +499,50 @@ class RdsUnfinishedCopyTest {
 
         assertEquals(1, disk.stores.get(way.cluster ? CLUSTERS : INSTANCES).scanAllAccounts().size());
         assertEquals(List.of(), disk.unfinished());
+    }
+
+    /** Someone deletes the half filled database and makes another one of its name before the copy ends or fails. */
+    @ParameterizedTest
+    @EnumSource(Way.class)
+    void aCopyWhoseNameAnotherDatabaseHasByNowLeavesThatOneAlone(Way way) {
+        for (boolean fails : List.of(true, false)) {
+            Disk disk = new Disk();
+            RdsContainerManager containers = containers();
+            RdsService service = withSource(way.cluster, containers, disk);
+            String region = way == Way.GLOBAL_SECONDARY ? "eu-west-1" : REGION;
+            AtomicReference<Object> other = new AtomicReference<>();
+            doAnswer(call -> {
+                if (way.cluster) {
+                    disk.copiedCluster().setDeletionProtection(false);
+                    if (way == Way.GLOBAL_SECONDARY) {
+                        service.removeFromGlobalCluster("global", disk.copiedCluster().getDbClusterArn(), REGION);
+                    }
+                    service.deleteDbCluster("copy", region);
+                    other.set(service.createDbCluster("copy", "aurora-postgresql", "16.3", "other", "password", "app",
+                            false, null, null, null, false, region, null, null, null, false, null, null, false, null,
+                            true));
+                } else {
+                    String id = disk.copiedInstance().getDbInstanceIdentifier();
+                    service.deleteDbInstance(id, region);
+                    other.set(service.createDbInstance(id, "postgres", "16.3", "other", "password", "app",
+                            "db.t3.medium", 20, false, null, null, null, null, false));
+                }
+                if (fails) {
+                    throw new IllegalStateException("no such container");
+                }
+                return null;
+            }).when(containers).restorePostgresSnapshot(any(), any(), any());
+
+            assertThrows(AwsException.class, () -> way.copy(service));
+
+            if (way.cluster) {
+                assertSame(other.get(), disk.copiedCluster());
+                assertTrue(disk.copiedCluster().isDeletionProtection());
+            } else {
+                assertSame(other.get(), disk.copiedInstance());
+            }
+            assertEquals(DbInstanceStatus.AVAILABLE, disk.statusOfTheCopy(way.cluster));
+        }
     }
 
     @Test
