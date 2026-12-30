@@ -6,6 +6,8 @@ import boto3
 import pytest
 from botocore.exceptions import ClientError
 
+from tests.test_appconfig_hosted_version_labels import delete_profile
+
 
 @pytest.fixture(params=["us-east-1", "cn-north-1"])
 def appconfig_permissions_scope(aws_config, client_config, unique_name, request):
@@ -42,8 +44,8 @@ def appconfig_permissions_scope(aws_config, client_config, unique_name, request)
                          EnvironmentId=environment, DeletionProtectionCheck="BYPASS")
         profile = control.create_configuration_profile(
             ApplicationId=application, Name=names["profile"], LocationUri="hosted", Type="AWS.Freeform")["Id"]
-        cleanup.callback(control.delete_configuration_profile, ApplicationId=application,
-                         ConfigurationProfileId=profile, DeletionProtectionCheck="BYPASS")
+        cleanup.callback(delete_profile, control, {"ApplicationId": application, "ConfigurationProfileId": profile},
+                         DeletionProtectionCheck="BYPASS")
         created = control.create_hosted_configuration_version(
             ApplicationId=application, ConfigurationProfileId=profile,
             Content=b'{"enabled":true}', ContentType="application/json")
