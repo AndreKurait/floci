@@ -25,9 +25,13 @@ import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -37,7 +41,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -204,6 +212,422 @@ class S3CfnProvisionerTest {
 
         assertEquals(message, error.getMessage());
         verify(s3, never()).createBucket(anyString(), anyString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"BucketOwnerEnforced", "BucketOwnerPreferred", "ObjectWriter"})
+    void ownershipControlsUseTheSameBucketConfigurationAsTheS3Api(String ownership) {
+        provisionBucket("""
+                {"BucketName":"my-bucket","OwnershipControls":{"Rules":[
+                  {"ObjectOwnership":"%s"}]}}
+                """.formatted(ownership));
+
+        verify(s3).putBucketOwnershipControls("my-bucket",
+                "<OwnershipControls xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+                        + "<Rule><ObjectOwnership>" + ownership + "</ObjectOwnership></Rule></OwnershipControls>");
+    }
+
+    @Test
+    void websiteRoutingRulesAreSetWithTheirConditions() {
+        provisionBucket("""
+                {"BucketName":"site","WebsiteConfiguration":{"IndexDocument":"index.html",
+                 "RoutingRules":[{
+                  "RoutingRuleCondition":{"KeyPrefixEquals":"docs/","HttpErrorCodeReturnedEquals":"404"},
+                  "RedirectRule":{"HostName":"example.com","Protocol":"https","ReplaceKeyPrefixWith":"",
+                   "HttpRedirectCode":"302"}},
+                  {"RedirectRule":{"ReplaceKeyWith":"moved.html"}}]}}
+                """);
+
+        ArgumentCaptor<WebsiteConfiguration> website = ArgumentCaptor.forClass(WebsiteConfiguration.class);
+        verify(s3).putBucketWebsite(eq("site"), website.capture());
+        assertEquals(List.of(
+                new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("docs/", "404"),
+                        new WebsiteRoutingRule.Redirect("https", "example.com", "", null, "302")),
+                new WebsiteRoutingRule(null,
+                        new WebsiteRoutingRule.Redirect(null, null, null, "moved.html", null))),
+                website.getValue().getRoutingRules());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"RoutingRuleCondition":{"KeyPrefixEquals":"a"}} | InvalidRequest | Model validation failed \
+            (#/WebsiteConfiguration/RoutingRules/0: required key [RedirectRule] not found)
+            {"Condition":{"KeyPrefixEquals":"a"},"RedirectRule":{"HostName":"b"}} | InvalidRequest | Model \
+            validation failed (#/WebsiteConfiguration/RoutingRules/0: extraneous key [Condition] is not permitted)
+            {"RedirectRule":{"HttpRedirectCode":"30x"}} | MalformedXML | The XML you provided was not well-formed or \
+            did not validate against our published schema
+            """)
+    void aRoutingRuleTheSchemaDoesNotAllowIsRefused(String rule, String code, String message) {
+        assertRefused(code, message, () -> provisionBucket("""
+                {"BucketName":"site","WebsiteConfiguration":{"IndexDocument":"index.html","RoutingRules":[%s]}}
+                """.formatted(rule)));
+
+        verify(s3, never()).putBucketWebsite(anyString(), any());
+    }
+
+    /** An earlier version took them for a stack and redirected nothing by them, so the website is as it was served. */
+    @Test
+    void aStackThatGoesBackToRoutingRulesS3DoesNotTakeGetsItsWebsiteWithoutThem() {
+        for (String rule : List.of("{\"Condition\":{},\"RedirectRule\":{\"HostName\":\"b\"}}",
+                "{\"RedirectRule\":{\"HttpRedirectCode\":\"200\"}}")) {
+            JsonNode former = props("""
+                    {"BucketName":"b","WebsiteConfiguration":{"IndexDocument":"index.html","ErrorDocument":"e.html",
+                     "RoutingRules":[%s]}}
+                    """.formatted(rule));
+            StackResource r = resource("Bucket", "AWS::S3::Bucket");
+            r.setPhysicalId("b");
+            clearInvocations(s3);
+
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> provisioner.provision(r, former, websiteUpdate(former, false)));
+            assertEquals("InvalidRequest", refused.getErrorCode());
+            provisioner.provision(r, former, websiteUpdate(former, true));
+
+            verify(s3).putBucketWebsite(eq("b"), argThat(website -> website.getRoutingRules() == null
+                    && "index.html".equals(website.getIndexDocument()) && "e.html".equals(website.getErrorDocument())));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "none", textBlock = """
+            {"IndexDocument":"a/index.html","ErrorDocument":"e.html"} | a/index.html | e.html | none
+            {"IndexDocument":"i.html","Suffix":"x"} | i.html | none | none
+            {"RedirectAllRequestsTo":{"HostName":"example.com","Protocol":"ftp"}} | none | none | example.com
+            """)
+    void aStackThatGoesBackToAWebsiteS3DoesNotTakeGetsItsDocumentsOrRedirect(String website, String index,
+                                                                             String error, String redirectHost) {
+        JsonNode former = props("{\"BucketName\":\"b\",\"WebsiteConfiguration\":" + website + "}");
+        StackResource r = resource("Bucket", "AWS::S3::Bucket");
+        r.setPhysicalId("b");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, former, websiteUpdate(former, false)));
+        verify(s3, never()).putBucketWebsite(anyString(), any());
+        provisioner.provision(r, former, websiteUpdate(former, true));
+
+        WebsiteConfiguration put = websitePutOn("b");
+        assertEquals(index, put.getIndexDocument());
+        assertEquals(error, put.getErrorDocument());
+        assertEquals(redirectHost,
+                put.getRedirectAllRequestsTo() == null ? null : put.getRedirectAllRequestsTo().getHostName());
+    }
+
+    @Test
+    void anUnchangedWebsiteS3DoesNotTakeDoesNotStopAnUpdateOfTheTags() {
+        JsonNode prior = props("""
+                {"BucketName":"b","WebsiteConfiguration":{"IndexDocument":"a/index.html"}}
+                """);
+        JsonNode tagged = props("""
+                {"BucketName":"b","WebsiteConfiguration":{"IndexDocument":"a/index.html"},
+                 "Tags":[{"Key":"team","Value":"red"}]}
+                """);
+        StackResource r = resource("Bucket", "AWS::S3::Bucket");
+        r.setPhysicalId("b");
+
+        provisioner.provision(r, tagged, bucketUpdate(prior, tagged, false));
+
+        verify(s3, never()).putBucketWebsite(anyString(), any());
+        verify(s3, never()).deleteBucketWebsite(anyString());
+    }
+
+    private ProvisionContext websiteUpdate(JsonNode properties, boolean goesBack) {
+        return bucketUpdate(props("{\"BucketName\":\"b\"}"), properties, goesBack);
+    }
+
+    private ProvisionContext bucketUpdate(JsonNode prior, JsonNode properties, boolean goesBack) {
+        return new ProvisionContext(ctx.engine(), REGION, "000000000000", "my-stack", "b", event -> { }, prior,
+                new PropertyChanges(PropertyChanges.between("AWS::S3::Bucket", true, prior, properties).byName(),
+                        false, goesBack));
+    }
+
+    @Test
+    void redirectAllCannotBeCombinedWithRoutingRules() {
+        AwsException failure = assertThrows(AwsException.class, () -> provisionBucket("""
+                {"BucketName":"site","WebsiteConfiguration":{"RedirectAllRequestsTo":{"HostName":"example.com"},
+                 "RoutingRules":[{"RedirectRule":{"HostName":"other.example.com"}}]}}
+                """));
+
+        assertEquals("RedirectAllRequestsTo cannot be provided in conjunction with other Routing Rules.",
+                failure.getMessage());
+        verify(s3, never()).putBucketWebsite(anyString(), any());
+    }
+
+    @Test
+    void acceleratedBucketIsPutAsAnAccelerateConfiguration() {
+        provisionBucket("""
+                {"BucketName":"site","AccelerateConfiguration":{"AccelerationStatus":"Enabled"}}
+                """);
+
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketAccelerateConfiguration(eq("site"), xml.capture());
+        assertEquals("Enabled", XmlParser.extractFirst(xml.getValue(), "Status", null));
+    }
+
+    @Test
+    void aDefaultStorageClassIsPutAsADefaultStorageClassConfiguration() {
+        provisionBucket("""
+                {"BucketName":"cold","DefaultStorageClass":"INTELLIGENT_TIERING"}
+                """);
+
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketDefaultStorageClass(eq("cold"), xml.capture());
+        assertTrue(xml.getValue().startsWith("<DefaultStorageClassConfiguration"), xml.getValue());
+        assertEquals("INTELLIGENT_TIERING", XmlParser.extractFirst(xml.getValue(), "DefaultStorageClass", null));
+    }
+
+    @Test
+    void aBucketWithoutADefaultStorageClassLeavesItAlone() {
+        provisionBucket("""
+                {"BucketName":"plain"}
+                """);
+
+        verify(s3, never()).putBucketDefaultStorageClass(anyString(), any());
+    }
+
+    @Test
+    void anUpdateChangesTheDefaultStorageClass() {
+        updateBucket("""
+                {"BucketName":"b","DefaultStorageClass":"STANDARD"}
+                """, """
+                {"BucketName":"b","DefaultStorageClass":"INTELLIGENT_TIERING"}
+                """);
+
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketDefaultStorageClass(eq("b"), xml.capture());
+        assertEquals("INTELLIGENT_TIERING", XmlParser.extractFirst(xml.getValue(), "DefaultStorageClass", null));
+    }
+
+    @Test
+    void anUpdateThatDropsTheDefaultStorageClassSetsStandard() {
+        updateBucket("""
+                {"BucketName":"b","DefaultStorageClass":"INTELLIGENT_TIERING"}
+                """, """
+                {"BucketName":"b"}
+                """);
+
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketDefaultStorageClass(eq("b"), xml.capture());
+        assertEquals("STANDARD", XmlParser.extractFirst(xml.getValue(), "DefaultStorageClass", null));
+    }
+
+    @Test
+    void anUpdateOfABucketThatNeverDeclaredADefaultStorageClassLeavesItAlone() {
+        updateBucket("""
+                {"BucketName":"b"}
+                """, """
+                {"BucketName":"b"}
+                """);
+
+        verify(s3, never()).putBucketDefaultStorageClass(anyString(), any());
+    }
+
+    @Test
+    void removingWebsiteAndAccelerationReturnsThemToTheirDefaults() {
+        updateBucket("""
+                {"BucketName":"b","WebsiteConfiguration":{"IndexDocument":"index.html"},
+                 "AccelerateConfiguration":{"AccelerationStatus":"Enabled"}}
+                """, """
+                {"BucketName":"b"}
+                """);
+
+        verify(s3).deleteBucketWebsite("b");
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketAccelerateConfiguration(eq("b"), xml.capture());
+        assertEquals("Suspended", XmlParser.extractFirst(xml.getValue(), "Status", null));
+    }
+
+    @Test
+    void removingPreviouslyDeclaredOwnershipRestoresTheBucketOwnerEnforcedDefault() {
+        updateBucket("""
+                {"BucketName": "b",
+                 "OwnershipControls": {"Rules": [{"ObjectOwnership": "ObjectWriter"}]}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3).putBucketOwnershipControls("b",
+                "<OwnershipControls xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+                        + "<Rule><ObjectOwnership>BucketOwnerEnforced</ObjectOwnership></Rule></OwnershipControls>");
+        verify(s3, never()).deleteBucketOwnershipControls(anyString());
+    }
+
+    @Test
+    void removingPreviouslyDeclaredBucketEncryptionResetsTheDefault() {
+        updateBucket("""
+                {"BucketName": "b",
+                 "BucketEncryption": {"ServerSideEncryptionConfiguration": [
+                   {"ServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}}]}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3).deleteBucketEncryption("b");
+        verify(s3, never()).putBucketEncryption(anyString(), anyString());
+    }
+
+    @Test
+    void removingPreviouslyDeclaredLifecycleDeletesEveryRule() {
+        updateBucket("""
+                {"BucketName": "b",
+                 "LifecycleConfiguration": {"Rules": [{"Id": "r", "Status": "Enabled", "ExpirationInDays": 7}]}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3).deleteBucketLifecycle("b");
+        verify(s3, never()).putBucketLifecycle(anyString(), anyString(), any());
+    }
+
+    @Test
+    void removingPreviouslyDeclaredVersioningSuspendsTheBucket() {
+        updateBucket("""
+                {"BucketName": "b", "VersioningConfiguration": {"Status": "Enabled"}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3).putBucketVersioning("b", "Suspended");
+    }
+
+    @Test
+    void versioningStaysOnWhileObjectLockIsEnabled() {
+        when(s3.isObjectLockEnabled("b")).thenReturn(true);
+        updateBucket("""
+                {"BucketName": "b", "VersioningConfiguration": {"Status": "Enabled"}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3, never()).putBucketVersioning(anyString(), anyString());
+    }
+
+    @Test
+    void anAccessControlIsWrittenOnceOwnershipEnablesAcls() {
+        provisionBucket("""
+                {"BucketName":"my-bucket","AccessControl":"LogDeliveryWrite",
+                 "OwnershipControls":{"Rules":[{"ObjectOwnership":"ObjectWriter"}]}}
+                """);
+
+        InOrder order = inOrder(s3);
+        order.verify(s3).putBucketOwnershipControls(eq("my-bucket"), anyString());
+        order.verify(s3).putBucketAcl("my-bucket", "", "log-delivery-write", null, null, null, null, null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PublicRead", "PublicReadWrite", "LogDeliveryWrite", "AuthenticatedRead", "AwsExecRead"})
+    void anAccessControlForOthersNeedsOwnershipThatEnablesAcls(String accessControl) {
+        AwsException error = assertThrows(AwsException.class, () -> provisionBucket(
+                "{\"BucketName\":\"my-bucket\",\"AccessControl\":\"" + accessControl + "\"}"));
+
+        assertEquals("AccessControlListNotSupported", error.getErrorCode());
+        verify(s3, never()).createBucket(anyString(), anyString());
+        verify(s3, never()).putBucketAcl(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Private", "BucketOwnerRead", "BucketOwnerFullControl"})
+    void anAccessControlForTheOwnerNeedsNoOwnershipAndWritesNoAcl(String accessControl) {
+        provisionBucket("{\"BucketName\":\"my-bucket\",\"AccessControl\":\"" + accessControl + "\"}");
+
+        verify(s3).createBucket(anyString(), anyString());
+        verify(s3, never()).putBucketAcl(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void anUpdateToACannedAclForObjectsTakesThePublicAclAway() {
+        when(s3.bucketAclsEnabled("b")).thenReturn(true);
+        updateBucket("""
+                {"BucketName": "b", "AccessControl": "PublicRead",
+                 "OwnershipControls": {"Rules": [{"ObjectOwnership": "ObjectWriter"}]}}
+                """, """
+                {"BucketName": "b", "AccessControl": "BucketOwnerFullControl"}
+                """);
+
+        InOrder order = inOrder(s3);
+        order.verify(s3).putBucketAcl("b", "", "private", null, null, null, null, null);
+        order.verify(s3).putBucketOwnershipControls(eq("b"), contains("BucketOwnerEnforced"));
+    }
+
+    @Test
+    void anUnknownAccessControlFailsBeforeCreatingTheBucket() {
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisionBucket("{\"BucketName\":\"my-bucket\",\"AccessControl\":\"Bogus\"}"));
+
+        assertEquals("Invalid AccessControl value: Bogus", error.getMessage());
+        verify(s3, never()).createBucket(anyString(), anyString());
+    }
+
+    @Test
+    void aPublicAclBlockedByBlockPublicAccessFailsAndRemovesTheNewBucket() {
+        doThrow(new AwsException("AccessDenied", "Access Denied", 403)).when(s3)
+                .putBucketAcl(any(), any(), any(), any(), any(), any(), any(), any());
+
+        AwsException error = assertThrows(AwsException.class, () -> provisionBucket("""
+                {"BucketName":"my-bucket","AccessControl":"PublicRead",
+                 "PublicAccessBlockConfiguration":{"BlockPublicAcls":true},
+                 "OwnershipControls":{"Rules":[{"ObjectOwnership":"ObjectWriter"}]}}
+                """));
+
+        assertEquals("AccessDenied", error.getErrorCode());
+        InOrder order = inOrder(s3);
+        order.verify(s3).putPublicAccessBlock(eq("my-bucket"), anyString());
+        order.verify(s3).putBucketAcl("my-bucket", "", "public-read", null, null, null, null, null);
+        verify(s3).deleteBucket("my-bucket");
+    }
+
+    @Test
+    void removingAccessControlPutsThePrivateAclBackWhileAclsStillApply() {
+        when(s3.bucketAclsEnabled("b")).thenReturn(true);
+        updateBucket("""
+                {"BucketName": "b", "AccessControl": "LogDeliveryWrite",
+                 "OwnershipControls": {"Rules": [{"ObjectOwnership": "ObjectWriter"}]}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        InOrder order = inOrder(s3);
+        order.verify(s3).putBucketAcl("b", "", "private", null, null, null, null, null);
+        order.verify(s3).putBucketOwnershipControls(eq("b"), contains("BucketOwnerEnforced"));
+    }
+
+    @Test
+    void aNewlyDeclaredPrivateAccessControlReplacesAnAclSetOutsideTheStack() {
+        when(s3.bucketAclsEnabled("b")).thenReturn(true);
+        updateBucket("{\"BucketName\": \"b\"}", "{\"BucketName\": \"b\", \"AccessControl\": \"Private\"}");
+
+        verify(s3).putBucketAcl("b", "", "private", null, null, null, null, null);
+    }
+
+    @Test
+    void aPrivateAccessControlIsWrittenWhenTheUpdateBringsTheStoredAclBackIntoEffect() {
+        when(s3.bucketAclsEnabled("b")).thenReturn(false, true);
+        updateBucket("{\"BucketName\": \"b\"}", """
+                {"BucketName": "b", "AccessControl": "Private",
+                 "OwnershipControls": {"Rules": [{"ObjectOwnership": "ObjectWriter"}]}}
+                """);
+
+        InOrder order = inOrder(s3);
+        order.verify(s3).putBucketOwnershipControls(eq("b"), contains("ObjectWriter"));
+        order.verify(s3).putBucketAcl("b", "", "private", null, null, null, null, null);
+    }
+
+    @Test
+    void removingAccessControlFromABucketWithEnforcedOwnershipWritesNoAcl() {
+        updateBucket("""
+                {"BucketName": "b", "AccessControl": "Private"}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3, never()).putBucketAcl(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void omittedOwnershipDoesNotChangeANewOrUnmanagedBucket() {
+        provisionBucket("{\"BucketName\":\"my-bucket\"}");
+        updateBucket("{\"BucketName\": \"b\"}", "{\"BucketName\": \"b\"}");
+
+        verify(s3, never()).deleteBucketOwnershipControls(anyString());
+        verify(s3, never()).putBucketOwnershipControls(anyString(), anyString());
     }
 
     @ParameterizedTest
@@ -433,39 +857,25 @@ class S3CfnProvisionerTest {
         assertEquals("old-bucket", r.getPhysicalId());
     }
 
-    /**
-     * A rename onto a name the account already owns does not create a bucket, so a rollback points
-     * the resource back without deleting a bucket this update never created. The prior bucket stays
-     * displaced and is still the one a committed cleanup deletes.
-     */
-    @Test
-    void rollingBackARenameOntoAnOwnedBucketLeavesThatBucketStanding() {
+    // Catches: a create or a rename that goes on with the bucket us-east-1's CreateBucket answers for.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aBucketTheAccountHasAlreadyIsNotTakenOver(boolean renamed) {
         when(s3.ownsBucket("new-bucket")).thenReturn(true);
         StackResource r = resource("Bucket", "AWS::S3::Bucket");
-        r.setPhysicalId("old-bucket");
-        r.getAttributes().put("BucketName", "old-bucket");
-        r.getAttributes().put("Arn", "arn:aws:s3:::old-bucket");
-        provisioner.provision(r, props("{\"BucketName\": \"new-bucket\"}"), replacingContext("old-bucket"));
+        r.setPhysicalId(renamed ? "old-bucket" : null);
 
-        assertEquals("new-bucket", r.getPhysicalId());
-        assertTrue(provisioner.rollbackUpdate(r));
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"BucketName": "new-bucket", "Tags": [{"Key": "k", "Value": "v"}]}
+                """), renamed ? replacingContext("old-bucket") : ctx));
 
-        assertEquals("old-bucket", r.getPhysicalId());
-        assertEquals("arn:aws:s3:::old-bucket", r.getAttributes().get("Arn"));
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals("new-bucket already exists", refused.getMessage());
+        assertEquals(renamed ? "old-bucket" : null, r.getPhysicalId());
+        verify(s3, never()).createBucket(anyString(), anyString());
+        verify(s3, never()).putBucketTagging(anyString(), any());
+        verify(s3, never()).restoreBucketConfiguration(anyString(), any());
         verify(s3, never()).deleteBucket(anyString());
-    }
-
-    /** A committed rename onto an owned bucket deletes only the bucket the stack owned. */
-    @Test
-    void committingARenameOntoAnOwnedBucketDeletesOnlyThePriorBucket() {
-        when(s3.ownsBucket("new-bucket")).thenReturn(true);
-        StackResource r = resource("Bucket", "AWS::S3::Bucket");
-        r.setPhysicalId("old-bucket");
-        provisioner.provision(r, props("{\"BucketName\": \"new-bucket\"}"), replacingContext("old-bucket"));
-
-        assertEquals(new UpdateCleanupResult(true, true, "old-bucket", 0, null), provisioner.completeUpdate(r));
-        verify(s3).deleteBucket("old-bucket");
-        verify(s3, never()).deleteBucket("new-bucket");
     }
 
     private ProvisionContext replacingContext(String priorPhysicalId) {
@@ -669,23 +1079,6 @@ class S3CfnProvisionerTest {
                 """));
 
         verify(s3, never()).putObjectLockConfiguration(anyString(), any(), any(), anyInt());
-    }
-
-    @Test
-    void aFailedCreateOfABucketTheAccountOwnedIsRestored() {
-        when(s3.ownsBucket("b")).thenReturn(true);
-        doThrow(new AwsException("MalformedXML", "bad", 400)).when(s3).putBucketCors(eq("b"), anyString());
-
-        assertThrows(AwsException.class, () -> provisionBucket("""
-                {"BucketName": "b", "ObjectLockEnabled": true,
-                 "ObjectLockConfiguration": {"ObjectLockEnabled": "Enabled"},
-                 "CorsConfiguration": {"CorsRules": [{"AllowedOrigins": ["*"], "AllowedMethods": ["GET"]}]}}
-                """));
-
-        InOrder order = inOrder(s3);
-        order.verify(s3).snapshotBucketConfiguration("b");
-        order.verify(s3).enableObjectLockOnCreate("b");
-        order.verify(s3).restoreBucketConfiguration("b", "snapshot");
     }
 
     @Test
@@ -1083,6 +1476,37 @@ class S3CfnProvisionerTest {
         assertEquals("Could not restore bucket b: disk", r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
     }
 
+    @Test
+    void aBucketItsCallerMayNotPutBackIsLeftToTheStack() {
+        doThrow(new AwsException("MalformedXML", "bad", 400)).when(s3).putBucketVersioning("b", "Bogus");
+        when(s3.snapshotBucketConfiguration("b")).thenReturn("snapshot", "changed");
+        StackResource r = resource("Bucket", "AWS::S3::Bucket");
+        r.setPhysicalId("b");
+
+        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, r, props("""
+                {"BucketName": "b", "VersioningConfiguration": {"Status": "Bogus"}}
+                """), update("{\"BucketName\": \"b\"}"),
+                calls -> verify(s3, calls).restoreBucketConfiguration("b", "snapshot"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"BucketName\": \"b\", \"VersioningConfiguration\": {\"Status\": \"Bogus\"}}",
+            "{\"BucketName\": \"b\", \"AccessControl\": \"Bogus\"}"})
+    void aBucketThatIsAsItWasTakesNoUndo(String properties) {
+        doThrow(new AwsException("MalformedXML", "bad", 400)).when(s3).putBucketVersioning("b", "Bogus");
+        StackResource r = resource("Bucket", "AWS::S3::Bucket");
+        r.setPhysicalId("b");
+
+        ProvisionContexts.assertUndoIsNotAskedFor(provisioner, r, props(properties),
+                update("{\"BucketName\": \"b\"}"));
+    }
+
+    private ProvisionContext update(String before) {
+        return new ProvisionContext(ctx.engine(), REGION, "000000000000", "my-stack", "b", event -> { },
+                props(before));
+    }
+
     /** Each put sends a fresh s3:TestEvent to every queue and topic, so an unchanged one is not put again. */
     @Test
     void anUnchangedNotificationConfigurationIsNotPutAgain() {
@@ -1127,14 +1551,515 @@ class S3CfnProvisionerTest {
      * map stays empty.
      */
     @Test
-    void aBucketPolicyIsIdentifiedByItsBucketAndCarriesNoAttributes() {
+    void aBucketPolicyIsIdentifiedByItsBucketAndHasNoGetAttAttributes() {
         StackResource r = resource("Policy", "AWS::S3::BucketPolicy");
         provisioner.provision(r, props("""
                 {"Bucket": "b", "PolicyDocument": {"Version": "2012-10-17"}}
                 """), ctx);
 
         assertEquals("b", r.getPhysicalId());
-        assertTrue(r.getAttributes().isEmpty());
+        // Only what the resource keeps for itself, none of it an attribute a template can read.
+        assertTrue(r.getAttributes().keySet().stream().allMatch(key -> key.startsWith("__Floci")),
+                r.getAttributes().toString());
+    }
+
+    private Map<String, String> bucketPolicyStore() {
+        Map<String, String> held = new HashMap<>();
+        storeBucketPolicies(held);
+        doAnswer(i -> {
+            held.remove(i.<String>getArgument(0));
+            return null;
+        }).when(s3).deleteBucketPolicy(anyString());
+        when(s3.getBucketPolicy(anyString())).thenAnswer(i -> {
+            String stored = held.get(i.<String>getArgument(0));
+            if (stored == null) {
+                throw new AwsException("NoSuchBucketPolicy", "The bucket policy does not exist", 404);
+            }
+            return stored;
+        });
+        return held;
+    }
+
+    /** PutBucketPolicy stores the policy it is given in {@code held}, whatever stub it had before. */
+    private void storeBucketPolicies(Map<String, String> held) {
+        doAnswer(i -> {
+            held.put(i.getArgument(0), i.getArgument(1));
+            return null;
+        }).when(s3).putBucketPolicy(anyString(), anyString());
+    }
+
+    private StackResource provisionBucketPolicy(String logicalId, String version) {
+        return provisionBucketPolicyOn(logicalId, "b", version);
+    }
+
+    private StackResource provisionBucketPolicyOn(String logicalId, String bucket, String version) {
+        StackResource r = resource(logicalId, "AWS::S3::BucketPolicy");
+        provisioner.provision(r, props("""
+                {"Bucket": "%s", "PolicyDocument": {"Version": "%s"}}
+                """.formatted(bucket, version)), ctx);
+        return r;
+    }
+
+    /**
+     * An update that moves a bucket from one policy resource to a new one writes the new resource first and
+     * deletes the old one after, and that delete must not take the new policy off.
+     */
+    @Test
+    void deletingABucketPolicyLeavesABucketThatNowHoldsAnotherResourcesPolicy() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource replacement = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
+
+        provisioner.delete(old, REGION, List.of(replacement));
+
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+        verify(s3, never()).deleteBucketPolicy("b");
+        provisioner.delete(replacement, REGION);
+        assertFalse(held.containsKey("b"));
+    }
+
+    /** PutBucketPolicy replaces the whole policy, so what the bucket holds is no longer the text the resource wrote. */
+    @Test
+    void deletingABucketPolicyClearsABucketAPutBucketPolicyEditedMeanwhile() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource r = provisionBucketPolicy("Policy", "2012-10-17");
+        held.put("b", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"PutByHand\"}]}");
+
+        provisioner.delete(r, REGION);
+
+        assertFalse(held.containsKey("b"));
+    }
+
+    // Catches: a bucket that loses a policy edited by hand while the stack still has one for it.
+    @Test
+    void deletingABucketPolicyLeavesABucketThatWasEditedSinceWhileAPeerHasOneForIt() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource other = provisionBucketPolicyBesides("OtherPolicy", "2012-10-17", old);
+        String edited = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"PutByHand\"}]}";
+        held.put("b", edited);
+
+        provisioner.delete(old, REGION, List.of(other));
+        assertEquals(edited, held.get("b"));
+
+        provisioner.delete(other, REGION, List.of());
+        assertFalse(held.containsKey("b"));
+    }
+
+    // Catches: the rollback of a policy for a bucket whose policy somebody had deleted, although the stack has one for
+    // it, that fails as the delete of the policy applied last, or leaves what the failed operation wrote.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anUndoneBucketPolicyLeavesABucketWithoutOneAsItWas(boolean created) {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource other = provisionBucketPolicy("OtherPolicy", "2008-10-17");
+        held.remove("b");
+        if (created) {
+            StackResource added = provisionBucketPolicyBesides("AddedPolicy", "2012-10-17", other);
+            UndoneCreates.undo(provisioner, added, other);
+        } else {
+            StackResource moved = provisionBucketPolicyOn("MovedPolicy", "a", "2012-10-17");
+            repointBucketPolicy(moved, "b", "2015-01-01", other);
+            assertFalse(provisioner.rollbackUpdate(moved, event -> { }, List.of(other)));
+        }
+
+        assertFalse(held.containsKey("b"));
+    }
+
+    @Test
+    void deletingABucketPolicyClearsABucketNoPeerClaims() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource peer = resource("OtherPolicy", "AWS::S3::BucketPolicy");
+        provisioner.provision(peer, props("""
+                {"Bucket": "other", "PolicyDocument": {"Version": "2012-10-17"}}
+                """), ctx);
+
+        provisioner.delete(old, REGION, List.of(peer));
+
+        assertFalse(held.containsKey("b"));
+        assertTrue(held.containsKey("other"));
+    }
+
+    @Test
+    void deletingABucketPolicyClearsABucketStillHoldingWhatItWrote() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource r = provisionBucketPolicy("Policy", "2012-10-17");
+
+        provisioner.delete(r, REGION);
+
+        assertFalse(held.containsKey("b"));
+        verify(s3).deleteBucketPolicy("b");
+    }
+
+    // Catches: a create that overwrites a policy the stack did not write, one that takes it over by writing none,
+    // and a failed one that gives the bucket as its physical ID.
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"Bucket\": \"b\", \"PolicyDocument\": {\"Version\": \"2012-10-17\"}}",
+            "{\"Bucket\": \"b\"}"})
+    void aBucketPolicyIsRefusedForABucketThatHasOne(String properties) {
+        Map<String, String> held = bucketPolicyStore();
+        held.put("b", "{\"Version\":\"2008-10-17\"}");
+        StackResource r = resource("Policy", "AWS::S3::BucketPolicy");
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, props(properties), ctx));
+
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals("The bucket policy already exists on bucket b.", refused.getMessage());
+        assertNull(r.getPhysicalId());
+        assertEquals("{\"Version\":\"2008-10-17\"}", held.get("b"));
+    }
+
+    // Catches: a policy taken for that of another resource of the stack because that resource once wrote one.
+    @Test
+    void aBucketPolicyIsRefusedForABucketWhosePolicyWasEditedSinceAPeerWroteIt() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        String edited = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"PutByHand\"}]}";
+        held.put("b", edited);
+
+        assertThrows(AwsException.class, () -> provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old));
+
+        assertEquals(edited, held.get("b"));
+    }
+
+    /** The policy resource the stack creates while {@code peers}, its other policy resources, are in the stack. */
+    private StackResource provisionBucketPolicyBesides(String logicalId, String version, StackResource... peers) {
+        when(ctx.engine().attributesOfOtherResources(anyString()))
+                .thenReturn(Arrays.stream(peers).map(StackResource::getAttributes).toList());
+        try {
+            return provisionBucketPolicy(logicalId, version);
+        } finally {
+            when(ctx.engine().attributesOfOtherResources(anyString())).thenReturn(List.of());
+        }
+    }
+
+    /**
+     * An update moves a bucket's policy to a new resource, which writes over the old resource's policy, and then
+     * fails. The old resource was not touched by the update, so the bucket has to hold its policy again.
+     */
+    @Test
+    void anUndoneBucketPolicyCreatePutsBackThePolicyAnotherResourceHadWrittenToTheBucket() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource moved = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
+
+        UndoneCreates.undo(provisioner, moved, old);
+
+        // Catches: a rollback of the new resource's create that takes the policy off the bucket altogether, as the
+        // bucket holds what the new resource wrote, so the old resource, which the update never touched, has lost
+        // the policy it wrote, a Deny in it too.
+        assertEquals("{\"Version\":\"2008-10-17\"}", held.get("b"));
+    }
+
+    @Test
+    void anUndoneBucketPolicyCreateLeavesAPolicyAnotherResourceWroteAfterIt() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource moved = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
+        StackResource later = provisionBucketPolicyBesides("LaterPolicy", "2015-01-01", moved);
+
+        UndoneCreates.undo(provisioner, moved, old, later);
+
+        // Catches: an undo that puts the old policy back over the one a third resource of the stack wrote to the
+        // bucket after the create, as the create is no longer what the bucket holds.
+        assertEquals("{\"Version\":\"2015-01-01\"}", held.get("b"));
+    }
+
+    @Test
+    void anUndoneBucketPolicyCreateThatCannotPutAPolicyBackKeepsItForARetry() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource moved = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
+        doThrow(new AwsException("AccessDenied", "nope", 403))
+                .when(s3).putBucketPolicy("b", "{\"Version\":\"2008-10-17\"}");
+
+        AwsException failure = assertThrows(AwsException.class, () -> UndoneCreates.undo(provisioner, moved, old));
+        storeBucketPolicies(held);
+        UndoneCreates.undo(provisioner, moved, old);
+
+        // Catches: an undo that forgot what the create had overwritten once one restore failed, so the retry took
+        // the policy off instead.
+        assertEquals("AccessDenied", failure.getErrorCode());
+        assertEquals("{\"Version\":\"2008-10-17\"}", held.get("b"));
+    }
+
+    @Test
+    void anUndoneBucketPolicyCreateOfABucketThatIsGoneLeavesTheDeleteToTolerateIt() {
+        bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource moved = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
+        when(s3.getBucketPolicy("b")).thenThrow(new AwsException("NoSuchBucket", "The specified bucket does not exist.", 404));
+
+        assertDoesNotThrow(() -> UndoneCreates.undo(provisioner, moved, old));
+
+        verify(s3, never()).deleteBucketPolicy("b");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFinishedUpdateDoesNotKeepWhatABucketPolicyCreateOverwrote(boolean committed) {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource moved = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
+        if (committed) {
+            provisioner.completeUpdate(moved, List.of(old));
+        } else {
+            provisioner.clearUpdate(moved);
+        }
+
+        // Catches: a resource that keeps the old policy of a finished update, which a later undo would put back over
+        // the policy the stack has now.
+        assertFalse(provisioner.undoTakeover(moved, REGION));
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+    }
+
+    /**
+     * The update that points {@code r}, a policy resource of the stack, at {@code bucket} while {@code peers}, its
+     * other policy resources, are in the stack. The dispatcher records the replacement of this type, so it is recorded here.
+     */
+    private void repointBucketPolicy(StackResource r, String bucket, String version, StackResource... peers) {
+        Map<String, String> before = new HashMap<>(r.getAttributes());
+        ProvisionContext update = new ProvisionContext(ctx.engine(), REGION, "000000000000", "my-stack",
+                r.getPhysicalId());
+        when(ctx.engine().attributesOfOtherResources(anyString()))
+                .thenReturn(Arrays.stream(peers).map(StackResource::getAttributes).toList());
+        try {
+            provisioner.provision(r, props("""
+                    {"Bucket": "%s", "PolicyDocument": {"Version": "%s"}}
+                    """.formatted(bucket, version)), update);
+            ReplacementCleanup.record(r, update, before);
+        } finally {
+            when(ctx.engine().attributesOfOtherResources(anyString())).thenReturn(List.of());
+        }
+    }
+
+    /**
+     * An update repoints a policy resource at a bucket whose policy another resource of the stack wrote, and then
+     * fails. The other resource was not touched by the update, so the bucket has to hold its policy again.
+     */
+    @Test
+    void aRolledBackBucketPolicyUpdateThatMovedItPutsBackThePolicyAnotherResourceHadWrittenToTheBucket() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource other = provisionBucketPolicy("OtherPolicy", "2008-10-17");
+        StackResource moved = provisionBucketPolicyOn("MovedPolicy", "a", "2012-10-17");
+        repointBucketPolicy(moved, "b", "2015-01-01", other);
+
+        assertFalse(provisioner.rollbackUpdate(moved, event -> { }, List.of(other)));
+
+        // Catches: a rollback of the move that takes the policy off the bucket the update moved the resource to, as
+        // the bucket holds what the update wrote, so the other resource, which the update never touched, has lost the
+        // policy it wrote, a Deny in it too.
+        assertEquals("{\"Version\":\"2008-10-17\"}", held.get("b"));
+        assertEquals("a", moved.getPhysicalId());
+    }
+
+    @Test
+    void aRolledBackBucketPolicyUpdateThatMovedItLeavesAPolicyAnotherResourceWroteAfterIt() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource other = provisionBucketPolicy("OtherPolicy", "2008-10-17");
+        StackResource moved = provisionBucketPolicyOn("MovedPolicy", "a", "2012-10-17");
+        repointBucketPolicy(moved, "b", "2015-01-01", other);
+        StackResource later = provisionBucketPolicyBesides("LaterPolicy", "2017-01-01", moved);
+
+        provisioner.rollbackUpdate(moved, event -> { }, List.of(other, later));
+
+        // Catches: a rollback that puts the other resource's policy back over the one a third resource of the stack
+        // wrote to the bucket after the update, as the update is no longer what the bucket holds.
+        assertEquals("{\"Version\":\"2017-01-01\"}", held.get("b"));
+    }
+
+    // Catches: the delete of the policy applied last that leaves the bucket of the stack's other policy without one.
+    @Test
+    void theBucketPolicyAppliedLastIsNotDeletedWhileAPeerHasOneForTheBucket() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource older = provisionBucketPolicy("OlderPolicy", "2008-10-17");
+        StackResource last = provisionBucketPolicyBesides("LastPolicy", "2012-10-17", older);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.delete(last, REGION, List.of(older)));
+
+        assertTrue(CfnExceptions.isLastAppliedPolicy(refused), refused.getMessage());
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+        provisioner.delete(older, REGION, List.of(last));
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+        provisioner.delete(last, REGION, List.of());
+        assertFalse(held.containsKey("b"));
+    }
+
+    // Catches: an update of the older policy that changes nothing in it and still writes it over the newer one.
+    @Test
+    void anUnchangedBucketPolicyIsNotWrittenOverThePolicyOfAPeer() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource older = provisionBucketPolicy("OlderPolicy", "2008-10-17");
+        StackResource last = provisionBucketPolicyBesides("LastPolicy", "2012-10-17", older);
+
+        repointBucketPolicy(older, "b", "2008-10-17", last);
+
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+        assertTrue(provisioner.rollbackUpdate(older, event -> { }, List.of(last)));
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+    }
+
+    // Catches: a rolled back update of the older policy that leaves its text on the bucket, or has the stack write its
+    // previous text, and one after which the resource claims a policy it no longer has.
+    @Test
+    void aRolledBackBucketPolicyUpdatePutsBackThePolicyAPeerHadWrittenSince() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource older = provisionBucketPolicy("OlderPolicy", "2008-10-17");
+        StackResource last = provisionBucketPolicyBesides("LastPolicy", "2012-10-17", older);
+        Map<String, String> before = Map.copyOf(older.getAttributes());
+        repointBucketPolicy(older, "b", "2015-01-01", last);
+        assertEquals("{\"Version\":\"2015-01-01\"}", held.get("b"));
+
+        assertTrue(provisioner.rollbackUpdate(older, event -> { }, List.of(last)));
+
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+        assertEquals(before, older.getAttributes());
+    }
+
+    // Catches: a rollback that takes the text the update wrote for the peer's, as the peer has the same, and so leaves
+    // it on the bucket.
+    @Test
+    void aRolledBackBucketPolicyUpdateToThePolicyOfAPeerPutsBackItsOwn() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource older = provisionBucketPolicy("OlderPolicy", "2008-10-17");
+        StackResource last = provisionBucketPolicyBesides("LastPolicy", "2012-10-17", older);
+        repointBucketPolicy(last, "b", "2008-10-17", older);
+
+        assertTrue(provisioner.rollbackUpdate(last, event -> { }, List.of(older)));
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+    }
+
+    // Catches: a policy written over that of a peer in an earlier update taken for one the rollback failed to undo, so
+    // the rollback of the peer's create takes it off.
+    @Test
+    void anUndoneBucketPolicyCreateLeavesThePolicyAPeerHadBeforeIt() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource older = provisionBucketPolicy("OlderPolicy", "2008-10-17");
+        StackResource last = provisionBucketPolicyBesides("LastPolicy", "2012-10-17", older);
+        StackResource created = provisionBucketPolicyBesides("NewPolicy", "2008-10-17", older, last);
+
+        UndoneCreates.undo(provisioner, created, older, last);
+
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+    }
+
+    // Catches: the update that moves the policy applied last failing, or taking the policy off the bucket it leaves,
+    // while a peer has one for that bucket.
+    @Test
+    void aBucketPolicyThatMovesLeavesTheBucketOfAPeerAsItIs() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource older = provisionBucketPolicy("OlderPolicy", "2008-10-17");
+        StackResource moved = provisionBucketPolicyBesides("MovedPolicy", "2012-10-17", older);
+        repointBucketPolicy(moved, "a", "2015-01-01", older);
+
+        assertTrue(provisioner.completeUpdate(moved, List.of(older)).complete());
+
+        assertEquals(Map.of("a", "{\"Version\":\"2015-01-01\"}", "b", "{\"Version\":\"2012-10-17\"}"), held);
+        provisioner.delete(older, REGION, List.of(moved));
+        assertEquals(Set.of("a"), held.keySet());
+    }
+
+    // Catches: a new policy refused for the bucket another one leaves in the same update, whose policy is still there.
+    @Test
+    void aBucketPolicyIsWrittenOverTheOneThatLeavesTheBucketInTheSameUpdate() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource moved = provisionBucketPolicy("MovedPolicy", "2008-10-17");
+        repointBucketPolicy(moved, "a", "2008-10-17");
+
+        StackResource next = provisionBucketPolicyBesides("NextPolicy", "2012-10-17", moved);
+        assertTrue(provisioner.completeUpdate(moved, List.of(next)).complete());
+
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+        held.put("b", "{\"Version\":\"2008-10-17\"}");
+        assertThrows(AwsException.class, () -> provisionBucketPolicyBesides("LaterPolicy", "2015-01-01", moved),
+                "the moved policy claims its former bucket only while the update runs");
+    }
+
+    /** A resource stored before claims were kept, and a peer stored like it, have nothing to compare: clear as always. */
+    @Test
+    void aBucketPolicyFromBeforeItsClaimsClearsItsBucketWhateverItHolds() {
+        Map<String, String> held = bucketPolicyStore();
+        held.put("b", "{\"Version\":\"2012-10-17\"}");
+        StackResource legacy = resource("Policy", "AWS::S3::BucketPolicy");
+        legacy.setPhysicalId("b");
+        StackResource legacyPeer = resource("Peer", "AWS::S3::BucketPolicy");
+        legacyPeer.setPhysicalId("b");
+
+        provisioner.delete(legacy, REGION, List.of(legacyPeer));
+
+        assertFalse(held.containsKey("b"));
+    }
+
+    @Test
+    void deletingABucketPolicyOfAVanishedBucketIsToleratedWhileAPeerClaimsIt() {
+        bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource peer = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
+        when(s3.getBucketPolicy("b")).thenThrow(new AwsException("NoSuchBucket", "The specified bucket does not exist.", 404));
+
+        assertDoesNotThrow(() -> provisioner.delete(old, REGION, List.of(peer)));
+
+        verify(s3, never()).deleteBucketPolicy("b");
+    }
+
+    /** A bucket another account owns is refused before the policy is written, and the stack reports it. */
+    @Test
+    void aBucketPolicyIsNotWrittenOnABucketAnotherAccountOwns() {
+        doThrow(methodNotAllowed()).when(s3).requireBucketOwnedByRequestAccount("b", "PutBucketPolicy");
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisionBucketPolicy("Policy", "2012-10-17"));
+
+        assertEquals("MethodNotAllowed", refused.getErrorCode());
+        verify(s3, never()).getBucketPolicy(anyString());
+        verify(s3, never()).putBucketPolicy(anyString(), anyString());
+    }
+
+    @Test
+    void aBucketPolicyIsNotClearedOnABucketAnotherAccountOwns() {
+        bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        StackResource peer = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
+        doThrow(methodNotAllowed()).when(s3).requireBucketOwnedByRequestAccount("b", "DeleteBucketPolicy");
+        clearInvocations(s3);
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.delete(old, REGION, List.of(peer)));
+
+        assertEquals("MethodNotAllowed", refused.getErrorCode());
+        verify(s3, never()).getBucketPolicy("b");
+        verify(s3, never()).deleteBucketPolicy("b");
+    }
+
+    /** The delete of a replaced policy, by its bucket's name alone, asks the same before it clears the bucket. */
+    @Test
+    void aReplacedBucketPolicyIsNotClearedOnABucketAnotherAccountOwns() {
+        doThrow(methodNotAllowed()).when(s3).requireBucketOwnedByRequestAccount("b", "DeleteBucketPolicy");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.delete("AWS::S3::BucketPolicy", "b", REGION));
+
+        assertEquals("MethodNotAllowed", refused.getErrorCode());
+        verify(s3, never()).deleteBucketPolicy("b");
+    }
+
+    @Test
+    void aBucketPolicyOfTheStacksOwnAccountIsAskedAboutBeforeItIsWrittenAndCleared() {
+        StackResource r = provisionBucketPolicy("Policy", "2012-10-17");
+
+        provisioner.delete(r, REGION);
+
+        InOrder order = inOrder(s3);
+        order.verify(s3).requireBucketOwnedByRequestAccount("b", "PutBucketPolicy");
+        order.verify(s3).putBucketPolicy(eq("b"), anyString());
+        order.verify(s3).requireBucketOwnedByRequestAccount("b", "DeleteBucketPolicy");
+        order.verify(s3).deleteBucketPolicy("b");
+    }
+
+    private static AwsException methodNotAllowed() {
+        return new AwsException("MethodNotAllowed", "The specified method is not allowed against this resource.",
+                405);
     }
 
     @Test

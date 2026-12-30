@@ -11,6 +11,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.VpcCidrBlockAssociation;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.AvailabilityZone;
 import tools.jackson.databind.JsonNode;
@@ -22,9 +24,10 @@ import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@code Fn::GetAtt} of a list attribute of a target group and of the Redshift Serverless types, through stacks
+ * {@code Fn::GetAtt} of a list attribute, as of a target group and of the Redshift Serverless types, through stacks
  * created with the AWS SDK: a custom resource receives an array, {@code Fn::Join}, {@code Fn::Select} and a list
  * property of another resource read its members, and a stack output refuses it.
  *
@@ -82,6 +85,52 @@ class CloudFormationListAttributesIntegrationTest {
 
         assertEquals(mapper.valueToTree(List.of(loadBalancer)),
                 probe.request("Update").path("ResourceProperties").path("LoadBalancerArns"));
+    }
+
+    @Test
+    void listAttributesOfANetworkReachACustomResourceAsLists() {
+        Stack created = stack.create("""
+                {"Resources": {
+                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.71.0.0/16"}},
+                  "Subnet": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Vpc"},
+                    "CidrBlock": "10.71.1.0/24", "AvailabilityZone": "us-east-1a"}},
+                  "Endpoint": {"Type": "AWS::EC2::VPCEndpoint", "Properties": {
+                    "VpcId": {"Ref": "Vpc"}, "VpcEndpointType": "Interface", "SubnetIds": [{"Ref": "Subnet"}],
+                    "ServiceName": "com.amazonaws.us-east-1.ecr.api"}},
+                  "Group": {"Type": "AWS::EC2::SecurityGroup", "Properties": {
+                    "GroupDescription": "workgroup", "VpcId": {"Ref": "Vpc"}}},
+                  "Tg": {"Type": "AWS::ElasticLoadBalancingV2::TargetGroup", "Properties": {
+                    "VpcId": {"Ref": "Vpc"}, "Protocol": "HTTP", "Port": 80}},
+                  "Ns": {"Type": "AWS::RedshiftServerless::Namespace", "Properties": {"NamespaceName": "%1$s"}},
+                  "Wg": {"Type": "AWS::RedshiftServerless::Workgroup", "Properties": {
+                    "WorkgroupName": "%1$s", "NamespaceName": {"Ref": "Ns"},
+                    "SecurityGroupIds": [{"Fn::GetAtt": ["Group", "GroupId"]}],
+                    "ConfigParameters": [{"ParameterKey": "datestyle", "ParameterValue": "ISO, MDY"}]}},
+                  "Probe": {"Type": "Custom::Probe", "Properties": {"ServiceToken": "%2$s",
+                    "SecurityGroupIds": {"Fn::GetAtt": ["Wg", "Workgroup.SecurityGroupIds"]},
+                    "ConfigParameters": {"Fn::GetAtt": ["Wg", "Workgroup.ConfigParameters"]},
+                    "CidrBlockAssociations": {"Fn::GetAtt": ["Vpc", "CidrBlockAssociations"]},
+                    "Ipv6CidrBlocks": {"Fn::GetAtt": ["Vpc", "Ipv6CidrBlocks"]},
+                    "DnsEntries": {"Fn::GetAtt": ["Endpoint", "DnsEntries"]}}}
+                }, "Outputs": {
+                  "Vpc": {"Value": {"Ref": "Vpc"}},
+                  "Group": {"Value": {"Fn::GetAtt": ["Group", "GroupId"]}},
+                  "NoBalancer": {"Value": {"Fn::Join": [",", {"Fn::GetAtt": ["Tg", "LoadBalancerArns"]}]}}
+                }}
+                """.formatted(stack.name(), SERVICE_TOKEN));
+
+        JsonNode received = probe.request("Create").path("ResourceProperties");
+        String vpcId = output(created, "Vpc");
+        List<String> associations = stack.client(Ec2Client.builder()).describeVpcs(request -> request.vpcIds(vpcId))
+                .vpcs().getFirst().cidrBlockAssociationSet().stream()
+                .map(VpcCidrBlockAssociation::associationId).toList();
+        assertEquals(mapper.valueToTree(List.of(output(created, "Group"))), received.path("SecurityGroupIds"));
+        assertEquals("ISO, MDY", received.path("ConfigParameters").path(0).path("ParameterValue").asString());
+        assertEquals(mapper.valueToTree(associations), received.path("CidrBlockAssociations"));
+        assertEquals(mapper.createArrayNode(), received.path("Ipv6CidrBlocks"));
+        assertTrue(received.path("DnsEntries").isArray(), received::toString);
+        assertEquals(3, received.path("DnsEntries").size(), received::toString);
+        assertEquals("", output(created, "NoBalancer"));
     }
 
     @Test

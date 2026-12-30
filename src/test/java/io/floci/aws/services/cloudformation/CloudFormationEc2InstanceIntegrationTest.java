@@ -5,6 +5,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,7 @@ import software.amazon.awssdk.services.ec2.model.InstanceBlockDeviceMapping;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplateBlockDeviceMappingRequest;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplateInstanceNetworkInterfaceSpecificationRequest;
 import software.amazon.awssdk.services.ec2.model.NetworkInterface;
+import software.amazon.awssdk.services.ec2.model.RequestLaunchTemplateData;
 import software.amazon.awssdk.services.ec2.model.Reservation;
 import software.amazon.awssdk.services.ec2.model.Volume;
 import software.amazon.awssdk.services.ec2.model.VolumeType;
@@ -178,7 +180,9 @@ class CloudFormationEc2InstanceIntegrationTest {
 
                 Stack cleared = CfnStackWaits.updateStack(cfn, name, template.formatted(""), "UPDATE_COMPLETE");
                 assertEquals(id, CfnStackWaits.output(cleared, "InstanceId"));
-                assertTrue(attachedVolumes(client, id).getFirst().attachments().getFirst().deleteOnTermination());
+                // A device that no longer names it keeps the one its volume has.
+                assertEquals("[]".equals(mappings),
+                        attachedVolumes(client, id).getFirst().attachments().getFirst().deleteOnTermination());
             } finally {
                 CfnStackWaits.deleteStack(cfn, name);
             }
@@ -262,6 +266,49 @@ class CloudFormationEc2InstanceIntegrationTest {
         }
     }
 
+    /** An update compares the LaunchTemplate of the two templates, not what the launch template has by then. */
+    @Test
+    void anotherLaunchTemplateVersionReplacesTheInstanceAndALatestThatMovedOnDoesNot() {
+        String name = "cfn-ec2-latest-" + Long.toString(System.nanoTime(), 36);
+        String template = """
+                {"Resources":{"Server":{"Type":"AWS::EC2::Instance","Properties":{
+                  "InstanceType":"%s","LaunchTemplate":{"LaunchTemplateName":"%s","Version":"%s"}
+                }}}, "Outputs":{"InstanceId":{"Value":{"Ref":"Server"}}}}
+                """;
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
+            client.createLaunchTemplate(r -> r.launchTemplateName(name).launchTemplateData(launchData("ami-12345678", 23)));
+            try {
+                Stack created = CfnStackWaits.createStack(cfn, name, template.formatted("t3.micro", name, "$Latest"),
+                        "CREATE_COMPLETE");
+                String id = CfnStackWaits.output(created, "InstanceId");
+                String volume = dataVolume(attachedVolumes(client, id)).volumeId();
+                client.createLaunchTemplateVersion(r -> r.launchTemplateName(name)
+                        .launchTemplateData(launchData("ami-0abcdef1234567890", 45)));
+
+                Stack kept = CfnStackWaits.updateStack(cfn, name, template.formatted("t3.small", name, "$Latest"),
+                        "UPDATE_COMPLETE");
+                assertEquals(id, CfnStackWaits.output(kept, "InstanceId"));
+                assertEquals(volume, dataVolume(attachedVolumes(client, id)).volumeId());
+
+                Stack replaced = CfnStackWaits.updateStack(cfn, name, template.formatted("t3.small", name, "2"),
+                        "UPDATE_COMPLETE");
+                String replacement = CfnStackWaits.output(replaced, "InstanceId");
+                assertNotEquals(id, replacement);
+                assertEquals(45, dataVolume(attachedVolumes(client, replacement)).size());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, name);
+                client.deleteLaunchTemplate(r -> r.launchTemplateName(name));
+            }
+        }
+    }
+
+    private static RequestLaunchTemplateData launchData(String image, int volumeSize) {
+        return RequestLaunchTemplateData.builder().imageId(image).blockDeviceMappings(
+                LaunchTemplateBlockDeviceMappingRequest.builder().deviceName("/dev/sdf")
+                        .ebs(ebs -> ebs.volumeSize(volumeSize).deleteOnTermination(true)).build()).build();
+    }
+
     @Test
     void tagUpdatesPreserveServiceOwnedInstanceAndSubnetTags() {
         String region = "ap-southeast-2";
@@ -293,8 +340,7 @@ class CloudFormationEc2InstanceIntegrationTest {
                     .when().post("/").then().statusCode(200)
                     .body(containsString("<StackStatus>CREATE_COMPLETE</StackStatus>")).extract().asString();
             List<String> ids = List.of(output(stack, "InstanceId"), output(stack, "SubnetId"));
-            Map<String, String> managed = Map.of("aws:autoscaling:groupName", "attached-group",
-                    "aws:cloudformation:stack-id", stackName, "AWS:service", "owner");
+            Map<String, String> managed = Map.of("aws:autoscaling:groupName", "attached-group", "AWS:service", "owner");
             ec2.createSystemTags(region, ids, managed.entrySet().stream()
                     .map(entry -> new Tag(entry.getKey(), entry.getValue())).toList());
 
@@ -320,7 +366,8 @@ class CloudFormationEc2InstanceIntegrationTest {
                     Map<String, String> observed = new HashMap<>();
                     ec2.describeTags(region, Map.of("resource-id", List.of(id)))
                             .forEach(tag -> observed.put(tag.get("key"), tag.get("value")));
-                    assertEquals(expected, observed);
+                    String logicalId = id.equals(ids.getFirst()) ? "Server" : "Subnet";
+                    assertEquals(expected, StackTags.besideOwn(stackName, logicalId, observed));
                 }
             }
         } finally {
@@ -478,12 +525,12 @@ class CloudFormationEc2InstanceIntegrationTest {
                 }
                 """;
         try {
-            cfn("CreateStack", stackName, template.formatted("first boot", firstProfile));
+            cfn("CreateStack", stackName, template.formatted("Zmlyc3QgYm9vdA==", firstProfile));
             String instanceId = instanceIdFrom(describeStacks(stackName, "CREATE_COMPLETE"));
             assertUserData(instanceId, "Zmlyc3QgYm9vdA==");
             assertInstanceProfile(instanceId, firstArn);
 
-            cfn("UpdateStack", stackName, template.formatted("second boot", secondProfile));
+            cfn("UpdateStack", stackName, template.formatted("c2Vjb25kIGJvb3Q=", secondProfile));
             String updateXml = describeStacks(stackName, "UPDATE_COMPLETE");
 
             // Both properties are mutable: the same instance carries the new values.
@@ -521,8 +568,9 @@ class CloudFormationEc2InstanceIntegrationTest {
                   }
                 }
                 """;
-        String withUserData = ", \"UserData\": \"first boot\"";
-        String noValue = ", \"UserData\": {\"Fn::If\": [\"Off\", {\"Ref\": \"AWS::NoValue\"}, \"first boot\"]}";
+        String withUserData = ", \"UserData\": {\"Fn::Base64\": \"first boot\"}";
+        String noValue = ", \"UserData\": {\"Fn::If\": [\"Off\", {\"Ref\": \"AWS::NoValue\"},"
+                + " {\"Fn::Base64\": \"first boot\"}]}";
         try {
             cfn("CreateStack", stackName, template.formatted(withUserData));
             String instanceId = instanceIdFrom(describeStacks(stackName, "CREATE_COMPLETE"));
@@ -548,6 +596,22 @@ class CloudFormationEc2InstanceIntegrationTest {
     }
 
     @Test
+    void userDataThatIsNotBase64FailsTheInstance() {
+        String stackName = "cfn-ec2-userdata-plain-" + Long.toString(System.nanoTime(), 36);
+        try {
+            cfn("CreateStack", stackName, """
+                    {"Resources": {"Server": {"Type": "AWS::EC2::Instance", "Properties": {
+                      "ImageId": "ami-12345678", "UserData": "#!/bin/bash\\necho first"}}}}
+                    """);
+            describeStacks(stackName, "ROLLBACK_COMPLETE");
+            assertTrue(CfnStackWaits.failedResourceReason(stackName, CFN_AUTH)
+                    .contains("UserData is not valid base64 content."));
+        } finally {
+            deleteStack(stackName);
+        }
+    }
+
+    @Test
     void userDataSetOutsideTheStackSurvivesAnUpdateThatNeverDeclaredIt() {
         String stackName = "cfn-ec2-userdata-outside-" + Long.toString(System.nanoTime(), 36);
         String template = """
@@ -567,7 +631,7 @@ class CloudFormationEc2InstanceIntegrationTest {
             cfn("CreateStack", stackName, template.formatted("t3.micro"));
             String instanceId = instanceIdFrom(describeStacks(stackName, "CREATE_COMPLETE"));
             ec2.stopInstances(REGION, List.of(instanceId));
-            ec2.modifyInstanceUserData(REGION, instanceId, "outside");
+            ec2.modifyInstanceUserData(REGION, instanceId, "outside", "b3V0c2lkZQ==");
             ec2.startInstances(REGION, List.of(instanceId));
             assertUserData(instanceId, "b3V0c2lkZQ==");
 
@@ -623,6 +687,45 @@ class CloudFormationEc2InstanceIntegrationTest {
             Stack stack = CfnStackWaits.createStack(cfn, stackName, template, "CREATE_COMPLETE");
             assertInstanceNetwork(client, stack, CfnStackWaits.output(stack, "SubnetId"),
                     List.of(CfnStackWaits.output(stack, "GroupId")));
+        } finally {
+            CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+        }
+    }
+
+    /** The launch template tags what the launch makes, the instance's own tags over those it has for the instance. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theLaunchTemplateTagsWhatTheInstancesLaunchMakes(boolean propagated) {
+        String stackName = "cfn-ec2-lt-tags-" + Long.toString(System.nanoTime(), 36);
+        String tagged = """
+                {"ResourceType":"%1$s","Tags":[{"Key":"of","Value":"%1$s"},{"Key":"kept","Value":"yes"}]}""";
+        String template = """
+                {"Resources": {
+                  "Lt": {"Type": "AWS::EC2::LaunchTemplate", "Properties": {"LaunchTemplateData": {
+                    "ImageId": "ami-12345678", "InstanceType": "t3.micro", "TagSpecifications": [%s, %s, %s]}}},
+                  "Server": {"Type": "AWS::EC2::Instance", "Properties": {
+                    "Tags": [{"Key": "of", "Value": "stack"}], "PropagateTagsToVolumeOnCreation": %s,
+                    "LaunchTemplate": {"LaunchTemplateId": {"Ref": "Lt"}, "Version": "1"}}}
+                }, "Outputs": {"InstanceId": {"Value": {"Ref": "Server"}}}}
+                """.formatted(tagged.formatted("instance"), tagged.formatted("volume"),
+                tagged.formatted("network-interface"), propagated);
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test",
+                Region.of(REGION));
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
+            String id = CfnStackWaits.output(CfnStackWaits.createStack(cfn, stackName, template, "CREATE_COMPLETE"),
+                    "InstanceId");
+            assertEquals(List.of("kept=yes", "of=stack"), client.describeInstances(r -> r.instanceIds(id))
+                    .reservations().getFirst().instances().getFirst().tags().stream()
+                    .filter(tag -> !tag.key().startsWith("aws:"))
+                    .map(tag -> tag.key() + "=" + tag.value()).sorted().toList());
+            assertEquals(List.of("kept=yes", propagated ? "of=stack" : "of=volume"), client.describeVolumes(r -> r
+                    .filters(f -> f.name("attachment.instance-id").values(id))).volumes().stream()
+                    .flatMap(volume -> volume.tags().stream()).filter(tag -> !tag.key().startsWith("aws:"))
+                    .map(tag -> tag.key() + "=" + tag.value()).sorted().toList());
+            assertEquals(List.of("kept=yes", "of=network-interface"), client.describeNetworkInterfaces(r -> r
+                    .filters(f -> f.name("attachment.instance-id").values(id))).networkInterfaces().stream()
+                    .flatMap(made -> made.tagSet().stream())
+                    .map(tag -> tag.key() + "=" + tag.value()).sorted().toList());
         } finally {
             CfnStackWaits.deleteStack(stackName, CFN_AUTH);
         }
@@ -859,19 +962,21 @@ class CloudFormationEc2InstanceIntegrationTest {
             String instanceId = CfnStackWaits.output(created, "InstanceId");
             assertInstanceProfile(instanceId, CfnStackWaits.output(created, "FirstArn"));
 
-            // A template version naming another profile gives the same instance that profile, a
-            // failed update puts it back, and a version naming none leaves the instance without one.
+            // Each version of the template launches another instance with its profile, and a failed update keeps
+            // the one there was.
             Stack changed = CfnStackWaits.updateStack(cloudFormation, stackName,
                     launchTemplateProfileStack("Second", false), "UPDATE_COMPLETE");
-            assertEquals(instanceId, CfnStackWaits.output(changed, "InstanceId"));
-            assertInstanceProfile(instanceId, CfnStackWaits.output(changed, "SecondArn"));
+            String second = CfnStackWaits.output(changed, "InstanceId");
+            assertNotEquals(instanceId, second);
+            assertInstanceProfile(second, CfnStackWaits.output(changed, "SecondArn"));
             Stack rolledBack = CfnStackWaits.updateStack(cloudFormation, stackName,
                     launchTemplateProfileStack("First", true), "UPDATE_ROLLBACK_COMPLETE");
-            assertInstanceProfile(instanceId, CfnStackWaits.output(rolledBack, "SecondArn"));
+            assertEquals(second, CfnStackWaits.output(rolledBack, "InstanceId"));
+            assertInstanceProfile(second, CfnStackWaits.output(rolledBack, "SecondArn"));
             Stack cleared = CfnStackWaits.updateStack(cloudFormation, stackName,
                     launchTemplateProfileStack(null, false), "UPDATE_COMPLETE");
-            assertEquals(instanceId, CfnStackWaits.output(cleared, "InstanceId"));
-            assertInstanceProfile(instanceId, null);
+            assertNotEquals(second, CfnStackWaits.output(cleared, "InstanceId"));
+            assertInstanceProfile(CfnStackWaits.output(cleared, "InstanceId"), null);
         } finally {
             CfnStackWaits.deleteStack(stackName, CFN_AUTH);
         }

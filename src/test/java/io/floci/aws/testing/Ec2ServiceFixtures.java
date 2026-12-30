@@ -12,11 +12,11 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.TransitGatewayVpcAttachment;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ram.RamService;
-import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 
 import java.time.Clock;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.mockito.Mockito.mock;
@@ -36,14 +36,6 @@ public final class Ec2ServiceFixtures {
 
     public static Ec2Service mockModeService() {
         return mockModeService(new InMemoryStorageFactory(ACCOUNT));
-    }
-
-    /** As {@link #mockModeService()}, its images from the real catalog, which gives each its root device. */
-    public static Ec2Service realCatalogService() {
-        Ec2ImageCatalog catalog = new Ec2ImageCatalog();
-        return new Ec2Service(mockModeConfig(), mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
-                new AmiImageResolver(catalog), catalog, new Ec2InstanceTypeCatalog(),
-                new InMemoryStorageFactory(ACCOUNT));
     }
 
     /** Over {@code storage}, for a test that builds a second service on the same stores. */
@@ -73,23 +65,6 @@ public final class Ec2ServiceFixtures {
                 storage, contexts, ramService);
     }
 
-    /** A bean as CDI hands it out, resolving to {@code bean}. */
-    @SuppressWarnings("unchecked")
-    public static <T> Instance<T> resolving(T bean) {
-        Instance<T> beans = mock(Instance.class);
-        when(beans.isResolvable()).thenReturn(true);
-        when(beans.get()).thenReturn(bean);
-        return beans;
-    }
-
-    /** A request-scoped bean as CDI hands it out outside a request: none. */
-    @SuppressWarnings("unchecked")
-    public static <T> Instance<T> outsideRequest() {
-        Instance<T> beans = mock(Instance.class);
-        when(beans.get()).thenThrow(new ContextNotActiveException());
-        return beans;
-    }
-
     /** The request-scoped {@link RequestContext} as CDI hands it out, resolving to {@code context}. */
     @SuppressWarnings("unchecked")
     public static Instance<RequestContext> requestContexts(RequestContext context) {
@@ -106,12 +81,14 @@ public final class Ec2ServiceFixtures {
                 new InMemoryStorageFactory(ACCOUNT), clock);
     }
 
-    private static EmulatorConfig mockModeConfig() {
+    /** The common mock-guest configuration, for tests using a package-private service constructor. */
+    public static EmulatorConfig mockModeConfig() {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         when(config.services()).thenReturn(services);
+        when(services.iam()).thenReturn(mock(EmulatorConfig.IamServiceConfig.class));
         when(services.ec2()).thenReturn(ec2);
         when(ec2.mock()).thenReturn(true);
         when(ec2.mockPublicAddresses()).thenReturn(EmulatorConfig.Ec2ServiceConfig.MockPublicAddresses.NONE);
@@ -135,6 +112,27 @@ public final class Ec2ServiceFixtures {
         String subnetId = service.createSubnet(region, vpcId, vpcCidr.replace(".0.0/16", ".1.0/24"), region + "a")
                 .getSubnetId();
         return service.createTransitGatewayVpcAttachment(region, gatewayId, vpcId, List.of(subnetId), null, tags);
+    }
+
+    /** Deletes the calling account's default VPC in {@code region} and makes it again; the new one's id. */
+    public static String replaceDefaultVpc(Ec2Service service, String region) {
+        deleteDefaultVpc(service, region);
+        return service.createDefaultVpc(region).getVpcId();
+    }
+
+    /** The id of the calling account's default VPC in {@code region}. */
+    public static String defaultVpc(Ec2Service service, String region) {
+        return service.describeVpcs(region, List.of(), Map.of("is-default", List.of("true"))).getFirst().getVpcId();
+    }
+
+    /** Deletes the calling account's default VPC in {@code region}, its default subnets first. */
+    public static void deleteDefaultVpc(Ec2Service service, String region) {
+        String before = defaultVpc(service, region);
+        service.describeSubnets(region, List.of(), Map.of("vpc-id", List.of(before)))
+                .forEach(subnet -> service.deleteSubnet(region, subnet.getSubnetId()));
+        service.describeInternetGateways(region, List.of(), Map.of("attachment.vpc-id", List.of(before)))
+                .forEach(gateway -> service.detachInternetGateway(region, gateway.getInternetGatewayId(), before));
+        service.deleteVpc(region, before);
     }
 
     /** Security group {@code groupId} named {@code groupName} in {@code vpcId}, with no rules. */

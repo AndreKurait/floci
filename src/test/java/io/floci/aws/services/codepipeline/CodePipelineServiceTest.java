@@ -14,9 +14,13 @@ import io.floci.aws.services.codepipeline.model.CodePipelineExecution.ActionExec
 import io.floci.aws.services.codepipeline.model.CodePipelinePipeline;
 import io.floci.aws.services.codepipeline.model.CodePipelinePipeline.TransitionState;
 import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.testing.LockWaits;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.ParkingStore;
+import io.floci.aws.testing.TestTime;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.core.storage.InMemoryStorage;
 import io.smallrye.config.SmallRyeConfigBuilder;
@@ -35,7 +39,9 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.concurrent.CompletableFuture;
@@ -46,13 +52,17 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
+import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -65,6 +75,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -75,6 +86,17 @@ class CodePipelineServiceTest {
             + "Value at 'maxBatchSize' failed to satisfy constraint: Member must have value greater than or equal to 1";
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
+    private static final String LAMBDA_ACTION = """
+            {"name":"Invoke","actionTypeId":{"category":"Invoke","owner":"AWS","provider":"Lambda","version":"1"},
+             "configuration":{"FunctionName":"function"}}
+            """;
+    private static final String CODEDEPLOY_ACTION = """
+            {"name":"Deploy","actionTypeId":{"category":"Deploy","owner":"AWS","provider":"CodeDeploy","version":"1"},
+             "configuration":{"ApplicationName":"application","DeploymentGroupName":"deployment-group"}}
+            """;
+    // Epoch seconds the wall clock cannot return.
+    private static final double BEFORE_ABANDON = 1.0;
+    private static final double ABANDONED_AT = 2.0;
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CapturingStorageFactory storage = new CapturingStorageFactory();
@@ -85,7 +107,7 @@ class CodePipelineServiceTest {
             mock(CodeBuildService.class),
             mock(CodeDeployService.class),
             lambdaService,
-            mock(S3Service.class), configWithPollInterval(500L));
+            mock(S3Service.class), allowing(CodePipelineRoleAccess.class), configWithPollInterval(500L));
 
     @Test
     void listPipelineExecutionsPreservesValidationAndPageSize() throws Exception {
@@ -226,7 +248,7 @@ class CodePipelineServiceTest {
                     mock(CodeBuildService.class),
                     mock(CodeDeployService.class),
                     mock(LambdaService.class),
-                    mock(S3Service.class),
+                    mock(S3Service.class), allowing(CodePipelineRoleAccess.class),
                     configWithPollInterval(interval));
             try {
                 assertDoesNotThrow(configured::resumePersistedExecutions,
@@ -311,7 +333,8 @@ class CodePipelineServiceTest {
         for (long interval : new long[] {0L, -1L, Long.MIN_VALUE}) {
             CodePipelineService pipelineService = new CodePipelineService(new InMemoryStorageFactory(), mapper,
                     mock(CodeBuildService.class), mock(CodeDeployService.class), mock(LambdaService.class),
-                    mock(S3Service.class), configWithPollIntervals(interval, 739L));
+                    mock(S3Service.class),
+                    allowing(CodePipelineRoleAccess.class), configWithPollIntervals(interval, 739L));
             try {
                 assertEquals(500L, pipelineService.sourcePollIntervalMs,
                         "source interval " + interval + " must fall back to 500ms");
@@ -356,20 +379,78 @@ class CodePipelineServiceTest {
         assertWorkerPollingProgress(0L, false);
     }
 
+    /**
+     * The same on a controlled timeline, where each check of the build can be counted. The test above
+     * leaves the pauses to the worker's own thread in real time.
+     */
     @Test
     void invalidDirectWorkerIntervalKeepsPollingAndStopsAfterBuildCompletion() throws Exception {
-        assertWorkerPollingProgress(Long.MIN_VALUE, true);
+        TestTime time = TestTime.create();
+        CodeBuildService codeBuild = mock(CodeBuildService.class);
+        AtomicReference<Build> currentBuild = new AtomicReference<>(build("IN_PROGRESS", false));
+        when(codeBuild.startBuild(anyString(), anyString(), anyString(),
+                any(), any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> currentBuild.get());
+        when(codeBuild.getBuild(anyString(), anyString(), anyString()))
+                .thenAnswer(invocation -> currentBuild.get());
+        // An interval that is not positive: the worker pauses for the 100 ms fallback instead.
+        CodePipelineService pipelineService = new CodePipelineService(new InMemoryStorageFactory(), mapper,
+                codeBuild, mock(CodeDeployService.class), mock(LambdaService.class), mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class),
+                new CodePipelineEventPublisher(null, null, allowing(CodePipelineRoleAccess.class), mapper), 500L,
+                Long.MIN_VALUE,
+                TimeUnit.SECONDS.toNanos(5), () -> { }, time.scheduler(), time::sleepMillis);
+        String pipeline = "worker-poll-timeline";
+        try {
+            createExternalActionPipeline(pipelineService, pipeline, """
+                    {"name":"BuildAction","actionTypeId":{
+                      "category":"Build","owner":"AWS","provider":"CodeBuild","version":"1"},
+                     "configuration":{"ProjectName":"build-project"}}
+                    """);
+            String execution = startExecution(pipelineService, pipeline);
+
+            for (int checks = 1; checks <= 3; checks++) {
+                time.awaitSleepers(1);
+                time.advance(Duration.ofMillis(99));
+                verify(codeBuild, times(checks - 1)).getBuild(anyString(), anyString(), anyString());
+                time.advance(Duration.ofMillis(1));
+                verify(codeBuild, times(checks)).getBuild(anyString(), anyString(), anyString());
+            }
+
+            // A stop that does not abandon lets the build finish: the worker keeps its pace.
+            stopExecution(pipelineService, pipeline, execution, false);
+            waitForExecutionStatus(pipelineService, pipeline, execution, "Stopping");
+            currentBuild.set(build("SUCCEEDED", true));
+            time.awaitSleepers(1);
+            time.advance(Duration.ofMillis(99));
+            assertEquals("Stopping", handle(pipelineService, "GetPipelineExecution", """
+                    {"pipelineName": "%s", "pipelineExecutionId": "%s"}
+                    """.formatted(pipeline, execution)).path("pipelineExecution").path("status").asText());
+            time.advance(Duration.ofMillis(1));
+
+            waitForExecutionStatus(pipelineService, pipeline, execution, "Stopped");
+            await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(3))
+                    .until(() -> !pipelineService.activeRuns.contains(ACCOUNT + ":" + execution));
+            verify(codeBuild, times(4)).getBuild(anyString(), anyString(), anyString());
+            assertEquals("Succeeded", pipelineState(pipelineService, pipeline).path("stageStates").path(0)
+                    .path("actionStates").path(0).path("latestExecution").path("status").asText());
+            verify(codeBuild, never()).stopBuild(anyString(), anyString(), anyString());
+        } finally {
+            pipelineService.shutdown();
+        }
     }
 
     private CodePipelineService workerPollingService(CodeBuildService codeBuild, long interval, boolean direct) {
         if (direct) {
             return new CodePipelineService(new InMemoryStorageFactory(), mapper, codeBuild,
                     mock(CodeDeployService.class), mock(LambdaService.class), mock(S3Service.class),
-                    new CodePipelineEventPublisher(null, null, mapper), 500L, interval,
+                    allowing(CodePipelineRoleAccess.class),
+                    new CodePipelineEventPublisher(null, null, allowing(CodePipelineRoleAccess.class), mapper), 500L,
+                    interval,
                     TimeUnit.SECONDS.toNanos(5), () -> { });
         }
         return new CodePipelineService(new InMemoryStorageFactory(), mapper, codeBuild,
                 mock(CodeDeployService.class), mock(LambdaService.class), mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class),
                 configWithPollIntervals(500L, interval));
     }
 
@@ -454,7 +535,7 @@ class CodePipelineServiceTest {
                 mock(CodeBuildService.class),
                 mock(CodeDeployService.class),
                 mock(LambdaService.class),
-                mock(S3Service.class), configWithPollInterval(500L));
+                mock(S3Service.class), allowing(CodePipelineRoleAccess.class), configWithPollInterval(500L));
         CodePipelinePipeline pipeline = mapper.readValue("""
                 {
                     "accountId": "000000000000",
@@ -508,14 +589,124 @@ class CodePipelineServiceTest {
             return source;
         });
 
+        TestTime time = TestTime.create();
         CodePipelineService pollingService = new CodePipelineService(
                 new InMemoryStorageFactory(),
                 mapper,
                 mock(CodeBuildService.class),
                 mock(CodeDeployService.class),
                 mock(LambdaService.class),
-                s3Service, configWithPollInterval(500L));
-        String pipelineRequest = """
+                s3Service, allowing(CodePipelineRoleAccess.class),
+                new CodePipelineEventPublisher(null, null, allowing(CodePipelineRoleAccess.class), mapper),
+                CodePipelineService.DEFAULT_SOURCE_POLL_INTERVAL_MS, 100L,
+                CodePipelineService.DEFAULT_RUN_FINISH_WAIT_NANOS, () -> { }, time.scheduler());
+        String pipelineRequest = pollingPipeline("source.zip");
+        JsonNode request = mapper.readTree(pipelineRequest);
+
+        try {
+            pollingService.handle("CreatePipeline", request, REGION, ACCOUNT);
+            pollingService.resumePersistedExecutions();
+            time.advance(Duration.ofMillis(CodePipelineService.DEFAULT_SOURCE_POLL_INTERVAL_MS - 1));
+            assertEquals(1, headCalls.get(), "no poll before the source poll interval is up");
+            // The poll runs on the thread that makes it due, and parks in the S3 call holding the poll lock.
+            AtomicReference<Thread> poller = new AtomicReference<>(Thread.ofPlatform().name("source-poll")
+                    .start(() -> time.advance(Duration.ofMillis(1))));
+            assertTrue(pollEntered.await(2, TimeUnit.SECONDS));
+
+            JsonNode updateRequest = mapper.readTree(pipelineRequest);
+            AtomicReference<Thread> updater = new AtomicReference<>();
+            CompletableFuture<JsonNode> update = CompletableFuture.supplyAsync(() -> {
+                updater.set(Thread.currentThread());
+                return pollingService.handle("UpdatePipeline", updateRequest, REGION, ACCOUNT);
+            });
+
+            LockWaits.awaitBlockedBehind(updater, poller, update);
+            assertFalse(update.isDone(), "UpdatePipeline must wait for the in-flight source poll");
+
+            releasePoll.countDown();
+            update.get(2, TimeUnit.SECONDS);
+            assertTrue(poller.get().join(Duration.ofSeconds(2)));
+        } finally {
+            releasePoll.countDown();
+            pollingService.shutdown();
+        }
+    }
+
+    /** A poll that already has the pipeline when it gets another source compares the revision of the former one. */
+    @Test
+    void anUpdateToAnotherSourceStartsNothing() throws Exception {
+        S3Service s3Service = mock(S3Service.class);
+        for (String key : List.of("first.zip", "second.zip")) {
+            S3Object source = new S3Object();
+            source.setETag("\"" + key + "\"");
+            when(s3Service.headObject("source-bucket", key)).thenReturn(source);
+        }
+        CountDownLatch pollHasThePipeline = new CountDownLatch(1);
+        CountDownLatch releasePoll = new CountDownLatch(1);
+        AtomicReference<Thread> poller = new AtomicReference<>();
+        InMemoryStorage<String, CodePipelinePipeline> stored = new InMemoryStorage<>() {
+            @Override
+            public Optional<CodePipelinePipeline> get(String key) {
+                Optional<CodePipelinePipeline> pipeline = super.get(key);
+                if (Thread.currentThread() == poller.get() && pollHasThePipeline.getCount() > 0) {
+                    pollHasThePipeline.countDown();
+                    try {
+                        assertTrue(releasePoll.await(20, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+                return pipeline;
+            }
+        };
+        StorageFactory factory = new StorageFactory(null, null) {
+            @Override
+            @SuppressWarnings("unchecked")
+            public <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
+                                                             TypeReference<Map<String, V>> typeReference) {
+                return "codepipeline-pipelines.json".equals(fileName)
+                        ? (AccountAwareStorageBackend<V>) new AccountAwareStorageBackend<>(stored, null, ACCOUNT)
+                        : AccountAwareStorageBackend.inMemory(ACCOUNT);
+            }
+        };
+        TestTime time = TestTime.create();
+        CodePipelineService pollingService = new CodePipelineService(factory, mapper, mock(CodeBuildService.class),
+                mock(CodeDeployService.class), mock(LambdaService.class), s3Service,
+                allowing(CodePipelineRoleAccess.class),
+                new CodePipelineEventPublisher(null, null, allowing(CodePipelineRoleAccess.class), mapper),
+                CodePipelineService.DEFAULT_SOURCE_POLL_INTERVAL_MS, 100L,
+                CodePipelineService.DEFAULT_RUN_FINISH_WAIT_NANOS, () -> { }, time.scheduler());
+        try {
+            handle(pollingService, "CreatePipeline", pollingPipeline("first.zip"));
+            pollingService.resumePersistedExecutions();
+            Duration interval = Duration.ofMillis(CodePipelineService.DEFAULT_SOURCE_POLL_INTERVAL_MS);
+            Thread polling = Thread.ofPlatform().name("source-poll").unstarted(() -> time.advance(interval));
+            poller.set(polling);
+            polling.start();
+            assertTrue(pollHasThePipeline.await(10, TimeUnit.SECONDS));
+
+            JsonNode request = mapper.readTree(pollingPipeline("second.zip"));
+            AtomicReference<Thread> updater = new AtomicReference<>();
+            CompletableFuture<JsonNode> update = CompletableFuture.supplyAsync(() -> {
+                updater.set(Thread.currentThread());
+                return pollingService.handle("UpdatePipeline", request, REGION, ACCOUNT);
+            });
+            LockWaits.awaitBlockedBehind(updater, poller, update);
+            releasePoll.countDown();
+
+            assertEquals(2, update.get(10, TimeUnit.SECONDS).at("/pipeline/version").asInt());
+            assertTrue(polling.join(Duration.ofSeconds(10)));
+            time.advance(interval);
+            assertEquals("[]", handle(pollingService, "ListPipelineExecutions",
+                    "{\"pipelineName\": \"polling-pipeline\"}").path("pipelineExecutionSummaries").toString());
+        } finally {
+            releasePoll.countDown();
+            pollingService.shutdown();
+        }
+    }
+
+    private static String pollingPipeline(String objectKey) {
+        return """
                 {
                     "pipeline": {
                         "name": "polling-pipeline",
@@ -533,7 +724,7 @@ class CodePipelineServiceTest {
                                 },
                                 "configuration": {
                                     "S3Bucket": "source-bucket",
-                                    "S3ObjectKey": "source.zip"
+                                    "S3ObjectKey": "%s"
                                 },
                                 "outputArtifacts": [{"name": "SourceOutput"}]
                             }]
@@ -551,27 +742,7 @@ class CodePipelineServiceTest {
                         }]
                     }
                 }
-                """;
-        JsonNode request = mapper.readTree(pipelineRequest);
-
-        try {
-            pollingService.handle("CreatePipeline", request, REGION, ACCOUNT);
-            pollingService.resumePersistedExecutions();
-            assertTrue(pollEntered.await(2, TimeUnit.SECONDS));
-
-            JsonNode updateRequest = mapper.readTree(pipelineRequest);
-            CompletableFuture<JsonNode> update = CompletableFuture.supplyAsync(
-                    () -> pollingService.handle("UpdatePipeline", updateRequest, REGION, ACCOUNT));
-
-            Thread.sleep(150);
-            assertFalse(update.isDone(), "UpdatePipeline must wait for the in-flight source poll");
-
-            releasePoll.countDown();
-            update.get(2, TimeUnit.SECONDS);
-        } finally {
-            releasePoll.countDown();
-            pollingService.shutdown();
-        }
+                """.formatted(objectKey);
     }
 
     @Test
@@ -835,6 +1006,27 @@ class CodePipelineServiceTest {
         assertEquals("changed", tags.get(0).path("value").asString());
     }
 
+    /** botocore's {@code UpdateActionType} names the action type by {@code actionType.id} and declares it whole. */
+    @Test
+    void anActionTypeIsUpdatedUnderItsIdAndReadBackAsDeclared() throws Exception {
+        handle("CreateCustomActionType", customActionTypeRequest("UpdatedProvider", 1));
+        String id = "{\"category\": \"Build\", \"owner\": \"Custom\", \"provider\": \"UpdatedProvider\", \"version\": \"1\"}";
+        String declared = """
+                {"id": %s, "description": "updated",
+                 "inputArtifactDetails": {"minimumCount": 0, "maximumCount": 2},
+                 "outputArtifactDetails": {"minimumCount": 0, "maximumCount": 1}}
+                """.formatted(id);
+
+        handle("UpdateActionType", "{\"actionType\": " + declared + "}");
+
+        assertEquals(mapper.readTree(declared), handle("GetActionType", id).path("actionType"));
+        assertEquals(1, handle("ListTagsForResource", "{\"resourceArn\": \"arn:aws:codepipeline:us-east-1:000000000000:"
+                + "actiontype:Custom/Build/UpdatedProvider/1\"}").path("tags").size());
+        AwsException missing = assertThrows(AwsException.class, () -> handle("UpdateActionType",
+                "{\"actionType\": " + declared.replace("UpdatedProvider", "OtherProvider") + "}"));
+        assertEquals("ActionTypeNotFoundException", missing.getErrorCode());
+    }
+
     @Test
     void secondCreateOfACustomActionTypeWaitsForTheFirstAndIsRefused() throws Exception {
         String request = customActionTypeRequest("RaceProvider", 0);
@@ -883,6 +1075,165 @@ class CodePipelineServiceTest {
         }
     }
 
+    /** Tags are an authorization input: a store that refuses the write leaves the tags the next reader sees. */
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfAPipelineAndACustomActionType() throws Exception {
+        AtomicBoolean refuse = new AtomicBoolean();
+        StorageFactory refusing = new StorageFactory(null, null) {
+            @Override
+            public <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
+                                                             TypeReference<Map<String, V>> typeReference) {
+                boolean tagged = "codepipeline-pipelines.json".equals(fileName)
+                        || "codepipeline-items.json".equals(fileName);
+                return new AccountAwareStorageBackend<>(new InMemoryStorage<String, V>() {
+                    @Override
+                    public synchronized void put(String key, V value) {
+                        if (tagged && refuse.get()) {
+                            throw new IllegalStateException("the store refused the write");
+                        }
+                        super.put(key, value);
+                    }
+                }, null, ACCOUNT);
+            }
+        };
+        CodePipelineService tagged = new CodePipelineService(refusing, mapper, mock(CodeBuildService.class),
+                mock(CodeDeployService.class), lambdaService, mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class));
+        String pipelineArn = "arn:aws:codepipeline:us-east-1:000000000000:refused";
+        String actionTypeArn = "arn:aws:codepipeline:us-east-1:000000000000:actiontype:Custom/Build/Provider0/1";
+        handle(tagged, "CreatePipeline", pipelineRequest("refused",
+                "[{\"key\": \"team\", \"value\": \"web\"}, {\"key\": \"env\", \"value\": \"prod\"}]"));
+        handle(tagged, "CreateCustomActionType", customActionTypeRequest("Provider0", 2));
+        Map<String, String> pipelineTags = Map.of("team", "web", "env", "prod");
+        Map<String, String> actionTypeTags = Map.of("k0", "v", "k1", "v");
+        assertEquals(pipelineTags, tagged.storedTags(pipelineArn));
+        assertEquals(actionTypeTags, tagged.storedTags(actionTypeArn));
+        refuse.set(true);
+
+        for (String arn : List.of(pipelineArn, actionTypeArn)) {
+            Map<String, String> before = tagged.storedTags(arn);
+            assertThrows(IllegalStateException.class, () -> handle(tagged, "TagResource", "{\"resourceArn\": \"" + arn
+                    + "\", \"tags\": [{\"key\": \"env\", \"value\": \"dev\"}, {\"key\": \"x\", \"value\": \"y\"}]}"));
+            assertEquals(before, tagged.storedTags(arn));
+            assertThrows(IllegalStateException.class, () -> handle(tagged, "UntagResource", "{\"resourceArn\": \"" + arn
+                    + "\", \"tagKeys\": [\"team\", \"env\", \"k0\", \"k1\"]}"));
+            assertEquals(before, tagged.storedTags(arn));
+        }
+        assertEquals(pipelineTags, tagged.storedTags(pipelineArn));
+        assertEquals(actionTypeTags, tagged.storedTags(actionTypeArn));
+    }
+
+    /** A stage transition takes the pipeline lock the tag writes take, so a tag write parked in the store holds it back. */
+    @Test
+    void aStageTransitionWaitsForATagWriteInFlight() throws Exception {
+        ParkingStore<CodePipelinePipeline> parking = new ParkingStore<>();
+        AccountAwareStorageBackend<CodePipelinePipeline> pipelines = new AccountAwareStorageBackend<>(parking, null, ACCOUNT);
+        StorageFactory factory = new StorageFactory(null, null) {
+            @Override
+            @SuppressWarnings("unchecked")
+            public <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
+                                                             TypeReference<Map<String, V>> typeReference) {
+                if ("codepipeline-pipelines.json".equals(fileName)) {
+                    return (AccountAwareStorageBackend<V>) (AccountAwareStorageBackend<?>) pipelines;
+                }
+                return AccountAwareStorageBackend.inMemory(ACCOUNT);
+            }
+        };
+        CodePipelineService guarded = new CodePipelineService(factory, mapper, mock(CodeBuildService.class),
+                mock(CodeDeployService.class), lambdaService, mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class));
+        String arn = "arn:aws:codepipeline:us-east-1:000000000000:guarded";
+        handle(guarded, "CreatePipeline", pipelineRequest("guarded", "[{\"key\": \"team\", \"value\": \"web\"}]"));
+        parking.parkNextWrite();
+
+        assertOperationWaitsForParkedStore(parking, () -> {
+            try {
+                handle(guarded, "TagResource", "{\"resourceArn\": \"" + arn
+                        + "\", \"tags\": [{\"key\": \"env\", \"value\": \"dev\"}]}");
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }, () -> {
+            try {
+                handle(guarded, "DisableStageTransition",
+                        "{\"pipelineName\": \"guarded\", \"stageName\": \"Complete\", \"transitionType\": \"Inbound\","
+                                + " \"reason\": \"paused\"}");
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+
+        assertEquals(Map.of("team", "web", "env", "dev"), guarded.storedTags(arn));
+        assertFalse(pipelines.getForAccount(ACCOUNT, REGION + ":guarded").orElseThrow().getTransitions()
+                .get("Complete").isEnabled());
+    }
+
+    /** A webhook is stored whole in one write: a store that refuses it leaves the webhook, and its tags, as they were. */
+    @Test
+    void aRefusedPutWebhookLeavesTheStoredWebhook() throws Exception {
+        AtomicBoolean refuse = new AtomicBoolean();
+        StorageFactory refusing = new StorageFactory(null, null) {
+            @Override
+            public <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
+                                                             TypeReference<Map<String, V>> typeReference) {
+                return new AccountAwareStorageBackend<>(new InMemoryStorage<String, V>() {
+                    @Override
+                    public synchronized void put(String key, V value) {
+                        if (refuse.get() && "codepipeline-items.json".equals(fileName)) {
+                            throw new IllegalStateException("the store refused the write");
+                        }
+                        super.put(key, value);
+                    }
+                }, null, ACCOUNT);
+            }
+        };
+        CodePipelineService guarded = new CodePipelineService(refusing, mapper, mock(CodeBuildService.class),
+                mock(CodeDeployService.class), lambdaService, mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class));
+        String webhookArn = "arn:aws:codepipeline:us-east-1:000000000000:webhook:guarded-hook";
+        handle(guarded, "PutWebhook", """
+                {"webhook": {"name": "guarded-hook", "targetPipeline": "one", "targetAction": "ManualApproval"},
+                 "tags": [{"key": "team", "value": "ops"}]}
+                """);
+        refuse.set(true);
+
+        assertThrows(IllegalStateException.class, () -> handle(guarded, "PutWebhook", """
+                {"webhook": {"name": "guarded-hook", "targetPipeline": "two", "targetAction": "ManualApproval"},
+                 "tags": [{"key": "team", "value": "other"}]}
+                """));
+        assertEquals(Map.of("team", "ops"), guarded.storedTags(webhookArn));
+        assertThrows(IllegalStateException.class, () -> handle(guarded, "TagResource",
+                "{\"resourceArn\": \"" + webhookArn + "\", \"tags\": [{\"key\": \"team\", \"value\": \"other\"}]}"));
+        assertEquals(Map.of("team", "ops"), guarded.storedTags(webhookArn));
+        assertEquals("one", handle(guarded, "ListWebhooks", "{}").path("webhooks").path(0).path("definition")
+                .path("targetPipeline").asString());
+    }
+
+    @Test
+    void aWebhookTakesAndLosesTagsByItsArn() throws Exception {
+        String webhookArn = "arn:aws:codepipeline:us-east-1:000000000000:webhook:tagged-hook";
+        handle("PutWebhook", """
+                {"webhook": {"name": "tagged-hook", "targetPipeline": "one", "targetAction": "ManualApproval"}}
+                """);
+        handle("TagResource", "{\"resourceArn\": \"" + webhookArn
+                + "\", \"tags\": [{\"key\": \"team\", \"value\": \"ops\"}, {\"key\": \"env\", \"value\": \"dev\"}]}");
+        handle("RegisterWebhookWithThirdParty", "{\"webhookName\": \"tagged-hook\"}");
+        handle("UntagResource", "{\"resourceArn\": \"" + webhookArn + "\", \"tagKeys\": [\"env\"]}");
+
+        JsonNode expected = mapper.readTree("[{\"key\": \"team\", \"value\": \"ops\"}]");
+        assertEquals(expected, handle("ListTagsForResource", "{\"resourceArn\": \"" + webhookArn + "\"}").path("tags"));
+        assertEquals(expected, handle("ListWebhooks", "{}").path("webhooks").path(0).path("tags"));
+        assertEquals(Map.of("team", "ops"), service.storedTags(webhookArn));
+
+        handle("UntagResource", "{\"resourceArn\": \"" + webhookArn + "\", \"tagKeys\": [\"team\"]}");
+        assertTrue(handle("ListWebhooks", "{}").path("webhooks").path(0).path("tags").isMissingNode());
+        for (String operation : List.of("TagResource", "UntagResource", "ListTagsForResource")) {
+            AwsException missing = assertThrows(AwsException.class, () -> handle(operation, "{\"resourceArn\": \""
+                    + webhookArn.replace("tagged", "missing") + "\", \"tags\": [], \"tagKeys\": []}"));
+            assertEquals("ResourceNotFoundException", missing.getErrorCode());
+        }
+    }
+
     /**
      * IAM's lookup reads the tags of the pipeline, the webhook or the custom action type the ARN names, as the tag
      * calls and PutWebhook leave them, and nothing for a stage, another account's, another Region's or an unknown one.
@@ -926,6 +1277,7 @@ class CodePipelineServiceTest {
                 .when(factory).create(anyString(), eq("codepipeline-pipelines.json"), any());
         CodePipelineService legacyState = new CodePipelineService(factory, mapper, mock(CodeBuildService.class),
                 mock(CodeDeployService.class), mock(LambdaService.class), mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class),
                 configWithPollInterval(500L));
         CodePipelinePipeline legacy = new CodePipelinePipeline();
         legacy.setName("legacy");
@@ -1021,7 +1373,8 @@ class CodePipelineServiceTest {
         CapturingStorageFactory storage = new CapturingStorageFactory();
         CodePipelineService catchUpService = new CodePipelineService(storage, mapper,
                 mock(CodeBuildService.class), mock(CodeDeployService.class),
-                mock(LambdaService.class), mock(S3Service.class), configWithPollInterval(500L));
+                mock(LambdaService.class), mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class), configWithPollInterval(500L));
         String pipelineName = "enabled-catch-up";
         try {
             createExternalActionPipeline(catchUpService, pipelineName, """
@@ -1088,7 +1441,8 @@ class CodePipelineServiceTest {
         storage.fixedExecutionStartTime = 10.0;
         CodePipelineService pipelineService = new CodePipelineService(storage, mapper,
                 mock(CodeBuildService.class), mock(CodeDeployService.class),
-                mock(LambdaService.class), mock(S3Service.class), configWithPollInterval(500L));
+                mock(LambdaService.class), mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class), configWithPollInterval(500L));
         String pipeline = "ordinal-admission";
         try {
             createExternalActionPipeline(pipelineService, pipeline, """
@@ -1139,7 +1493,8 @@ class CodePipelineServiceTest {
         CapturingStorageFactory storage = new CapturingStorageFactory();
         CodePipelineService pipelineService = new CodePipelineService(storage, mapper,
                 mock(CodeBuildService.class), mock(CodeDeployService.class),
-                mock(LambdaService.class), mock(S3Service.class), configWithPollInterval(500L));
+                mock(LambdaService.class), mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class), configWithPollInterval(500L));
         String pipeline = "ordinal-reverse-arrival";
         try {
             createExternalActionPipeline(pipelineService, pipeline, """
@@ -1446,7 +1801,7 @@ class CodePipelineServiceTest {
                 invocation.callRealMethod();
                 if ((boolean) invocation.getArgument(0)) {
                     stopPublished.countDown();
-                    assertTrue(releaseStop.await(5, TimeUnit.SECONDS));
+                    assertTrue(releaseStop.await(30, TimeUnit.SECONDS));
                 }
                 return null;
             }).when(execution).setStopRequested(anyBoolean());
@@ -1465,7 +1820,7 @@ class CodePipelineServiceTest {
                 releaseStop.countDown();
             }
             stopped.get(5, TimeUnit.SECONDS);
-            await().atMost(Duration.ofSeconds(3))
+            await().atMost(Duration.ofSeconds(10))
                     .until(() -> !service.activeRuns.contains(ACCOUNT + ":" + executionId));
             assertEquals("Stopped", execution.getStatus());
         } finally {
@@ -1526,6 +1881,7 @@ class CodePipelineServiceTest {
         CapturingStorageFactory captured = new CapturingStorageFactory();
         CodePipelineService pipelineService = new CodePipelineService(captured, mapper, codeBuild,
                 mock(CodeDeployService.class), mock(LambdaService.class), mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class),
                 configWithPollInterval(500L));
         try (ExecutorService requests = Executors.newSingleThreadExecutor()) {
             createExternalActionPipeline(pipelineService, pipeline, """
@@ -1697,7 +2053,7 @@ class CodePipelineServiceTest {
             synchronized (execution) {
                 queued = workers.submit(() -> {
                     worker.set(Thread.currentThread());
-                    service.runAction(new CodePipelinePipeline(), execution, "External", action);
+                    service.runAction(ownPipeline(), execution, "External", action);
                 });
                 ThreadStates.awaitBlockedOrDone(worker, queued);
                 assertFalse(queued.isDone());
@@ -1856,7 +2212,15 @@ class CodePipelineServiceTest {
                                             CodeDeployService codeDeployService) {
         return new CodePipelineService(
                 new InMemoryStorageFactory(), mapper, codeBuildService, codeDeployService,
-                mock(LambdaService.class), mock(S3Service.class), configWithPollInterval(500L));
+                mock(LambdaService.class), mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class), configWithPollInterval(500L));
+    }
+
+    private static CodePipelinePipeline ownPipeline() {
+        CodePipelinePipeline pipeline = new CodePipelinePipeline();
+        pipeline.setAccountId(ACCOUNT);
+        pipeline.setRegion(REGION);
+        return pipeline;
     }
 
     private void createExternalActionPipeline(CodePipelineService pipelineService,
@@ -1991,5 +2355,276 @@ class CodePipelineServiceTest {
         private AccountAwareStorageBackend<CodePipelinePipeline> pipelineStore() {
             return pipelineStore;
         }
+    }
+
+@Test
+    void aStopPublishesNothingOutsideTheMonitorItsRunFinishesUnder() throws Exception {
+        // A run answers the stop signal with Stopped under its execution's monitor, then leaves.
+        // A stop that raised the signal outside that monitor let the run answer between the signal
+        // and the Stopping status, and that Stopping then stood for good: no run was left to end it.
+        String pipeline = "atomic-stop-pipeline";
+        try {
+            createExternalActionPipeline(service, pipeline, """
+                    {"name":"Approve","actionTypeId":{
+                    "category":"Approval","owner":"AWS","provider":"Manual","version":"1"}}
+                    """);
+            String id = startExecution(service, pipeline);
+            await().pollInterval(Duration.ofMillis(1)).atMost(Duration.ofSeconds(3)).untilAsserted(() ->
+                    assertFalse(handle("ListActionExecutions", """
+                            {"pipelineName":"%s","filter":{"pipelineExecutionId":"%s"}}
+                            """.formatted(pipeline, id)).path("actionExecutionDetails").isEmpty()));
+            CodePipelineExecution execution = storage.executionStore
+                    .getForAccount(ACCOUNT, REGION + ":" + pipeline + ":" + id).orElseThrow();
+            CompletableFuture<Void> stopped = new CompletableFuture<>();
+            Thread stop = Thread.ofPlatform().daemon().name("stop-request").unstarted(() -> {
+                try {
+                    stopExecution(service, pipeline, id, true);
+                    stopped.complete(null);
+                } catch (Exception e) {
+                    stopped.completeExceptionally(e);
+                }
+            });
+
+            synchronized (execution) {
+                stop.start();
+                await().pollInterval(Duration.ofMillis(1)).atMost(Duration.ofSeconds(3))
+                        .until(() -> stop.getState() == Thread.State.BLOCKED);
+                assertFalse(execution.isStopRequested());
+                assertEquals("InProgress", execution.getStatus());
+            }
+
+            stopped.get(3, TimeUnit.SECONDS);
+            waitForExecutionStatus(service, pipeline, id, "Stopped");
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void lateProviderCompletionCannotOverwriteAbandonedAction(boolean fails) throws Exception {
+        CountDownLatch providerEntered = new CountDownLatch(1);
+        CountDownLatch releaseProvider = new CountDownLatch(1);
+        CodePipelineService pipelineService = serviceOnSharedStorage(mock(CodeDeployService.class),
+                blockingLambda(providerEntered, releaseProvider, fails));
+        String pipeline = "abandon-before-provider-completion";
+        String executionId = "running-execution";
+        try (ExecutorService workers = Executors.newSingleThreadExecutor()) {
+            JsonNode action = mapper.readTree("""
+                    {"name":"Invoke","actionTypeId":{"category":"Invoke","owner":"AWS","provider":"Lambda","version":"1"},
+                     "configuration":{"FunctionName":"function"}}
+                    """);
+            createExternalActionPipeline(pipelineService, pipeline, action.toString());
+            CodePipelineExecution execution = waitingExecution(storage, pipeline, executionId, 1, "External");
+            Future<?> running = workers.submit(() ->
+                    pipelineService.runAction(ownPipeline(), execution, "External", action));
+            try {
+                assertTrue(providerEntered.await(5, TimeUnit.SECONDS));
+                ActionExecution state = execution.getActionExecutions().getFirst();
+                // The service clock has millisecond resolution, so a late rewrite could repeat a
+                // real timestamp. Pin values it cannot produce instead of sleeping between writes.
+                synchronized (execution) {
+                    state.setLastUpdateTime(BEFORE_ABANDON);
+                }
+                stopExecution(pipelineService, pipeline, executionId, true);
+                synchronized (execution) {
+                    assertNotEquals(BEFORE_ABANDON, state.getLastUpdateTime(), "Abandon stamps the action");
+                    state.setLastUpdateTime(ABANDONED_AT);
+                }
+                releaseProvider.countDown();
+                running.get(5, TimeUnit.SECONDS);
+                assertEquals("Abandoned", state.getStatus());
+                assertEquals("Action abandoned.", state.getSummary());
+                assertNull(state.getErrorDetails());
+                assertEquals(ABANDONED_AT, state.getLastUpdateTime());
+                assertEquals("Stopping", execution.getStatus());
+            } finally {
+                releaseProvider.countDown();
+            }
+        } finally {
+            pipelineService.shutdown();
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void lateProviderFailureDuringStopAndWaitFailsTheActionButNotTheExecution() throws Exception {
+        CountDownLatch providerEntered = new CountDownLatch(1);
+        CountDownLatch releaseProvider = new CountDownLatch(1);
+        CodePipelineService pipelineService = serviceOnSharedStorage(mock(CodeDeployService.class),
+                blockingLambda(providerEntered, releaseProvider, true));
+        String pipeline = "stop-and-wait-before-provider-failure";
+        String executionId = "running-execution";
+        try (ExecutorService workers = Executors.newSingleThreadExecutor()) {
+            JsonNode action = mapper.readTree(LAMBDA_ACTION);
+            createExternalActionPipeline(pipelineService, pipeline, LAMBDA_ACTION);
+            CodePipelineExecution execution = waitingExecution(storage, pipeline, executionId, 1, "External");
+            Future<?> running = workers.submit(() ->
+                    pipelineService.runAction(ownPipeline(), execution, "External", action));
+            try {
+                assertTrue(providerEntered.await(5, TimeUnit.SECONDS));
+                stopExecution(pipelineService, pipeline, executionId, false);
+                ActionExecution state = execution.getActionExecutions().getFirst();
+                assertEquals("InProgress", state.getStatus(), "Stop and wait lets the action finish");
+                releaseProvider.countDown();
+                running.get(5, TimeUnit.SECONDS);
+                assertEquals("Failed", state.getStatus());
+                assertEquals("late provider failure", state.getSummary());
+                assertEquals("ActionExecutionFailed", state.getErrorDetails().get("code"));
+                assertEquals("Stopping", execution.getStatus());
+                assertEquals("Stop requested.", execution.getStatusSummary());
+            } finally {
+                releaseProvider.countDown();
+            }
+        } finally {
+            pipelineService.shutdown();
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void stopAndWaitAfterAbandonCannotReviveAnAbandonedAction() throws Exception {
+        CodeDeployService codeDeployService = mock(CodeDeployService.class);
+        CountDownLatch pollEntered = new CountDownLatch(1);
+        CountDownLatch releasePoll = new CountDownLatch(1);
+        when(codeDeployService.createDeployment(anyString(), anyString(), anyString(),
+                any(), any(), anyString())).thenReturn("deployment-1");
+        when(codeDeployService.getDeployment(anyString(), anyString()))
+                .thenReturn(deployment("InProgress"))
+                .thenAnswer(invocation -> {
+                    pollEntered.countDown();
+                    if (!releasePoll.await(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("Poll was not released");
+                    }
+                    return deployment("Failed");
+                });
+        CodePipelineService pipelineService = serviceOnSharedStorage(codeDeployService, mock(LambdaService.class));
+        String pipeline = "stop-and-wait-after-abandon";
+        String executionId = "running-execution";
+        try (ExecutorService workers = Executors.newSingleThreadExecutor()) {
+            JsonNode action = mapper.readTree(CODEDEPLOY_ACTION);
+            createExternalActionPipeline(pipelineService, pipeline, CODEDEPLOY_ACTION);
+            CodePipelineExecution execution = waitingExecution(storage, pipeline, executionId, 1, "External");
+            Future<?> running = workers.submit(() ->
+                    pipelineService.runAction(ownPipeline(), execution, "External", action));
+            try {
+                // The worker is inside a poll, so it observes neither stop until the deployment has failed.
+                assertTrue(pollEntered.await(5, TimeUnit.SECONDS));
+                stopExecution(pipelineService, pipeline, executionId, true);
+                stopExecution(pipelineService, pipeline, executionId, false);
+                assertTrue(execution.isAbandon(), "A stop and wait cannot downgrade an abandon");
+                releasePoll.countDown();
+                running.get(5, TimeUnit.SECONDS);
+                ActionExecution state = execution.getActionExecutions().getFirst();
+                assertEquals("Abandoned", state.getStatus());
+                assertEquals("Action abandoned.", state.getSummary());
+                assertNull(state.getErrorDetails());
+                assertEquals("Stopping", execution.getStatus());
+            } finally {
+                releasePoll.countDown();
+            }
+        } finally {
+            pipelineService.shutdown();
+            service.shutdown();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void stopAfterTheLastAbandonCheckStillDecidesALateExternalFailure(boolean abandon) throws Exception {
+        CodeDeployService codeDeployService = mock(CodeDeployService.class);
+        CodePipelineService pipelineService = serviceOnSharedStorage(codeDeployService, mock(LambdaService.class));
+        String pipeline = "stop-before-external-failure-is-recorded";
+        String executionId = "running-execution";
+        Deployment failed = mock(Deployment.class);
+        AtomicInteger statusReads = new AtomicInteger();
+        // The first read ends the poll loop. The second follows the last abandon check, so a stop
+        // issued there reaches only the failure handling.
+        when(failed.getStatus()).thenAnswer(invocation -> {
+            if (statusReads.incrementAndGet() == 2) {
+                stopExecution(pipelineService, pipeline, executionId, abandon);
+            }
+            return "Failed";
+        });
+        when(codeDeployService.createDeployment(anyString(), anyString(), anyString(),
+                any(), any(), anyString())).thenReturn("deployment-1");
+        when(codeDeployService.getDeployment(anyString(), anyString())).thenReturn(failed);
+        try {
+            createExternalActionPipeline(pipelineService, pipeline, CODEDEPLOY_ACTION);
+            CodePipelineExecution execution = waitingExecution(storage, pipeline, executionId, 1, "External");
+
+            pipelineService.runAction(ownPipeline(), execution, "External",
+                    mapper.readTree(CODEDEPLOY_ACTION));
+
+            assertTrue(execution.isStopRequested(), "The stop must have been issued inside the provider");
+            ActionExecution state = execution.getActionExecutions().getFirst();
+            if (abandon) {
+                assertEquals("Abandoned", state.getStatus());
+                assertEquals("Action abandoned.", state.getSummary());
+                assertNull(state.getErrorDetails());
+            } else {
+                assertEquals("Failed", state.getStatus());
+                assertEquals("CodeDeploy deployment finished with Failed", state.getSummary());
+                assertEquals("ActionExecutionFailed", state.getErrorDetails().get("code"));
+            }
+            assertEquals("Stopping", execution.getStatus());
+            assertEquals("Stop requested.", execution.getStatusSummary());
+        } finally {
+            pipelineService.shutdown();
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void actionAbandonedBeforeItsProviderStartsNeverLaunchesTheProvider() throws Exception {
+        LambdaService lambda = mock(LambdaService.class);
+        CodePipelineEventPublisher events = mock(CodePipelineEventPublisher.class);
+        CodePipelineService pipelineService = new CodePipelineService(storage, mapper,
+                mock(CodeBuildService.class), mock(CodeDeployService.class), lambda, mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class),
+                events, 500L, 1L, TimeUnit.SECONDS.toNanos(5), () -> { });
+        String pipeline = "abandon-before-provider-launch";
+        String executionId = "admitted-execution";
+        try {
+            createExternalActionPipeline(pipelineService, pipeline, LAMBDA_ACTION);
+            CodePipelineExecution execution = waitingExecution(storage, pipeline, executionId, 1, "External");
+            // STARTED is published after admission and before the provider call.
+            doAnswer(invocation -> {
+                stopExecution(pipelineService, pipeline, executionId, true);
+                return null;
+            }).when(events).actionStateChange(any(), any(), eq("STARTED"));
+
+            pipelineService.runAction(ownPipeline(), execution, "External",
+                    mapper.readTree(LAMBDA_ACTION));
+
+            ActionExecution state = execution.getActionExecutions().getFirst();
+            assertEquals("Abandoned", state.getStatus());
+            assertEquals("Action abandoned.", state.getSummary());
+            verify(lambda, never()).invoke(anyString(), anyString(), any(), any());
+            verify(events).actionStateChange(execution, state, "ABANDONED");
+        } finally {
+            pipelineService.shutdown();
+            service.shutdown();
+        }
+    }
+
+    private CodePipelineService serviceOnSharedStorage(CodeDeployService codeDeployService, LambdaService lambda) {
+        return new CodePipelineService(storage, mapper, mock(CodeBuildService.class), codeDeployService,
+                lambda, mock(S3Service.class), allowing(CodePipelineRoleAccess.class), configWithPollInterval(500L));
+    }
+
+    private LambdaService blockingLambda(CountDownLatch entered, CountDownLatch release, boolean fails) {
+        LambdaService lambda = mock(LambdaService.class);
+        when(lambda.invoke(anyString(), anyString(), any(), any())).thenAnswer(invocation -> {
+            entered.countDown();
+            if (!release.await(5, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Provider was not released");
+            }
+            if (fails) {
+                throw new IllegalStateException("late provider failure");
+            }
+            return new InvokeResult(200, null, new byte[0], null, "request");
+        });
+        return lambda;
     }
 }

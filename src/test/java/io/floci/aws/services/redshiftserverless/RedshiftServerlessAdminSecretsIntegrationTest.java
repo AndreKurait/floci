@@ -5,6 +5,7 @@ import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -78,8 +79,10 @@ class RedshiftServerlessAdminSecretsIntegrationTest {
                 .credentialsProvider(credentials).build();
         cleanup.register(redshift::close);
         cleanup.register(secrets::close);
-        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
-        when(runtime.generatePassword()).thenReturn(GENERATED_PASSWORD);
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> {
+            RedshiftServerlessRuntimeMocks.startWithoutDocker(mock);
+            when(mock.generatePassword()).thenReturn(GENERATED_PASSWORD);
+        });
     }
 
     @Test

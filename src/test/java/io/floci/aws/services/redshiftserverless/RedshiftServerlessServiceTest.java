@@ -4,22 +4,28 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
 import io.floci.aws.services.redshift.RedshiftAuditTarget;
 import io.floci.aws.services.redshift.TempCredential;
 import io.floci.aws.services.redshift.model.Endpoint;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessSnapshotCopyService.CopyRule;
 import io.floci.aws.services.redshiftserverless.model.ConfigParameter;
 import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.redshiftserverless.model.PricePerformanceTarget;
 import io.floci.aws.services.redshiftserverless.model.RedshiftServerlessSnapshot;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
+import io.floci.aws.testing.NamedVpcs;
 import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
+import io.floci.aws.testing.StateResets;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
@@ -47,10 +53,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
@@ -67,6 +75,7 @@ import static org.mockito.Mockito.when;
 class RedshiftServerlessServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT_ID = "123456789012";
+    private static final String OTHER_ACCOUNT_ID = "222222222222";
 
     private RedshiftServerlessService service;
     private AccountAwareStorageBackend<Namespace> store;
@@ -74,7 +83,9 @@ class RedshiftServerlessServiceTest {
     private AccountAwareStorageBackend<RedshiftServerlessSnapshot> snapshotStore;
     private RedshiftServerlessEndpoints endpoints;
     private RedshiftServerlessRuntime runtime;
+    private EmulatorConfig config;
     private int nextPort;
+    private StorageFactory storageFactory;
 
     @TempDir
     Path dumpDir;
@@ -82,7 +93,7 @@ class RedshiftServerlessServiceTest {
     @BeforeEach
     @SuppressWarnings({"unchecked", "rawtypes"})
     void setUp() {
-        StorageFactory storageFactory = mock(StorageFactory.class);
+        storageFactory = mock(StorageFactory.class);
         // A spy, not a plain in-memory backend: the in-memory store hands back the same object
         // reference a mutation already changed, so only an explicit write assertion can tell a
         // service that persists its change from one that merely mutated a shared instance. That
@@ -97,6 +108,12 @@ class RedshiftServerlessServiceTest {
         snapshotStore = spy(AccountAwareStorageBackend.inMemory(ACCOUNT_ID));
         when(storageFactory.create(eq("redshiftserverless"), eq("redshiftserverless-snapshots.json"),
                 any(TypeReference.class))).thenReturn((AccountAwareStorageBackend) snapshotStore);
+        doAnswer(invocation -> {
+            store.clear();
+            workgroupStore.clear();
+            snapshotStore.clear();
+            return null;
+        }).when(storageFactory).clearAll(anySet());
 
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn(ACCOUNT_ID);
@@ -114,11 +131,11 @@ class RedshiftServerlessServiceTest {
         when(endpoints.allocate()).thenAnswer(invocation -> new Endpoint("localhost", nextPort++));
         runtime = mock(RedshiftServerlessRuntime.class);
         doAnswer(invocation -> {
-            invocation.getArgument(6, Runnable.class).run();
+            invocation.getArgument(7, Runnable.class).run();
             return null;
-        }).when(runtime).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
+        }).when(runtime).restoreSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
         RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
-        EmulatorConfig config = mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        config = mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(dumpDir.toString());
         service = new RedshiftServerlessService(storageFactory, regionResolver, endpoints, runtime, config);
     }
@@ -246,7 +263,7 @@ class RedshiftServerlessServiceTest {
             assertTrue(release.await(10, TimeUnit.SECONDS));
             assertTrue(Files.exists(invocation.getArgument(5, Path.class)));
             return null;
-        }).when(runtime).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
+        }).when(runtime).restoreSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
             Future<?> restore = executor.submit(() -> service.restoreFromSnapshot(
@@ -746,6 +763,42 @@ class RedshiftServerlessServiceTest {
     }
 
     @Test
+    void deleteNamespaceWithAFinalSnapshotKeepsTheSnapshotAfterTheNamespaceIsGone() {
+        // Catches: a final snapshot name that is accepted and then dropped, so nothing outlives the namespace.
+        create("final-ns");
+
+        service.deleteNamespace("final-ns", REGION, null, "final-ns-last", 14);
+
+        assertThrows(AwsException.class, () -> service.getNamespace("final-ns", REGION));
+        RedshiftServerlessSnapshot kept = service.getSnapshot("final-ns-last", REGION);
+        assertEquals("final-ns", kept.getNamespaceName());
+        assertEquals("AVAILABLE", kept.getStatus());
+        assertEquals(14, kept.getRetentionPeriod());
+    }
+
+    @Test
+    void deleteNamespaceKeepsTheNamespaceWhenTheFinalSnapshotNameIsTaken() {
+        create("taken-ns");
+        service.createSnapshot("taken-snap", "taken-ns", null, null, REGION);
+
+        AwsException conflict = assertThrows(AwsException.class,
+                () -> service.deleteNamespace("taken-ns", REGION, null, "taken-snap", null));
+
+        assertEquals("ConflictException", conflict.getErrorCode());
+        assertEquals("taken-ns", service.getNamespace("taken-ns", REGION).getNamespaceName());
+    }
+
+    @Test
+    void deleteNamespaceWithABlankFinalSnapshotNameTakesNone() {
+        create("blank-final-ns");
+
+        service.deleteNamespace("blank-final-ns", REGION, null, " ", null);
+
+        assertEquals(0, service.listSnapshots("blank-final-ns", null, null, null, null, REGION, null, null)
+                .items().size());
+    }
+
+    @Test
     void listWorkgroupsIsScopedToTheRegionAndPaginates() {
         create("list-a-ns");
         create("list-b-ns");
@@ -786,7 +839,7 @@ class RedshiftServerlessServiceTest {
         create("clear-wg-ns");
         Workgroup created = createWorkgroup("clear-wg", "clear-wg-ns");
 
-        service.clear();
+        reset();
 
         assertTrue(service.listWorkgroups(REGION, null, null).items().isEmpty());
         verify(endpoints).release(created.getEndpoint());
@@ -857,6 +910,30 @@ class RedshiftServerlessServiceTest {
 
         verify(runtime).stop(ACCOUNT_ID, REGION, "persist-wg");
         verify(endpoints).release(any(Endpoint.class));
+    }
+
+    /** Another workgroup of the name would get the contents of this one at the next start. */
+    @Test
+    void theNoteOfARestoreIsTheWorkgroupsOwnAndGoesWithIt() {
+        ArgumentCaptor<RedshiftServerlessRuntime.RestoreNotes> notes =
+                ArgumentCaptor.forClass(RedshiftServerlessRuntime.RestoreNotes.class);
+        service.registerWorkgroupVpcs();
+        verify(runtime).restoreNotes(notes.capture());
+        create("note-ns");
+        createWorkgroup("note-wg", "note-ns");
+        Path first = notes.getValue().of(ACCOUNT_ID, REGION, "note-wg");
+
+        doAnswer(invocation -> {
+            assertEquals(first, notes.getValue().of(ACCOUNT_ID, REGION, "note-wg"));
+            return null;
+        }).when(runtime).forgetInterruptedRestore(ACCOUNT_ID, REGION, "note-wg");
+        service.deleteWorkgroup("note-wg", REGION);
+
+        verify(runtime).forgetInterruptedRestore(ACCOUNT_ID, REGION, "note-wg");
+        assertNull(notes.getValue().of(ACCOUNT_ID, REGION, "note-wg"));
+        createWorkgroup("note-wg", "note-ns");
+        assertNotEquals(first, notes.getValue().of(ACCOUNT_ID, REGION, "note-wg"));
+        assertNull(notes.getValue().of("999999999999", REGION, "note-wg"));
     }
 
     @Test
@@ -963,11 +1040,15 @@ class RedshiftServerlessServiceTest {
     void clearKeepsTheEndpointReservedWhenTheRuntimeCannotBeStopped() {
         create("hold-ns");
         Workgroup created = createWorkgroup("hold-wg", "hold-ns");
-        doThrow(new RuntimeException("listener still bound")).when(runtime).stop(ACCOUNT_ID, REGION, "hold-wg");
+        doThrow(new RuntimeException("listener still bound")).doNothing()
+                .when(runtime).stopForReset(ACCOUNT_ID, REGION, "hold-wg");
 
-        service.clear();
+        assertThrows(RuntimeException.class, this::reset);
 
         verify(endpoints, never()).release(created.getEndpoint());
+        assertTrue(service.findWorkgroup("hold-wg", REGION).isPresent(), "the next reset stops what is on record");
+        reset();
+        verify(endpoints).release(created.getEndpoint());
     }
 
     @Test
@@ -1051,14 +1132,31 @@ class RedshiftServerlessServiceTest {
         assertEquals("AVAILABLE", service.getWorkgroup("rec-bad-wg", REGION).getStatus());
     }
 
+    // Catches: a run in memory that removes the container of a workgroup it knows from a seed file, or a persistent one
+    // that keeps the container of a workgroup it deletes.
+    @ParameterizedTest
+    @ValueSource(strings = {"memory", "persistent"})
+    void onlyARunInMemoryNamesTheWorkgroupsItStartedWith(String mode) {
+        create("seed-ns");
+        createWorkgroup("seed-wg", "seed-ns");
+        when(config.storage().mode()).thenReturn(mode);
+
+        service.onStart(null);
+
+        verify(runtime, times("memory".equals(mode) ? 1 : 0)).seeded(ACCOUNT_ID, REGION, "seed-wg");
+    }
+
     @Test
     void clearStopsEveryRuntime() {
         create("clr-ns");
-        createWorkgroup("clr-wg", "clr-ns");
+        Workgroup created = createWorkgroup("clr-wg", "clr-ns");
+        workgroupStore.putForAccount(OTHER_ACCOUNT_ID, REGION + "::clr-wg", new Workgroup(created));
 
-        service.clear();
+        reset();
 
-        verify(runtime).stop(ACCOUNT_ID, REGION, "clr-wg");
+        verify(runtime).stopForReset(ACCOUNT_ID, REGION, "clr-wg");
+        verify(runtime).stopForReset(OTHER_ACCOUNT_ID, REGION, "clr-wg");
+        verify(runtime).stopAll();
     }
 
     @Test
@@ -1232,19 +1330,206 @@ class RedshiftServerlessServiceTest {
     }
 
     @Test
-    void clearUnregistersAuditTargetEvenWhenRuntimeStopFails() {
+    void aResetUnregistersTheAuditTargetOnceTheRuntimeIsStopped() {
         RedshiftAuditLogPublisher publisher = mock(RedshiftAuditLogPublisher.class);
         service.auditPublisher = instanceOf(publisher);
         service.createNamespace("clear-err-ns", "admin", null, null, null, null, List.of("connectionlog"),
                 Map.of(), REGION);
         Workgroup created = createWorkgroup("clear-err-wg", "clear-err-ns");
-        doThrow(new RuntimeException("stop failed")).when(runtime).stop(ACCOUNT_ID, REGION, "clear-err-wg");
+        doThrow(new RuntimeException("stop failed")).doNothing()
+                .when(runtime).stopForReset(ACCOUNT_ID, REGION, "clear-err-wg");
 
-        service.clear();
+        assertThrows(RuntimeException.class, this::reset);
+        verify(publisher, never()).unregister(any(), any());
+        reset();
 
         verify(publisher).unregister(ACCOUNT_ID, "serverless_us-east-1_clear-err-wg");
-        verify(endpoints, never()).release(created.getEndpoint());
+        verify(endpoints).release(created.getEndpoint());
         assertTrue(service.listWorkgroups(REGION, null, null).items().isEmpty());
+    }
+
+    // Catches: a container or a dump copy made during the reset, which no record names once it is over.
+    @Test
+    void nothingIsStartedOrCopiedWhileAResetRuns() {
+        workgroupWithDump("busy");
+        create("free-ns");
+        String namespaceId = service.getNamespace("busy-ns", REGION).getNamespaceId();
+        Path dumps = dumpDir.resolve("redshift-serverless-dumps").resolve(ACCOUNT_ID);
+        service.copySnapshots(Instant.now(), List.of(copyRule(namespaceId, "us-west-1")));
+        assertTrue(Files.exists(dumps.resolve("us-west-1")));
+        clearInvocations(runtime);
+        doAnswer(invocation -> {
+            AwsException refused = assertThrows(AwsException.class, () -> createWorkgroup("free-wg", "free-ns"));
+            assertEquals("ServiceUnavailable", refused.getErrorCode());
+            assertEquals(503, refused.getHttpStatus());
+            service.copySnapshots(Instant.now(), List.of(copyRule(namespaceId, "us-west-2")));
+            assertFalse(Files.exists(dumps.resolve("us-west-2")));
+            return null;
+        }).when(storageFactory).clearAll(anySet());
+
+        reset();
+
+        verify(storageFactory).clearAll(anySet());
+        verify(runtime, never()).start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any());
+        assertFalse(Files.exists(dumps));
+        create("free-ns");
+        assertEquals("127.0.0.1", createWorkgroup("free-wg", "free-ns").getRuntimeHost());
+    }
+
+    private static CopyRule copyRule(String namespaceId, String destination) {
+        return new CopyRule(ACCOUNT_ID, REGION, "busy-ns", namespaceId, destination, null, null, null);
+    }
+
+    // Catches: the closed account's database still running or its dumps still on disk, or another account's gone.
+    @Test
+    void purgingAnAccountRemovesItsWorkgroupsAndDumpsAndNothingOfAnotherAccount() throws Exception {
+        RedshiftAuditLogPublisher publisher = mock(RedshiftAuditLogPublisher.class);
+        service.auditPublisher = instanceOf(publisher);
+        Workgroup closed = workgroupWithDump("purge");
+        Path closedDump = Path.of(service.getSnapshot("purge-snap", REGION).getSqlDump());
+        Workgroup other = new Workgroup(closed);
+        workgroupStore.putForAccount(OTHER_ACCOUNT_ID, REGION + "::purge-wg", other);
+        Path otherDump = dumpDir.resolve("redshift-serverless-dumps").resolve(OTHER_ACCOUNT_ID).resolve(REGION)
+                .resolve("purge-snap.sql");
+        Files.createDirectories(otherDump.getParent());
+        Files.writeString(otherDump, "-- other");
+
+        service.purgeAccount("333333333333");
+        verify(runtime, never()).stop(any(), any(), any());
+        verify(endpoints, never()).release(any());
+        assertTrue(Files.exists(closedDump));
+
+        service.purgeAccount(ACCOUNT_ID);
+
+        verify(runtime).stop(ACCOUNT_ID, REGION, "purge-wg");
+        verify(runtime).stopAll(ACCOUNT_ID);
+        verify(publisher).unregister(ACCOUNT_ID, "serverless_us-east-1_purge-wg");
+        verify(endpoints).release(closed.getEndpoint());
+        assertFalse(Files.exists(dumpDir.resolve("redshift-serverless-dumps").resolve(ACCOUNT_ID)));
+        assertTrue(service.findWorkgroup("purge-wg", REGION).isEmpty());
+        verify(runtime, never()).stop(eq(OTHER_ACCOUNT_ID), any(), any());
+        assertSame(other, workgroupStore.getForAccount(OTHER_ACCOUNT_ID, REGION + "::purge-wg").orElseThrow());
+        assertEquals("-- other", Files.readString(otherDump));
+
+        // The sweep runs a purge again while anything of the account fails; the port may be another's by then.
+        service.purgeAccount(ACCOUNT_ID);
+        verify(endpoints, times(1)).release(any());
+    }
+
+    // Catches: an account reported as cleaned up while its database runs on, or its port handed out while still bound.
+    @Test
+    void aWorkgroupThatCannotBeStoppedFailsThePurgeAndIsStoppedByTheNext() throws Exception {
+        Workgroup stuck = workgroupWithDump("stuck");
+        Path dump = Path.of(service.getSnapshot("stuck-snap", REGION).getSqlDump());
+        IllegalStateException daemonDown = new IllegalStateException("daemon down");
+        doThrow(daemonDown).doNothing().when(runtime).stop(ACCOUNT_ID, REGION, "stuck-wg");
+
+        assertSame(daemonDown, assertThrows(IllegalStateException.class, () -> service.purgeAccount(ACCOUNT_ID)));
+        verify(endpoints, never()).release(any());
+        assertTrue(service.findWorkgroup("stuck-wg", REGION).isPresent());
+        assertFalse(Files.exists(dump), "one failure must not keep the rest");
+
+        service.purgeAccount(ACCOUNT_ID);
+        verify(endpoints).release(stuck.getEndpoint());
+        assertTrue(service.findWorkgroup("stuck-wg", REGION).isEmpty());
+    }
+
+    // Catches: a create that was under way when the account closed leaving a container nobody removes.
+    @Test
+    void aPurgeWaitsForACreateAndRefusesTheNextUntilAReset() throws Exception {
+        create("late-ns");
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch started = new CountDownLatch(1);
+        when(runtime.start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any()))
+                .thenAnswer(invocation -> {
+                    starting.countDown();
+                    assertTrue(started.await(10, TimeUnit.SECONDS));
+                    return new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432);
+                });
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<Workgroup> creating = executor.submit(() -> createWorkgroup("late-wg", "late-ns"));
+            assertTrue(starting.await(5, TimeUnit.SECONDS));
+            Future<?> purge = executor.submit(() -> service.purgeAccount(ACCOUNT_ID));
+            assertThrows(TimeoutException.class, () -> purge.get(200, TimeUnit.MILLISECONDS));
+            started.countDown();
+            creating.get(5, TimeUnit.SECONDS);
+            purge.get(5, TimeUnit.SECONDS);
+        } finally {
+            started.countDown();
+            executor.shutdownNow();
+        }
+        verify(runtime).stop(ACCOUNT_ID, REGION, "late-wg");
+        assertTrue(service.findWorkgroup("late-wg", REGION).isEmpty());
+
+        clearInvocations(runtime);
+        assertThrows(IllegalStateException.class, () -> createWorkgroup("late-wg", "late-ns"));
+        verify(runtime, never()).start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any());
+        assertTrue(service.findWorkgroup("late-wg", REGION).isEmpty());
+
+        service.clear();
+        create("late-ns");
+        assertEquals("127.0.0.1", createWorkgroup("late-wg", "late-ns").getRuntimeHost());
+    }
+
+    // Catches: a restart that brings the closed account's workgroup up again while the sweep purges it.
+    @Test
+    void aPurgeWaitsForTheRecoveryAtStartup() throws Exception {
+        create("boot-ns");
+        Workgroup workgroup = createWorkgroup("boot-wg", "boot-ns");
+        when(endpoints.restore(any(Endpoint.class))).thenAnswer(call -> call.getArgument(0));
+        CountDownLatch recovering = new CountDownLatch(1);
+        CountDownLatch recovered = new CountDownLatch(1);
+        when(runtime.start(any(), any(), any(), any(), any(), any(), any(), eq(true), any(), any()))
+                .thenAnswer(invocation -> {
+                    recovering.countDown();
+                    assertTrue(recovered.await(10, TimeUnit.SECONDS));
+                    return new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432);
+                });
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> starting = executor.submit(() -> service.onStart(null));
+            assertTrue(recovering.await(5, TimeUnit.SECONDS));
+            Future<?> purge = executor.submit(() -> service.purgeAccount(ACCOUNT_ID));
+            assertThrows(TimeoutException.class, () -> purge.get(200, TimeUnit.MILLISECONDS));
+            recovered.countDown();
+            starting.get(5, TimeUnit.SECONDS);
+            purge.get(5, TimeUnit.SECONDS);
+        } finally {
+            recovered.countDown();
+            executor.shutdownNow();
+        }
+        verify(runtime).stop(ACCOUNT_ID, REGION, "boot-wg");
+        verify(endpoints).release(workgroup.getEndpoint());
+        assertTrue(service.findWorkgroup("boot-wg", REGION).isEmpty());
+    }
+
+    // Catches: a purge that takes every account's dumps for one whose id names no directory of its own.
+    @Test
+    void aPurgeOfWhatIsNoAccountIdDeletesNoDump() throws Exception {
+        workgroupWithDump("safe");
+        Path dump = Path.of(service.getSnapshot("safe-snap", REGION).getSqlDump());
+
+        for (String id : List.of("", ".", "..", "../redshift-serverless-dumps", ACCOUNT_ID + "/" + REGION)) {
+            assertThrows(IllegalArgumentException.class, () -> service.purgeAccount(id));
+        }
+
+        assertTrue(Files.exists(dump));
+    }
+
+    private void reset() {
+        StateResets.reset(storageFactory, service);
+    }
+
+    private Workgroup workgroupWithDump(String name) {
+        create(name + "-ns");
+        Workgroup workgroup = createWorkgroup(name + "-wg", name + "-ns");
+        doAnswer(invocation -> {
+            Files.writeString(invocation.getArgument(5, Path.class), "-- dump");
+            return null;
+        }).when(runtime).takeSnapshot(any(), any(), any(), any(), any(), any());
+        service.createSnapshot(name + "-snap", name + "-ns", null, null, REGION);
+        return workgroup;
     }
 
     @SuppressWarnings("unchecked")
@@ -1315,7 +1600,7 @@ class RedshiftServerlessServiceTest {
         assertEquals("their-snap", restored.snapshot().getSnapshotName());
         assertEquals(owner, restored.snapshot().getOwnerAccount());
         verify(runtime).restoreSnapshot(eq(ACCOUNT_ID), eq(REGION), eq("shared-wg"), any(), any(), eq(ownerDump),
-                any());
+                any(), any());
     }
 
     @Test
@@ -1487,7 +1772,7 @@ class RedshiftServerlessServiceTest {
         assertTrue(Files.exists(Path.of(snapshot.getSqlDump())));
         service.restoreFromSnapshot("dump-ns", "dump-wg", "dump-snap", null, REGION);
         verify(runtime).restoreSnapshot(eq(ACCOUNT_ID), eq(REGION), eq("dump-wg"), any(), eq("dev"),
-                eq(Path.of(snapshot.getSqlDump())), any(Runnable.class));
+                eq(Path.of(snapshot.getSqlDump())), eq("admin"), any(Runnable.class));
 
         service.deleteSnapshot("dump-snap", REGION);
         assertFalse(Files.exists(Path.of(snapshot.getSqlDump())));
@@ -1507,7 +1792,7 @@ class RedshiftServerlessServiceTest {
         AwsException missing = assertThrows(AwsException.class,
                 () -> service.restoreFromSnapshot("gone-ns", "gone-wg", "gone-snap", null, REGION));
         assertEquals("InternalServerException", missing.getErrorCode());
-        verify(runtime, never()).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
+        verify(runtime, never()).restoreSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1524,7 +1809,7 @@ class RedshiftServerlessServiceTest {
 
         assertNull(snapshot.getSqlDump());
         verify(runtime, never()).takeSnapshot(any(), any(), any(), any(), any(), any());
-        verify(runtime, never()).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
+        verify(runtime, never()).restoreSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1671,5 +1956,37 @@ class RedshiftServerlessServiceTest {
                                               String trackName) {
         return new WorkgroupSettings(null, null, null, null, null, null, null, null, port, target,
                 ipAddressType, trackName);
+    }
+
+    // Catches: a private workgroup every VPC reaches, or an endpoint access whose VPC the workgroup's port refuses.
+    @Test
+    @SuppressWarnings("unchecked")
+    void aWorkgroupIsReachedInItsSubnetsVpcAndEachEndpointAccesssUnlessItIsPublic() {
+        service.vpcResources = new NamedVpcs();
+        service.registerWorkgroupVpcs();
+        ArgumentCaptor<RedshiftServerlessRuntime.WorkgroupVpcs> vpcs =
+                ArgumentCaptor.forClass(RedshiftServerlessRuntime.WorkgroupVpcs.class);
+        verify(runtime).workgroupVpcs(vpcs.capture());
+        create("placed-ns");
+        Workgroup workgroup = createWorkgroup("placed-wg", "placed-ns");
+
+        workgroup.setSubnetIds(List.of());
+        assertEquals(NamedVpcs.named(ACCOUNT_ID, REGION, NamedVpcs.DEFAULT),
+                vpcs.getValue().of(ACCOUNT_ID, REGION, "placed-wg"));
+        workgroup.setSubnetIds(List.of("subnet-1", "subnet-2"));
+        VpcResource own = NamedVpcs.named(ACCOUNT_ID, REGION, NamedVpcs.OF_ITS_SUBNETS, "subnet-1", "subnet-2");
+        assertEquals(own, vpcs.getValue().of(ACCOUNT_ID, REGION, "placed-wg"));
+
+        RedshiftServerlessEndpointAccessService access = mock(RedshiftServerlessEndpointAccessService.class);
+        when(access.subnetsLeadingTo(ACCOUNT_ID, REGION, workgroup)).thenReturn(List.of(List.of("subnet-9")));
+        service.endpointAccess = mock(Instance.class);
+        when(service.endpointAccess.get()).thenReturn(access);
+        assertEquals(own.and(NamedVpcs.named(ACCOUNT_ID, REGION, NamedVpcs.OF_ITS_SUBNETS, "subnet-9")),
+                vpcs.getValue().of(ACCOUNT_ID, REGION, "placed-wg"));
+
+        workgroup.setPubliclyAccessible(true);
+        assertNull(vpcs.getValue().of(ACCOUNT_ID, REGION, "placed-wg"));
+        assertEquals(VpcResource.UNKNOWN, vpcs.getValue().of(ACCOUNT_ID, REGION, "gone"));
+        assertEquals(VpcResource.UNKNOWN, vpcs.getValue().of("210987654321", REGION, "placed-wg"));
     }
 }

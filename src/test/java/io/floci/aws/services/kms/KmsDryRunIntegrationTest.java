@@ -161,7 +161,7 @@ class KmsDryRunIntegrationTest {
         call(action, withDryRun(body, "'maybe'"))
                 .statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo("STRING_VALUE can not be converted to an Boolean"));
+                .body("Message", equalTo("STRING_VALUE can not be converted to an Boolean"));
 
         assertEquals(before, grants());
     }
@@ -196,7 +196,7 @@ class KmsDryRunIntegrationTest {
         call("Encrypt", withDryRun("{'KeyId': '{key}', 'Plaintext': '{message}'}", value))
                 .statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo(message));
+                .body("Message", equalTo(message));
     }
 
     /** The call refuses each of these; its dry run keeps the same error, and neither changes a grant. */

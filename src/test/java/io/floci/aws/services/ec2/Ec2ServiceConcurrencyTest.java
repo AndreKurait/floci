@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.NetworkAcl;
@@ -12,6 +13,7 @@ import io.floci.aws.services.ec2.model.NetworkInterfaceAttachment;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
@@ -84,12 +86,64 @@ class Ec2ServiceConcurrencyTest {
     }
 
     @Test
+    void concurrentCreateSubnetPutsEverySubnetInTheDefaultNetworkAcl() throws Exception {
+        for (int trial = 0; trial < TRIALS; trial++) {
+            String region = "race-subnet-" + trial;
+            Ec2Service service = newService();
+            String vpcId = service.createVpc(region, "10.0.0.0/16", false).getVpcId();
+
+            Set<String> subnetIds = runRace(i ->
+                    service.createSubnet(region, vpcId, "10.0." + i + ".0/24", null).getSubnetId());
+
+            assertEquals(subnetIds, defaultAcl(service, region, vpcId).getAssociations().stream()
+                    .map(a -> a.getSubnetId()).collect(Collectors.toSet()), "trial " + trial + ": lost associations");
+        }
+    }
+
+    /** Another call may still be reading a list when this one changes the resource; changed in place, it fails that call. */
+    @Test
+    void aListThatWasReadStaysAsItWas() {
+        String region = "us-east-1";
+        Ec2Service service = newService();
+        Vpc vpc = service.createVpc(region, "10.0.0.0/16", false);
+        String vpcId = vpc.getVpcId();
+        InternetGateway gateway = service.createInternetGateway(region);
+        List<?> associations = defaultAcl(service, region, vpcId).getAssociations();
+        List<?> ranges = vpc.getCidrBlockAssociationSet();
+        List<?> attachments = gateway.getAttachments();
+
+        service.createSubnet(region, vpcId, "10.0.0.0/24", null);
+        String second = service.associateVpcCidrBlock(region, vpcId, "10.1.0.0/16").getAssociationId();
+        service.attachInternetGateway(region, gateway.getInternetGatewayId(), vpcId);
+
+        assertEquals(List.of(0, 1, 0), List.of(associations.size(), ranges.size(), attachments.size()));
+        assertEquals(1, defaultAcl(service, region, vpcId).getAssociations().size());
+        ranges = service.describeVpcs(region, List.of(vpcId), Map.of()).getFirst().getCidrBlockAssociationSet();
+        attachments = service.describeInternetGateways(region, List.of(), Map.of()).stream()
+                .filter(found -> found.getInternetGatewayId().equals(gateway.getInternetGatewayId())).findFirst()
+                .orElseThrow().getAttachments();
+        assertEquals(List.of(2, 1), List.of(ranges.size(), attachments.size()));
+
+        service.disassociateVpcCidrBlock(region, second);
+        service.detachInternetGateway(region, gateway.getInternetGatewayId(), vpcId);
+
+        assertEquals(List.of(2, 1), List.of(ranges.size(), attachments.size()));
+        assertEquals(1, service.describeVpcs(region, List.of(vpcId), Map.of()).getFirst().getCidrBlockAssociationSet().size());
+        assertEquals(0, gateway.getAttachments().size());
+    }
+
+    private static NetworkAcl defaultAcl(Ec2Service service, String region, String vpcId) {
+        return service.describeNetworkAcls(region, List.of(),
+                Map.of("vpc-id", List.of(vpcId), "default", List.of("true"))).getFirst();
+    }
+
+    @Test
     void concurrentAuthorizeIngressKeepsEveryRule() throws Exception {
         for (int trial = 0; trial < TRIALS; trial++) {
             String region = "race-sg-" + trial;
             Ec2Service service = newService();
             String vpcId = service.createVpc(region, "10.0.0.0/16", false).getVpcId();
-            String groupId = service.createSecurityGroup(region, "sg-race", "d", vpcId).getGroupId();
+            String groupId = service.createSecurityGroup(region, "race", "d", vpcId).getGroupId();
 
             runRace(i -> {
                 IpPermission perm = new IpPermission();
@@ -272,7 +326,7 @@ class Ec2ServiceConcurrencyTest {
     }
 
     /**
-     * networkInterfaceForLaunch's lookup self-heals a stale attachment whose instance it
+     * takeNetworkInterfaceForLaunch's lookup self-heals a stale attachment whose instance it
      * can't find (releaseIfHostIsGone), so an unlocked call let a second concurrent launch for
      * the same supplied interface see the first launch's just-written attachment as released,
      * before the first launch had stored its instance.
@@ -361,6 +415,7 @@ class Ec2ServiceConcurrencyTest {
                 gone.setAttachmentId("eni-attach-gone" + i);
                 gone.setInstanceId("i-0000000000000gone");
                 gone.setStatus("attached");
+                gone.setDeleteOnTermination(false);
                 eni.setAttachment(gone);
                 eni.setStatus("in-use");
                 service.deleteNetworkInterface(region, eni.getNetworkInterfaceId());
@@ -477,6 +532,7 @@ class Ec2ServiceConcurrencyTest {
         EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
         when(config.defaultAccountId()).thenReturn("000000000000");
         when(config.services()).thenReturn(services);
+        when(services.iam()).thenReturn(mock(EmulatorConfig.IamServiceConfig.class));
         when(services.ec2()).thenReturn(ec2);
         when(ec2.mock()).thenReturn(true);
         when(ec2.mockPublicAddresses()).thenReturn(EmulatorConfig.Ec2ServiceConfig.MockPublicAddresses.NONE);

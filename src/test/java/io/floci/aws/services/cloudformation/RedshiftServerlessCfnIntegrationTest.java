@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
@@ -9,6 +10,7 @@ import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -18,6 +20,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -25,8 +32,13 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 
 /**
  * Provisions an {@code AWS::RedshiftServerless::Namespace} and its
@@ -88,6 +100,61 @@ class RedshiftServerlessCfnIntegrationTest {
         }
         """.formatted(NAMESPACE, WORKGROUP);
 
+    private static final String SETTINGS_TEMPLATE = """
+        {
+          "Resources": {
+            "Ns": {
+              "Type": "AWS::RedshiftServerless::Namespace",
+              "Properties": {
+                "NamespaceName": "%s",
+                "AdminUsername": "admin",
+                "AdminUserPassword": "Secret123",
+                "SnapshotCopyConfigurations": [
+                  {"DestinationRegion": "%s", "SnapshotRetentionPeriod": %d}
+                ],
+                "NamespaceResourcePolicy": {
+                  "Version": "2012-10-17",
+                  "Statement": [{
+                    "Effect": "Allow",
+                    "Principal": {"AWS": "arn:aws:iam::123456789012:root"},
+                    "Action": "redshift:CreateInboundIntegration"
+                  }]
+                },
+                "FinalSnapshotName": "%s",
+                "FinalSnapshotRetentionPeriod": 5
+              }
+            }
+          }
+        }
+        """;
+
+    private static final String WORKGROUP_TEMPLATE = """
+        {
+          "Resources": {
+            "Wg": {
+              "Type": "AWS::RedshiftServerless::Workgroup",
+              "Properties": {"WorkgroupName": "%s", "NamespaceName": "%s"}
+            }
+          }
+        }
+        """;
+
+    private static final String RESTORE_TEMPLATE = """
+        {
+          "Resources": {
+            "Wg": {
+              "Type": "AWS::RedshiftServerless::Workgroup",
+              "Properties": {
+                "WorkgroupName": "%s",
+                "NamespaceName": "%s",
+                "BaseCapacity": %d,
+                "SnapshotName": "%s"
+              }
+            }
+          }
+        }
+        """;
+
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
@@ -109,7 +176,8 @@ class RedshiftServerlessCfnIntegrationTest {
 
     @BeforeEach
     void stubRuntime() {
-        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class,
+                RedshiftServerlessRuntimeMocks::startWithoutDocker);
     }
 
     @Test
@@ -140,6 +208,44 @@ class RedshiftServerlessCfnIntegrationTest {
         } finally {
             cloudFormation("DeleteStack", null);
             CfnStackWaits.awaitStackDeleted(STACK);
+        }
+    }
+
+    /** The password and the secret that manages it are written by one request, so they go back together. */
+    @Test
+    void theRollbackOfAPasswordEndsTheSecretThatManagesItSince() {
+        String stack = "redshift-serverless-cfn-managed-since-it";
+        String namespace = "rs-cfn-managed-since-ns";
+        String template = """
+                {"Resources": {
+                  "Ns": {"Type": "AWS::RedshiftServerless::Namespace", "Properties": {"NamespaceName": "%s",
+                    "AdminUsername": "admin", "AdminUserPassword": "%s"}},
+                  "Later": {"Type": "AWS::SQS::Queue", "DependsOn": "Ns", "Properties": {"VisibilityTimeout": %d}}}}""";
+        submit(stack, "CreateStack", template.formatted(namespace, "Secret123", 30));
+        CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE");
+        try {
+            given().contentType("application/x-www-form-urlencoded").header("Authorization", CFN_AUTH)
+                    .formParam("Action", "UpdateStack").formParam("StackName", stack)
+                    .formParam("TemplateBody", template.formatted(namespace, "Changed123", 99999))
+                    .formParam("DisableRollback", "true")
+                    .when().post("/").then().statusCode(200);
+            CfnStackWaits.awaitStatus(stack, "UPDATE_FAILED");
+            assertEquals("Changed123", serverless.getNamespace(namespace, "us-east-1").getAdminUserPassword());
+            call("UpdateNamespace", "{\"namespaceName\":\"" + namespace + "\",\"manageAdminPassword\":true}")
+                    .statusCode(200);
+            String secret = serverless.getNamespace(namespace, "us-east-1").getAdminPasswordSecretArn();
+            assertEquals(secret, secrets.describeSecret(secret, "us-east-1").getArn());
+
+            submit(stack, "RollbackStack", null);
+            CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE");
+
+            Namespace restored = serverless.getNamespace(namespace, "us-east-1");
+            assertEquals("Secret123", restored.getAdminUserPassword());
+            assertNull(restored.getAdminPasswordSecretArn());
+            assertThrows(AwsException.class, () -> secrets.describeSecret(secret, "us-east-1"));
+        } finally {
+            submit(stack, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(stack);
         }
     }
 
@@ -191,6 +297,136 @@ class RedshiftServerlessCfnIntegrationTest {
         // The workgroup is deleted before the namespace, which would otherwise be refused.
         call("GetWorkgroup", "{\"workgroupName\":\"" + WORKGROUP + "\"}").statusCode(400);
         call("GetNamespace", "{\"namespaceName\":\"" + NAMESPACE + "\"}").statusCode(400);
+    }
+
+    @Test
+    void aNamespaceStackAppliesItsCopyConfigurationPolicyAndFinalSnapshot() {
+        // Catches: SnapshotCopyConfigurations, NamespaceResourcePolicy and FinalSnapshotName accepted by the stack
+        // and never reaching the namespace.
+        String stack = "redshift-serverless-cfn-settings-it";
+        String namespace = "rs-cfn-settings-ns";
+        String finalSnapshot = "rs-cfn-settings-final";
+        String template = SETTINGS_TEMPLATE.formatted(namespace, "us-west-2", 7, finalSnapshot);
+        submit(stack, "CreateStack", template);
+        CfnStackWaits.StackState created = CfnStackWaits.awaitTerminal(stack, CFN_AUTH);
+        assertEquals("CREATE_COMPLETE", created.status(), created.reason());
+
+        call("ListSnapshotCopyConfigurations", "{\"namespaceName\":\"" + namespace + "\"}")
+                .statusCode(200)
+                .body("snapshotCopyConfigurations.size()", equalTo(1))
+                .body("snapshotCopyConfigurations[0].destinationRegion", equalTo("us-west-2"))
+                .body("snapshotCopyConfigurations[0].snapshotRetentionPeriod", equalTo(7));
+        assertTrue(serverless.getNamespace(namespace, "us-east-1").getResourcePolicy()
+                .contains("redshift:CreateInboundIntegration"));
+
+        submit(stack, "UpdateStack", SETTINGS_TEMPLATE.formatted(namespace, "eu-west-1", 3, finalSnapshot));
+        CfnStackWaits.StackState updated = CfnStackWaits.awaitTerminal(stack, CFN_AUTH);
+        assertEquals("UPDATE_COMPLETE", updated.status(), updated.reason());
+        call("ListSnapshotCopyConfigurations", "{\"namespaceName\":\"" + namespace + "\"}")
+                .statusCode(200)
+                .body("snapshotCopyConfigurations.size()", equalTo(1))
+                .body("snapshotCopyConfigurations[0].destinationRegion", equalTo("eu-west-1"))
+                .body("snapshotCopyConfigurations[0].snapshotRetentionPeriod", equalTo(3));
+
+        submit(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+        call("GetNamespace", "{\"namespaceName\":\"" + namespace + "\"}").statusCode(400);
+        call("GetSnapshot", "{\"snapshotName\":\"" + finalSnapshot + "\"}")
+                .statusCode(200)
+                .body("snapshot.namespaceName", equalTo(namespace));
+        call("DeleteSnapshot", "{\"snapshotName\":\"" + finalSnapshot + "\"}").statusCode(200);
+    }
+
+    @Test
+    void theStacksOfANamespaceAndItsWorkgroupEndInEitherOrderAndTheFinalSnapshotHasTheData() throws IOException {
+        String namespace = "rs-cfn-data-ns";
+        String finalSnapshot = "rs-cfn-data-final";
+        List<Path> saved = new ArrayList<>();
+        doAnswer(call -> {
+            Path data = call.getArgument(5);
+            saved.add(data);
+            Files.createDirectories(data.getParent());
+            return Files.writeString(data, "CREATE TABLE people (id int);");
+        }).when(runtime).saveDatabase(any(), any(), any(), any(), any(), any());
+        submit("rs-cfn-data-ns-it", "CreateStack", SETTINGS_TEMPLATE.formatted(namespace, "us-west-2", 7,
+                finalSnapshot));
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal("rs-cfn-data-ns-it", CFN_AUTH).status());
+        submit("rs-cfn-data-wg-it", "CreateStack", WORKGROUP_TEMPLATE.formatted("rs-cfn-data-wg", namespace));
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal("rs-cfn-data-wg-it", CFN_AUTH).status());
+
+        submit("rs-cfn-data-ns-it", "DeleteStack", null);
+        assertEquals("DELETE_FAILED", CfnStackWaits.awaitTerminal("rs-cfn-data-ns-it", CFN_AUTH).status());
+        submit("rs-cfn-data-wg-it", "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted("rs-cfn-data-wg-it");
+        assertTrue(Files.exists(saved.getFirst()));
+        submit("rs-cfn-data-ns-it", "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted("rs-cfn-data-ns-it");
+        assertFalse(Files.exists(saved.getFirst()));
+
+        Path dump = Path.of(serverless.getSnapshot(finalSnapshot, "us-east-1").getSqlDump());
+        assertEquals("CREATE TABLE people (id int);", Files.readString(dump));
+        call("DeleteSnapshot", "{\"snapshotName\":\"" + finalSnapshot + "\"}").statusCode(200);
+        assertFalse(Files.exists(dump));
+    }
+
+    @Test
+    void aWorkgroupStackRestoresItsNamespaceFromItsSnapshotOnlyWhenTheSnapshotChanges() {
+        // Catches: SnapshotName accepted by the stack and never restored, or restored again by every update.
+        String stack = "redshift-serverless-cfn-restore-it";
+        String namespace = "rs-cfn-restore-ns";
+        String workgroup = "rs-cfn-restore-wg";
+        String first = "rs-cfn-restore-first";
+        String second = "rs-cfn-restore-second";
+        call("CreateNamespace", "{\"namespaceName\":\"" + namespace
+                + "\",\"adminUsername\":\"original-admin\",\"adminUserPassword\":\"Secret123\"}").statusCode(200);
+        try {
+            call("CreateSnapshot", "{\"namespaceName\":\"" + namespace + "\",\"snapshotName\":\"" + first + "\"}")
+                    .statusCode(200);
+            renameAdmin(namespace, "second-admin");
+            call("CreateSnapshot", "{\"namespaceName\":\"" + namespace + "\",\"snapshotName\":\"" + second + "\"}")
+                    .statusCode(200);
+            renameAdmin(namespace, "changed-admin");
+
+            submit(stack, "CreateStack", RESTORE_TEMPLATE.formatted(workgroup, namespace, 32, first));
+            CfnStackWaits.StackState created = CfnStackWaits.awaitTerminal(stack, CFN_AUTH);
+            assertEquals("CREATE_COMPLETE", created.status(), created.reason());
+            assertEquals("original-admin", serverless.getNamespace(namespace, "us-east-1").getAdminUsername());
+
+            renameAdmin(namespace, "changed-again");
+            submit(stack, "UpdateStack", RESTORE_TEMPLATE.formatted(workgroup, namespace, 64, first));
+            CfnStackWaits.StackState unchanged = CfnStackWaits.awaitTerminal(stack, CFN_AUTH);
+            assertEquals("UPDATE_COMPLETE", unchanged.status(), unchanged.reason());
+            assertEquals("changed-again", serverless.getNamespace(namespace, "us-east-1").getAdminUsername());
+
+            submit(stack, "UpdateStack", RESTORE_TEMPLATE.formatted(workgroup, namespace, 64, second));
+            CfnStackWaits.StackState changed = CfnStackWaits.awaitTerminal(stack, CFN_AUTH);
+            assertEquals("UPDATE_COMPLETE", changed.status(), changed.reason());
+            assertEquals("second-admin", serverless.getNamespace(namespace, "us-east-1").getAdminUsername());
+        } finally {
+            submit(stack, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(stack);
+            call("DeleteSnapshot", "{\"snapshotName\":\"" + first + "\"}");
+            call("DeleteSnapshot", "{\"snapshotName\":\"" + second + "\"}");
+            call("DeleteNamespace", "{\"namespaceName\":\"" + namespace + "\"}");
+        }
+        call("GetWorkgroup", "{\"workgroupName\":\"" + workgroup + "\"}").statusCode(400);
+    }
+
+    private static void renameAdmin(String namespace, String adminUsername) {
+        call("UpdateNamespace", "{\"namespaceName\":\"" + namespace + "\",\"adminUsername\":\""
+                + adminUsername + "\",\"adminUserPassword\":\"Changed123\"}").statusCode(200);
+    }
+
+    private static void submit(String stack, String action, String template) {
+        RequestSpecification request = given()
+                .contentType("application/x-www-form-urlencoded")
+                .header("Authorization", CFN_AUTH)
+                .formParam("Action", action)
+                .formParam("StackName", stack);
+        if (template != null) {
+            request.formParam("TemplateBody", template);
+        }
+        request.when().post("/").then().statusCode(200);
     }
 
     private static void cloudFormation(String action, String capacity) {

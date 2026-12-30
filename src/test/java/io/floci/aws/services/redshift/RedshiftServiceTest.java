@@ -11,6 +11,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.docker.ContainerRejectedException;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -29,6 +30,7 @@ import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.ClusterParameterGroup;
 import io.floci.aws.services.redshift.model.ClusterSubnetGroup;
 import io.floci.aws.services.redshift.model.Endpoint;
+import io.floci.aws.services.redshift.model.EndpointAccess;
 import io.floci.aws.services.redshift.model.Integration;
 import io.floci.aws.services.redshift.model.Parameter;
 import io.floci.aws.services.redshift.model.Snapshot;
@@ -40,6 +42,7 @@ import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.aws.testing.NamedVpcs;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.core.docker.DockerHostResolver;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -56,6 +59,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -77,6 +81,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
@@ -90,6 +95,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 
 class RedshiftServiceTest {
 
@@ -349,6 +355,39 @@ class RedshiftServiceTest {
         assertTrue(service.reserveProxyPort(7107));
     }
 
+    /** Its data may be a part of what the snapshot holds. */
+    @ParameterizedTest
+    @ValueSource(strings = {"creating", "failed"})
+    void anUnfinishedClusterCannotRebootOrCreateSnapshot(String state) {
+        Cluster cluster = lifecycleCluster(state);
+
+        assertEquals("InvalidClusterState", assertThrows(AwsException.class,
+                () -> service.rebootCluster("warehouse")).getErrorCode());
+        assertEquals("InvalidClusterState", assertThrows(AwsException.class,
+                () -> service.createSnapshot("half-backup", "warehouse")).getErrorCode());
+
+        assertEquals(state, cluster.getClusterStatus());
+        verifyNoInteractions(cm, proxyManager);
+    }
+
+    @Test
+    void aCreationThatAStopInterruptedIsFailedAfterTheStart() {
+        Cluster cluster = lifecycleCluster("creating");
+        AccountAwareStorageBackend.AccountEntry<Cluster> entry =
+                new AccountAwareStorageBackend.AccountEntry<>("111111111111", "warehouse", cluster);
+        when(clusterBackend.scanAllAccountEntries(any())).thenReturn(List.of(entry));
+        when(clusterBackend.getForAccount("111111111111", "warehouse")).thenReturn(Optional.of(cluster));
+
+        service.onStart(null);
+
+        assertEquals("failed", cluster.getClusterStatus());
+        verify(clusterBackend).putForAccount("111111111111", "warehouse", cluster);
+        verifyNoInteractions(cm, proxyManager);
+        service.deleteCluster("warehouse");
+        verify(cm).stop("111111111111", "warehouse");
+        verify(clusterBackend).delete("warehouse");
+    }
+
     @Test
     void pausedClusterCannotRebootOrCreateSnapshot() {
         lifecycleCluster("paused");
@@ -359,6 +398,148 @@ class RedshiftServiceTest {
         assertEquals("InvalidClusterState", assertThrows(AwsException.class,
                 () -> service.modifyCluster("warehouse", null, null, "Changed123", null, null)).getErrorCode());
         verifyNoInteractions(cm);
+    }
+
+    @Test
+    void applyClusterSettingsStoresWhatIsGivenAndLeavesTheRestOfTheCluster() {
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setPreferredMaintenanceWindow("mon:01:00-mon:01:30");
+        cluster.setAllowVersionUpgrade(false);
+
+        Cluster stored = service.applyClusterSettings("warehouse", new RedshiftClusterSettings(null,
+                "alias/data", "sun:03:00-sun:03:30", null, Boolean.TRUE, "us-east-1b", Boolean.TRUE, "trailing", null,
+                null, null));
+
+        // Catches: a setting that was not named overwritten with null, or one that was named left unstored.
+        assertEquals("trailing", stored.getMaintenanceTrackName());
+        assertEquals("alias/data", stored.getKmsKeyId());
+        assertEquals(Boolean.TRUE, stored.getEncrypted());
+        assertEquals("sun:03:00-sun:03:30", stored.getPreferredMaintenanceWindow());
+        assertEquals(Boolean.FALSE, stored.getAllowVersionUpgrade());
+        assertEquals(Boolean.TRUE, stored.getEnhancedVpcRouting());
+        assertEquals("us-east-1b", stored.getAvailabilityZone());
+        assertEquals(Boolean.TRUE, stored.getAvailabilityZoneRelocation());
+        assertEquals("admin", stored.getMasterUsername());
+        verify(clusterBackend).put("warehouse", cluster);
+    }
+
+    @Test
+    void applyClusterSettingsRefusesAPausedClusterAndAnUnknownOne() {
+        lifecycleCluster("paused");
+        RedshiftClusterSettings settings = new RedshiftClusterSettings(null, null, null, null, Boolean.TRUE, null,
+                null, null, null, null, null);
+
+        assertEquals("InvalidClusterState", assertThrows(AwsException.class,
+                () -> service.applyClusterSettings("warehouse", settings)).getErrorCode());
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> service.applyClusterSettings("missing", settings)).getErrorCode());
+    }
+
+    @Test
+    void clusterSettingsRefuseAWindowThatIsMalformedOrTooShort() {
+        // Catches: a window that AWS would refuse stored and later reported back as the cluster's.
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class, () -> new RedshiftClusterSettings(null,
+                null, "sun:03:00", null, null, null, null, null, null, null, null)).getErrorCode());
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class, () -> new RedshiftClusterSettings(null,
+                null, "sun:03:00-sun:03:20", null, null, null, null, null, null, null, null)).getErrorCode());
+        assertEquals("sat:23:45-sun:00:15", new RedshiftClusterSettings(null, null, "Sat:23:45-Sun:00:15", null,
+                null, null, null, null, null, null, null).preferredMaintenanceWindow());
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class, () -> new RedshiftClusterSettings(
+                Boolean.FALSE, "alias/data", null, null, null, null, null, null, null, null, null)).getErrorCode());
+    }
+
+    @Test
+    void aMaintenanceTrackIsCurrentUntilOneIsStoredAndAnUnknownTrackIsRefused() {
+        Cluster cluster = lifecycleCluster("available");
+
+        // Catches: a cluster no request put on a track described without one, or a track nothing offers accepted.
+        assertEquals("current", cluster.getMaintenanceTrackName());
+        AwsException refused = assertThrows(AwsException.class, () -> new RedshiftClusterSettings(null, null, null,
+                null, null, null, null, "nosuch", null, null, null));
+        assertEquals("InvalidClusterTrack", refused.getErrorCode());
+        assertEquals("Invalid cluster track: nosuch.", refused.getMessage());
+        assertTrue(new RedshiftClusterSettings(null, null, null, null, null, null, null, " ", null, null, null).isEmpty());
+
+        service.applyClusterSettings("warehouse", new RedshiftClusterSettings(null, null, null, null, null, null,
+                null, "trailing", null, null, null));
+        assertEquals("trailing", cluster.getMaintenanceTrackName());
+        service.applyClusterSettings("warehouse", new RedshiftClusterSettings(null, null, null, null, Boolean.TRUE,
+                null, null, null, null, null, null));
+        assertEquals("trailing", cluster.getMaintenanceTrackName());
+    }
+
+    @Test
+    void aClusterHasOneNodeUntilACountIsStoredAndTheCountIsKept() {
+        Cluster cluster = lifecycleCluster("available");
+
+        // Catches: a cluster no request gave a count described without one, or a stored count not reported back.
+        assertEquals(1, cluster.getNumberOfNodes());
+        service.applyClusterSettings("warehouse", new RedshiftClusterSettings(null, null, null, null, null, null,
+                null, null, "multi-node", 3, null));
+        assertEquals(3, cluster.getNumberOfNodes());
+        service.applyClusterSettings("warehouse", new RedshiftClusterSettings(null, null, null, null, Boolean.TRUE,
+                null, null, null, null, null, null));
+        assertEquals(3, cluster.getNumberOfNodes());
+        service.modifyCluster("warehouse", null, 5, null, null, null);
+        assertEquals(5, cluster.getNumberOfNodes());
+        service.modifyCluster("warehouse", "ra3.large", null, null, null, null);
+        assertEquals(5, cluster.getNumberOfNodes());
+    }
+
+    @Test
+    void aClusterRunsVersionOneUntilAVersionIsStoredAndTheVersionIsKept() {
+        Cluster cluster = lifecycleCluster("available");
+
+        // Catches: a cluster described without the version AWS reports, or a stored version lost by a later setting.
+        assertEquals("1.0", cluster.getClusterVersion());
+        assertTrue(new RedshiftClusterSettings(null, null, null, null, null, null, null, null, null, null, " ")
+                .isEmpty());
+        RedshiftClusterSettings given = new RedshiftClusterSettings(null, null, null, null, null, null, null, null,
+                null, null, "1.1");
+        assertEquals("1.1", given.clusterVersion());
+        service.applyClusterSettings("warehouse", given);
+        assertEquals("1.1", cluster.getClusterVersion());
+        service.applyClusterSettings("warehouse", new RedshiftClusterSettings(null, null, null, null, Boolean.TRUE,
+                null, null, null, null, null, null));
+        assertEquals("1.1", cluster.getClusterVersion());
+    }
+
+    @Test
+    void aClusterTypeIsWeighedAgainstTheNodeCountAsAwsDoesAndKeptNowhere() {
+        assertRefusedAs("Number of nodes must be 1 or not be supplied for cluster type single-node.",
+                "single-node", 2);
+        assertRefusedAs("Number of nodes for cluster type multi-node must be greater than or equal to 2.",
+                "multi-node", 1);
+        assertRefusedAs("Number of nodes must be supplied for cluster type multi-node and must be greater than or "
+                + "equal to 2.", "multi-node", null);
+        assertRefusedAs("Invalid cluster type. Cluster type can be one of multi-node or single-node", "dense", 2);
+
+        // Catches: a shape AWS accepts refused, or a type kept as if Redshift reported it.
+        assertTrue(new RedshiftClusterSettings(null, null, null, null, null, null, null, null, "single-node", null, null)
+                .isEmpty());
+        assertEquals(1, new RedshiftClusterSettings(null, null, null, null, null, null, null, null, "single-node", 1, null)
+                .numberOfNodes());
+        assertEquals(2, new RedshiftClusterSettings(null, null, null, null, null, null, null, null, "multi-node", 2, null)
+                .numberOfNodes());
+        assertTrue(new RedshiftClusterSettings(null, null, null, null, null, null, null, null, " ", null, null).isEmpty());
+    }
+
+    @Test
+    void aNodeCountBelowOneIsRefusedWhateverTheTypeAndOnAModifyToo() {
+        lifecycleCluster("available");
+
+        // Catches: a count of zero or less stored and reported as the cluster's size.
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class, () -> new RedshiftClusterSettings(null,
+                null, null, null, null, null, null, null, null, 0, null)).getErrorCode());
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> service.modifyCluster("warehouse", null, 0, null, null, null)).getErrorCode());
+    }
+
+    private static void assertRefusedAs(String message, String clusterType, Integer numberOfNodes) {
+        AwsException refused = assertThrows(AwsException.class, () -> new RedshiftClusterSettings(null, null, null,
+                null, null, null, null, null, clusterType, numberOfNodes, null));
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
     }
 
     @Test
@@ -492,7 +673,8 @@ class RedshiftServiceTest {
         RegionResolver resolver = spy(new RegionResolver("us-east-1", "111111111111"));
         doReturn(region).when(resolver).getRegion();
         return new RedshiftService(sf, cm, config, resolver, proxyManager, dockerHostResolver,
-                credentialBroker, secretsManagerService, JacksonConfig.jsonMapper(), null, null);
+                credentialBroker, secretsManagerService, JacksonConfig.jsonMapper(), null, null,
+                allowServiceCalls());
     }
 
     @ParameterizedTest
@@ -503,22 +685,27 @@ class RedshiftServiceTest {
         cluster.setClusterStatus("available");
         when(clusterBackend.get("warehouse")).thenReturn(Optional.of(cluster));
         ObjectMapper mapper = JacksonConfig.jsonMapper();
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.storage().persistentPath()).thenReturn("target/test-data");
         RedshiftService original = new RedshiftService(sf, cm, config,
                 new RegionResolver("us-west-2", "111111111111"), proxyManager, dockerHostResolver,
-                credentialBroker, secretsManagerService, mapper, null, null);
+                credentialBroker, secretsManagerService, mapper, null, null,
+                allowServiceCalls());
         original.enableLogging("warehouse", null, null, "cloudwatch", List.of("connectionlog"));
 
         Cluster restored = mapper.readValue(mapper.writeValueAsBytes(cluster), Cluster.class);
         when(clusterBackend.get("warehouse")).thenReturn(Optional.of(restored));
         when(clusterBackend.scanAllAccountEntries(any())).thenReturn(List.of(
                 new AccountAwareStorageBackend.AccountEntry<>("111111111111", "warehouse", restored)));
+        when(clusterBackend.getForAccount("111111111111", "warehouse")).thenReturn(Optional.of(restored));
         when(cm.getContainer("111111111111", "warehouse")).thenReturn(Optional.of(
                 new RedshiftContainerHandle("container", "warehouse", "localhost", 5432)));
         CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
-        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs);
+        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs, null, allowServiceCalls(), null,
+                Clock.systemUTC());
         RedshiftService restarted = new RedshiftService(sf, cm, config, regionResolver,
-                proxyManager, dockerHostResolver, credentialBroker, secretsManagerService, mapper, null, publisher);
+                proxyManager, dockerHostResolver, credentialBroker, secretsManagerService, mapper, null, publisher,
+                allowServiceCalls());
 
         restarted.onStart(null);
         if (refresh) {
@@ -668,6 +855,7 @@ class RedshiftServiceTest {
         cluster.setProxyPort(7107);
         when(clusterBackend.scanAllAccountEntries(any())).thenReturn(List.of(
                 new AccountAwareStorageBackend.AccountEntry<>("111111111111", "survivor", cluster)));
+        when(clusterBackend.getForAccount("111111111111", "survivor")).thenReturn(Optional.of(cluster));
         when(cm.adoptOrStart("111111111111", "survivor", "admin", "Secret123"))
                 .thenReturn(new RedshiftContainerHandle("surviving-container", "survivor", "localhost", 5432));
         doThrow(new IllegalStateException("proxy bind failed")).when(proxyManager).startProxy(
@@ -681,46 +869,39 @@ class RedshiftServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void rebootTeardownFailureKeepsDumpAndMarksClusterFailed(boolean proxyFailure) throws Exception {
-        Cluster cluster = new Cluster();
-        cluster.setClusterIdentifier("partial-stop");
-        cluster.setMasterUsername("admin");
-        cluster.setMasterPassword("Secret123");
-        cluster.setClusterStatus("available");
-        cluster.setProxyPort(7107);
-        when(clusterBackend.get("partial-stop")).thenReturn(Optional.of(cluster));
-        AtomicReference<Path> dump = new AtomicReference<>();
-        doAnswer(invocation -> {
-            Path path = invocation.getArgument(3, Path.class);
-            Files.writeString(path, "preserved database");
-            dump.set(path);
-            return null;
-        }).when(cm).takeSnapshot(eq("111111111111"), eq("partial-stop"), eq("admin"), any(Path.class));
-        if (proxyFailure) {
-            doThrow(new IllegalStateException("proxy stop failed"))
-                    .when(proxyManager).stopProxy("111111111111:partial-stop");
-        } else {
-            doThrow(new IllegalStateException("log close failed after container removal"))
-                    .when(cm).stop("111111111111", "partial-stop");
+    @ValueSource(strings = {"stopProxy", "pause", "resume", "startProxy"})
+    void aFailedRebootKeepsTheContainerAndCanBeSentAgain(String failing) {
+        Cluster cluster = lifecycleCluster("available");
+        service.reserveProxyPort(7107);
+        IllegalStateException failure = new IllegalStateException(failing + " failed");
+        RedshiftContainerHandle handle = new RedshiftContainerHandle("original", "warehouse", "backend", 5433);
+        when(cm.resume("111111111111", "warehouse", "admin", "dev")).thenReturn(handle);
+        switch (failing) {
+            case "stopProxy" -> doThrow(failure, failure).doNothing().when(proxyManager)
+                    .stopProxy("111111111111:warehouse");
+            case "pause" -> doThrow(failure).doNothing().when(cm).pause("111111111111", "warehouse");
+            case "resume" -> when(cm.resume("111111111111", "warehouse", "admin", "dev")).thenThrow(failure)
+                    .thenReturn(handle);
+            default -> doThrow(failure).doNothing().when(proxyManager).startProxy(anyString(), anyInt(), anyString(),
+                    anyInt(), anyString(), anyString(), anyString(), anyString(), any(), anyList(), isNull(), any());
         }
-        try {
-            assertThrows(AwsException.class, () -> service.rebootCluster("partial-stop"));
-            assertTrue(Files.exists(dump.get()), "The pre-reboot dump must survive partial teardown");
-            assertEquals("preserved database", Files.readString(dump.get()));
-            assertEquals("failed", cluster.getClusterStatus());
-            if (proxyFailure) {
-                verify(cm, never()).stop(anyString(), anyString());
-            } else {
-                verify(cm, atLeastOnce()).stop("111111111111", "partial-stop");
-            }
-        } finally {
-            if (dump.get() != null) {
-                Files.deleteIfExists(dump.get());
-            }
-        }
-    }
 
+        assertEquals("Failed to reboot cluster warehouse: " + failing + " failed", assertThrows(AwsException.class,
+                () -> service.rebootCluster("warehouse")).getMessage());
+
+        assertEquals("unavailable", cluster.getClusterStatus());
+        assertNull(cluster.getContainerHost());
+        assertFalse(service.reserveProxyPort(7107));
+        verify(proxyManager, times(2)).stopProxy("111111111111:warehouse");
+        verify(cm, failing.equals("stopProxy") ? never() : times(1)).pause("111111111111", "warehouse");
+        verify(clusterBackend).put("warehouse", cluster);
+        verifyNoInteractions(events);
+
+        assertEquals("available", service.rebootCluster("warehouse").getClusterStatus());
+        assertEquals(5433, cluster.getContainerPort());
+        assertEquals(7107, cluster.getEndpoint().getPort());
+        verify(cm, never()).stop(anyString(), anyString());
+    }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -1113,7 +1294,7 @@ class RedshiftServiceTest {
                 anyList(), eq("redshift"), eq("us-east-1"))).thenReturn(secret);
 
         Cluster cluster = service.createClusterWithManagedMasterPassword("c1", "dc2.large", "admin",
-                null, List.of(), List.of(), null, "us-east-1", null, null, tags);
+                null, List.of(), List.of(), null, "us-east-1", null, null, tags, null);
 
         assertEquals(tags, cluster.getTags());
         verify(clusterBackend, atLeastOnce()).flush();
@@ -1141,7 +1322,7 @@ class RedshiftServiceTest {
         nullValue.put("k", null);
         assertEquals("InvalidTagFault", assertThrows(AwsException.class,
                 () -> service.createClusterWithManagedMasterPassword("c1", "dc2.large", "admin",
-                        null, List.of(), List.of(), null, "us-east-1", null, null, nullValue)).getErrorCode());
+                        null, List.of(), List.of(), null, "us-east-1", null, null, nullValue, null)).getErrorCode());
 
         Map<String, String> longKey = Map.of("k".repeat(129), "v");
         assertEquals("InvalidTagFault", assertThrows(AwsException.class,
@@ -1151,7 +1332,7 @@ class RedshiftServiceTest {
         Map<String, String> longValue = Map.of("k", "v".repeat(257));
         assertEquals("InvalidTagFault", assertThrows(AwsException.class,
                 () -> service.createClusterWithManagedMasterPassword("c1", "dc2.large", "admin",
-                        null, List.of(), List.of(), null, "us-east-1", null, null, longValue)).getErrorCode());
+                        null, List.of(), List.of(), null, "us-east-1", null, null, longValue, null)).getErrorCode());
 
         Map<String, String> tooMany = new LinkedHashMap<>();
         for (int i = 0; i < 51; i++) {
@@ -1230,6 +1411,9 @@ class RedshiftServiceTest {
         EmulatorConfig.StorageConfig storageConfig = mock(EmulatorConfig.StorageConfig.class);
         when(config.storage()).thenReturn(storageConfig);
         when(storageConfig.persistentPath()).thenReturn("target/test-data");
+        EmulatorConfig.ServiceStorageOverrides overrides =
+                mock(EmulatorConfig.ServiceStorageOverrides.class, RETURNS_DEEP_STUBS);
+        when(storageConfig.services()).thenReturn(overrides);
 
         EmulatorConfig.ServicesConfig servicesConfig =
                 mock(EmulatorConfig.ServicesConfig.class);
@@ -1280,7 +1464,8 @@ class RedshiftServiceTest {
                 credentialBroker, secretsManagerService, mapper,
                 new DynamoDbApiStreamReader(streams, CheckpointLifetime.PROCESS), null, events, integrationEvents,
                 new RedshiftZeroEtlEndpoints(zeroEtlDynamoDb, zeroEtlServerless, zeroEtlS3, regionResolver),
-                autoCopyConsumer);
+                autoCopyConsumer,
+                allowServiceCalls());
     }
 
     private static final String ORDERS_TABLE_ARN = "arn:aws:dynamodb:us-east-1:111111111111:table/orders";
@@ -1900,6 +2085,8 @@ class RedshiftServiceTest {
     void successfulClusterOperationsRecordTheirLifecycleEvents() {
         when(cm.start(any(), any(), any(), any()))
                 .thenReturn(new RedshiftContainerHandle("container", "event-cluster", "localhost", 5432));
+        when(cm.resume("111111111111", "event-cluster", "admin", "dev"))
+                .thenReturn(new RedshiftContainerHandle("container", "event-cluster", "localhost", 5432));
         Cluster cluster = service.createCluster("event-cluster", "dc2.large", "admin", "password123");
         when(clusterBackend.get("event-cluster")).thenReturn(Optional.of(cluster));
 
@@ -1922,6 +2109,8 @@ class RedshiftServiceTest {
     @Test
     void creationEventIsRecordedBeforeAQueuedClusterOperationCanRun() throws Exception {
         when(cm.start(any(), any(), any(), any()))
+                .thenReturn(new RedshiftContainerHandle("container", "event-cluster", "localhost", 5432));
+        when(cm.resume("111111111111", "event-cluster", "admin", "dev"))
                 .thenReturn(new RedshiftContainerHandle("container", "event-cluster", "localhost", 5432));
         AtomicReference<Cluster> stored = new AtomicReference<>();
         when(clusterBackend.get("event-cluster")).thenAnswer(invocation -> Optional.ofNullable(stored.get()));
@@ -1963,7 +2152,7 @@ class RedshiftServiceTest {
                 .when(cm).alterUserPassword(anyString(), anyString(), anyString(), anyString());
         assertThrows(AwsException.class,
                 () -> service.modifyCluster("event-cluster", null, null, "changedPassword123", null, null));
-        doThrow(new RuntimeException("dump failed")).when(cm).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+        doThrow(new RuntimeException("stop failed")).when(cm).pause("111111111111", "event-cluster");
         assertThrows(AwsException.class, () -> service.rebootCluster("event-cluster"));
         doThrow(new RuntimeException("proxy stop failed")).when(proxyManager).stopProxy("111111111111:event-cluster");
         assertThrows(AwsException.class, () -> service.deleteCluster("event-cluster"));
@@ -1978,14 +2167,14 @@ class RedshiftServiceTest {
         Secret secret = new Secret();
         secret.setArn("arn:aws:secretsmanager:us-east-1:111111111111:secret:event-managed");
         secret.setCurrentVersionId("version-1");
-        when(secretsManagerService.createSecret(eq("redshift/event-managed"), anyString(), isNull(),
+        when(secretsManagerService.createSecret(eq("redshift!event-managed"), anyString(), isNull(),
                 anyString(), isNull(), anyList(), eq("redshift"), eq("us-east-1"))).thenReturn(secret);
 
         service.createClusterWithManagedMasterPassword("event-managed", "dc2.large", "admin", null,
                 List.of(), List.of(), null, "us-east-1");
 
         InOrder recorded = inOrder(secretsManagerService, events);
-        recorded.verify(secretsManagerService).createSecret(eq("redshift/event-managed"), anyString(), isNull(),
+        recorded.verify(secretsManagerService).createSecret(eq("redshift!event-managed"), anyString(), isNull(),
                 anyString(), isNull(), anyList(), eq("redshift"), eq("us-east-1"));
         recorded.verify(events).record(eq(RedshiftEventCatalog.CLUSTER_CREATED), eq("event-managed"), anyString());
         recorded.verifyNoMoreInteractions();
@@ -1995,7 +2184,7 @@ class RedshiftServiceTest {
     void managedPasswordClusterRolledBackAfterSecretFailureRecordsNoEvents() {
         when(cm.start(eq("111111111111"), eq("event-failed"), eq("admin"), anyString()))
                 .thenReturn(new RedshiftContainerHandle("container", "event-failed", "localhost", 5432));
-        when(secretsManagerService.createSecret(eq("redshift/event-failed"), anyString(), isNull(),
+        when(secretsManagerService.createSecret(eq("redshift!event-failed"), anyString(), isNull(),
                 anyString(), isNull(), anyList(), eq("redshift"), eq("us-east-1")))
                 .thenThrow(new AwsException("InternalFailure", "secret store unavailable", 500));
 
@@ -2177,7 +2366,7 @@ class RedshiftServiceTest {
         Secret secret = new Secret();
         secret.setArn("arn:aws:secretsmanager:us-east-1:111111111111:secret:redshift-managed");
         secret.setCurrentVersionId("version-1");
-        when(secretsManagerService.createSecret(eq("redshift/managed-cluster"), anyString(), isNull(),
+        when(secretsManagerService.createSecret(eq("redshift!managed-cluster"), anyString(), isNull(),
                 anyString(), eq("arn:aws:kms:us-east-1:111111111111:key/key-1"), anyList(),
                 eq("redshift"), eq("us-east-1"))).thenReturn(secret);
 
@@ -2187,7 +2376,7 @@ class RedshiftServiceTest {
 
         assertEquals(secret.getArn(), cluster.getMasterPasswordSecretArn());
         assertEquals("arn:aws:kms:us-east-1:111111111111:key/key-1", cluster.getMasterPasswordSecretKmsKeyId());
-        verify(secretsManagerService).createSecret(eq("redshift/managed-cluster"),
+        verify(secretsManagerService).createSecret(eq("redshift!managed-cluster"),
                 contains("\"username\":\"admin\""), isNull(), anyString(),
                 eq("arn:aws:kms:us-east-1:111111111111:key/key-1"), anyList(), eq("redshift"), eq("us-east-1"));
     }
@@ -2241,7 +2430,7 @@ class RedshiftServiceTest {
     void managedMasterPasswordRollsBackClusterWhenSecretCreationFails() {
         when(cm.start(eq("111111111111"), eq("failed-managed-cluster"), eq("admin"), anyString()))
                 .thenReturn(new RedshiftContainerHandle("container", "failed-managed-cluster", "localhost", 5432));
-        when(secretsManagerService.createSecret(eq("redshift/failed-managed-cluster"), anyString(), isNull(),
+        when(secretsManagerService.createSecret(eq("redshift!failed-managed-cluster"), anyString(), isNull(),
                 anyString(), isNull(), anyList(), eq("redshift"), eq("us-east-1")))
                 .thenThrow(new AwsException("InternalFailure", "secret store unavailable", 500));
 
@@ -2274,6 +2463,8 @@ class RedshiftServiceTest {
         when(clusterBackend.scanAllAccountEntries(any())).thenReturn(List.of(
                 new AccountAwareStorageBackend.AccountEntry<>("111111111111", "cluster-a", clusterA),
                 new AccountAwareStorageBackend.AccountEntry<>("222222222222", "cluster-b", clusterB)));
+        when(clusterBackend.getForAccount("111111111111", "cluster-a")).thenReturn(Optional.of(clusterA));
+        when(clusterBackend.getForAccount("222222222222", "cluster-b")).thenReturn(Optional.of(clusterB));
         when(cm.getContainer(anyString(), anyString())).thenReturn(Optional.empty());
         when(cm.adoptOrStart(eq("111111111111"), eq("cluster-a"), eq("admin"), eq("pw-a")))
                 .thenReturn(new RedshiftContainerHandle("c-a", "cluster-a", "localhost", 5432));
@@ -2301,6 +2492,7 @@ class RedshiftServiceTest {
         cluster.setClusterStatus("available");
         when(clusterBackend.scanAllAccountEntries(any())).thenReturn(List.of(
                 new AccountAwareStorageBackend.AccountEntry<>("111111111111", "cluster-a", cluster)));
+        when(clusterBackend.getForAccount("111111111111", "cluster-a")).thenReturn(Optional.of(cluster));
         when(cm.getContainer("111111111111", "cluster-a"))
                 .thenReturn(Optional.of(new RedshiftContainerHandle("c-a", "cluster-a", "localhost", 5432)));
 
@@ -2319,6 +2511,7 @@ class RedshiftServiceTest {
         cluster.setClusterStatus("available");
         when(clusterBackend.scanAllAccountEntries(any())).thenReturn(List.of(
                 new AccountAwareStorageBackend.AccountEntry<>("111111111111", "cluster-a", cluster)));
+        when(clusterBackend.getForAccount("111111111111", "cluster-a")).thenReturn(Optional.of(cluster));
         when(cm.getContainer("111111111111", "cluster-a")).thenReturn(Optional.empty());
         when(cm.adoptOrStart(eq("111111111111"), eq("cluster-a"), eq("admin"), eq("pw-a"))).thenThrow(new RuntimeException("docker down"));
 
@@ -2344,6 +2537,7 @@ class RedshiftServiceTest {
         when(entry.accountId()).thenReturn("111111111111");
         when(entry.key()).thenReturn("c1");
         when(clusterBackend.scanAllAccountEntries(any())).thenReturn(List.of(entry));
+        when(clusterBackend.getForAccount("111111111111", "c1")).thenReturn(Optional.of(persisted));
         when(cm.getContainer("111111111111", "c1")).thenReturn(Optional.empty());
         RedshiftContainerHandle handle = mock(RedshiftContainerHandle.class);
         when(handle.getHost()).thenReturn("172.17.0.12");
@@ -2731,58 +2925,30 @@ class RedshiftServiceTest {
     }
 
     @Test
-    void rebootClusterDumpsAndRestoresData() throws Exception {
-        Cluster cluster = new Cluster();
-        cluster.setClusterIdentifier("my-cluster");
-        cluster.setMasterUsername("admin");
-        cluster.setMasterPassword("pw");
-        cluster.setClusterStatus("available");
-        when(clusterBackend.get("my-cluster")).thenReturn(Optional.of(cluster));
-        when(cm.start(eq("111111111111"), eq("my-cluster"), eq("admin"), eq("pw")))
-                .thenReturn(new RedshiftContainerHandle("c-rebooted", "my-cluster", "localhost", 5555));
-        doAnswer(invocation -> {
-            Path dumpFile = invocation.getArgument(3);
-            Files.writeString(dumpFile, "-- dump");
-            return null;
-        }).when(cm).takeSnapshot(eq("111111111111"), eq("my-cluster"), eq("admin"), any(Path.class));
-
-        Cluster rebooted = service.rebootCluster("my-cluster");
-
-        assertEquals("available", rebooted.getClusterStatus());
-        // Endpoint now advertises the auth proxy; the restarted container is tracked separately.
-        assertEquals(5555, rebooted.getContainerPort());
-        assertTrue(rebooted.getEndpoint().getPort() >= 7100 && rebooted.getEndpoint().getPort() <= 7199);
-        verify(cm).stop("111111111111", "my-cluster");
-        verify(cm).start("111111111111", "my-cluster", "admin", "pw");
-        verify(cm).restoreSnapshot(eq("111111111111"), eq("my-cluster"), eq("admin"), any(Path.class));
-    }
-
-    @Test
-    void rebootClusterRestartsTheProxyOnTheSamePort() {
-        Cluster cluster = new Cluster();
-        cluster.setClusterIdentifier("c1");
+    void aRebootRestartsTheClustersOwnContainer() {
+        Cluster cluster = lifecycleCluster("available");
         cluster.setDefaultIamRoleArn("arn:aws:iam::111111111111:role/default");
         cluster.setIamRoleArns(List.of(cluster.getDefaultIamRoleArn()));
-        cluster.setMasterUsername("admin");
-        cluster.setMasterPassword("Secret123");
-        cluster.setProxyPort(7107);
-        cluster.setEndpoint(new Endpoint("localhost", 7107));
-        when(clusterBackend.get("c1")).thenReturn(Optional.of(cluster));
-        when(clusterBackend.accountId()).thenReturn("111111111111");
-        RedshiftContainerHandle handle = mock(RedshiftContainerHandle.class);
-        when(handle.getHost()).thenReturn("172.17.0.11");
-        when(handle.getPort()).thenReturn(32820);
-        when(cm.start(eq("111111111111"), eq("c1"), eq("admin"), eq("Secret123"))).thenReturn(handle);
+        when(cm.resume("111111111111", "warehouse", "admin", "dev"))
+                .thenReturn(new RedshiftContainerHandle("original", "warehouse", "backend", 5433));
 
-        Cluster rebooted = service.rebootCluster("c1");
+        assertSame(cluster, service.rebootCluster("warehouse"));
 
-        assertEquals(7107, rebooted.getEndpoint().getPort());
-        assertEquals("localhost", rebooted.getEndpoint().getAddress());
-        assertEquals("172.17.0.11", rebooted.getContainerHost());
-        verify(proxyManager).stopProxy("111111111111:c1");
-        verify(proxyManager).startProxy(eq("111111111111:c1"), eq(7107),
-                eq("172.17.0.11"), eq(32820), eq("localhost"),
-                eq("admin"), eq("Secret123"), eq("dev"), any(), eq(cluster.getIamRoleArns()), eq(cluster.getDefaultIamRoleArn()), any());
+        assertEquals("available", cluster.getClusterStatus());
+        assertEquals("localhost", cluster.getEndpoint().getAddress());
+        assertEquals(7107, cluster.getEndpoint().getPort());
+        assertEquals("backend", cluster.getContainerHost());
+        assertEquals(5433, cluster.getContainerPort());
+        InOrder order = inOrder(proxyManager, cm, clusterBackend);
+        order.verify(proxyManager).stopProxy("111111111111:warehouse");
+        order.verify(cm).pause("111111111111", "warehouse");
+        order.verify(cm).resume("111111111111", "warehouse", "admin", "dev");
+        order.verify(proxyManager).startProxy(eq("111111111111:warehouse"), eq(7107), eq("backend"), eq(5433),
+                eq("localhost"), eq("admin"), eq("Secret123"), eq("dev"), any(), eq(cluster.getIamRoleArns()),
+                eq(cluster.getDefaultIamRoleArn()), any());
+        order.verify(clusterBackend).put("warehouse", cluster);
+        order.verify(clusterBackend).flush();
+        verifyNoMoreInteractions(cm);
     }
 
     @Test
@@ -2790,94 +2956,6 @@ class RedshiftServiceTest {
         when(clusterBackend.get("missing")).thenReturn(Optional.empty());
 
         assertThrows(AwsException.class, () -> service.rebootCluster("missing"));
-    }
-
-    @Test
-    void rebootClusterTearsDownTheProxyWhenRestoreFails() {
-        Cluster cluster = new Cluster();
-        cluster.setClusterIdentifier("c1");
-        cluster.setMasterUsername("admin");
-        cluster.setMasterPassword("Secret123");
-        cluster.setProxyPort(7107);
-        when(clusterBackend.get("c1")).thenReturn(Optional.of(cluster));
-        RedshiftContainerHandle handle = mock(RedshiftContainerHandle.class);
-        when(handle.getHost()).thenReturn("172.17.0.11");
-        when(handle.getPort()).thenReturn(32820);
-        when(cm.start(eq("111111111111"), eq("c1"), eq("admin"), eq("Secret123"))).thenReturn(handle);
-        doThrow(new RuntimeException("restore boom"))
-                .when(cm).restoreSnapshot(eq("111111111111"), eq("c1"), eq("admin"), any(Path.class));
-
-        assertThrows(AwsException.class, () -> service.rebootCluster("c1"));
-
-        // The proxy started during the reboot must be stopped again on failure, and the
-        // replacement container must be stopped too, once before the restart, once in
-        // rollback, so it is not left running behind a "failed" cluster.
-        verify(proxyManager).startProxy(eq("111111111111:c1"), eq(7107), any(), anyInt(),
-                any(), any(), any(), any(), any(), any(), isNull(), any());
-        verify(proxyManager, times(2)).stopProxy("111111111111:c1");
-        verify(cm, times(2)).stop("111111111111", "c1");
-    }
-
-    @Test
-    void rebootClusterLeavesTheOriginalContainerAloneWhenTheDumpFails() {
-        Cluster cluster = new Cluster();
-        cluster.setClusterIdentifier("c1");
-        cluster.setMasterUsername("admin");
-        cluster.setMasterPassword("Secret123");
-        cluster.setProxyPort(7107);
-        when(clusterBackend.get("c1")).thenReturn(Optional.of(cluster));
-        doThrow(new RuntimeException("dump boom"))
-                .when(cm).takeSnapshot(eq("111111111111"), eq("c1"), eq("admin"), any(Path.class));
-
-        assertThrows(AwsException.class, () -> service.rebootCluster("c1"));
-
-        // The dump failed before the original was torn down: rollback must not stop the
-        // still-running original container or touch its proxy.
-        verify(cm, never()).stop(anyString(), anyString());
-        verify(proxyManager, never()).stopProxy(anyString());
-    }
-
-    @Test
-    void rebootClusterRemovesTheReplacementWhenItsStartupThrows() {
-        Cluster cluster = new Cluster();
-        cluster.setClusterIdentifier("c1");
-        cluster.setMasterUsername("admin");
-        cluster.setMasterPassword("Secret123");
-        cluster.setProxyPort(7107);
-        when(clusterBackend.get("c1")).thenReturn(Optional.of(cluster));
-        when(cm.start(eq("111111111111"), eq("c1"), eq("admin"), eq("Secret123")))
-                .thenThrow(new RuntimeException("readiness timed out"));
-
-        assertThrows(AwsException.class, () -> service.rebootCluster("c1"));
-
-        // start() can create the container before throwing (readiness check); the
-        // original is already gone, so rollback removes anything under the name:
-        // once for the original teardown, once for the possible orphan.
-        verify(cm, times(2)).stop("111111111111", "c1");
-
-        // The reserved port belongs to the cluster and is not released by reboot rollback;
-        // it is released only when the cluster is successfully deleted.
-        assertEquals(7107, cluster.getProxyPort());
-    }
-
-    @Test
-    void rebootClusterKeepsProxyPortWhenRollbackStopFails() {
-        Cluster cluster = new Cluster();
-        cluster.setClusterIdentifier("c1");
-        cluster.setMasterUsername("admin");
-        cluster.setMasterPassword("Secret123");
-        cluster.setProxyPort(7107);
-        when(clusterBackend.accountId()).thenReturn("111111111111");
-        when(clusterBackend.get("c1")).thenReturn(Optional.of(cluster));
-        when(cm.start(eq("111111111111"), eq("c1"), eq("admin"), eq("Secret123")))
-                .thenThrow(new RuntimeException("readiness timed out"));
-        
-        // The first call stops the proxy during takeSnapshot; the second call happens in rollback.
-        doNothing().doThrow(new RuntimeException("stop failed")).when(proxyManager).stopProxy(anyString());
-
-        assertThrows(AwsException.class, () -> service.rebootCluster("c1"));
-
-        assertEquals(7107, cluster.getProxyPort());
     }
 
     @Test
@@ -3343,7 +3421,7 @@ class RedshiftServiceTest {
     void enableLoggingRejectsNonexistentS3Bucket() {
         S3Service mockS3 = mock(S3Service.class);
         when(mockS3.bucketExists("missing-bucket")).thenReturn(false);
-        RedshiftService s3AwareService = s3Service(mockS3, null);
+        RedshiftService s3AwareService = s3Service(mockS3, allowServiceCalls());
 
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier("my-cluster");
@@ -3736,6 +3814,28 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void modifyClusterStoresPubliclyAccessibleAndKeepsItWhenNotNamed() {
+        Cluster cluster = new Cluster();
+        cluster.setClusterIdentifier("my-cluster");
+        when(clusterBackend.get("my-cluster")).thenReturn(Optional.of(cluster));
+
+        assertTrue(service.modifyCluster("my-cluster", null, null, null, null, null, null, null, true)
+                .isPubliclyAccessible());
+        assertTrue(service.modifyCluster("my-cluster", "ra3.large", null, null, null, null).isPubliclyAccessible());
+        assertFalse(service.modifyCluster("my-cluster", null, null, null, null, null, null, null, false)
+                .isPubliclyAccessible());
+    }
+
+    @Test
+    void aClusterStoredWithoutThePubliclyAccessibleSettingIsPrivate() {
+        Cluster stored = JacksonConfig.jsonMapper().readValue("""
+                {"clusterIdentifier":"my-cluster","multiAZ":true}""", Cluster.class);
+
+        assertTrue(stored.isMultiAZ());
+        assertFalse(stored.isPubliclyAccessible());
+    }
+
+    @Test
     void describeDefaultParameterGroupIsSynthesized() {
         when(parameterGroupBackend.get(regionalKey("default.redshift-1.0"))).thenReturn(Optional.empty());
 
@@ -3830,7 +3930,7 @@ class RedshiftServiceTest {
                 .thenReturn(new RedshiftContainerHandle("restored", "restored-managed", "localhost", 5432));
         Secret secret = new Secret();
         secret.setArn("arn:aws:secretsmanager:us-east-1:111111111111:secret:restored-managed");
-        when(secretsManagerService.createSecret(eq("redshift/restored-managed"), anyString(), isNull(),
+        when(secretsManagerService.createSecret(eq("redshift!restored-managed"), anyString(), isNull(),
                 anyString(), eq("alias/restore-key"), anyList(), eq("redshift"), eq("us-east-1"))).thenReturn(secret);
 
         when(subnetGroupBackend.get(regionalKey("restore-subnets"))).thenReturn(Optional.of(
@@ -3843,7 +3943,7 @@ class RedshiftServiceTest {
         assertEquals(secret.getArn(), cluster.getMasterPasswordSecretArn());
         assertFalse("Original123".equals(cluster.getMasterPassword()));
         ArgumentCaptor<String> secretValue = ArgumentCaptor.forClass(String.class);
-        verify(secretsManagerService).createSecret(eq("redshift/restored-managed"), secretValue.capture(), isNull(),
+        verify(secretsManagerService).createSecret(eq("redshift!restored-managed"), secretValue.capture(), isNull(),
                 anyString(), eq("alias/restore-key"), anyList(), eq("redshift"), eq("us-east-1"));
         assertEquals(cluster.getMasterPassword(), JacksonConfig.jsonMapper().readTree(secretValue.getValue()).path("password").asString());
         verify(cm).alterUserPassword("111111111111", "restored-managed", "admin", cluster.getMasterPassword());
@@ -3875,7 +3975,7 @@ class RedshiftServiceTest {
         when(snapshotBackend.get("managed-backup")).thenReturn(Optional.of(snapshot));
         when(cm.start("111111111111", "restored-managed", "admin", "Original123"))
                 .thenReturn(new RedshiftContainerHandle("restored", "restored-managed", "localhost", 5432));
-        when(secretsManagerService.createSecret(eq("redshift/restored-managed"), anyString(), isNull(),
+        when(secretsManagerService.createSecret(eq("redshift!restored-managed"), anyString(), isNull(),
                 anyString(), isNull(), anyList(), eq("redshift"), eq("us-east-1")))
                 .thenThrow(new AwsException("InternalFailure", "secret storage failed", 500));
 
@@ -3926,8 +4026,11 @@ class RedshiftServiceTest {
         assertEquals("localhost", cluster.getEndpoint().getAddress());
 
         // Restore must use the source cluster's actual password, not a hardcoded one
-        verify(cm).start("111111111111", "restored-cluster", "admin", "password123");
-        verify(cm).restoreSnapshot(eq("111111111111"), eq("restored-cluster"), eq("admin"), any(Path.class));
+        InOrder order = inOrder(cm, proxyManager);
+        order.verify(cm).start("111111111111", "restored-cluster", "admin", "password123");
+        order.verify(cm).restoreSnapshot(eq("111111111111"), eq("restored-cluster"), eq("admin"), any(Path.class));
+        order.verify(proxyManager).startProxy(eq("111111111111:restored-cluster"), anyInt(), eq("localhost"), eq(5432),
+                anyString(), eq("admin"), eq("password123"), eq("dev"), any(), anyList(), isNull(), any());
         verify(clusterBackend, times(2)).put(eq("restored-cluster"), any(Cluster.class));
         verify(clusterBackend, times(2)).flush();
     }
@@ -4616,6 +4719,82 @@ class RedshiftServiceTest {
         assertEquals("cluster-a", extractResourceId(tagged.get(0).resourceName()));
     }
 
+    /**
+     * The ARN shapes AWS documents for Amazon Redshift (Service Authorization Reference, "Resource types defined by
+     * Amazon Redshift"): {@code arn:${Partition}:redshift:${Region}:${Account}:snapshotcopygrant:${SnapshotCopyGrantName}}.
+     * The ARN carries the request's Region and account, so the same grant listed from another Region names that Region.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"us-east-1", "eu-west-1"})
+    void aSnapshotCopyGrantsArnIsTheDocumentedShapeOfTheRequestsRegionAndAccount(String region) {
+        SnapshotCopyGrant grant = new SnapshotCopyGrant("my-grant", "key-abc");
+        grant.setTags(new LinkedHashMap<>(Map.of("env", "test")));
+        when(snapshotCopyGrantBackend.scan(any())).thenReturn(List.of(grant));
+
+        RedshiftService caller = region.equals("us-east-1") ? service : serviceIn(region);
+        List<RedshiftService.TaggedResource> tagged = caller.describeTags(null, "snapshotcopygrant", null, null);
+
+        assertEquals(List.of(new RedshiftService.TaggedResource(
+                "arn:aws:redshift:" + region + ":111111111111:snapshotcopygrant:my-grant",
+                "snapshotcopygrant", "env", "test")), tagged);
+    }
+
+    /** As above for {@code snapshotschedule:${ScheduleIdentifier}}. */
+    @ParameterizedTest
+    @ValueSource(strings = {"us-east-1", "eu-west-1"})
+    void aSnapshotSchedulesArnIsTheDocumentedShapeOfTheRequestsRegionAndAccount(String region) {
+        SnapshotSchedule schedule = new SnapshotSchedule("nightly-1", null, List.of("rate(12 hours)"));
+        schedule.setTags(new LinkedHashMap<>(Map.of("env", "test")));
+        when(snapshotScheduleBackend.scan(any())).thenReturn(List.of(schedule));
+
+        RedshiftService caller = region.equals("us-east-1") ? service : serviceIn(region);
+        List<RedshiftService.TaggedResource> tagged = caller.describeTags(null, "snapshotschedule", null, null);
+
+        assertEquals(List.of(new RedshiftService.TaggedResource(
+                "arn:aws:redshift:" + region + ":111111111111:snapshotschedule:nightly-1",
+                "snapshotschedule", "env", "test")), tagged);
+    }
+
+    /** The ARNs the listing above names are the ones the tag calls take back, for a grant and for a schedule. */
+    @Test
+    void theArnsOfAGrantAndAScheduleResolveBackToTheirResourceInTheTagCalls() {
+        SnapshotCopyGrant grant = new SnapshotCopyGrant("my-grant", "key-abc");
+        grant.setTags(new LinkedHashMap<>(Map.of("a", "1")));
+        when(snapshotCopyGrantBackend.get(regionalKey("my-grant"))).thenReturn(Optional.of(grant));
+        SnapshotSchedule schedule = new SnapshotSchedule("nightly-1", null, List.of("rate(12 hours)"));
+        schedule.setTags(new LinkedHashMap<>(Map.of("b", "2")));
+        when(snapshotScheduleBackend.get(regionalKey("nightly-1"))).thenReturn(Optional.of(schedule));
+
+        assertEquals(List.of(new RedshiftService.TaggedResource(
+                        "arn:aws:redshift:us-east-1:111111111111:snapshotcopygrant:my-grant", "snapshotcopygrant", "a", "1")),
+                service.describeTags("arn:aws:redshift:us-east-1:111111111111:snapshotcopygrant:my-grant", null, null, null));
+        assertEquals(List.of(new RedshiftService.TaggedResource(
+                        "arn:aws:redshift:us-east-1:111111111111:snapshotschedule:nightly-1", "snapshotschedule", "b", "2")),
+                service.describeTags("arn:aws:redshift:us-east-1:111111111111:snapshotschedule:nightly-1", null, null, null));
+    }
+
+    /**
+     * As above for {@code integration:${IntegrationIdentifier}}: the ARN of a created integration is the
+     * documented shape of the request's Region and account, ending in a UUID.
+     */
+    @Test
+    void anIntegrationsArnIsTheDocumentedShapeOfTheRequestsRegionAndAccount() {
+        TableDefinition table = new TableDefinition();
+        table.setTableName("orders");
+        table.setTableArn(ORDERS_TABLE_ARN);
+        table.setStreamArn(ORDERS_TABLE_ARN + "/stream/2026-09-18T00:00:00.000");
+        when(zeroEtlTables.describeTable(any(), eq("orders"))).thenReturn(table);
+        when(zeroEtlServerless.findNamespaceByArn(NAMESPACE_ARN, "us-east-1")).thenReturn(Optional.of(new Namespace()));
+        when(integrationBackend.scan(any())).thenReturn(List.of());
+
+        Integration integration = service.createIntegration("orders-to-warehouse", ORDERS_TABLE_ARN, NAMESPACE_ARN,
+                null, null, Map.of(), Map.of(), "us-east-1");
+
+        String arn = integration.getIntegrationArn();
+        assertTrue(arn.matches("arn:aws:redshift:us-east-1:111111111111:integration:"
+                + "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"), arn);
+    }
+
     @Test
     void createClusterSubnetGroup() {
         when(subnetGroupBackend.get(regionalKey("my-subnet-group"))).thenReturn(Optional.empty());
@@ -4759,7 +4938,7 @@ class RedshiftServiceTest {
     }
 
     /**
-     * A snapshot ARN of the caller's names the copy kept in its Region before the snapshot itself, a cluster left open
+     * A snapshot ARN of the caller's names the copy kept in its Region before the one taken there, a cluster left open
      * matching any, and what it records as its {@code KmsKeyId} is the key a restore decrypts with. One of another
      * account names that account's snapshot itself alone, taken in the ARN's Region, as a shared restore reads it.
      */
@@ -4775,6 +4954,8 @@ class RedshiftServiceTest {
         assertEquals(Optional.of(copy), service.findSnapshotAt(prefix + "c1/snap"));
         assertEquals(Optional.of(copy), service.findSnapshotAt(prefix + "*/snap"));
         assertEquals(Optional.of(original), service.findSnapshotAt("arn:aws:redshift:us-east-1:111111111111:snapshot:c1/snap"));
+        assertEquals(Optional.empty(),
+                service.findSnapshotAt("arn:aws:redshift:us-west-2:111111111111:snapshot:c1/snap"));
         assertEquals(Optional.empty(), service.findSnapshotAt(prefix + "c2/snap"));
         assertEquals(Optional.empty(), service.findSnapshotAt("arn:aws:redshift:eu-west-1:111111111111:cluster:c1"));
         assertEquals(Optional.empty(), service.findSnapshotAt("arn:aws:redshift-serverless:eu-west-1:111111111111:snapshot/x"));
@@ -5078,6 +5259,8 @@ class RedshiftServiceTest {
         SnapshotCopyGrant grant = new SnapshotCopyGrant("res", "key");
         SnapshotSchedule schedule = new SnapshotSchedule();
         cluster.setTags(current);
+        snapshot.setClusterIdentifier("res-cluster");
+        snapshot.setSnapshotIdentifier("res");
         snapshot.setTags(current);
         parameterGroup.setTags(current);
         subnetGroup.setTags(current);
@@ -5201,5 +5384,40 @@ class RedshiftServiceTest {
 
         assertEquals("localhost", endpoint.getAddress());
         assertEquals(7123, endpoint.getPort());
+    }
+
+    // Catches: a private cluster every VPC reaches, one whose subnet group is gone judged by no VPC at all, or an
+    // endpoint whose VPC the cluster's port refuses.
+    @Test
+    void aClusterIsReachedInItsSubnetGroupsVpcAndEachEndpointsUnlessItIsPublic() {
+        service.vpcResources = new NamedVpcs();
+        seedCluster("acc", "c1");
+        Cluster cluster = clusterBackend.getForAccount("acc", "c1").orElseThrow();
+        when(subnetGroupBackend.getForAccount("acc", regionalKey("private"))).thenReturn(Optional.of(
+                new ClusterSubnetGroup("private", "d", "vpc-1", List.of("subnet-1", "subnet-2"))));
+        when(subnetGroupBackend.getForAccount("acc", regionalKey("gone"))).thenReturn(Optional.empty());
+        PasswordValidator validator = service.passwordValidatorForTesting("acc", "c1");
+
+        assertEquals(NamedVpcs.named("acc", "us-east-1", NamedVpcs.DEFAULT), validator.vpc());
+        cluster.setClusterSubnetGroupName("private");
+        assertEquals(NamedVpcs.named("acc", "us-east-1", "vpc-1", "subnet-1", "subnet-2"), validator.vpc());
+        EndpointAccess endpoint = new EndpointAccess();
+        endpoint.setVpcId("vpc-2");
+        endpoint.setNetworkInterfaces(List.of(new EndpointAccess.NetworkInterface("eni-1", "subnet-9", null)));
+        service.endpointVpcs((accountId, region, clusterIdentifier) ->
+                List.of(accountId, region, clusterIdentifier).equals(List.of("acc", "us-east-1", "c1"))
+                        ? List.of(endpoint) : List.of());
+        VpcResource endpointVpc = NamedVpcs.named("acc", "us-east-1", "vpc-2", "subnet-9");
+        assertEquals(NamedVpcs.named("acc", "us-east-1", "vpc-1", "subnet-1", "subnet-2").and(endpointVpc),
+                validator.vpc());
+        cluster.setClusterSubnetGroupName("gone");
+        assertEquals(endpointVpc, validator.vpc());
+        service.endpointVpcs((accountId, region, clusterIdentifier) -> List.of());
+        assertEquals(VpcResource.UNKNOWN, validator.vpc());
+        cluster.setPubliclyAccessible(true);
+        assertNull(validator.vpc());
+
+        when(clusterBackend.getForAccount("acc", "c1")).thenReturn(Optional.empty());
+        assertEquals(VpcResource.UNKNOWN, validator.vpc());
     }
 }

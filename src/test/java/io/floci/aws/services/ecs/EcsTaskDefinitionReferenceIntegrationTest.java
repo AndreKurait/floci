@@ -8,7 +8,6 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.ecs.model.ContainerDefinition;
-import software.amazon.awssdk.services.ecs.model.InvalidParameterException;
 import software.amazon.awssdk.services.ecs.model.Task;
 import software.amazon.awssdk.services.ecs.model.TaskDefinition;
 
@@ -16,13 +15,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A task definition reference with no revision, a family alone or an ARN without its revision, names the latest
- * {@code ACTIVE} revision of the family, except where the operation takes a revision only.
+ * {@code ACTIVE} revision of the family. DeregisterTaskDefinition takes none: "You must specify a revision".
  */
 @QuarkusTest
 class EcsTaskDefinitionReferenceIntegrationTest {
@@ -73,15 +71,31 @@ class EcsTaskDefinitionReferenceIntegrationTest {
                 .taskDefinition().statusAsString());
     }
 
+    /** Answered as AWS's evaluation suite records it in wire/ecs/task-definition-list-sort-and-status-partition.json. */
+    @Test
+    void deregisterRefusesAReferenceWithoutARevision() {
+        for (String reference : List.of(family, revisionless(revisions.getFirst()))) {
+            assertAwsError("InvalidParameterException", 400, "Revision is missing",
+                    () -> client.deregisterTaskDefinition(request -> request.taskDefinition(reference)));
+        }
+
+        assertEquals("ACTIVE", client.describeTaskDefinition(request -> request.taskDefinition(revisions.getFirst()))
+                .taskDefinition().statusAsString());
+    }
+
     @Test
     void runTaskSkipsTheInactiveRevisionForARevisionlessArn() {
         cluster = client.createCluster(request -> request.clusterName(family)).cluster().clusterArn();
+        String instance = client.registerContainerInstance(request -> request.cluster(cluster)).containerInstance()
+                .containerInstanceArn();
         Task task = client.runTask(request -> request.cluster(cluster)
                 .taskDefinition(revisionless(revisions.getFirst()))).tasks().getFirst();
         try {
             assertEquals(revisions.getFirst(), task.taskDefinitionArn());
         } finally {
             client.stopTask(request -> request.cluster(cluster).task(task.taskArn()));
+            client.deregisterContainerInstance(request -> request.cluster(cluster).containerInstance(instance)
+                    .force(true));
         }
     }
 
@@ -94,17 +108,6 @@ class EcsTaskDefinitionReferenceIntegrationTest {
         serviceCreated = true;
 
         assertEquals(revisions.getFirst(), created);
-    }
-
-    @Test
-    void deregisterRefusesAReferenceWithoutARevision() {
-        for (String reference : List.of(family, revisionless(revisions.getFirst()))) {
-            InvalidParameterException refused = assertThrows(InvalidParameterException.class,
-                    () -> client.deregisterTaskDefinition(request -> request.taskDefinition(reference)), reference);
-            assertTrue(refused.awsErrorDetails().errorMessage().contains("revision"), reference);
-        }
-        assertEquals("ACTIVE", client.describeTaskDefinition(request -> request.taskDefinition(revisions.getFirst()))
-                .taskDefinition().statusAsString());
     }
 
     private static String revisionless(String taskDefinitionArn) {

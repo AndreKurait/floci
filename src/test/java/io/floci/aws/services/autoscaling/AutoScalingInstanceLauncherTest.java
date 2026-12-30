@@ -195,7 +195,7 @@ class AutoScalingInstanceLauncherTest {
         ArgumentCaptor<String> subnets = ArgumentCaptor.forClass(String.class);
         when(ec2.runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), subnets.capture(),
                 any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(),
-                any(), any(), any(), eq(false), isNull(), isNull()))
+                any(), any(), any(), eq(false), isNull(), isNull(), any(), any(), any()))
                 .thenReturn(reservation("i-1")).thenReturn(reservation("i-2")).thenReturn(reservation("i-3"));
 
         launcher.launch(REGION, "token", request(3, null));
@@ -239,7 +239,7 @@ class AutoScalingInstanceLauncherTest {
     private OngoingStubbing<Reservation> whenLaunching(ArgumentCaptor<String> tokens, boolean spot) {
         return when(ec2.runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(),
                 tokens.capture(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), eq(spot), isNull(), isNull()));
+                anyBoolean(), any(), any(), any(), eq(spot), isNull(), isNull(), any(), any(), any()));
     }
 
     private static Subnet subnet(String id, int availableIpAddresses) {

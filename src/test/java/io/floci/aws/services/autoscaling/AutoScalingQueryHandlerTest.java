@@ -1,6 +1,7 @@
 package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -17,6 +18,7 @@ import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -27,16 +29,49 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
-import static org.mockito.Mockito.mock;
 
 class AutoScalingQueryHandlerTest {
 
     private static final String REGION = "us-east-1";
+    private static final String XML_NAMESPACE = "http://autoscaling.amazonaws.com/doc/2011-01-01/";
+
+    @ParameterizedTest
+    @ValueSource(strings = {"EnterStandby", "ExitStandby"})
+    void standbyMembersRetainNumericOrderAndRepeatedParameterValues(String action) {
+        AutoScalingService service = mock(AutoScalingService.class);
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
+                mock(PredictiveScalingForecasts.class));
+        MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("AutoScalingGroupName", "indexed-standby");
+        params.add("ShouldDecrementDesiredCapacity", "true");
+        for (int index = 12; index >= 1; index--) {
+            params.add("InstanceIds.member." + index, "i-" + index);
+        }
+        params.add("InstanceIds.member.2", "i-repeated");
+        List<String> expected = new ArrayList<>();
+        for (int index = 1; index <= 12; index++) {
+            expected.add("i-" + index);
+            if (index == 2) {
+                expected.add("i-repeated");
+            }
+        }
+        when(service.enterStandby(eq(REGION), eq("indexed-standby"), anyList(), eq(true)))
+                .thenReturn(List.of());
+        when(service.exitStandby(eq(REGION), eq("indexed-standby"), anyList())).thenReturn(List.of());
+
+        assertEquals(200, handler.handle(action, params, REGION).getStatus());
+
+        if ("EnterStandby".equals(action)) {
+            verify(service).enterStandby(REGION, "indexed-standby", expected, true);
+        } else {
+            verify(service).exitStandby(REGION, "indexed-standby", expected);
+        }
+    }
 
     @ParameterizedTest
     @MethodSource("malformedTagPropagationValues")
     void malformedTagPropagationIsRejectedBeforeServiceCalls(String action, String flag) {
-        AutoScalingService service = mock(AutoScalingService.class);
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         params.add("AutoScalingGroupName", "missing");
         params.add("Tags.member.1.Key", "valid");
@@ -46,31 +81,18 @@ class AutoScalingQueryHandlerTest {
         params.add("Tags.member.2.ResourceId", "missing");
         params.add("Tags.member.2.PropagateAtLaunch", flag);
 
-        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
-                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
-                mock(PredictiveScalingForecasts.class)).handle(action, params, REGION);
-
-        assertEquals(400, response.getStatus(), action);
-        assertTrue(response.getEntity().toString().contains("<Code>MalformedInput</Code>"), action);
-        verifyNoInteractions(service);
+        assertMalformedInputBeforeServiceCalls(action, params);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"CreateAutoScalingGroup", "CreateOrUpdateTags", "DeleteTags"})
     void sparseMalformedTagPropagationIsRejectedBeforeServiceCalls(String action) {
-        AutoScalingService service = mock(AutoScalingService.class);
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         params.add("AutoScalingGroupName", "missing");
         params.add("Tags.member.3.Key", "invalid");
         params.add("Tags.member.3.PropagateAtLaunch", "yes");
 
-        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
-                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
-                mock(PredictiveScalingForecasts.class)).handle(action, params, REGION);
-
-        assertEquals(400, response.getStatus());
-        assertTrue(response.getEntity().toString().contains("<Code>MalformedInput</Code>"));
-        verifyNoInteractions(service);
+        assertMalformedInputBeforeServiceCalls(action, params);
     }
 
     @ParameterizedTest
@@ -92,18 +114,58 @@ class AutoScalingQueryHandlerTest {
         verifyNoInteractions(service);
     }
 
+    /**
+     * Measured on AWS: `CreateOrUpdateTags` with `PropagateAtLaunch` omitted, with `ResourceType` omitted and with `Value` omitted. The
+     * apostrophes of the message are XML-escaped in the error body.
+     */
     @Test
-    void sparseRequiredFlagErrorUsesOriginalMemberIndex() {
+    void anIncompleteTagIsAnsweredAsAutoScalingAnswersIt() {
         AutoScalingService service = mock(AutoScalingService.class);
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
-        params.add("Tags.member.7.Key", "missing-flag");
+        params.add("Tags.member.7.Key", "probe-omitted");
+        params.add("Tags.member.7.ResourceId", "web");
+        params.add("Tags.member.7.ResourceType", "auto-scaling-group");
+        params.add("Tags.member.7.Value", "v1");
 
         Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
                 mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
                 mock(PredictiveScalingForecasts.class)).handle("CreateOrUpdateTags", params, REGION);
 
         assertEquals(400, response.getStatus());
-        assertTrue(response.getEntity().toString().contains("Tags.member.7.PropagateAtLaunch is required"));
+        String body = response.getEntity().toString();
+        assertTrue(body.contains("ValidationError"), body);
+        assertTrue(body.contains("Incomplete tags information for these tags. Tag - &apos;Key:probe-omitted,"
+                + "PropagateAtLaunch:null,ResourceId:web,ResourceType:auto-scaling-group&apos; , "), body);
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void membersTheTagLacksAreNamedNullAndEveryIncompleteTagIsListed() {
+        AutoScalingService service = mock(AutoScalingService.class);
+        MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("Tags.member.1.Key", "probe-nort");
+        params.add("Tags.member.1.ResourceId", "web");
+        params.add("Tags.member.1.Value", "v1");
+        params.add("Tags.member.2.Key", "complete");
+        params.add("Tags.member.2.ResourceId", "web");
+        params.add("Tags.member.2.ResourceType", "auto-scaling-group");
+        params.add("Tags.member.2.Value", "v1");
+        params.add("Tags.member.2.PropagateAtLaunch", "true");
+        params.add("Tags.member.5.Key", "probe-novalue");
+        params.add("Tags.member.5.ResourceId", "web");
+        params.add("Tags.member.5.ResourceType", "auto-scaling-group");
+
+        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
+                mock(PredictiveScalingForecasts.class)).handle("CreateOrUpdateTags", params, REGION);
+
+        assertEquals(400, response.getStatus());
+        String body = response.getEntity().toString();
+        assertTrue(body.contains("Incomplete tags information for these tags. "
+                + "Tag - &apos;Key:probe-nort,PropagateAtLaunch:null,ResourceId:web,ResourceType:null&apos; , "
+                + "Tag - &apos;Key:probe-novalue,PropagateAtLaunch:null,ResourceId:web,ResourceType:auto-scaling-group&apos; , "),
+                body);
+        assertFalse(body.contains("Key:complete"), body);
         verifyNoInteractions(service);
     }
 
@@ -124,6 +186,79 @@ class AutoScalingQueryHandlerTest {
         assertEquals(400, response.getStatus());
         assertTrue(response.getEntity().toString().contains("Tags.member.3.Key is required"));
         verifyNoInteractions(service);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "CreateLaunchConfiguration, AssociatePublicIpAddress",
+            "CreateLaunchConfiguration, EbsOptimized",
+            "CreateLaunchConfiguration, InstanceMonitoring.Enabled",
+            "CreateLaunchConfiguration, BlockDeviceMappings.member.1.NoDevice",
+            "CreateLaunchConfiguration, BlockDeviceMappings.member.1.Ebs.DeleteOnTermination",
+            "CreateLaunchConfiguration, BlockDeviceMappings.member.1.Ebs.Encrypted",
+            "CreateAutoScalingGroup, AvailabilityZoneImpairmentPolicy.ZonalShiftEnabled",
+            "CreateAutoScalingGroup, CapacityRebalance",
+            "CreateAutoScalingGroup, NewInstancesProtectedFromScaleIn",
+            "CreateAutoScalingGroup, MixedInstancesPolicy.LaunchTemplate.Overrides.member.1.InstanceRequirements"
+                    + ".RequireHibernateSupport",
+            "DeleteAutoScalingGroup, ForceDelete",
+            "DeleteWarmPool, ForceDelete",
+            "DetachInstances, ShouldDecrementDesiredCapacity",
+            "EnterStandby, ShouldDecrementDesiredCapacity",
+            "TerminateInstanceInAutoScalingGroup, ShouldDecrementDesiredCapacity",
+            "PutScalingPolicy, TargetTrackingConfiguration.DisableScaleIn",
+            "PutScalingPolicy, TargetTrackingConfiguration.CustomizedMetricSpecification.Metrics.member.1.ReturnData",
+            "PutWarmPool, InstanceReusePolicy.ReuseOnScaleIn",
+            "SetInstanceHealth, ShouldRespectGracePeriod",
+            "SetInstanceProtection, ProtectedFromScaleIn",
+            "StartInstanceRefresh, Preferences.AutoRollback",
+            "StartInstanceRefresh, Preferences.SkipMatching"})
+    void malformedBooleanIsRejectedBeforeServiceCalls(String action, String member) {
+        for (String value : List.of("", "yes", "TRUE", " true")) {
+            MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+            params.add("AutoScalingGroupName", "group");
+            params.add("BlockDeviceMappings.member.1.DeviceName", "/dev/sdb");
+            params.add("TargetTrackingConfiguration.CustomizedMetricSpecification.Metrics.member.1.Id", "m1");
+            params.add(member, value);
+
+            assertMalformedInputBeforeServiceCalls(action, params);
+        }
+    }
+
+    private static void assertMalformedInputBeforeServiceCalls(String action,
+                                                               MultivaluedHashMap<String, String> params) {
+        AutoScalingService service = mock(AutoScalingService.class);
+
+        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
+                mock(PredictiveScalingForecasts.class)).handle(action, params, REGION);
+
+        assertEquals(400, response.getStatus(), () -> action + params);
+        assertTrue(response.getEntity().toString().contains("<Code>MalformedInput</Code>"), () -> action + params);
+        verifyNoInteractions(service);
+    }
+
+    @ParameterizedTest
+    @CsvSource(nullValues = "omitted", value = {"omitted, false, true", "0, false, false", "1, true, true"})
+    void optionalBooleanTakesDigitsAndKeepsItsDefault(String value, boolean forceDelete, boolean respectGracePeriod) {
+        AutoScalingService service = mock(AutoScalingService.class);
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
+                mock(PredictiveScalingForecasts.class));
+        MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("AutoScalingGroupName", "group");
+        params.add("InstanceId", "i-1");
+        params.add("HealthStatus", "Unhealthy");
+        if (value != null) {
+            params.add("ForceDelete", value);
+            params.add("ShouldRespectGracePeriod", value);
+        }
+
+        assertEquals(200, handler.handle("DeleteAutoScalingGroup", params, REGION).getStatus());
+        assertEquals(200, handler.handle("SetInstanceHealth", params, REGION).getStatus());
+
+        verify(service).deleteAutoScalingGroup(REGION, "group", forceDelete);
+        verify(service).setInstanceHealth(REGION, "i-1", "Unhealthy", respectGracePeriod);
     }
 
     private static Stream<Arguments> malformedTagPropagationValues() {
@@ -488,6 +623,91 @@ class AutoScalingQueryHandlerTest {
     }
 
     @Test
+    void launchConfigurationSettingsRoundTripThroughCreateAndDescribe() throws Exception {
+        AutoScalingService service = new AutoScalingService();
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
+                mock(PredictiveScalingForecasts.class));
+        MultivaluedHashMap<String, String> create = new MultivaluedHashMap<>();
+        create.add("LaunchConfigurationName", "query-lc");
+        create.add("ImageId", "ami-12345678");
+        create.add("InstanceType", "m5.large");
+        create.add("ClassicLinkVPCId", "vpc-0abc");
+        create.add("ClassicLinkVPCSecurityGroups.member.1", "sg-0abc");
+        create.add("ClassicLinkVPCSecurityGroups.member.2", "sg-0def");
+        create.add("EbsOptimized", "true");
+        create.add("KernelId", "aki-1");
+        create.add("RamdiskId", "ari-1");
+        create.add("PlacementTenancy", "dedicated");
+        create.add("SpotPrice", "0.05");
+
+        assertEquals(200, handler.handle("CreateLaunchConfiguration", create, REGION).getStatus());
+
+        MultivaluedHashMap<String, String> describe = new MultivaluedHashMap<>();
+        describe.add("LaunchConfigurationNames.member.1", "query-lc");
+        Response response = handler.handle("DescribeLaunchConfigurations", describe, REGION);
+        assertEquals(200, response.getStatus());
+        String xml = (String) response.getEntity();
+        assertTrue(xml.contains("<ClassicLinkVPCId>vpc-0abc</ClassicLinkVPCId>"));
+        assertTrue(xml.contains("<ClassicLinkVPCSecurityGroups><member>sg-0abc</member><member>sg-0def</member>"
+                + "</ClassicLinkVPCSecurityGroups>"));
+        assertTrue(xml.contains("<EbsOptimized>true</EbsOptimized>"));
+        assertTrue(xml.contains("<KernelId>aki-1</KernelId>"));
+        assertTrue(xml.contains("<RamdiskId>ari-1</RamdiskId>"));
+        assertTrue(xml.contains("<PlacementTenancy>dedicated</PlacementTenancy>"));
+        assertTrue(xml.contains("<SpotPrice>0.05</SpotPrice>"));
+        assertModeledNamespace(xml);
+    }
+
+    @Test
+    void describeLaunchConfigurationsOmitsSettingsThatWereNotSet() throws Exception {
+        AutoScalingService service = new AutoScalingService();
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
+                mock(PredictiveScalingForecasts.class));
+        MultivaluedHashMap<String, String> create = new MultivaluedHashMap<>();
+        create.add("LaunchConfigurationName", "plain-lc");
+        create.add("ImageId", "ami-12345678");
+        create.add("InstanceType", "t3.micro");
+        handler.handle("CreateLaunchConfiguration", create, REGION);
+
+        MultivaluedHashMap<String, String> describe = new MultivaluedHashMap<>();
+        describe.add("LaunchConfigurationNames.member.1", "plain-lc");
+        String xml = (String) handler.handle("DescribeLaunchConfigurations", describe, REGION).getEntity();
+
+        assertFalse(xml.contains("<ClassicLinkVPCId>"));
+        assertFalse(xml.contains("<ClassicLinkVPCSecurityGroups>"));
+        assertFalse(xml.contains("<EbsOptimized>"));
+        assertFalse(xml.contains("<KernelId>"));
+        assertFalse(xml.contains("<RamdiskId>"));
+        assertFalse(xml.contains("<PlacementTenancy>"));
+        assertFalse(xml.contains("<SpotPrice>"));
+    }
+
+    @Test
+    void createLaunchConfigurationRefusesAnUnknownPlacementTenancy() throws Exception {
+        AutoScalingService service = new AutoScalingService();
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
+                mock(PredictiveScalingForecasts.class));
+        MultivaluedHashMap<String, String> create = new MultivaluedHashMap<>();
+        create.add("LaunchConfigurationName", "host-lc");
+        create.add("ImageId", "ami-12345678");
+        create.add("InstanceType", "t3.micro");
+        create.add("PlacementTenancy", "host");
+
+        Response response = handler.handle("CreateLaunchConfiguration", create, REGION);
+
+        assertEquals(400, response.getStatus());
+        String xml = (String) response.getEntity();
+        assertTrue(xml.contains("<Code>ValidationError</Code>"));
+        assertTrue(xml.contains(AutoScalingService.INVALID_PLACEMENT_TENANCY_MESSAGE));
+    }
+
+    @Test
     void setInstanceProtectionMutatesInstanceAndReturnsAwsQueryShape() {
         AutoScalingService service = new AutoScalingService();
         service.regionResolver = new RegionResolver(REGION, "000000000000");
@@ -511,7 +731,8 @@ class AutoScalingQueryHandlerTest {
         Response response = handler.handle("SetInstanceProtection", params, REGION);
 
         assertEquals(200, response.getStatus());
-        assertTrue(((String) response.getEntity()).contains("<SetInstanceProtectionResponse"));
+        assertTrue(((String) response.getEntity()).contains(
+                "<SetInstanceProtectionResult></SetInstanceProtectionResult><ResponseMetadata>"));
         assertTrue(service.describeAutoScalingInstances(REGION, List.of("i-protected"))
                 .getFirst().instance().isProtectedFromScaleIn());
     }
@@ -695,6 +916,164 @@ class AutoScalingQueryHandlerTest {
         assertTrue(xml.contains("<TargetValue>55.5</TargetValue>"));
     }
 
+    private static AutoScalingQueryHandler handlerWithGroup(String groupName) {
+        AutoScalingService service = new AutoScalingService();
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        service.createAutoScalingGroup(REGION, groupName, null, "lt-current", null, "$Latest", null,
+                0, 3, 1, 300, List.of("us-east-1a"), List.of(), List.of(), List.of(), "EC2", 0,
+                List.of("Default"), Map.of(), Map.of(), AsgOptionalFields.none());
+        return new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
+                mock(PredictiveScalingForecasts.class));
+    }
+
+    private static String describePolicy(AutoScalingQueryHandler handler, String groupName, String policyName) {
+        MultivaluedHashMap<String, String> describeParams = new MultivaluedHashMap<>();
+        describeParams.add("AutoScalingGroupName", groupName);
+        describeParams.add("PolicyNames.member.1", policyName);
+        Response response = handler.handle("DescribePolicies", describeParams, REGION);
+        assertEquals(200, response.getStatus());
+        return (String) response.getEntity();
+    }
+
+    @Test
+    void stepScalingPolicyRoundTripsItsStepsAggregationAndMinimumMagnitude() {
+        AutoScalingQueryHandler handler = handlerWithGroup("step-asg");
+        MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("AutoScalingGroupName", "step-asg");
+        params.add("PolicyName", "steps");
+        params.add("PolicyType", "StepScaling");
+        params.add("AdjustmentType", "PercentChangeInCapacity");
+        params.add("MetricAggregationType", "Maximum");
+        params.add("MinAdjustmentMagnitude", "2");
+        params.add("StepAdjustments.member.1.MetricIntervalLowerBound", "0");
+        params.add("StepAdjustments.member.1.MetricIntervalUpperBound", "10");
+        params.add("StepAdjustments.member.1.ScalingAdjustment", "10");
+        params.add("StepAdjustments.member.2.MetricIntervalLowerBound", "10");
+        params.add("StepAdjustments.member.2.ScalingAdjustment", "30");
+
+        assertEquals(200, handler.handle("PutScalingPolicy", params, REGION).getStatus());
+
+        String xml = describePolicy(handler, "step-asg", "steps");
+        assertTrue(xml.contains("<MetricAggregationType>Maximum</MetricAggregationType>"), xml);
+        assertTrue(xml.contains("<MinAdjustmentMagnitude>2</MinAdjustmentMagnitude>"), xml);
+        assertTrue(xml.contains("<StepAdjustments><member><MetricIntervalLowerBound>0.0</MetricIntervalLowerBound>"
+                + "<MetricIntervalUpperBound>10.0</MetricIntervalUpperBound>"
+                + "<ScalingAdjustment>10</ScalingAdjustment></member>"), xml);
+        assertTrue(xml.contains("<member><MetricIntervalLowerBound>10.0</MetricIntervalLowerBound>"
+                + "<ScalingAdjustment>30</ScalingAdjustment></member></StepAdjustments>"), xml);
+    }
+
+    @Test
+    void predictiveScalingPolicyRoundTripsItsConfiguration() {
+        AutoScalingQueryHandler handler = handlerWithGroup("predictive-asg");
+        String spec = "PredictiveScalingConfiguration.MetricSpecifications.member.";
+        MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("AutoScalingGroupName", "predictive-asg");
+        params.add("PolicyName", "forecast");
+        params.add("PolicyType", "PredictiveScaling");
+        params.add("PredictiveScalingConfiguration.Mode", "ForecastOnly");
+        params.add("PredictiveScalingConfiguration.SchedulingBufferTime", "300");
+        params.add("PredictiveScalingConfiguration.MaxCapacityBreachBehavior", "IncreaseMaxCapacity");
+        params.add("PredictiveScalingConfiguration.MaxCapacityBuffer", "25");
+        params.add(spec + "1.TargetValue", "60.5");
+        params.add(spec + "1.PredefinedLoadMetricSpecification.PredefinedMetricType", "ALBTargetGroupRequestCount");
+        params.add(spec + "1.PredefinedLoadMetricSpecification.ResourceLabel", "app/lb/1/targetgroup/tg/2");
+        String query = spec + "1.CustomizedScalingMetricSpecification.MetricDataQueries.member.1.";
+        params.add(query + "Id", "scaling");
+        params.add(query + "Label", "cpu");
+        params.add(query + "MetricStat.Stat", "Average");
+        params.add(query + "MetricStat.Metric.Namespace", "AWS/EC2");
+        params.add(query + "MetricStat.Metric.MetricName", "CPUUtilization");
+        params.add(query + "MetricStat.Metric.Dimensions.member.1.Name", "AutoScalingGroupName");
+        params.add(query + "MetricStat.Metric.Dimensions.member.1.Value", "predictive-asg");
+
+        assertEquals(200, handler.handle("PutScalingPolicy", params, REGION).getStatus());
+
+        String xml = describePolicy(handler, "predictive-asg", "forecast");
+        assertTrue(xml.contains("<PredictiveScalingConfiguration><MetricSpecifications><member>"
+                + "<TargetValue>60.5</TargetValue><PredefinedLoadMetricSpecification>"
+                + "<PredefinedMetricType>ALBTargetGroupRequestCount</PredefinedMetricType>"
+                + "<ResourceLabel>app/lb/1/targetgroup/tg/2</ResourceLabel></PredefinedLoadMetricSpecification>"), xml);
+        assertTrue(xml.contains("<CustomizedScalingMetricSpecification><MetricDataQueries><member>"
+                + "<Id>scaling</Id><MetricStat><Metric><Dimensions><member><Name>AutoScalingGroupName</Name>"
+                + "<Value>predictive-asg</Value></member></Dimensions><MetricName>CPUUtilization</MetricName>"
+                + "<Namespace>AWS/EC2</Namespace></Metric><Stat>Average</Stat></MetricStat><Label>cpu</Label>"
+                + "</member></MetricDataQueries></CustomizedScalingMetricSpecification>"), xml);
+        assertTrue(xml.contains("</MetricSpecifications><Mode>ForecastOnly</Mode>"
+                + "<SchedulingBufferTime>300</SchedulingBufferTime>"
+                + "<MaxCapacityBreachBehavior>IncreaseMaxCapacity</MaxCapacityBreachBehavior>"
+                + "<MaxCapacityBuffer>25</MaxCapacityBuffer></PredictiveScalingConfiguration>"), xml);
+    }
+
+    @Test
+    void aPredictiveConfigurationReadsItsBooleansAsEveryRequestAndLeavesOutAMemberTheApiHasNoneOf() {
+        AutoScalingQueryHandler handler = handlerWithGroup("queries-asg");
+        String spec = "PredictiveScalingConfiguration.MetricSpecifications.member.1.";
+        MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("AutoScalingGroupName", "queries-asg");
+        params.add("PolicyName", "forecast");
+        params.add("PolicyType", "PredictiveScaling");
+        params.add(spec + "TargetValue", "60");
+        params.add(spec + "PredefinedLoadMetricSpecification.PredefinedMetricType", "ASGTotalCPUUtilization");
+        String queries = spec + "CustomizedScalingMetricSpecification.MetricDataQueries.member.";
+        params.add(queries + "1.Id", "load");
+        params.add(queries + "1.ReturnData", "0");
+        params.add(queries + "1.Period", "60");
+        params.add(queries + "1.MetricStat.Stat", "Average");
+        params.add(queries + "1.MetricStat.Period", "60");
+        params.add(queries + "1.MetricStat.Metric.Namespace", "AWS/EC2");
+        params.add(queries + "1.MetricStat.Metric.MetricName", "CPUUtilization");
+        params.add(queries + "2.Id", "scaling");
+        params.add(queries + "2.Expression", "load / 2");
+        params.add(queries + "2.ReturnData", "1");
+
+        assertEquals(200, handler.handle("PutScalingPolicy", params, REGION).getStatus());
+
+        String xml = describePolicy(handler, "queries-asg", "forecast");
+        assertTrue(xml.contains("<ReturnData>false</ReturnData></member>"), xml);
+        assertTrue(xml.contains("<ReturnData>true</ReturnData></member>"), xml);
+        assertFalse(xml.contains("<Period>"), xml);
+        params.putSingle(queries + "2.ReturnData", "yes");
+        String refused = (String) handler.handle("PutScalingPolicy", params, REGION).getEntity();
+        assertTrue(refused.contains("<Code>MalformedInput</Code>"), refused);
+    }
+
+    @Test
+    void putScalingPolicyWithAnInvalidAggregationTypeIsAValidationError() {
+        AutoScalingQueryHandler handler = handlerWithGroup("bad-asg");
+        MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("AutoScalingGroupName", "bad-asg");
+        params.add("PolicyName", "bad");
+        params.add("PolicyType", "StepScaling");
+        params.add("MetricAggregationType", "Median");
+
+        Response response = handler.handle("PutScalingPolicy", params, REGION);
+
+        assertEquals(400, response.getStatus());
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<Code>ValidationError</Code>"), body);
+        assertTrue(body.contains("metricAggregationType"), body);
+    }
+
+    @Test
+    void putScalingPolicyWithANonNumericStepBoundIsAValidationError() {
+        AutoScalingQueryHandler handler = handlerWithGroup("bound-asg");
+        MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("AutoScalingGroupName", "bound-asg");
+        params.add("PolicyName", "bound");
+        params.add("PolicyType", "StepScaling");
+        params.add("StepAdjustments.member.1.MetricIntervalLowerBound", "lots");
+        params.add("StepAdjustments.member.1.ScalingAdjustment", "1");
+
+        Response response = handler.handle("PutScalingPolicy", params, REGION);
+
+        assertEquals(400, response.getStatus());
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<Code>ValidationError</Code>"), body);
+        assertTrue(body.contains("StepAdjustments.member.1.MetricIntervalLowerBound"), body);
+    }
+
     @Test
     void createAutoScalingGroupWithMixedInstancesPolicyUsesAwsQueryXmlShape() {
         AutoScalingService service = new AutoScalingService();
@@ -739,6 +1118,42 @@ class AutoScalingQueryHandlerTest {
         assertTrue(xml.contains("<OnDemandBaseCapacity>1</OnDemandBaseCapacity>"));
         assertTrue(xml.contains("<OnDemandPercentageAboveBaseCapacity>25</OnDemandPercentageAboveBaseCapacity>"));
         assertTrue(xml.contains("<SpotAllocationStrategy>capacity-optimized</SpotAllocationStrategy>"));
+    }
+
+    /** A version alone would leave the group with its other launch source, under a version its request gives. */
+    @ParameterizedTest
+    @CsvSource({
+            "LaunchTemplate., LaunchConfigurationName",
+            "LaunchTemplate., InstanceId",
+            "LaunchTemplate., MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateId",
+            "MixedInstancesPolicy.LaunchTemplate.Overrides.member.2.LaunchTemplateSpecification., "
+                    + "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateId"
+    })
+    void aLaunchTemplateVersionWithoutItsTemplateIsRefusedAndMakesNoGroup(String template, String source) {
+        AutoScalingService service = new AutoScalingService();
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
+                mock(PredictiveScalingForecasts.class));
+        for (String blank : List.of("", "LaunchTemplateId", "LaunchTemplateName")) {
+            MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>(Map.of(
+                    "AutoScalingGroupName", "versioned", source, "a-source", template + "Version", "3",
+                    "MinSize", "0", "MaxSize", "0", "AvailabilityZones.member.1", "us-east-1a",
+                    "MixedInstancesPolicy.LaunchTemplate.Overrides.member.1.InstanceType", "m5.large"));
+            if (!source.startsWith("Mixed")) {
+                params.remove("MixedInstancesPolicy.LaunchTemplate.Overrides.member.1.InstanceType");
+            }
+            if (!blank.isEmpty()) {
+                params.add(template + blank, " ");
+            }
+
+            Response response = handler.handle("CreateAutoScalingGroup", params, REGION);
+
+            String body = (String) response.getEntity();
+            assertEquals(400, response.getStatus(), body);
+            assertTrue(body.contains("LaunchTemplateVersion requires a LaunchTemplateId or LaunchTemplateName."), body);
+            assertTrue(service.describeAutoScalingGroups(REGION, List.of("versioned")).isEmpty());
+        }
     }
 
     @Test
@@ -801,5 +1216,85 @@ class AutoScalingQueryHandlerTest {
         assertFalse(xml.contains("<CapacityRebalance>"));
         assertFalse(xml.contains("<MaxInstanceLifetime>"));
         assertFalse(xml.contains("<DefaultInstanceWarmup>"));
+    }
+
+    @Test
+    void createAcceptsTheGroupSettingsAndDescribeReturnsThem() {
+        AutoScalingService service = new AutoScalingService();
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
+                mock(PredictiveScalingForecasts.class));
+
+        MultivaluedHashMap<String, String> createParams = new MultivaluedHashMap<>();
+        createParams.add("AutoScalingGroupName", "settings-asg");
+        createParams.add("LaunchTemplate.LaunchTemplateId", "lt-1");
+        createParams.add("MinSize", "0");
+        createParams.add("MaxSize", "1");
+        createParams.add("AvailabilityZones.member.1", "us-east-1a");
+        createParams.add("AvailabilityZoneIds.member.1", "use1-az2");
+        createParams.add("PlacementGroup", "spread-1");
+        createParams.add("NewInstancesProtectedFromScaleIn", "true");
+        createParams.add("DeletionProtection", "prevent-force-deletion");
+        createParams.add("Context", "ctx-a");
+        createParams.add("AvailabilityZoneImpairmentPolicy.ZonalShiftEnabled", "true");
+        createParams.add("AvailabilityZoneImpairmentPolicy.ImpairedZoneHealthCheckBehavior", "IgnoreUnhealthy");
+        createParams.add("InstanceLifecyclePolicy.RetentionTriggers.TerminateHookAbandon", "terminate");
+
+        assertEquals(200, handler.handle("CreateAutoScalingGroup", createParams, REGION).getStatus());
+
+        MultivaluedHashMap<String, String> byName = new MultivaluedHashMap<>();
+        byName.add("AutoScalingGroupNames.member.1", "settings-asg");
+        String xml = (String) handler.handle("DescribeAutoScalingGroups", byName, REGION).getEntity();
+        assertTrue(xml.contains("<PlacementGroup>spread-1</PlacementGroup>"));
+        assertTrue(xml.contains("<NewInstancesProtectedFromScaleIn>true</NewInstancesProtectedFromScaleIn>"));
+        assertTrue(xml.contains("<DeletionProtection>prevent-force-deletion</DeletionProtection>"));
+        assertTrue(xml.contains("<Context>ctx-a</Context>"));
+        assertTrue(xml.contains("<AvailabilityZoneIds><member>use1-az2</member></AvailabilityZoneIds>"));
+        assertTrue(xml.contains("<ZonalShiftEnabled>true</ZonalShiftEnabled>"));
+        assertTrue(xml.contains("<ImpairedZoneHealthCheckBehavior>IgnoreUnhealthy</ImpairedZoneHealthCheckBehavior>"));
+        assertTrue(xml.contains("<TerminateHookAbandon>terminate</TerminateHookAbandon>"));
+        assertTrue(xml.contains("<member>us-east-1a</member><member>us-east-1b</member>"));
+    }
+
+    @Test
+    void updateCarriesTheSettings() {
+        AutoScalingService service = new AutoScalingService();
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
+                mock(PredictiveScalingForecasts.class));
+        MultivaluedHashMap<String, String> createParams = new MultivaluedHashMap<>();
+        createParams.add("AutoScalingGroupName", "update-asg");
+        createParams.add("LaunchTemplate.LaunchTemplateId", "lt-1");
+        createParams.add("MinSize", "0");
+        createParams.add("MaxSize", "1");
+        createParams.add("AvailabilityZones.member.1", "us-east-1a");
+        assertEquals(200, handler.handle("CreateAutoScalingGroup", createParams, REGION).getStatus());
+
+        MultivaluedHashMap<String, String> updateParams = new MultivaluedHashMap<>();
+        updateParams.add("AutoScalingGroupName", "update-asg");
+        updateParams.add("PlacementGroup", "cluster-1");
+        updateParams.add("Context", "ctx-b");
+        assertEquals(200, handler.handle("UpdateAutoScalingGroup", updateParams, REGION).getStatus());
+
+        MultivaluedHashMap<String, String> byName = new MultivaluedHashMap<>();
+        byName.add("AutoScalingGroupNames.member.1", "update-asg");
+        String xml = (String) handler.handle("DescribeAutoScalingGroups", byName, REGION).getEntity();
+        assertTrue(xml.contains("<PlacementGroup>cluster-1</PlacementGroup>"));
+        assertTrue(xml.contains("<Context>ctx-b</Context>"));
+        assertFalse(xml.contains("<DeletionProtection>"));
+        assertFalse(xml.contains("<NewInstancesProtectedFromScaleIn>"));
+    }
+
+    private static Element assertModeledNamespace(String xml) throws Exception {
+        Element root = XmlParser.parseDocument(xml).getDocumentElement();
+        assertEquals(XML_NAMESPACE, root.getNamespaceURI());
+        NodeList descendants = root.getElementsByTagName("*");
+        for (int i = 0; i < descendants.getLength(); i++) {
+            assertEquals(XML_NAMESPACE, descendants.item(i).getNamespaceURI(),
+                    descendants.item(i).getNodeName());
+        }
+        return root;
     }
 }

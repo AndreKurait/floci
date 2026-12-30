@@ -262,6 +262,63 @@ class AutoScalingLaunchBeforeTerminateTest {
         assertEquals(List.of("i-a", "i-b", "i-2"), memberIds());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aReplacementTakenOutOfTheGroupIsFollowedByAnother(boolean detach) {
+        InstanceRefresh refresh = startRefresh();
+        reconciler.reconcile(group);
+        finishLaunches();
+        service.suspendProcesses(REGION, GROUP, List.of("InstanceRefresh"));
+        reconciler.reconcile(group);
+        if (detach) {
+            service.detachInstances(REGION, GROUP, List.of("i-1"), false);
+        } else {
+            service.terminateInstanceInAutoScalingGroup(REGION, "i-1", false);
+        }
+        reconciler.reconcile(group);
+        assertEquals(List.of("i-a", "i-b"), memberIds());
+
+        service.resumeProcesses(REGION, GROUP, List.of("InstanceRefresh"));
+        reconcileTwice();
+        assertEquals(List.of("i-a", "i-b", "i-2"), memberIds());
+        assertEquals("InProgress", refresh.getStatus());
+
+        for (int pass = 0; pass < 3; pass++) {
+            finishLaunches();
+            reconciler.reconcile(group);
+        }
+        assertEquals(List.of("i-2", "i-3"), memberIds());
+        assertEquals("Successful", refresh.getStatus());
+        assertEquals(detach ? "running" : "terminated", instances.get("i-1").getState().getName());
+    }
+
+    @Test
+    void aCancellationEndsWhenTheReplacementItWaitsForStops() {
+        InstanceRefresh refresh = startRefresh();
+        reconciler.reconcile(group);
+        service.cancelInstanceRefresh(REGION, GROUP, true);
+        assertEquals("Cancelling", refresh.getStatus());
+
+        finishLaunches();
+        stopped.add("i-1");
+        reconcileTwice();
+
+        assertEquals(List.of("i-a", "i-b"), memberIds());
+        assertEquals("Cancelled", refresh.getStatus());
+    }
+
+    @Test
+    void anInstanceMovedToStandbyStaysThereWhenTheRefreshIsCancelled() {
+        startRefresh();
+        service.enterStandby(REGION, GROUP, List.of("i-a"), true);
+
+        service.cancelInstanceRefresh(REGION, GROUP, false);
+        reconcileTwice();
+
+        assertEquals("Standby", group.getInstances().getFirst().getLifecycleState());
+        assertEquals(List.of("i-a", "i-b"), memberIds());
+    }
+
     @Test
     void aMinimumAloneTakesTheMaximumOfThePolicy() {
         group.setInstanceMaintenancePolicy(new InstanceMaintenancePolicy(90, 110));

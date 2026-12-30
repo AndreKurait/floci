@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -36,7 +37,8 @@ class RedshiftServerlessSnapshotCopyIntegrationTest {
 
     @BeforeEach
     void stubRuntime() {
-        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class,
+                RedshiftServerlessRuntimeMocks::startWithoutDocker);
     }
 
     private RedshiftServerlessClient client(Region region) {

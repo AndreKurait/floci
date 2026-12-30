@@ -8,6 +8,7 @@ import io.floci.aws.services.ec2.model.SpotPrice;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.ManualClock;
+import io.vertx.core.json.JsonObject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -89,6 +90,8 @@ class Ec2ServiceTimelineTest {
         service.startInstances(REGION, List.of(id));
 
         assertEquals(START.plus(Duration.ofMinutes(10)), described(id).getLaunchTime());
+        assertEquals("2031-03-04T05:16:07Z", new JsonObject(Ec2MetadataServer.instanceIdentityDocument(
+                described(id), Ec2ServiceFixtures.ACCOUNT, "us-east-1a")).getString("pendingTime"));
     }
 
     @Test

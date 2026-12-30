@@ -10,9 +10,13 @@ import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
@@ -25,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -103,6 +108,66 @@ class RedshiftSnapshotCopyServiceTest {
         assertTrue(fixture.copies().scanForAccount(ACCOUNT, key -> true).isEmpty());
         assertFalse(Files.exists(copiedDump));
         assertTrue(fixture.snapshots().getForAccount(ACCOUNT, "nightly").isPresent());
+    }
+
+    /** The source without an ARN was stored before snapshots recorded one, so the Regions it was copied to tell. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aCopysRegionNeitherDeletesNorChangesTheSourceOnceTheCopyIsGone(boolean sourceHasAnArn) throws IOException {
+        Fixture fixture = fixture();
+        seedCluster(fixture, "warehouse", Instant.now().minusSeconds(60));
+        fixture.service(SOURCE).createSnapshot("nightly", "warehouse");
+        fixture.service(SOURCE).runSnapshotCopies(Instant.now());
+        Snapshot stored = fixture.snapshots().getForAccount(ACCOUNT, "nightly").orElseThrow();
+        stored.setSnapshotCreateTime(Instant.now().minus(Duration.ofDays(30)));
+        if (!sourceHasAnArn) {
+            stored.setSnapshotArn(null);
+        }
+        fixture.snapshots().putForAccount(ACCOUNT, "nightly", stored);
+        RedshiftService destination = fixture.service(DESTINATION);
+        destination.deleteSnapshot("nightly", "warehouse");
+
+        assertNotFound(destination, "nightly");
+
+        Snapshot source = fixture.snapshots().getForAccount(ACCOUNT, "nightly").orElseThrow();
+        assertEquals("backup contents", Files.readString(Path.of(source.getSqlDump())));
+        assertEquals(-1, source.getManualSnapshotRetentionPeriod());
+        assertEquals("deleted", fixture.service(SOURCE).deleteSnapshot("nightly").getStatus());
+    }
+
+    @Test
+    void aSnapshotIsFoundInItsOwnRegionAlone() {
+        Fixture fixture = fixture();
+        seedCluster(fixture, "warehouse", SOURCE, null, null);
+        fixture.service(SOURCE).createSnapshot("nightly", "warehouse", Map.of("team", "data"));
+        String arn = fixture.service(SOURCE).describeSnapshots("nightly").getFirst().getSnapshotArn();
+        RedshiftService elsewhere = fixture.service(DESTINATION);
+
+        assertNotFound(elsewhere, "nightly");
+        assertEquals(List.of(), elsewhere.describeSnapshots(null));
+        assertEquals(List.of(), elsewhere.describeSnapshots(null, "warehouse"));
+        assertEquals(List.of(), elsewhere.describeTags(null, "snapshot", null, null));
+        AwsRefusals.assertRefused("ClusterSnapshotNotFound", 404, "Snapshot nightly not found",
+                () -> elsewhere.createTags(arn.replace(SOURCE, DESTINATION), Map.of("team", "other")));
+
+        Snapshot untouched = fixture.service(SOURCE).describeSnapshots(null).getFirst();
+        assertEquals("nightly", untouched.getSnapshotIdentifier());
+        assertEquals(-1, untouched.getManualSnapshotRetentionPeriod());
+        assertEquals(Map.of("team", "data"), untouched.getTags());
+        assertEquals("deleted", fixture.service(SOURCE).deleteSnapshot("nightly").getStatus());
+    }
+
+    /** Every call that names a snapshot answers that this Region has none, in AWS's words for that call. */
+    private static void assertNotFound(RedshiftService service, String snapshot) {
+        Map<Executable, String> calls = Map.of(
+                () -> service.describeSnapshots(snapshot), "Snapshot " + snapshot + " not found.",
+                () -> service.restoreFromClusterSnapshot("restored", snapshot), "Snapshot not found: " + snapshot,
+                () -> service.modifyClusterSnapshot(snapshot, 90), "ClusterSnapshot not found: " + snapshot,
+                () -> service.modifyClusterSnapshot(snapshot, 1, true), "ClusterSnapshot not found: " + snapshot,
+                () -> service.copyClusterSnapshot(snapshot, "kept", null, null),
+                "ClusterSnapshot not found: " + snapshot,
+                () -> service.deleteSnapshot(snapshot), "ClusterSnapshot not found: " + snapshot);
+        calls.forEach((call, message) -> AwsRefusals.assertRefused("ClusterSnapshotNotFound", 404, message, call));
     }
 
     @Test
@@ -302,6 +367,33 @@ class RedshiftSnapshotCopyServiceTest {
     }
 
     @Test
+    void theTagCallsFindASnapshotByItsOwnArnAlone() {
+        Fixture fixture = fixture();
+        seedCluster(fixture, "warehouse", Instant.now().minusSeconds(60));
+        RedshiftService source = fixture.service(SOURCE);
+        source.createSnapshot("nightly", "warehouse");
+        String owned = SOURCE + ":" + ACCOUNT + ":snapshot:";
+        String arn = "arn:aws:redshift:" + owned + "warehouse/nightly";
+        source.createTags(arn, Map.of("env", "prod"));
+
+        for (String altered : List.of("arn:aws:redshift:" + owned + "other/nightly",
+                "arn:aws:redshift:" + owned + "*/nightly", "arn:aws:redshift:" + owned + "nightly",
+                "arn:aws:redshift:" + owned + "warehouse/more/nightly", "arn::redshift:" + owned + "warehouse/nightly",
+                "arn:aws:redshift:" + SOURCE + "::snapshot:warehouse/nightly")) {
+            assertThrows(AwsException.class, () -> source.createTags(altered, Map.of("env", "test")), altered);
+            assertThrows(AwsException.class, () -> source.deleteTags(altered, List.of("env")), altered);
+            assertThrows(AwsException.class, () -> source.describeTags(altered, null, null, null), altered);
+        }
+        RedshiftService elsewhere = fixture.service(DESTINATION);
+        String arnElsewhere = arn.replace(SOURCE, DESTINATION);
+        assertThrows(AwsException.class, () -> elsewhere.createTags(arnElsewhere, Map.of("env", "test")));
+
+        assertEquals(List.of(), elsewhere.describeTags(null, "snapshot", null, null));
+        assertEquals(List.of(new RedshiftService.TaggedResource(arn, "snapshot", "env", "prod")),
+                source.describeTags(null, "snapshot", null, null));
+    }
+
+    @Test
     void describeTagsListsOnlyTheCopyTagsForASnapshotItShadows() {
         Fixture fixture = fixture();
         seedCluster(fixture, "warehouse", Instant.now().minusSeconds(60));
@@ -407,7 +499,8 @@ class RedshiftSnapshotCopyServiceTest {
         /** A service resolving every request to the given Region, over the same storage. */
         RedshiftService service(String region) {
             return new RedshiftService(factory, manager, config, new RegionResolver(region, ACCOUNT),
-                    mock(RedshiftProxyManager.class), mock(DockerHostResolver.class), new RedshiftCredentialBroker());
+                    mock(RedshiftProxyManager.class), mock(DockerHostResolver.class), new RedshiftCredentialBroker(),
+                    allowServiceCalls());
         }
     }
 }

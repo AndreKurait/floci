@@ -5,6 +5,7 @@ import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -71,9 +72,12 @@ class RedshiftDataAdminSecretIntegrationTest {
     void setup() throws Exception {
         Driver.load();
         String url = "jdbc:h2:mem:" + UUID.randomUUID();
-        when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
-        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
-        when(runtime.generatePassword()).thenReturn(GENERATED_PASSWORD);
+        factory = StubbedMocks.installThrowing(RedshiftDataConnectionFactory.class,
+                mock -> when(mock.open(any())).thenAnswer(invocation -> JdbcConnections.open(url)));
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> {
+            RedshiftServerlessRuntimeMocks.startWithoutDocker(mock);
+            when(mock.generatePassword()).thenReturn(GENERATED_PASSWORD);
+        });
         StaticCredentialsProvider credentials = StaticCredentialsProvider.create(
                 AwsBasicCredentials.create("test", "test"));
         redshift = RedshiftServerlessClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)

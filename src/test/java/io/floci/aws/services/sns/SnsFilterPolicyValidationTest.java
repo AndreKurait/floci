@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
@@ -23,7 +24,9 @@ import java.util.Map;
 import static io.floci.aws.services.sns.SnsFilterPolicyFixtures.DOTTED_OR;
 import static io.floci.aws.services.sns.SnsFilterPolicyFixtures.ENDPOINT;
 import static io.floci.aws.services.sns.SnsFilterPolicyFixtures.NESTED_OR;
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 class SnsFilterPolicyValidationTest {
     private static final String REGION = "us-east-1";
@@ -34,7 +37,7 @@ class SnsFilterPolicyValidationTest {
     @BeforeEach
     void setUp() {
         service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver(REGION, ACCOUNT), null, null);
+                new RegionResolver(REGION, ACCOUNT), null, null, allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
         topicArn = service.createTopic("filter-policy-validation", null, null, REGION).getTopicArn();
     }
 
@@ -43,7 +46,8 @@ class SnsFilterPolicyValidationTest {
         AwsException error = assertThrows(AwsException.class, () -> subscribe(DOTTED_OR));
         assertEquals("InvalidParameter", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
-        assertEquals("Invalid parameter: Attributes Reason: FilterPolicy: Unrecognized match type b", error.getMessage());
+        assertTrue(error.getMessage().startsWith(
+                "Invalid parameter: Attributes Reason: FilterPolicy: Unrecognized match type b\n"));
         assertTrue(service.listSubscriptionsByTopic(topicArn, REGION).isEmpty());
     }
 
@@ -139,14 +143,14 @@ class SnsFilterPolicyValidationTest {
             "{\"a\":[{\"anything-but\":{\"bad\\u0001&name\":\"x\"}}]}"
     })
     void unknownMatchTypeProducesParseableQueryError(String policy) throws Exception {
-        SnsQueryHandler handler = new SnsQueryHandler(service);
+        SnsQueryHandler handler = new SnsQueryHandler(service, mock(SnsKeyAuthorizer.class), mock(SnsCallerArns.class));
         MultivaluedHashMap<String, String> create = new MultivaluedHashMap<>();
         create.putSingle("TopicArn", topicArn);
         create.putSingle("Protocol", "sqs");
         create.putSingle("Endpoint", ENDPOINT);
         create.putSingle("Attributes.entry.1.key", "FilterPolicy");
         create.putSingle("Attributes.entry.1.value", policy);
-        assertParseableFilterError(handler.handle("Subscribe", create, REGION));
+        assertParseableFilterError(handler.handle("Subscribe", create, REGION, null));
         assertTrue(service.listSubscriptionsByTopic(topicArn, REGION).isEmpty());
 
         String original = "{\"event\":[\"order\"]}";
@@ -155,7 +159,7 @@ class SnsFilterPolicyValidationTest {
         update.putSingle("SubscriptionArn", arn);
         update.putSingle("AttributeName", "FilterPolicy");
         update.putSingle("AttributeValue", policy);
-        assertParseableFilterError(handler.handle("SetSubscriptionAttributes", update, REGION));
+        assertParseableFilterError(handler.handle("SetSubscriptionAttributes", update, REGION, null));
         assertEquals(original, service.getSubscriptionAttributes(arn, REGION).get("FilterPolicy"));
     }
 
@@ -164,8 +168,8 @@ class SnsFilterPolicyValidationTest {
         Document document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(
                 new InputSource(new StringReader((String) response.getEntity())));
         assertEquals("InvalidParameter", document.getElementsByTagName("Code").item(0).getTextContent());
-        assertTrue(document.getElementsByTagName("Message").item(0).getTextContent()
-                .endsWith("Unrecognized match type bad\uFFFD&name"));
+        String message = document.getElementsByTagName("Message").item(0).getTextContent();
+        assertTrue(message.contains(": bad\uFFFD&name\n") || message.contains(" type bad\uFFFD&name\n"), message);
     }
 
     private Subscription subscribe(String policy) {
