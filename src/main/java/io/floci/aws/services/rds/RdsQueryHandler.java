@@ -403,6 +403,7 @@ public class RdsQueryHandler {
         }
 
         try {
+            RdsService.requireFreeMasterUsername(masterUsername);
             DbInstanceSettings settings = instanceSettings(params);
             Integer promotionTier = parseIntegerParam(params, "PromotionTier");
             RdsService.validatePromotionTier(promotionTier);
@@ -1472,6 +1473,7 @@ public class RdsQueryHandler {
         Integer backupRetentionPeriodParam = parseIntegerParam(params, "BackupRetentionPeriod");
         int backupRetentionPeriod = backupRetentionPeriodParam != null ? backupRetentionPeriodParam : 1;
         RdsService.validateBackupRetentionPeriod(backupRetentionPeriod);
+        RdsService.requireFreeMasterUsername(masterUsername);
 
         if (engineVersion == null) {
             engineVersion = defaultEngineVersion(engine);
