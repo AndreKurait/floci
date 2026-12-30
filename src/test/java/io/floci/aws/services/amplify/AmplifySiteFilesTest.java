@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -26,7 +27,8 @@ import static org.mockito.Mockito.when;
 class AmplifySiteFilesTest {
 
     private final S3Service s3 = mock(S3Service.class);
-    private final AmplifySiteFiles files = new AmplifySiteFiles(s3, AmplifyTestServices.allowing(), new ZipExtractor());
+    private final AmplifySourceAccess sourceAccess = allowing(AmplifySourceAccess.class);
+    private final AmplifySiteFiles files = new AmplifySiteFiles(s3, new ZipExtractor(), sourceAccess);
 
     @BeforeEach
     void storeTheZip() throws IOException {

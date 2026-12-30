@@ -879,6 +879,33 @@ class Gen3DeploymentsTest {
         assertTrue(storedBranches.scan(key -> true).isEmpty());
     }
 
+    /** A build can take minutes between the start of the database and the migrations. */
+    @Test
+    void aBranchDeletedBeforeItsMigrationsLeavesNoDatabaseBehind() throws SQLException {
+        addBackend();
+        finished(create("preview"));
+        Gen3Branch branch = branchStore.find(REGION, "shop", "preview", "source-upload").orElseThrow();
+        branches.delete("shop", "preview", "source-upload", REGION);
+        clearInvocations(databases);
+
+        assertThrows(SQLException.class, () -> new Gen3Migrations(branches).apply(branch, Path.of("none")));
+
+        verify(databases).remove(branch);
+    }
+
+    @Test
+    void migrationsThatARestartInterruptedHaveFailed() {
+        addBackend();
+        Gen3Deployment running = create("preview");
+        store.put(store.find(REGION, "shop", "preview", running.id()).orElseThrow().onBranch("source-upload")
+                .withMigration(new Migration("IN_PROGRESS", 1, null, List.of(), List.of())));
+
+        store.failInterrupted(2);
+
+        Migration step = store.find(REGION, "shop", "preview", running.id()).orElseThrow().backend().migration();
+        assertEquals(new Migration("FAILED", 1, 2.0, List.of(), List.of()), step);
+    }
+
     @Test
     void theDatabasesGoWithTheAppAResetOrTheAccount() {
         addBackend();
@@ -889,11 +916,23 @@ class Gen3DeploymentsTest {
         deployments.beforeReset();
         deployments.clear();
         deployments.afterReset();
-        verify(databases, times(2)).remove(any());
+        verify(databases).remove(any());
+        verify(databases).removeForReset(any());
 
         finished(create("preview"));
         gen3.deleteApp("shop", REGION);
-        verify(databases, times(3)).remove(any());
+        verify(databases, times(2)).remove(any());
+    }
+
+    @Test
+    void aResetThatCannotRemoveADatabaseFailsAndKeepsItsBranch() {
+        addBackend();
+        finished(create("preview"));
+        doThrow(new IllegalStateException("in use")).when(databases).removeForReset(any());
+
+        assertThrows(IllegalStateException.class, deployments::beforeReset);
+
+        assertTrue(branchStore.find(REGION, "shop", "preview", "source-upload").isPresent());
     }
 
     @Test
@@ -1080,7 +1119,7 @@ class Gen3DeploymentsTest {
         Path folder = Files.createDirectories(source.resolve("email-templates"));
         Path template = folder.resolve("emailOtp.html");
         Files.writeString(template, "{{otp}}");
-        finished(create("preview"));
+        assertNull(finished(create("preview")).backend().emailTemplates(), "only the branch keeps them");
         assertEquals(Map.of("emailOtp", "{{otp}}"), emailsOfPreview());
         assertFalse(Files.exists(folder), "the templates are not served");
 

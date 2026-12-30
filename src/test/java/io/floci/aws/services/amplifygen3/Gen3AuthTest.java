@@ -21,6 +21,8 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.StandardSocketOptions;
+import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -201,14 +203,19 @@ class Gen3AuthTest {
     }
 
     @Test
-    void theSidecarIsLookedForOnlyWhenItIsNotWhereItWas() {
+    void theSidecarIsLookedForOnlyWhenItIsNotWhereItWas() throws IOException {
         ask(branch, Map.of());
         ask(branch, Map.of());
         verify(sidecar, times(1)).ensureReady();
 
         String moved = sidecar.ensureReady();
+        InetSocketAddress left = server.getAddress();
         server.stop(0);
-        assertEquals(503, ask(branch, Map.of()).getStatus());
+        // Bound and not listened on, the port refuses a connection, and no other test gets it meanwhile.
+        try (SocketChannel held = SocketChannel.open()) {
+            held.setOption(StandardSocketOptions.SO_REUSEADDR, true).bind(left);
+            assertEquals(503, ask(branch, Map.of()).getStatus());
+        }
         assertTrue(moved.startsWith("http://"));
         verify(sidecar, times(3)).ensureReady();
     }

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.restassured.filter.Filter;
 import io.restassured.filter.FilterContext;
+import io.restassured.http.Header;
 import io.restassured.response.Response;
 import io.restassured.specification.FilterableRequestSpecification;
 import io.restassured.specification.FilterableResponseSpecification;
@@ -20,7 +21,9 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 /**
@@ -30,8 +33,7 @@ import java.util.stream.Collectors;
  *
  * <p>Attach with {@code given().filter(S3RequestSigner.signedAs("test", "test"))} in place of a
  * hand-written {@code Authorization} header. The signature covers the method, the raw path, the
- * query string, {@code host}, {@code x-amz-content-sha256}, {@code x-amz-date} and, when a
- * session token is given, {@code x-amz-security-token}; the content hash is the SHA-256 of the
+ * query string, {@code host} and every {@code x-amz-} header; the content hash is the SHA-256 of the
  * body the request carries. The {@code with*} methods return a copy that deliberately deviates
  * (a stale timestamp, a forged signature, a wrong content hash) for the rejection cases.
  * {@link #presignedQuery} signs the same credential into a presigned URL's query string instead.
@@ -118,16 +120,31 @@ public final class S3RequestSigner implements Filter {
     }
 
     private void sign(FilterableRequestSpecification request) throws Exception {
-        headersFor(request.getMethod(), URI.create(request.getURI()), bodyBytes(request.getBody()))
-                .forEach(request::header);
+        headersFor(request.getMethod(), URI.create(request.getURI()), amzHeaders(request),
+                bodyBytes(request.getBody())).forEach(request::header);
+    }
+
+    /** The request's {@code x-amz-} headers with lowercase names, several of one name joined by commas. */
+    static Map<String, String> amzHeaders(FilterableRequestSpecification request) {
+        return request.getHeaders().asList().stream()
+                .filter(header -> header.getName().regionMatches(true, 0, "x-amz-", 0, 6))
+                .collect(Collectors.toMap(header -> header.getName().toLowerCase(Locale.ROOT), Header::getValue,
+                        (first, second) -> first + "," + second));
     }
 
     /**
      * The headers a signed request must carry ({@code Authorization}, {@code x-amz-date},
      * {@code x-amz-content-sha256} and, with a session token, {@code X-Amz-Security-Token}), for
-     * tests that send with a client other than RestAssured.
+     * tests that send with a client other than RestAssured. An {@code x-amz-} header added to them is
+     * not signed; pass it to {@link #headersFor(String, URI, Map, byte[])} for that.
      */
     public Map<String, String> headersFor(String method, URI uri, byte[] body) throws Exception {
+        return headersFor(method, uri, Map.of(), body);
+    }
+
+    /** As {@link #headersFor(String, URI, byte[])}, signing {@code amzHeaders} as well, which are not in the result. */
+    public Map<String, String> headersFor(String method, URI uri, Map<String, String> amzHeaders, byte[] body)
+            throws Exception {
         Instant at = signedAt != null ? signedAt : Instant.now();
         String amzDate = AMZ_DATE.format(at);
         String scopeDate = amzDate.substring(0, 8);
@@ -135,19 +152,17 @@ public final class S3RequestSigner implements Filter {
                 ? contentSha256Override
                 : Digests.sha256Hex(body);
 
-        List<String[]> headers = new ArrayList<>();
+        Map<String, String> headers = new TreeMap<>(amzHeaders);
         if (signHost) {
-            headers.add(new String[]{"host", host(uri)});
+            headers.put("host", host(uri));
         }
-        headers.add(new String[]{"x-amz-content-sha256", contentSha256});
-        headers.add(new String[]{"x-amz-date", amzDate});
+        headers.put("x-amz-content-sha256", contentSha256);
+        headers.put("x-amz-date", amzDate);
         if (sessionToken != null) {
-            headers.add(new String[]{"x-amz-security-token", sessionToken});
+            headers.put("x-amz-security-token", sessionToken);
         }
-        String signedHeaders = headers.stream().map(h -> h[0]).collect(Collectors.joining(";"));
-        String canonicalHeaders = headers.stream()
-                .map(h -> h[0] + ":" + h[1] + "\n")
-                .collect(Collectors.joining());
+        String signedHeaders = String.join(";", headers.keySet());
+        String canonicalHeaders = canonicalHeaders(headers);
 
         String rawPath = uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/" : uri.getRawPath();
         String canonicalRequest = method + "\n"
@@ -182,12 +197,23 @@ public final class S3RequestSigner implements Filter {
      * The query string of a presigned URL for {@code method} on {@code uri}, written the way an AWS
      * SDK presigner writes it: the {@code X-Amz-*} parameters, {@code X-Amz-Security-Token} when a
      * session token is given, {@code host} as the only signed header, an unsigned payload, and the
-     * signature last. Parameters already in {@code uri}'s query, such as an upload id, are signed too
-     * and lead the result, so send it in place of that query. A {@code uri} that is already presigned
-     * is refused, since signing over its signature would give a URL no verifier accepts. Send the
-     * result with URL encoding off, since it is already encoded.
+     * signature last. A payload hash of {@link #withContentSha256} is signed as the header it has to be
+     * sent as, unless {@code uri}'s query carries it as {@code X-Amz-Content-Sha256}. Parameters
+     * already in {@code uri}'s query, such as an upload id, are signed too and lead the result, so
+     * send it in place of that query. A {@code uri} that is already presigned is refused, since
+     * signing over its signature would give a URL no verifier accepts. Send the result with URL
+     * encoding off, since it is already encoded.
      */
     public String presignedQuery(String method, URI uri, int expiresSeconds) throws Exception {
+        return presignedQuery(method, uri, Map.of(), expiresSeconds);
+    }
+
+    /**
+     * As {@link #presignedQuery(String, URI, int)}, signing {@code amzHeaders} as well, by lowercase name, which the
+     * request has to be sent with.
+     */
+    public String presignedQuery(String method, URI uri, Map<String, String> amzHeaders, int expiresSeconds)
+            throws Exception {
         String uriQuery = uri.getRawQuery() == null ? "" : uri.getRawQuery();
         for (String pair : uriQuery.split("&")) {
             String name = URLDecoder.decode(pair.split("=", 2)[0], StandardCharsets.UTF_8);
@@ -208,7 +234,12 @@ public final class S3RequestSigner implements Filter {
         if (sessionToken != null) {
             params.put("X-Amz-Security-Token", sessionToken);
         }
-        params.put("X-Amz-SignedHeaders", "host");
+        Map<String, String> headers = new TreeMap<>(amzHeaders);
+        headers.put("host", host(uri));
+        if (contentSha256Override != null && !uriQuery.contains("X-Amz-Content-Sha256=")) {
+            headers.put("x-amz-content-sha256", contentSha256Override);
+        }
+        params.put("X-Amz-SignedHeaders", String.join(";", headers.keySet()));
         String query = params.entrySet().stream()
                 .map(param -> uriEncode(param.getKey()) + "=" + uriEncode(param.getValue()))
                 .collect(Collectors.joining("&"));
@@ -220,10 +251,9 @@ public final class S3RequestSigner implements Filter {
         String canonicalRequest = method + "\n"
                 + rawPath + "\n"
                 + canonicalQueryString(query) + "\n"
-                + "host:" + host(uri) + "\n"
-                + "\n"
-                + "host" + "\n"
-                + "UNSIGNED-PAYLOAD";
+                + canonicalHeaders(headers) + "\n"
+                + params.get("X-Amz-SignedHeaders") + "\n"
+                + (contentSha256Override == null ? "UNSIGNED-PAYLOAD" : contentSha256Override);
         String stringToSign = ALGORITHM + "\n"
                 + amzDate + "\n"
                 + credentialScope + "\n"
@@ -232,6 +262,12 @@ public final class S3RequestSigner implements Filter {
                 ? signatureOverride
                 : hexEncode(hmacSha256(signingKey(scopeDate), stringToSign));
         return query + "&X-Amz-Signature=" + signature;
+    }
+
+    static String canonicalHeaders(Map<String, String> headers) {
+        return headers.entrySet().stream()
+                .map(header -> header.getKey() + ":" + header.getValue().trim().replaceAll(" +", " ") + "\n")
+                .collect(Collectors.joining());
     }
 
     static String host(URI uri) {

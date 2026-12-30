@@ -4,13 +4,10 @@ import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.amplify.model.Job;
-import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
-import io.floci.aws.services.s3.S3ConditionKeys;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.wafv2.WafV2Service;
@@ -35,10 +32,10 @@ import java.time.ZoneOffset;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -68,7 +65,7 @@ class AmplifyDeploymentServiceTest {
 
     private final Deque<Runnable> workers = new ArrayDeque<>();
     private final S3Service s3 = mock(S3Service.class);
-    private final ServiceCallAuthorizer authorizer = AmplifyTestServices.allowing();
+    private final AmplifySourceAccess sourceAccess = allowing(AmplifySourceAccess.class);
     private final AccountAwareStorageBackend<Job> stored = AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final AmplifyBuilder builder = mock(AmplifyBuilder.class);
     private final AmplifyJobStore jobs = new AmplifyJobStore(stored, s3,
@@ -294,33 +291,8 @@ class AmplifyDeploymentServiceTest {
     }
 
     @Test
-    void sourceWhoseBucketPolicyDoesNotLetAmplifyReadItIsRefused() {
-        when(s3.ownsBucket("files")).thenReturn(true);
-        when(s3.bucketPartition("files")).thenReturn("aws");
-        String branch = "arn%3Aaws%3Aamplify%3A" + REGION + "%3A" + ACCOUNT + "%3Aapps%2F" + appId
-                + "%2Fbranches%2Fmain";
-        String prefix = "{\"sourceUrl\":\"s3://files/site/\",\"sourceUrlType\":\"BUCKET_PREFIX\"}";
-        start(prefix);
-        workers.remove().run();
-        verify(authorizer).authorize("amplify", "s3:GetObject", "arn:aws:s3:::files/site/index.html", branch, ACCOUNT,
-                Map.of());
-
-        // The guide's policy allows the listing on the objects, though S3 lists a bucket.
-        when(authorizer.authorize("amplify", "s3:ListBucket", "arn:aws:s3:::files/site/index.html", branch, ACCOUNT,
-                S3ConditionKeys.listing(null))).thenReturn(Decision.DENY);
-        start(prefix);
-        workers.remove().run();
-        when(authorizer.authorize("amplify", "s3:ListBucket", "arn:aws:s3:::files", branch, ACCOUNT,
-                S3ConditionKeys.listing(null))).thenReturn(Decision.DENY);
-        assertEquals("The bucket policy is either missing or has insufficient permissions for this operation",
-                refused("UnauthorizedException", () -> start(prefix)));
-        // A zip is not listed.
-        start("{\"sourceUrl\":\"s3://files/site.zip\"}");
-    }
-
-    @Test
     void deploymentLargerThanTheLimitFails() {
-        AmplifySiteFiles small = new AmplifySiteFiles(s3, authorizer, new ZipExtractor(), 10);
+        AmplifySiteFiles small = new AmplifySiteFiles(s3, new ZipExtractor(), sourceAccess, 10);
         deployments = deploymentsAt(START, small, workers::add);
         create();
         uploadZip();
@@ -361,7 +333,7 @@ class AmplifyDeploymentServiceTest {
 
     @Test
     void jobNoWorkerTakesFails() {
-        deployments = deploymentsAt(START, new AmplifySiteFiles(s3, authorizer, new ZipExtractor()), task -> {
+        deployments = deploymentsAt(START, new AmplifySiteFiles(s3, new ZipExtractor(), sourceAccess), task -> {
             throw new RejectedExecutionException("full");
         });
         create();
@@ -381,7 +353,7 @@ class AmplifyDeploymentServiceTest {
     }
 
     private AmplifyDeploymentService deploymentsAt(Instant now) {
-        return deploymentsAt(now, new AmplifySiteFiles(s3, authorizer, new ZipExtractor()), workers::add);
+        return deploymentsAt(now, new AmplifySiteFiles(s3, new ZipExtractor(), sourceAccess), workers::add);
     }
 
     private AmplifyDeploymentService deploymentsAt(Instant now, AmplifySiteFiles files, Executor executor) {

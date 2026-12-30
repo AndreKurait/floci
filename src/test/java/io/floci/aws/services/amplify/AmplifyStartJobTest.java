@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -44,13 +45,11 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -64,6 +63,7 @@ class AmplifyStartJobTest {
 
     private final Deque<Runnable> workers = new ArrayDeque<>();
     private final S3Service s3 = mock(S3Service.class);
+    private final AmplifySourceAccess sourceAccess = allowing(AmplifySourceAccess.class);
     private final AmplifyBuilder builder = mock(AmplifyBuilder.class);
     private final PreSignedUrlGenerator urls = mock(PreSignedUrlGenerator.class);
     private AmplifyService amplify;
@@ -81,7 +81,7 @@ class AmplifyStartJobTest {
                 AccountAwareStorageBackend.inMemory(ACCOUNT), jobs, new AmplifyVisits(),
                 mock(AmplifyDomainStore.class), regions, mock(TlsCertificateManager.class), mock(WafV2Service.class),
                 mock(RoleCredentials.class));
-        AmplifySiteFiles files = new AmplifySiteFiles(s3, AmplifyTestServices.allowing(), new ZipExtractor());
+        AmplifySiteFiles files = new AmplifySiteFiles(s3, new ZipExtractor(), sourceAccess);
         deployments = new AmplifyDeploymentService(amplify, jobs, files, builder,
                 urls, regions, Clock.systemUTC(), workers::add, "http://floci.example");
         when(s3.ownsBucket(anyString())).thenReturn(true);
@@ -101,11 +101,31 @@ class AmplifyStartJobTest {
             workers.remove().run();
         }
 
-        HostedBranch hosted = amplify.hostedApp("main." + appId + ".amplifyapp.com").flatMap(amplify::hostedBranch)
-                .orElseThrow();
+        HostedBranch hosted = hosted();
         assertEquals(List.of(false, true), List.of(amplify.isDeployed(hosted, job("1")),
                 amplify.isDeployed(hosted, job("2"))));
         verify(compute).stopReplacedBy(argThat(job -> job.number() == 2));
+    }
+
+    @Test
+    void serverDoesNotStartWithAComputeRoleThatTheBranchNoLongerHas() {
+        deployments.startJob(appId, MAIN, json("{\"jobType\":\"RELEASE\"}"), REGION);
+        workers.remove().run();
+        String role = "{\"computeRoleArn\":\"arn:aws:iam::000000000000:role/";
+
+        for (Runnable change : List.<Runnable>of(
+                () -> amplify.updateApp(appId, json(role + "app\"}"), REGION),
+                () -> amplify.updateBranch(appId, MAIN, json(role + "branch\"}"), REGION))) {
+            HostedBranch before = hosted();
+            assertTrue(amplify.isDeployed(before, job("1")));
+            change.run();
+            assertFalse(amplify.isDeployed(before, job("1")));
+            assertTrue(amplify.isDeployed(hosted(), job("1")));
+        }
+    }
+
+    private HostedBranch hosted() {
+        return amplify.hostedApp("main." + appId + ".amplifyapp.com").flatMap(amplify::hostedBranch).orElseThrow();
     }
 
     @Test

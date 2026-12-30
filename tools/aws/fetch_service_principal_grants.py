@@ -157,6 +157,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError
 
+import http_fetch
 import vendored_sources
 from fetch_bedrock_reranking_permissions import Pages
 from fetch_eks_conditions import fetch_url
@@ -168,6 +169,8 @@ PAGES = (
     "https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html",
     "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html",
     "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
+    "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-data-encryption.html",
+    "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-encryption.html",
 )
 GUIDES = ("https://docs.aws.amazon.com/ses/latest/dg/", "https://docs.aws.amazon.com/prometheus/latest/userguide/",
           "https://docs.aws.amazon.com/redshift/latest/mgmt/",
@@ -720,4 +723,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

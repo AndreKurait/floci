@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -45,12 +46,13 @@ class Gen3NetworkConnectorsTest {
     private static final Map<String, String> VPCS = Map.of("subnet-aaaaaaaa", "vpc-1", "subnet-bbbbbbbb", "vpc-1",
             "subnet-cccccccc", "vpc-2", "sg-aaaaaaaa", "vpc-1", "sg-bbbbbbbb", "vpc-1", "sg-cccccccc", "vpc-2");
 
+    private final MutableClock clock = new MutableClock();
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final AmplifyGen3TestService services = AmplifyGen3TestService.create(ACCOUNT, REGION,
             mock(CloudWatchLogsService.class), new MutableClock(), 0);
     private final ServiceRoleAuthorizer roles = mock(ServiceRoleAuthorizer.class);
     private final Gen3NetworkConnectors connectors = services.connectors(ec2, roles,
-            new RegionResolver(REGION, ACCOUNT), new MutableClock());
+            new RegionResolver(REGION, ACCOUNT), clock);
     private final Set<String> interfaces = new HashSet<>();
 
     @BeforeEach
@@ -111,6 +113,16 @@ class Gen3NetworkConnectorsTest {
     }
 
     @Test
+    void connectorMadeAgainIsNotRestoredToTheOneBefore() {
+        Gen3NetworkConnector before = create("\"subnet-aaaaaaaa\"", "\"sg-aaaaaaaa\"");
+        connectors.delete("vpc", REGION);
+        clock.advance(Duration.ofSeconds(1));
+        create("\"subnet-bbbbbbbb\"", "\"sg-bbbbbbbb\"");
+        assertEquals("ConflictException", refused(() -> connectors.restore(before)).getErrorCode());
+        assertEquals(List.of("subnet-bbbbbbbb"), connectors.get("vpc", REGION).subnetIds());
+    }
+
+    @Test
     void everythingHasToBeInOneVpcThatStays() {
         assertInvalid(() -> create("\"subnet-aaaaaaaa\",\"subnet-cccccccc\"", "\"sg-aaaaaaaa\""));
         assertInvalid(() -> create("\"subnet-aaaaaaaa\"", "\"sg-cccccccc\""));
@@ -129,8 +141,8 @@ class Gen3NetworkConnectorsTest {
         AmplifyGen3TestService.createShop(services.gen3(), REGION);
         String attach = "{\"NetworkConfig\":{\"BuildNetworkConnectorArn\":\"%1$s\","
                 + "\"ComputeNetworkConnectorArn\":\"%1$s\"}}";
-        assertInvalid(() -> services.gen3().updateEnvironment("shop", "preview", json(attach.formatted(arn + "x")),
-                REGION));
+        services.gen3().updateEnvironment("shop", "preview", json(attach.formatted(arn + "x")), REGION);
+        assertTrue(connectors.environments("vpc", null, null, REGION).items().isEmpty());
         services.gen3().updateEnvironment("shop", "preview", json(attach.formatted(arn)), REGION);
 
         List<Gen3NetworkConnectors.Reference> found = connectors.environments("vpc", null, null, REGION).items();

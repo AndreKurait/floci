@@ -11,13 +11,17 @@ import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.iam.model.SessionCreds;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -41,7 +45,7 @@ class RoleCredentialsTest {
 
     @BeforeEach
     void mintSessions() {
-        when(awsEnv.sdkBaselineEnv(eq(REGION), any(), any(), eq(ACCOUNT))).thenAnswer(call -> {
+        when(awsEnv.sdkBaselineEnv(eq(REGION), any(), any(), eq(ACCOUNT), any())).thenAnswer(call -> {
             Optional<SessionCreds> given = call.getArgument(2);
             String key = given.map(SessionCreds::accessKeyId).orElse(ACCOUNT);
             return List.of("AWS_REGION=" + REGION, "AWS_ACCESS_KEY_ID=" + key, "AWS_SECRET_ACCESS_KEY=s",
@@ -103,6 +107,19 @@ class RoleCredentialsTest {
         assertEquals("Amplify cannot assume the role: It is not trusted.",
                 assertThrows(NotAssumableException.class, () -> give(ROLE)).getMessage());
         verify(sessions, never()).issueLimited(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void sessionIsRenewedOnlyWhileTheRoleTrustsAmplify() throws NotAssumableException {
+        when(endpoint.serve(NETWORK, "o")).thenReturn(Optional.of("169.254.170.9"));
+        give(ROLE);
+        ArgumentCaptor<BooleanSupplier> trusted = ArgumentCaptor.captor();
+        verify(sessions).requireTrustOnRenewal(eq("o"), trusted.capture());
+        assertTrue(trusted.getValue().getAsBoolean());
+
+        when(authorizer.refusal(ROLE.arn(), ACCOUNT, "amplify.amazonaws.com", ROLE.sourceArn(), List.of()))
+                .thenReturn(Optional.of("It is not trusted."));
+        assertFalse(trusted.getValue().getAsBoolean());
     }
 
     private Access give(Role role) throws NotAssumableException {

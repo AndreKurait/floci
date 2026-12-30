@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.IamEnforcementFilter.CallerRefusal;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.amplify.SiteServerProxy.Call;
 import io.floci.aws.services.amplifygen3.Gen3Auth.Verified;
 import io.floci.aws.services.amplifygen3.Gen3Site.Hosted;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias;
@@ -24,6 +25,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -33,6 +36,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -41,12 +45,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -110,6 +114,28 @@ class Gen3BackendControllerTest {
         verifyNoInteractions(auth);
     }
 
+    @ParameterizedTest
+    @CsvSource({"current, 200", "old, 401"})
+    void theManagedPageTakesItsKeyAndNoSignature(String key, int status) {
+        settings("{\"platform\":{\"hostedUi\":{\"enabled\":true}}}");
+
+        assertEquals(status, ask("GET", "/auth/ui/sign-in?key=" + key + "&redirect_uri=http://b1.test:4566/",
+                Map.of("Authorization", SIGNED)).getStatus());
+        verifyNoInteractions(iam);
+    }
+
+    @Test
+    void theManagedPageOffersNoPasskeyWhereStoredSettingsNameNoSinglePlace() {
+        settings("""
+                {"trustedOrigins": ["https://one.test", "https://two.test"], "plugins": {"passkey": {"enabled": true}},
+                 "platform": {"hostedUi": {"enabled": true}}}""");
+
+        Response response = ask("GET", "/auth/ui/sign-in?key=current&redirect_uri=https://one.test/", Map.of());
+
+        assertEquals(200, response.getStatus());
+        assertTrue(response.getEntity().toString().contains("\"passkey\":false"));
+    }
+
     @Test
     void theManagedPageIsOffUnlessTheSettingsTurnItOn() {
         assertEquals(404, ask("GET", "/auth/ui/sign-in?key=current&redirect_uri=http://b1.test:4566/", Map.of())
@@ -128,16 +154,26 @@ class Gen3BackendControllerTest {
         assertFalse(page.contains("{nonce}"));
     }
 
-    @Test
-    void theSignInServerSendsTheUserBackFromTheManagedPage() {
+    // Vert.x takes the first of a name in any case, and a semicolon parts names too. Node reads the exact name alone.
+    @ParameterizedTest
+    @ValueSource(strings = {"to=SITE", "To=SITE&to=OTHER", "to=SITE;to=OTHER", "to=SITE&to=OTHER", "To=SITE&redirect_uri=x",
+        "redirect_uri=https://shop.amplify.app/a"})
+    void theSignInServerIsToldTheCheckedAddressAlone(String query) {
         settings("{\"platform\":{\"hostedUi\":{\"enabled\":true}}}");
         hosts("shop.amplify.app", "preview");
         when(auth.answer(any(), any(), any(), any(), anyBoolean())).thenAnswer(call -> Response.ok());
+        String site = inLink("https://shop.amplify.app/a");
 
-        // https://shop.amplify.app/a
-        ask("GET", "/auth/ui/return?key=current&to=aHR0cHM6Ly9zaG9wLmFtcGxpZnkuYXBwL2E", Map.of());
+        ask("GET", "/auth/ui/return?key=current&error=a%26to%3Db&" + query.replace("SITE", site)
+                .replace("OTHER", inLink("https://other.test/")), Map.of());
 
-        verify(auth).answer(any(), any(), any(), eq(List.of("https://shop.amplify.app")), eq(false));
+        ArgumentCaptor<Call> asked = ArgumentCaptor.captor();
+        verify(auth).answer(any(), asked.capture(), any(), eq(List.of("https://shop.amplify.app")), eq(false));
+        assertTrue(asked.getValue().uri().startsWith("/auth/ui/return?key=current&"));
+        Map<String, List<String>> told = new QueryStringDecoder(asked.getValue().uri()).parameters();
+        assertEquals(List.of("to"), told.keySet().stream().filter("to"::equalsIgnoreCase).toList());
+        assertEquals(List.of(site), told.get("to"));
+        assertEquals(List.of("a&to=b"), told.get("error"));
     }
 
     @Test
@@ -148,10 +184,14 @@ class Gen3BackendControllerTest {
         verify(auth).answer(any(), any(), any(), any(), eq(true));
     }
 
+    private static String inLink(String address) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(address.getBytes(StandardCharsets.UTF_8));
+    }
+
     @Test
     void aSignedRequestNeedsConnectOnTheBranch() {
         when(iam.signedCallerRefusalWithoutResourcePolicy(eq(SIGNED), eq("amplifygen3:Connect"), eq(branch.arn()),
-                any(), isNull())).thenReturn(Optional.of(new CallerRefusal("arn", null, "no")))
+                any())).thenReturn(Optional.of(new CallerRefusal("arn", null, "no")))
                 .thenThrow(new AwsException("UnrecognizedClientException", "unknown", 403));
 
         for (String path : List.of("/auth/admin/list-users", "/rest/notes")) {
@@ -255,9 +295,18 @@ class Gen3BackendControllerTest {
         assertEquals(404, ask("GET", "/other", Map.of("Authorization", SIGNED)).getStatus());
 
         when(requestContext.getAccountId()).thenReturn("111111111111");
-        Response refused = ask("GET", "/other", Map.of("Authorization", SIGNED));
+        Response refused = ask("GET", "/rest/notes", Map.of("Authorization", SIGNED));
         assertEquals(403, refused.getStatus());
-        assertTrue(refused.getEntity().toString().contains("\"FORBIDDEN\""));
+        assertEquals("{\"code\":\"FORBIDDEN\",\"message\":\"The identity that signed the request is not of the "
+                + "account of the backend.\",\"details\":null,\"hint\":null}", refused.getEntity());
+    }
+
+    @Test
+    void aSignerThatCouldNotBeCheckedIsNotAnswered() {
+        when(iam.signedCallerRefusalWithoutResourcePolicy(SIGNED, "amplifygen3:Connect", "arn", Map.of()))
+                .thenThrow(new AwsException("InternalFailure", "storage", 500));
+
+        assertThrows(AwsException.class, () -> ask("GET", "/rest/notes", Map.of("Authorization", SIGNED)));
     }
 
     @Test
@@ -341,9 +390,10 @@ class Gen3BackendControllerTest {
         when(request.method()).thenReturn(HttpMethod.valueOf(method));
         when(request.uri()).thenReturn(uri);
         when(request.getHeader("User-Agent")).thenReturn("test");
-        Map<String, List<String>> query = new QueryStringDecoder(uri).parameters();
-        when(request.getParam(anyString())).thenAnswer(call -> query.getOrDefault(call.<String>getArgument(0),
-                List.of()).stream().findFirst().orElse(null));
+        MultiMap query = MultiMap.caseInsensitiveMultiMap();
+        new QueryStringDecoder(uri).parameters().forEach(query::add);
+        when(request.params()).thenReturn(query);
+        when(request.getParam(anyString())).thenAnswer(call -> query.get(call.<String>getArgument(0)));
         headers.forEach((name, value) -> when(request.getHeader(name)).thenReturn(value));
         when(request.headers()).thenReturn(MultiMap.caseInsensitiveMultiMap().addAll(headers));
         when(request.scheme()).thenReturn("http");

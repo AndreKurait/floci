@@ -58,6 +58,12 @@ public record AmplifyTestServices(AmplifyService amplify, AmplifyDomainService d
 
     /** @param validationWait the seconds ACM takes to validate a certificate, negative for never */
     public static AmplifyTestServices create(String account, String region, int validationWait) {
+        return create(account, region, validationWait, mock(RoleCredentials.class));
+    }
+
+    /** @param credentials what says whether Amplify can assume a role */
+    public static AmplifyTestServices create(String account, String region, int validationWait,
+                                             RoleCredentials credentials) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().cloudfront().domainSuffix()).thenReturn(Optional.empty());
         AcmService acm = acm();
@@ -71,7 +77,7 @@ public record AmplifyTestServices(AmplifyService amplify, AmplifyDomainService d
                 new AmplifyJobStore(AccountAwareStorageBackend.inMemory(account), mock(S3Service.class), regions,
                         mock(AmplifyBuilder.class), mock(AmplifyCompute.class)),
                 new AmplifyVisits(), store, regions, mock(TlsCertificateManager.class), mock(WafV2Service.class),
-                mock(RoleCredentials.class));
+                credentials);
         return new AmplifyTestServices(amplify, new AmplifyDomainService(amplify, store, acm, regions, config));
     }
 }

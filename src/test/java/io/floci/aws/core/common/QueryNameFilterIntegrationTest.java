@@ -57,10 +57,7 @@ class QueryNameFilterIntegrationTest {
     @BeforeEach
     void createUserAndBucket() {
         bucket = uniqueName("query-names");
-        s3(ADMIN).when().put("/" + bucket).then().statusCode(200);
-        cleanup.register(() -> EnforcementFixtures.removeBucket(port(), auth(ADMIN, "s3"), bucket));
-        s3(ADMIN).body("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
-                .when().put("/" + bucket + "?versioning").then().statusCode(200);
+        EnforcementFixtures.createVersionedBucket(cleanup, port(), auth(ADMIN, "s3"), bucket);
         userName = uniqueName("query-names");
         accessKeyId = EnforcementFixtures.createUser(cleanup, port(), auth(ADMIN, "iam"), userName).accessKeyId();
     }
@@ -224,7 +221,7 @@ class QueryNameFilterIntegrationTest {
     }
 
     private String put(String body) {
-        return s3(ADMIN).body(body)
+        return given().port(port()).header("Authorization", auth(ADMIN, "s3")).body(body)
                 .when().put("/" + bucket + KEY).then().statusCode(200).extract().header("x-amz-version-id");
     }
 
@@ -234,17 +231,13 @@ class QueryNameFilterIntegrationTest {
     }
 
     private ValidatableResponse s3(String caller, String method, String query) {
-        return s3(caller).urlEncodingEnabled(false)
+        return given().port(port()).urlEncodingEnabled(false).header("Authorization", auth(caller, "s3"))
                 .when().request(method, "/" + bucket + KEY + "?" + query).then();
     }
 
     private ValidatableResponse s3Bucket(String method, String query) {
-        return s3(accessKeyId).urlEncodingEnabled(false)
+        return given().port(port()).urlEncodingEnabled(false).header("Authorization", auth(accessKeyId, "s3"))
                 .when().request(method, "/" + bucket + "?" + query).then();
-    }
-
-    private static RequestSpecification s3(String caller) {
-        return given().port(port()).header("Authorization", auth(caller, "s3"));
     }
 
     private static RequestSpecification efs(String caller) {

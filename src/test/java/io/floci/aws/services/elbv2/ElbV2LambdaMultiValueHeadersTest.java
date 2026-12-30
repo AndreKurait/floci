@@ -33,7 +33,7 @@ class ElbV2LambdaMultiValueHeadersTest {
                 .add("Cookie", "name2=value2")
                 .add("Accept", "text/html"));
         return new ElbV2DataPlane(new ConcurrentHashMap<>(), new ProxyPeerAddresses())
-                .buildAlbEvent(request, FORWARDED, null, Buffer.buffer(), multiValueHeaders);
+                .buildAlbEvent(request, FORWARDED, new ElbV2TargetRequest(null, null), Buffer.buffer(), multiValueHeaders);
     }
 
     private static Map<String, Object> response() {

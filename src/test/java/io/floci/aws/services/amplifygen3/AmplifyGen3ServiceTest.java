@@ -245,9 +245,12 @@ class AmplifyGen3ServiceTest {
         assertEquals(Map.of("stage", "green"), service.listTags(REGION, ARN));
         assertEquals(Map.of("owner", "me"), service.listTags(REGION, ARN + "/environment/preview"));
         assertEquals(Map.of(), service.listTags(REGION, ARN + "/environment/production"));
+        assertEquals(Map.of("stage", "green"), service.storedTags(ARN));
         assertEquals(Map.of("owner", "me"), service.storedTags(ARN + "/environment/preview"));
-        assertEquals(Map.of(), service.storedTags(ARN + "/environment/other"));
-        assertEquals(Map.of(), service.storedTags(ARN.replace("arn:aws:", "arn:aws-cn:")));
+        for (String other : List.of(ARN + "x", ARN + "/environment/qa", ARN.replace("000000000000", "111111111111"),
+                ARN.replace(REGION, "eu-west-1"), ARN.replace("arn:aws:", "arn:aws-cn:"))) {
+            assertEquals(Map.of(), service.storedTags(other), other);
+        }
     }
 
     @Test
