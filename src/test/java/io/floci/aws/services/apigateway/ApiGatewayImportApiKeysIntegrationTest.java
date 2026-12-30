@@ -15,6 +15,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -138,28 +139,40 @@ class ApiGatewayImportApiKeysIntegrationTest {
                 .body("value", equalTo("distinct-id-secret-value"));
     }
 
+    /** Two records with one value are one key, and the later record sets it, without a warning. */
     @Test
-    void testDuplicateKeyValueEmitsWarning() {
-        given()
-                .contentType("text/csv")
-                .body("Name,Key\nwarn-a,duplicate-secret\nwarn-b,duplicate-secret\n")
-                .when()
-                .post("/apikeys?mode=import&format=csv&failonwarnings=false")
-                .then()
-                .statusCode(201)
-                .body("ids", hasSize(2))
-                .body("warnings", hasSize(1));
+    void theLaterOfTwoRecordsWithOneValueStands() {
+        String id = imported("Name,Key\nwarn-a,duplicate-secret-value\nwarn-b,duplicate-secret-value\n");
+
+        given().queryParam("name", "warn-").when().get("/apikeys").then().statusCode(200)
+                .body("item", hasSize(1))
+                .body("item[0].id", equalTo(id))
+                .body("item[0].name", equalTo("warn-b"));
     }
 
     @Test
-    void testDuplicateKeyValueFailsWhenFailOnWarnings() {
-        given()
-                .contentType("text/csv")
-                .body("Name,Key\nfail-a,fail-duplicate-secret\nfail-b,fail-duplicate-secret\n")
-                .when()
-                .post("/apikeys?mode=import&format=csv&failonwarnings=true")
-                .then()
-                .statusCode(400);
+    void aKeyValueImportedAgainOverwritesItsKey() {
+        String first = imported("Name,Key,Description,Enabled\n"
+                + "again-first,again-shared-secret-value,imported first,true\n");
+
+        assertEquals(first, imported("Name,Key,Description,Enabled\n"
+                + "again-second,again-shared-secret-value,,false\n"));
+
+        given().queryParam("name", "again-").when().get("/apikeys").then().statusCode(200)
+                .body("item", hasSize(1))
+                .body("item[0].id", equalTo(first))
+                .body("item[0].name", equalTo("again-second"))
+                .body("item[0].description", nullValue())
+                .body("item[0].enabled", equalTo(false));
+    }
+
+    private static String imported(String csv) {
+        return given().contentType("text/csv").body(csv)
+                .when().post("/apikeys?mode=import&format=csv&failonwarnings=true")
+                .then().statusCode(201)
+                .body("ids", hasSize(1))
+                .body("warnings", hasSize(0))
+                .extract().path("ids[0]");
     }
 
     @Test

@@ -95,6 +95,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -2193,7 +2194,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     /**
      * Imports API keys from the AWS CSV format. AWS ships a TitleCase header
      * ({@code Name,Key,Description,Enabled,UsagePlanIds}); columns are addressed by name rather than
-     * position, and {@code value} is accepted as an alias for {@code Key}.
+     * position, and {@code value} is accepted as an alias for {@code Key}. A record whose value a key already
+     * has overwrites that key, so of two records with one value the later stands.
      */
     public ImportApiKeysResult importApiKeys(String region, String csv) {
         List<List<String>> rows;
@@ -2223,34 +2225,46 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         int descriptionIndex = columns.getOrDefault("description", -1);
         int enabledIndex = columns.getOrDefault("enabled", -1);
 
-        List<String> ids = new ArrayList<>();
-        List<String> warnings = new ArrayList<>();
-        Set<String> seenValues = new HashSet<>();
-        for (int i = 1; i < rows.size(); i++) {
-            List<String> row = rows.get(i);
+        Set<String> ids = new LinkedHashSet<>();
+        for (List<String> row : rows.subList(1, rows.size())) {
             String name = csvCell(row, nameIndex);
             String value = csvCell(row, keyIndex);
             if (name.isEmpty() || value.isEmpty()) {
                 throw new AwsException("BadRequestException", "Invalid CSV row", 400);
             }
-            if (!seenValues.add(value)) {
-                warnings.add("Duplicate key value on row " + i + " for API key '" + name + "'");
-            }
+            String description = csvCell(row, descriptionIndex);
             String enabled = csvCell(row, enabledIndex);
+            // Absent or blank Enabled means enabled, matching the AWS default.
+            ids.addAll(importApiKey(region, name, value, description.isEmpty() ? null : description,
+                    enabled.isEmpty() || Boolean.parseBoolean(enabled)));
+        }
+        return new ImportApiKeysResult(List.copyOf(ids), List.of());
+    }
+
+    /** Overwrites every key that has the value, or creates one, and returns the ids. */
+    private List<String> importApiKey(String region, String name, String value, String description,
+                                      boolean enabled) {
+        synchronized (usagePlanLock) {
+            List<ApiKey> standing = getApiKeys(region).stream().filter(key -> value.equals(key.getValue())).toList();
+            for (ApiKey key : standing) {
+                key.setName(name);
+                key.setDescription(description);
+                key.setEnabled(enabled);
+                key.setLastUpdatedDate(System.currentTimeMillis() / 1000L);
+                apiKeyStore.put(apiKeyGlobalKey(region, key.getId()), key);
+            }
+            if (!standing.isEmpty()) {
+                return standing.stream().map(ApiKey::getId).toList();
+            }
             Map<String, Object> request = new HashMap<>();
             request.put("name", name);
             request.put("value", value);
-            // Absent or blank Enabled means enabled, matching the AWS default.
-            request.put("enabled", enabled.isEmpty() || Boolean.parseBoolean(enabled));
+            request.put("description", description);
+            request.put("enabled", enabled);
             // The CSV Key column is the key VALUE; AWS generates a separate id for the key itself.
             request.put("generateDistinctId", true);
-            String description = csvCell(row, descriptionIndex);
-            if (!description.isEmpty()) {
-                request.put("description", description);
-            }
-            ids.add(createApiKey(region, request).getId());
+            return List.of(createApiKey(region, request).getId());
         }
-        return new ImportApiKeysResult(ids, warnings);
     }
 
     /** Reads one CSV cell by column index, tolerating rows shorter than the header. */

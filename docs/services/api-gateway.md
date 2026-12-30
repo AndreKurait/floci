@@ -279,8 +279,10 @@ header at all, so Floci accepts any media type on this route and dispatches on `
 
 The CSV header row is addressed by name, not position. AWS's own column set is
 `Name,Key,Description,Enabled,UsagePlanIds`; a `Key` column is required, and a missing `Enabled`
-column defaults to `true`. Duplicate key values are reported in the `warnings` array, and
-`failonwarnings=true` turns those warnings into a `BadRequestException`.
+column defaults to `true`. A record whose key value an API key already has overwrites that key's name,
+description and `enabled` and answers its id, as
+[AWS describes it](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-key-file-format.html);
+of two records with the same value the later one stands. Neither raises a warning.
 
 #### `enabled` defaults to `false`
 
