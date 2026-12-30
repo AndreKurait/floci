@@ -221,6 +221,11 @@ AWS service quotas.
 
 `UpdateStage` applies a patch whole or not at all, as AWS does: an operation it refuses leaves the stage as it was, the operations before it included. A method setting's throttling limit that is not a number is refused with `Invalid throttling setting`, and a cache TTL that is not an integer, or is above 3600, with `Invalid time-to-live setting, must be an integer no greater than 3600`. An unknown method setting path in a replacement patch is refused with `BadRequestException` and the AWS `Invalid method setting path` message.
 
+What is still in use is not deleted, as on AWS. `DeleteAuthorizer`, `DeleteRequestValidator` and, for the model of a
+method's request, `DeleteModel` answer `409` `ConflictException` with the method that refers to it, `DeleteVpcLink`
+answers `400` `BadRequestException` with the method whose integration uses the link, and `DeleteDeployment` answers `400`
+`BadRequestException` while a stage serves the deployment.
+
 Documentation part listing covers created parts. The `UNDOCUMENTED` location status does not
 discover API locations without documentation content yet.
 
@@ -1493,6 +1498,10 @@ name, as in the API model.
 A route keeps the `requestParameters` it declares, and `UpdateRoute` adds to them or changes them;
 `DeleteRouteRequestParameter` removes one. Floci does not refuse a request that lacks a required one.
 A stage without access log settings answers `DeleteAccessLogSettings` with `204`, as on AWS.
+
+What is still in use is not deleted, as on AWS: `DeleteIntegration` answers `409` `ConflictException` with the IDs of the
+routes that target the integration, and `DeleteDeployment` answers `400` `BadRequestException` while a stage serves the
+deployment.
 
 `GetApis` pages with `MaxResults` and `NextToken`: a page holds at most `MaxResults` APIs and
 carries a `NextToken` unless it is the last. Without `MaxResults` every API comes back on one page.

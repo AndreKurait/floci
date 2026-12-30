@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
 
 /** API Gateway requests the tests share, which must succeed unless their own description says otherwise. */
 public final class ApiGatewayRequests {
@@ -76,5 +77,13 @@ public final class ApiGatewayRequests {
                 .when().post("/restapis/" + apiId + "/deployments")
                 .then().statusCode(201)
                 .extract().path("id");
+    }
+
+    /** Checks that the delete of what is at {@code path} is refused with this error, and that it can still be read. */
+    public static void assertDeleteRefused(String path, int status, String code, String message) {
+        given().delete(path).then().statusCode(status)
+                .body("__type", equalTo(code))
+                .body("message", equalTo(message));
+        given().get(path).then().statusCode(200);
     }
 }
