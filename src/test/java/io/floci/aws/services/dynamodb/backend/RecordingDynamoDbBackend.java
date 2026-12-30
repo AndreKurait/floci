@@ -141,6 +141,17 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     }
 
     @Override
+    public void deleteCreated(Scope scope, TableDefinition created) {
+        record("deleteCreated", scope);
+    }
+
+    @Override
+    public boolean hasGone(Scope scope, TableDefinition created) {
+        record("hasGone", scope);
+        return false;
+    }
+
+    @Override
     public TableDefinition enableStream(Scope scope, String tableName, String viewType) {
         return record("enableStream", scope);
     }

@@ -510,6 +510,24 @@ public class KinesisService implements ResourceProvider {
         deleteStream(streamName, true, true, region);
     }
 
+    /**
+     * Deletes a stream that whoever created it can't finish, unless it has gone by now. It goes by the time of its
+     * create: someone may have deleted it meanwhile and made another one of its name.
+     */
+    public void deleteCreated(KinesisStream created, String region) {
+        synchronized (lockFor(regionKey(region, created.getStreamName()))) {
+            if (!hasGone(created, region)) {
+                deleteStream(created.getStreamName(), region);
+            }
+        }
+    }
+
+    /** Whether {@code created} has gone since its create, whether or not another one has its name. */
+    public boolean hasGone(KinesisStream created, String region) {
+        return store.get(regionKey(region, created.getStreamName())).filter(stored ->
+                created.getStreamCreationTimestamp().equals(stored.getStreamCreationTimestamp())).isEmpty();
+    }
+
     public void deleteStream(String streamName, boolean enforceConsumerDeletion, String region) {
         deleteStream(streamName, enforceConsumerDeletion, false, region);
     }

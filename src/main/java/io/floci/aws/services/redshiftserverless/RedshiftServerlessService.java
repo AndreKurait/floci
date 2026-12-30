@@ -644,21 +644,22 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
      * may have deleted it meanwhile and made another one of its name.
      */
     public synchronized void deleteCreated(Namespace created, String region, Caller caller) {
-        if (isStored(created, region)) {
+        if (!hasGone(created, region)) {
             deleteNamespace(created.getNamespaceName(), region, caller);
         }
     }
 
-    /** Refuses to go on with a namespace that has gone since its create, whether or not another one has its name. */
+    /** Refuses to go on with a namespace that has gone since its create. */
     public void requireCreated(Namespace created, String region) {
-        if (!isStored(created, region)) {
+        if (hasGone(created, region)) {
             throw notFound(created.getNamespaceName());
         }
     }
 
-    private boolean isStored(Namespace created, String region) {
+    /** Whether {@code created} has gone since its create, whether or not another one has its name. */
+    public boolean hasGone(Namespace created, String region) {
         return namespaces.get(storageKey(region, created.getNamespaceName()))
-                .filter(stored -> created.getNamespaceId().equals(stored.getNamespaceId())).isPresent();
+                .filter(stored -> created.getNamespaceId().equals(stored.getNamespaceId())).isEmpty();
     }
 
     /** Deletes the namespace; with {@code caller} checked, the managed secret is deleted only if it may be. */
@@ -1607,7 +1608,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
 
     /** As {@link #deleteCreated(Namespace, String, Caller)}, for a workgroup. */
     public synchronized void deleteCreated(Workgroup created, String region) {
-        if (isStored(created, region)) {
+        if (!hasGone(created, region)) {
             deleteWorkgroup(created.getWorkgroupName(), region);
         }
     }
@@ -1617,15 +1618,16 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
      * is refused, whether or not another one has its name, and none takes its place meanwhile.
      */
     public synchronized void restoreCreated(Workgroup created, String region, Runnable restore) {
-        if (!isStored(created, region)) {
+        if (hasGone(created, region)) {
             throw workgroupNotFound(created.getWorkgroupName());
         }
         restore.run();
     }
 
-    private boolean isStored(Workgroup created, String region) {
+    /** As {@link #hasGone(Namespace, String)}, for a workgroup. */
+    public boolean hasGone(Workgroup created, String region) {
         return workgroups.get(storageKey(region, created.getWorkgroupName()))
-                .filter(stored -> created.getWorkgroupId().equals(stored.getWorkgroupId())).isPresent();
+                .filter(stored -> created.getWorkgroupId().equals(stored.getWorkgroupId())).isEmpty();
     }
 
     public synchronized Workgroup deleteWorkgroup(String workgroupName, String region) {

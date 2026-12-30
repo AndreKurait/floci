@@ -36,13 +36,12 @@ class DynamoDbCfnTableImport {
         this.operationCaller = operationCaller;
     }
 
-    /** Creates the table, whose items {@link #await} waits for, and returns the ARN of the import. */
-    String start(Scope scope, JsonNode source, ObjectNode creationParameters) {
+    /** Creates the table, whose items {@link #await} waits for, and returns the description of the import. */
+    JsonNode start(Scope scope, JsonNode source, ObjectNode creationParameters) {
         ObjectNode request = ((ObjectNode) source).deepCopy();
         request.set("TableCreationParameters", creationParameters);
         access.require("dynamodb:ImportTable", request, scope.region());
-        return JsonNodes.asText(send(new Call(scope, Api.DYNAMODB, "ImportTable", request,
-                operationCaller.caller(scope.region()))).path("ImportArn"));
+        return send(new Call(scope, Api.DYNAMODB, "ImportTable", request, operationCaller.caller(scope.region())));
     }
 
     void await(Scope scope, String importArn) {

@@ -4473,11 +4473,23 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         });
     }
 
-    /** Refuses to go on with a DB instance that has gone since its create, whether or not another one has its name. */
-    public void requireCreated(DbInstance created) {
+    /** Whether {@code created} has gone since its create, whether or not another one has its name. */
+    public boolean hasGone(DbInstance created) {
         DbInstance stored = findInstanceForScope(currentAccountId(),
                 regionResolver.regionOf(created.getDbInstanceArn()), created.getDbInstanceIdentifier());
-        if (stored == null || !created.getDbiResourceId().equals(stored.getDbiResourceId())) {
+        return stored == null || !created.getDbiResourceId().equals(stored.getDbiResourceId());
+    }
+
+    /** As {@link #hasGone(DbInstance)}, for a DB cluster. */
+    public boolean hasGone(DbCluster created) {
+        DbCluster stored = findClusterForScope(currentAccountId(),
+                regionResolver.regionOf(created.getDbClusterArn()), created.getDbClusterIdentifier());
+        return stored == null || !created.getDbClusterResourceId().equals(stored.getDbClusterResourceId());
+    }
+
+    /** Refuses to go on with a DB instance that has gone since its create. */
+    public void requireCreated(DbInstance created) {
+        if (hasGone(created)) {
             throw new AwsException("DBInstanceNotFound",
                     "DB instance " + created.getDbInstanceIdentifier() + " not found.", 404);
         }
@@ -4485,9 +4497,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     /** As {@link #requireCreated(DbInstance)}, for a DB cluster. */
     public void requireCreated(DbCluster created) {
-        DbCluster stored = findClusterForScope(currentAccountId(),
-                regionResolver.regionOf(created.getDbClusterArn()), created.getDbClusterIdentifier());
-        if (stored == null || !created.getDbClusterResourceId().equals(stored.getDbClusterResourceId())) {
+        if (hasGone(created)) {
             throw new AwsException("DBClusterNotFoundFault",
                     "DB cluster " + created.getDbClusterIdentifier() + " not found.", 404);
         }

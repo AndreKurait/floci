@@ -151,7 +151,9 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
                     encryptionType, encryptionKeyId, onDemand, ctx.region());
             if (!metrics.isEmpty()) {
                 r.setPhysicalId(name);
-                CfnRollback.guarded(r, ctx, true, () -> kinesisService.deleteStream(name, ctx.region()), () -> { },
+                KinesisStream made = stream;
+                CfnRollback.guardedCreate(r, ctx, () -> kinesisService.hasGone(made, ctx.region()),
+                        () -> kinesisService.deleteCreated(made, ctx.region()),
                         () -> kinesisService.enableEnhancedMonitoring(name, metrics, ctx.region()));
             }
         }
@@ -405,6 +407,11 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
             LOG.debugv(notFound, "No existing {0} found on file, falling back to create", name);
             return null;
         }
+    }
+
+    /** Nothing: the create removes the stream it made itself, and another one may have its name by then. */
+    @Override
+    public void undoFailedCreate(StackResource r, ProvisionContext ctx, RuntimeException failure) {
     }
 
     @Override

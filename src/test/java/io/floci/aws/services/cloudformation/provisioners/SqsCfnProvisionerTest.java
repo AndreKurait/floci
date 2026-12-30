@@ -492,7 +492,8 @@ class SqsCfnProvisionerTest {
     // Catches: a new queue left behind under its name, which the next create of the stack is then refused.
     @Test
     void aNewQueueWhoseTagsAreRefusedIsDeletedAgain() {
-        when(sqs.createQueue(eq("orders"), any(), eq("us-east-1"))).thenReturn(new Queue("orders", "http://q/orders"));
+        Queue made = new Queue("orders", "http://q/orders");
+        when(sqs.createQueue(eq("orders"), any(), eq("us-east-1"))).thenReturn(made);
         AwsException failure = new AwsException("InvalidParameterValue", "bad tag", 400);
         doThrow(failure).when(sqs).tagQueue(eq("http://q/orders"), any(), eq("us-east-1"));
         ObjectNode props = mapper.createObjectNode().put("QueueName", "orders");
@@ -501,7 +502,7 @@ class SqsCfnProvisionerTest {
         assertSame(failure, assertThrows(AwsException.class,
                 () -> provisioner.provision(resource("AWS::SQS::Queue", "Orders"), props, ctx())));
 
-        verify(sqs).deleteQueue("http://q/orders", "us-east-1");
+        verify(sqs).deleteCreated(made, "us-east-1");
     }
 
     private ObjectNode queuePolicyProps(List<String> queueUrls, String version) {

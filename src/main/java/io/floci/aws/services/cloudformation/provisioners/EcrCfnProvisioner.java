@@ -219,11 +219,7 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
             r.setPhysicalId(repoName);
         }
 
-        // A repository this provision created and could not finish setting up is removed, or left
-        // to the create rollback or the next cleanup when that fails too.
-        CfnRollback.guarded(r, ctx, !reusing,
-                () -> ecrService.deleteRepository(repoName, null, true, region, operationCaller.caller(region)),
-                () -> { }, () -> {
+        Runnable policies = () -> {
             // Both policies are updatable: a template that declares one sets it, and on the update
             // path a template that no longer declares one deletes it, tolerating "none set". One the update
             // does not change stays as it is, whatever was set outside the stack.
@@ -233,7 +229,15 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
             if (!reusing || !ctx.leaves(REPOSITORY, props, "RepositoryPolicyText")) {
                 putOrDeleteRepositoryPolicy(repoName, repositoryPolicyText(props, ctx), reusing, region);
             }
-        });
+        };
+        if (reusing) {
+            CfnRollback.guarded(r, ctx, false, () -> { }, () -> { }, policies);
+        } else {
+            // A repository this provision created and could not finish setting up is removed, or left
+            // to the create rollback or the next cleanup when that fails too.
+            CfnRollback.guardedCreate(r, ctx, () -> ecrService.hasGone(repo, region),
+                    () -> ecrService.deleteCreated(repo, region, operationCaller.caller(region)), policies);
+        }
 
         r.setPhysicalId(repoName);
         r.getAttributes().put(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR, String.valueOf(emptyOnDelete));

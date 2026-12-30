@@ -960,6 +960,31 @@ public final class CfnRollback {
     }
 
     /**
+     * Runs the {@code steps} that finish a resource this provision has made and that goes by its name, as
+     * {@link #guarded} does. {@code gone} tells that it is there no more: someone may have deleted it meanwhile, and
+     * another one may have its name. That one is not the stack's, so the create fails and leaves it alone.
+     */
+    static void guardedCreate(StackResource r, ProvisionContext ctx, BooleanSupplier gone, Runnable undoCreate,
+                              Runnable steps) {
+        r.getAttributes().put(ROLLBACK_OWNED_ATTR, "true");
+        try {
+            steps.run();
+            requireThere(r.getResourceType(), r.getPhysicalId(), gone);
+            r.getAttributes().remove(ROLLBACK_OWNED_ATTR);
+        } catch (RuntimeException e) {
+            removeCreated(r, ctx, r.getPhysicalId(), e, gone, undoCreate);
+            throw e;
+        }
+    }
+
+    /** Refuses to go on with a resource that is {@code gone} since this provision made it. */
+    static void requireThere(String type, String name, BooleanSupplier gone) {
+        if (gone.getAsBoolean()) {
+            throw CfnExceptions.notFound(type, name);
+        }
+    }
+
+    /**
      * Runs {@code first}, which ends with the first request of a provision that changes anything. Where it fails, what
      * an update started from is as it was, and the rollback of the stack leaves it alone.
      */
@@ -984,10 +1009,20 @@ public final class CfnRollback {
      */
     static void removeCreated(StackResource r, ProvisionContext ctx, String physicalId, RuntimeException failure,
                               Runnable delete) {
+        removeCreated(r, ctx, physicalId, failure, () -> false, delete);
+    }
+
+    /**
+     * As above, for an entity whose name another one has once it is {@code gone}. Then nothing is left to take away, so
+     * nothing is asked for, and the stack is not left with a name that is another's.
+     */
+    static void removeCreated(StackResource r, ProvisionContext ctx, String physicalId, RuntimeException failure,
+                              BooleanSupplier gone, Runnable delete) {
         Map<String, String> known = ctx.knownOf(r, physicalId);
         RuntimeException undone;
         try {
-            Optional<String> refusal = ctx.removalRefusal(r, physicalId, known);
+            Optional<String> refusal = gone.getAsBoolean() ? Optional.empty()
+                    : ctx.removalRefusal(r, physicalId, known);
             if (refusal.isEmpty()) {
                 delete.run();
                 r.getAttributes().remove(ROLLBACK_OWNED_ATTR);
