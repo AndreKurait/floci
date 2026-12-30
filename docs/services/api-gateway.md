@@ -125,6 +125,8 @@ Set the lowercase query parameter `failonwarnings=true` (SDK: `failOnWarnings`) 
 a warning-bearing definition with `BadRequestException` before creating or changing
 the API. The default is `false`. A successful import with no warnings clears any prior
 warnings; malformed definitions and fatal import errors remain errors in either mode.
+A definition that names neither its `swagger` nor its `openapi` version is refused with "Unable to determine
+OAS/Swagger version", and `PutRestApi` leaves the API as it is.
 
 `PutRestApi` defaults to `mode=merge`. Merge keeps paths, methods, models, authorizers,
 request validators, and gateway responses omitted from the incoming definition. An incoming

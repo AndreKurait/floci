@@ -6,6 +6,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -13,6 +15,7 @@ import java.util.List;
 import static io.restassured.RestAssured.given;
 import static io.restassured.http.ContentType.JSON;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItems;
 
 /**
  * The exact code, status and message API Gateway answers each refusal with, one assertion per
@@ -203,19 +206,40 @@ class ApiGatewayErrorMessagesIntegrationTest {
                 .body("message", equalTo("Invalid OAS input"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"this-is\": \"not a definition\"}", "{\"info\": {\"title\": \"none\"}, \"paths\": {}}",
+            "info:\n  title: none\n", "not a definition", "{not-json", "[]"})
+    void aDefinitionWithoutItsVersionLeavesTheApiAsItIs(String definition) {
+        String api = given().contentType(JSON)
+                .body("{\"openapi\": \"3.0.1\", \"info\": {\"title\": \"kept\", \"version\": \"1\"}, \"paths\": "
+                        + "{\"/kept\": {\"get\": {\"responses\": {\"200\": {\"description\": \"ok\"}}}}}}")
+                .post("/restapis?mode=import").then().statusCode(201).extract().path("id");
+        created.add("/restapis/" + api);
+        for (String mode : List.of("overwrite", "merge")) {
+            given().contentType(JSON).body(definition).put("/restapis/" + api + "?mode=" + mode).then()
+                    .statusCode(400).body("__type", equalTo("BadRequestException"))
+                    .body("message", equalTo("Unable to determine OAS/Swagger version"));
+        }
+        given().contentType(JSON).body(definition).post("/restapis?mode=import").then().statusCode(400)
+                .body("message", equalTo("Unable to determine OAS/Swagger version"));
+        given().get("/restapis/" + api + "/resources").then().statusCode(200)
+                .body("item.path", hasItems("/", "/kept"));
+        given().get("/restapis/" + api).then().statusCode(200).body("name", equalTo("kept"));
+    }
+
     @Test
     @Timeout(5)
     void refusedImportWithLongLeadingWhitespaceIsNotQuadratic() {
         given().contentType(JSON).body(" ".repeat(100_000) + "x")
                 .post("/restapis?mode=import").then().statusCode(400)
-                .body("message", equalTo("Invalid OAS input"));
+                .body("message", equalTo("Unable to determine OAS/Swagger version"));
     }
 
     @Test
     void refusedImportWithManyLeadingCommentLinesIsStillABadRequest() {
         given().contentType(JSON).body("#\n".repeat(20_000) + "x")
                 .post("/restapis?mode=import").then().statusCode(400)
-                .body("message", equalTo("Invalid OAS input"));
+                .body("message", equalTo("Unable to determine OAS/Swagger version"));
     }
 
     @Test
