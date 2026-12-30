@@ -1300,10 +1300,13 @@ removes the backups with the resource, as on AWS. With `false`, a standalone ins
 leaves a `retained` backup, and a cluster leaves one that `DescribeDBClusterAutomatedBackups` lists.
 Its restore window ends at the deletion. Outside mock mode a PostgreSQL source's data is saved with
 the backup (a `pg_dumpall`, as for snapshots), so a point in time restore from it brings the data
-back; if that copy fails, the delete fails and nothing is deleted. A restore from a backup that holds
-no data, such as one kept in mock mode, fails outside mock mode. Floci does not expire retained
-backups: they stay until `DeleteDBInstanceAutomatedBackup` or `DeleteDBClusterAutomatedBackup`
-removes them, and a backup of a live resource cannot be deleted
+back. A stopped one is started for the copy alone. If the copy fails, as without Docker, the delete is
+refused with `InvalidDBInstanceState` or `InvalidDBClusterStateFault` and nothing is deleted;
+`DeleteAutomatedBackups` set to `true` deletes the database without a backup. A database that never
+started holds no data, and neither does its backup. A restore from a backup that holds no data, such
+as one kept in mock mode, fails outside mock mode. Floci does not expire retained backups: they stay until
+`DeleteDBInstanceAutomatedBackup` or `DeleteDBClusterAutomatedBackup` removes them, and a backup of a live
+resource cannot be deleted
 (`InvalidDBInstanceAutomatedBackupState`, `InvalidDBClusterAutomatedBackupStateFault`).
 
 `StartDBInstanceAutomatedBackupsReplication` is called in the destination Region with the source's

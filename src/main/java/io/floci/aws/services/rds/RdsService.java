@@ -1410,6 +1410,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             starting.setStatus(DbInstanceStatus.AVAILABLE);
         } catch (RuntimeException failure) {
             stopFailedInstanceStart(starting, failure);
+            starting.setBackendRefusedFirstStart(true);
         }
     }
 
@@ -1434,6 +1435,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         instance.setContainerHost(starting.getContainerHost());
         instance.setContainerPort(starting.getContainerPort());
         instance.setBackendNeverStarted(starting.isBackendNeverStarted());
+        instance.setBackendRefusedFirstStart(starting.isBackendRefusedFirstStart());
         instance.setVpcEndpointAddress(starting.getVpcEndpointAddress());
         instance.setStatus(starting.getStatus());
     }
@@ -1468,7 +1470,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             instance.setContainerId(handle.getContainerId());
             instance.setContainerHost(handle.getHost());
             instance.setContainerPort(handle.getPort());
-        } else if (!containerManager.refusedParameterGroup(arn)) {
+        } else if (containerManager.refusedParameterGroup(arn)) {
+            instance.setBackendRefusedFirstStart(true);
+        } else {
             instance.setBackendNeverStarted(containerManager.getActiveHandle(arn) == null);
             LOG.warnv("DB instance {0} has no reachable Docker daemon. Metadata is available.", arn);
         }
@@ -2499,10 +2503,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return backup;
     }
 
+    private static final String WITHOUT_AUTOMATED_BACKUP =
+            ". To delete it without that backup, set DeleteAutomatedBackups to true.";
+
     /**
      * The backup a deleted instance leaves: its restore window ends now, and outside mock mode a
-     * PostgreSQL instance's data is copied so a later restore can bring it back. A failed copy
-     * fails the delete, which has changed nothing yet.
+     * PostgreSQL instance's data is copied so a later restore can bring it back. One without a
+     * container, as a stopped one, gets a container on its volume for the copy.
+     * A failed copy fails the delete, which has changed nothing yet.
      */
     private DbInstanceAutomatedBackup retainedInstanceBackupOf(DbInstance instance, String region) {
         Instant now = Instant.now();
@@ -2515,16 +2523,17 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             backup.setDataSaved(true);
         } else {
             String containerId = instance.getContainerId();
-            if (instance.getDeleteAutomatedBackupsAfterStart() != null
-                    && instance.getEngine() == DatabaseEngine.POSTGRES) {
+            boolean deferred = instance.getDeleteAutomatedBackupsAfterStart() != null;
+            if (deferred && instance.getEngine() == DatabaseEngine.POSTGRES) {
                 containerId = recoverDeferredBackupContainer(instance);
             }
-            String dump = saveBackupData(instance.getEngine(), containerId, instance.getMasterUsername(),
-                    "DB instance " + instance.getDbInstanceIdentifier(), "InvalidDBInstanceState");
-            if (dump != null) {
-                snapshotData.put(dataKey, dump);
-                backup.setDataSaved(true);
-            }
+            boolean startsForCopy = !deferred && containerId == null
+                    && instance.getStatus() != DbInstanceStatus.DELETING
+                    && !instance.isBackendNeverStarted() && !instance.isBackendRefusedFirstStart();
+            backup.setDataSaved(saveBackupData(instance.getEngine(), instance.getDbInstanceArn(), containerId,
+                    startsForCopy ? () -> startInstanceContainer(instance) : null, instance.getMasterUsername(),
+                    dataKey, "DB instance " + instance.getDbInstanceIdentifier(), "InvalidDBInstanceState",
+                    deferred ? "" : WITHOUT_AUTOMATED_BACKUP));
         }
         return backup;
     }
@@ -2532,16 +2541,19 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     /** A delete accepted during startup owns the volume even if the container ID was never persisted. */
     private String recoverDeferredBackupContainer(DbInstance instance) {
         if (!config.services().rds().mock()) {
-            RdsContainerHandle handle = containerManager.getActiveHandle(instance.getDbInstanceArn());
-            if (handle == null || !hasBackend(handle.getHost(), handle.getPort())) {
-                handle = startInstanceContainer(instance);
-            }
+            RdsContainerHandle handle = activeOr(instance.getDbInstanceArn(), () -> startInstanceContainer(instance));
             if (handle != null) {
                 return handle.getContainerId();
             }
         }
         throw new AwsException("InvalidDBInstanceState", "Cannot retain the automated backup of DB instance "
                 + instance.getDbInstanceIdentifier() + " until its PostgreSQL database is running.", 400);
+    }
+
+    /** The runtime's container that already runs, else the one {@code start} starts, null when none can be. */
+    private RdsContainerHandle activeOr(String runtimeId, Supplier<RdsContainerHandle> start) {
+        RdsContainerHandle active = containerManager.getActiveHandle(runtimeId);
+        return active != null && hasBackend(active.getHost(), active.getPort()) ? active : start.get();
     }
 
     private DbClusterAutomatedBackup retainedClusterBackupOf(DbCluster cluster, String region) {
@@ -2559,31 +2571,59 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (cluster.getStatus() == DbInstanceStatus.DELETING && snapshotData.get(dataKey).isPresent()) {
             backup.setDataSaved(true);
         } else {
-            String dump = saveBackupData(cluster.getEngine(), cluster.getContainerId(), cluster.getMasterUsername(),
-                    "DB cluster " + cluster.getDbClusterIdentifier(), "InvalidDBClusterStateFault");
-            if (dump != null) {
-                snapshotData.put(dataKey, dump);
-                backup.setDataSaved(true);
-            }
+            boolean startsForCopy = cluster.getContainerId() == null
+                    && cluster.getStatus() != DbInstanceStatus.DELETING
+                    && !cluster.isBackendNeverStarted() && !cluster.isBackendRefusedFirstStart();
+            backup.setDataSaved(saveBackupData(cluster.getEngine(), cluster.getDbClusterArn(), cluster.getContainerId(),
+                    startsForCopy ? () -> startClusterContainer(cluster, clusterEngineParameters(cluster)) : null,
+                    cluster.getMasterUsername(), dataKey, "DB cluster " + cluster.getDbClusterIdentifier(),
+                    "InvalidDBClusterStateFault", WITHOUT_AUTOMATED_BACKUP));
         }
         return backup;
     }
 
-    /** A dump of a PostgreSQL database's data, or null in mock mode or for an engine Floci cannot copy. */
-    private String saveBackupData(DatabaseEngine engine, String containerId, String masterUsername,
-                                  String owner, String errorCode) {
-        if (config.services().rds().mock() || engine != DatabaseEngine.POSTGRES || containerId == null) {
-            return null;
+    /**
+     * Stores a PostgreSQL database's data for its retained backup; false in mock mode, for an engine Floci cannot copy
+     * and for a database without a container. {@code startForCopy}, when it is not null, starts one that runs for the
+     * copy alone. {@code wayOut} ends the refusal of a copy that fails.
+     */
+    private boolean saveBackupData(DatabaseEngine engine, String runtimeId, String containerId,
+                                   Supplier<RdsContainerHandle> startForCopy, String masterUsername, String dataKey,
+                                   String owner, String errorCode, String wayOut) {
+        if (config.services().rds().mock() || engine != DatabaseEngine.POSTGRES
+                || containerId == null && startForCopy == null) {
+            return false;
         }
+        String dump;
         try {
-            return containerManager.createPostgresSnapshot(containerId, masterUsername);
+            String source = containerId;
+            if (startForCopy != null) {
+                RdsContainerHandle started = activeOr(runtimeId, startForCopy);
+                if (started == null) {
+                    throw new IllegalStateException("its database could not be started");
+                }
+                source = started.getContainerId();
+            }
+            dump = containerManager.createPostgresSnapshot(source, masterUsername);
         } catch (Exception e) {
             LOG.warnv(e, "Failed to save the automated backup of {0}", owner);
             AwsException failure = new AwsException(errorCode,
-                    "Failed to save the automated backup of " + owner + ": " + e.getMessage(), 400);
+                    "Failed to save the automated backup of " + owner + ": " + e.getMessage() + wayOut, 400);
             failure.initCause(e);
+            if (startForCopy != null) {
+                try {
+                    containerManager.stopByRuntimeId(runtimeId);
+                } catch (RuntimeException cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+            }
             throw failure;
         }
+        if (startForCopy != null) {
+            containerManager.stopByRuntimeId(runtimeId);
+        }
+        snapshotData.put(dataKey, dump);
+        return true;
     }
 
     /** A deleted instance's replicas in other Regions stop following it and are kept as retained. */
@@ -5933,15 +5973,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
             return;
         }
-        String image = imageForEngine(cluster.getEngine(), cluster.getEngineVersion());
         String storageResourceId = resolvedClusterStorageResourceId(cluster);
         String dockerVolumeName = resolvedClusterDockerVolumeName(cluster);
         RdsContainerHandle handle;
         try {
-            handle = containerManager.tryStart(
-                    cluster.getDbClusterArn(), id, storageResourceId, dockerVolumeName,
-                    cluster.getEngine(), image, cluster.getMasterUsername(), cluster.getMasterPassword(),
-                    cluster.getDatabaseName(), engineParameters);
+            handle = startClusterContainer(cluster, engineParameters);
         } catch (RuntimeException | Error e) {
             cluster.setStatus(DbInstanceStatus.FAILED);
             putClusterForScope(currentAccountId(), effectiveRegion, id, cluster);
@@ -6276,11 +6312,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     /** Records a possible database initialization before startup, even if its proxy later fails. */
     private RdsContainerHandle startInstanceContainer(DbInstance instance) {
         boolean neverStarted = instance.isBackendNeverStarted();
+        boolean refusedFirstStart = instance.isBackendRefusedFirstStart();
         String accountId = accountIdFromArn(instance.getDbInstanceArn());
         String region = regionResolver.regionOf(instance.getDbInstanceArn());
         String id = instance.getDbInstanceIdentifier();
-        if (neverStarted) {
+        if (neverStarted || refusedFirstStart) {
             instance.setBackendNeverStarted(false);
+            instance.setBackendRefusedFirstStart(false);
             putInstanceForScope(accountId, region, id, instance);
         }
         RdsContainerHandle started = containerManager.tryStart(
@@ -6289,11 +6327,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 imageForEngine(instance.getEngine(), instance.getEngineVersion()),
                 instance.getMasterUsername(), instance.getMasterPassword(), instance.getDbName(),
                 instanceEngineParameters(instance));
-        if (neverStarted && started == null
-                && !containerManager.refusedParameterGroup(instance.getDbInstanceArn())
-                && containerManager.getActiveHandle(instance.getDbInstanceArn()) == null) {
-            instance.setBackendNeverStarted(true);
-            putInstanceForScope(accountId, region, id, instance);
+        if ((neverStarted || refusedFirstStart) && started == null) {
+            boolean refused = containerManager.refusedParameterGroup(instance.getDbInstanceArn());
+            if (refused || containerManager.getActiveHandle(instance.getDbInstanceArn()) == null) {
+                instance.setBackendNeverStarted(neverStarted && !refused);
+                instance.setBackendRefusedFirstStart(refusedFirstStart || refused);
+                putInstanceForScope(accountId, region, id, instance);
+            }
         }
         return started;
     }
@@ -6339,14 +6379,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             return cluster;
         }
 
-        String image = imageForEngine(cluster.getEngine(), cluster.getEngineVersion());
         String storageResourceId = resolvedClusterStorageResourceId(cluster);
         String dockerVolumeName = resolvedClusterDockerVolumeName(cluster);
-        RdsContainerHandle started = containerManager.tryStart(
-                cluster.getDbClusterArn(), id, storageResourceId, dockerVolumeName,
-                cluster.getEngine(), image, cluster.getMasterUsername(),
-                cluster.getMasterPassword(), cluster.getDatabaseName(),
-                clusterEngineParameters(cluster));
+        RdsContainerHandle started = startClusterContainer(cluster, clusterEngineParameters(cluster));
         if (started == null) {
             return cluster;
         }
@@ -6400,6 +6435,34 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             restoreClusterMemberBackends(cluster, effectiveRegion, false);
         }
         return cluster;
+    }
+
+    /** {@link #startInstanceContainer} for a cluster, on the volume its record names. */
+    private RdsContainerHandle startClusterContainer(DbCluster cluster, Map<String, String> engineParameters) {
+        boolean neverStarted = cluster.isBackendNeverStarted();
+        boolean refusedFirstStart = cluster.isBackendRefusedFirstStart();
+        String arn = cluster.getDbClusterArn();
+        String accountId = accountIdFromArn(arn);
+        String region = regionResolver.regionOf(arn);
+        String id = cluster.getDbClusterIdentifier();
+        if (neverStarted || refusedFirstStart) {
+            cluster.setBackendNeverStarted(false);
+            cluster.setBackendRefusedFirstStart(false);
+            putClusterForScope(accountId, region, id, cluster);
+        }
+        RdsContainerHandle started = containerManager.tryStart(
+                arn, id, resolvedClusterStorageResourceId(cluster), resolvedClusterDockerVolumeName(cluster),
+                cluster.getEngine(), imageForEngine(cluster.getEngine(), cluster.getEngineVersion()),
+                cluster.getMasterUsername(), cluster.getMasterPassword(), cluster.getDatabaseName(), engineParameters);
+        if ((neverStarted || refusedFirstStart) && started == null) {
+            boolean refused = containerManager.refusedParameterGroup(arn);
+            if (refused || containerManager.getActiveHandle(arn) == null) {
+                cluster.setBackendNeverStarted(neverStarted && !refused);
+                cluster.setBackendRefusedFirstStart(refusedFirstStart || refused);
+                putClusterForScope(accountId, region, id, cluster);
+            }
+        }
+        return started;
     }
 
     private void restoreClusterMemberBackends(DbCluster cluster, String region, boolean restart) {
@@ -6629,11 +6692,19 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
         }
 
+        String backupKey = dbResourceKey(effectiveRegion, instance.getDbiResourceId());
+        if (retained != null) {
+            // Before the record goes: while it is there, a backup that could not be stored can be by another delete.
+            instanceAutomatedBackups.put(backupKey, retained);
+        }
         try {
             deleteInstanceForScope(currentAccountId(), effectiveRegion, id);
         } catch (RuntimeException | Error failure) {
             try {
                 putInstanceForScope(currentAccountId(), effectiveRegion, id, instance);
+                if (retained != null) {
+                    instanceAutomatedBackups.delete(backupKey);
+                }
             } catch (RuntimeException | Error restoreFailure) {
                 addSuppressedUnlessSelf(failure, restoreFailure);
             }
@@ -6642,9 +6713,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         releaseProxyPort(instance.getProxyPort());
         reportedMemberRelayFailures.remove(instance.getDbInstanceArn());
         retainReplicatedBackups(instance);
-        if (retained != null) {
-            instanceAutomatedBackups.put(dbResourceKey(effectiveRegion, instance.getDbiResourceId()), retained);
-        }
         LOG.infov("DB instance {0} deleted", id);
     }
 
@@ -6871,7 +6939,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 cluster.setContainerId(handle.getContainerId());
                 cluster.setContainerHost(handle.getHost());
                 cluster.setContainerPort(handle.getPort());
-            } else if (!containerManager.refusedParameterGroup(clusterArn)) {
+            } else if (containerManager.refusedParameterGroup(clusterArn)) {
+                cluster.setBackendRefusedFirstStart(true);
+            } else {
+                cluster.setBackendNeverStarted(containerManager.getActiveHandle(clusterArn) == null);
                 LOG.warnv("DB cluster {0} created without a backing database container: no Docker "
                         + "daemon is reachable. Metadata operations work; connections to the "
                         + "database do not until a daemon appears.", id);
@@ -7662,11 +7733,19 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
         }
 
+        String backupKey = dbResourceKey(effectiveRegion, cluster.getDbClusterResourceId());
+        if (retained != null) {
+            // Before the record goes: while it is there, a backup that could not be stored can be by another delete.
+            clusterAutomatedBackups.put(backupKey, retained);
+        }
         try {
             deleteClusterForScope(currentAccountId(), effectiveRegion, id);
         } catch (RuntimeException | Error failure) {
             try {
                 putClusterForScope(currentAccountId(), effectiveRegion, id, cluster);
+                if (retained != null) {
+                    clusterAutomatedBackups.delete(backupKey);
+                }
             } catch (RuntimeException | Error restoreFailure) {
                 addSuppressedUnlessSelf(failure, restoreFailure);
             }
@@ -7680,9 +7759,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             synchronized (clusterNameRoutes) {
                 endpointAddresses.forgetCluster(cluster.getDbClusterResourceId());
             }
-        }
-        if (retained != null) {
-            clusterAutomatedBackups.put(dbResourceKey(effectiveRegion, cluster.getDbClusterResourceId()), retained);
         }
         LOG.infov("DB cluster {0} deleted", id);
     }
@@ -11775,12 +11851,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 refreshManagedMasterUserSecret(cluster, clusterRegion);
                 // Known whatever comes of the backend, so the names resolve to the instances once they are served.
                 routeClusterNames(cluster);
-                String image = imageForEngine(cluster.getEngine(), cluster.getEngineVersion());
-                restoredHandle = containerManager.tryStart(
-                        cluster.getDbClusterArn(), cluster.getDbClusterIdentifier(),
-                        storageResourceId, dockerVolumeName, cluster.getEngine(), image,
-                        cluster.getMasterUsername(), cluster.getMasterPassword(), cluster.getDatabaseName(),
-                        clusterEngineParameters(cluster));
+                restoredHandle = startClusterContainer(cluster, clusterEngineParameters(cluster));
                 cluster.setContainerId(restoredHandle != null ? restoredHandle.getContainerId() : null);
                 cluster.setContainerHost(restoredHandle != null ? restoredHandle.getHost() : null);
                 cluster.setContainerPort(restoredHandle != null ? restoredHandle.getPort() : 0);

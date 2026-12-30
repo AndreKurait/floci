@@ -5910,6 +5910,7 @@ class RdsServiceTest {
         assertEquals(Optional.empty(), rdsService.storedInstanceArnByResourceId("db-NONE", "us-east-1"));
         assertEquals(Optional.empty(), rdsService.storedInstanceArnByResourceId(resourceId, "us-west-2"));
         assertEquals(Optional.empty(), rdsService.storedInstanceArnByResourceId("", "us-east-1"));
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("DUMP");
         rdsService.deleteDbInstance("live-db", "us-east-1", false);
         assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
                 () -> rdsService.getDbInstance("live-db")).getErrorCode());
@@ -5930,6 +5931,7 @@ class RdsServiceTest {
         String resourceId = first.getDbiResourceId();
         assertEquals(Optional.of(first.getDbInstanceArn()),
                 rdsService.storedRecordArnByResourceId(resourceId, "us-east-1"));
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("DUMP");
         rdsService.deleteDbInstance("named-db", "us-east-1", false);
         DbInstance second = rdsService.createDbInstance("named-db", "postgres", "13",
                 "admin", "password", "dbname", "db.t3.large",
