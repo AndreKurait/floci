@@ -1981,6 +1981,51 @@ def test_the_built_document_carries_the_vendored_mapping_and_a_malformed_one_is_
 
 
 # --------------------------------------------------------------------------- #
+# samlClaims: a SAML assertion as the keys of a trust policy
+# --------------------------------------------------------------------------- #
+SAML_KEYS = {
+    "keys": [{"key": "sub", "list": False, "attribute": False}, {"key": "aud", "list": False, "attribute": False},
+             {"key": "cn", "list": True, "attribute": True}, {"key": "uid", "list": False, "attribute": True},
+             {"key": "edupersonprincipalname", "list": False, "attribute": True}],
+    "session": {"keys": ["sub"]},
+    "attributes": {"rows": [{"attribute": "urn:oid:2.5.4.3", "key": "cn", "list": True},
+                            {"attribute": "urn:oid:1.3.6.1.4.1.5923.1.1.1.6", "key": "edupersonprincipalname",
+                             "list": False}]},
+    "identifiers": [{"identifier": "2.5.4.3", "key": "cn"}, {"identifier": "0.9.2342.19200300.100.1.1", "key": "uid"}],
+    "values": {"subjectType": {"prefix": "urn:oasis:names:tc:SAML:2.0:nameid-format"}},
+}
+SAML_SECTION = {"attributes": {"urn:oid:1.3.6.1.4.1.5923.1.1.1.6": "edupersonprincipalname", "urn:oid:2.5.4.3": "cn"},
+                "identifiers": {"0.9.2342.19200300.100.1.1": ["uid"], "1.3.6.1.4.1.5923.1.1.1.6":
+                                ["edupersonprincipalname"], "2.5.4.3": ["cn"]},
+                "claims": ["aud", "sub"], "unmapped": ["uid"], "single": ["edupersonprincipalname"],
+                "session": ["sub"], "subjectTypePrefix": "urn:oasis:names:tc:SAML:2.0:nameid-format"}
+
+
+def test_an_assertion_s_attributes_are_the_keys_the_guide_maps_them_to():
+    assert r.saml_claims(SAML_KEYS) == SAML_SECTION
+
+
+@pytest.mark.parametrize("broken", [
+    None, {}, {"attributes": {}}, {"attributes": {"urn:oid:2.5.4.3": ""}}, {"attributes": {" ": "cn"}},
+    {"claims": []}, {"claims": ["sub", "aud"]}, {"session": []}, {"identifiers": {"urn:oid:2.5.4.3": ["cn"]}},
+    {"identifiers": {"2.5.4.3": []}},
+    # A key is held one way, in any case, and a session keeps none an attribute gives.
+    {"claims": ["CN", "aud", "sub"]}, {"unmapped": ["cn"]}, {"single": ["sub"]}, {"session": ["cn"]},
+    {"subjectTypePrefix": ""}, {"subjectTypePrefix": "urn:x:"},
+])
+def test_the_built_document_carries_the_saml_keys_and_malformed_ones_are_refused(broken):
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    assert document["samlClaims"] == r.saml_claims(r.load_saml_claims())
+    assert r.validate(document, []) == []
+    problem = ("samlClaims is not the key each attribute of an assertion is read as, the keys holding its other parts, "
+               "those no attribute is named for, the ones of its other parts a session keeps, and the prefix a subject "
+               "type is written without")
+    assert problem not in r.validate(dict(document, samlClaims=SAML_SECTION), [])
+    section = {**SAML_SECTION, **broken} if broken else broken
+    assert problem in r.validate(dict(document, samlClaims=section), [])
+
+
+# --------------------------------------------------------------------------- #
 # webIdentitySession: the claims a web identity token names, limits and authorizes its session with
 # --------------------------------------------------------------------------- #
 SESSION_CLAIMS = {

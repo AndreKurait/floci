@@ -70,6 +70,7 @@ import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Query-protocol handler for STS (Security Token Service) actions.
@@ -1662,11 +1663,7 @@ public class StsQueryHandler {
                     "which IAM Identity Center manages");
             throw new AwsException("AccessDenied", federatedRefusal(iamAction), 403);
         }
-        Map<String, List<String>> assertionClaims = Map.of(
-                "aud", List.of(verified.recipient()),
-                "iss", List.of(verified.issuer()),
-                "sub", List.of(verified.subject()),
-                "namequalifier", List.of(verified.nameQualifier()));
+        Map<String, List<String>> assertionClaims = verified.keys().values();
         // The source identity the assertion sets, which the generated table says it carries in an attribute of its
         // own: "to set a SAML attribute for source identity, include the Attribute element with the Name attribute
         // set to https://aws.amazon.com/SAML/Attributes/SourceIdentity". The trust policy reads it as
@@ -1691,6 +1688,8 @@ public class StsQueryHandler {
         requestKeys.putAll(withRequestTags(withSourceIdentity(roleTagKeys(role), sourceIdentityKey, sourceIdentity),
                 verified.principalTags()));
         requestKeys.put(IamConditionContextResolver.ORIGIN_ISSUER_KEY, List.of(verified.signingKeyHash()));
+        requestKeys.merge(IamPolicyEvaluator.UNKNOWN_KEYS, verified.keys().unknownKeys(),
+                (held, added) -> Stream.concat(held.stream(), added.stream()).toList());
         if (sourceIdentity != null && !samlTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
                 role.getAssumeRolePolicyDocument(), principalArn, assertionClaims, verified.roleSessionName(),
                 requestKeys)) {
@@ -1749,12 +1748,18 @@ public class StsQueryHandler {
                 StsSessionTags.transitive(verified.principalTags(), verified.transitiveTagKeys(), Map.of()),
                 sourceIdentity, sessionPolicy.managedArns());
         iamService.recordSessionTags(accessKeyId, verified.principalTags(), verified.transitiveTagKeys());
+        // "Some SAML-based federation condition keys can be used in subsequent requests to authorize AWS operations in
+        // other services and AssumeRole calls", by its role's own policies too: "The following example shows a
+        // permission policy that uses the preceding keys" (id_roles_providers_saml.html).
+        iamService.recordCarriedKeys(accessKeyId, verified.keys().ofSession());
         XmlBuilder result = new XmlBuilder()
                 .raw(credentialsXml(accessKeyId, secretKey, sessionToken, expiration))
                 .start("AssumedRoleUser").elem("Arn", assumedRoleArn).elem("AssumedRoleId", assumedRoleId).end("AssumedRoleUser")
                 .raw(sessionSizeXml("AssumeRoleWithSAML", session)).elem("Issuer", verified.issuer())
-                .elem("Audience", "urn:amazon:webservices")
-                .elem("NameQualifier", verified.nameQualifier()).elem("SubjectType", verified.subjectType())
+                // "The value of the Recipient attribute of the SubjectConfirmationData element of the SAML assertion."
+                .elem("Audience", verified.recipient())
+                .elem("NameQualifier", verified.keys().value("namequalifier"))
+                .elem("SubjectType", verified.keys().value("sub_type"))
                 .elem("Subject", verified.subject());
         if (sourceIdentity != null) {
             result.elem("SourceIdentity", sourceIdentity);
