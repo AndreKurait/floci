@@ -74,7 +74,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public Map<String, Set<String>> listAttributes() {
+    public Map<String, Set<String>> commaListAttributes() {
         return Map.of(ACCOUNT, Set.of("Paths"));
     }
 

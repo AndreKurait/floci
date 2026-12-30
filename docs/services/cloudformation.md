@@ -46,17 +46,21 @@ A change of them replaces the instance. The `SecurityGroups` of an `AWS::EC2::La
 `AssociatePublicIpAddress` setting and `DeleteOnTermination`, and for its addresses:
 `PrivateIpAddress`, `PrivateIpAddresses`, `SecondaryPrivateIpAddressCount`,
 `Ipv6Addresses` and `Ipv6AddressCount`, as `RunInstances` does. Without it, those of
-the launch template's primary interface apply. Changing or removing the resolved primary
-interface replaces the instance, including changes supplied through parameters.
+the launch template's primary interface apply. To attach an existing interface, specify its
+`NetworkInterfaceId` instead of an address: it supplies its own security groups, stack deletion and
+rollback detach it and preserve its address, and a `DeleteOnTermination` of true beside it is refused.
+Changing or removing the resolved primary interface replaces the instance, including changes supplied
+through parameters.
 The prior declaration is restored on rollback. As specified by the
 [CloudFormation instance contract](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-instance.html#cfn-ec2-instance-subnetid),
 declare the subnet and security groups inside the interface when using
 `NetworkInterfaces`; combining interfaces with instance-level `SubnetId`,
 `PrivateIpAddress`, `Ipv6Addresses`, `Ipv6AddressCount`, `SecurityGroupIds` or
-`SecurityGroups` is rejected. So is a launch template
+`SecurityGroups` is rejected when the instance is launched or an update changes its groups.
+So is a launch template
 that supplies security groups beside a declared primary interface, as
 `RunInstances` refuses network interfaces beside the template's instance-level
-groups. The interfaces with another `DeviceIndex` are attached
+groups. `SecurityGroupIds` override the groups a launch template puts on a new interface. The interfaces with another `DeviceIndex` are attached
 [beside the primary one](ec2.md#launches-with-several-network-interfaces), and changing one of
 them replaces the instance too.
 

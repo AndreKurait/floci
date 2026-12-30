@@ -54,7 +54,7 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public Map<String, Set<String>> listAttributes() {
+    public Map<String, Set<String>> commaListAttributes() {
         return Map.of("AWS::EC2::VPCEndpoint", Set.of("DnsEntries"));
     }
 

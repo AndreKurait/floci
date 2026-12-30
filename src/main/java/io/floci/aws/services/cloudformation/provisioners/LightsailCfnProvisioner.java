@@ -51,7 +51,7 @@ public class LightsailCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     @Override
-    public Map<String, Set<String>> listAttributes() {
+    public Map<String, Set<String>> commaListAttributes() {
         return Map.of(INSTANCE, Set.of("Ipv6Addresses"));
     }
 

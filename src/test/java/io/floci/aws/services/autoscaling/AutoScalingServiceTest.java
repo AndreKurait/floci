@@ -1,8 +1,16 @@
 package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerLiveness;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration.CustomizedMetric;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration.Metric;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration.MetricDataQuery;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration.MetricSpecification;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration.MetricStat;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration.PredefinedMetric;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -1896,11 +1904,11 @@ class AutoScalingServiceTest {
     void anAdjustmentTypeOfNoKindIsRefusedUnlessThePolicyHasIt() {
         service.putScalingPolicy(REGION, "test-asg", "policy", "SimpleScaling", "Typo", 1, 300, null, null);
 
-        service.requireAdjustmentType(REGION, "test-asg", "policy", "Typo");
-        service.requireAdjustmentType(REGION, "test-asg", "policy", "ExactCapacity");
+        service.requireNewSettings(REGION, "test-asg", "policy", null, "Typo", null);
+        service.requireNewSettings(REGION, "test-asg", "policy", null, "ExactCapacity", null);
         for (String[] refused : new String[][] {{"policy", "Other"}, {"another", "Typo"}}) {
-            assertEquals("ValidationError", assertThrows(AwsException.class, () -> service.requireAdjustmentType(
-                    REGION, "test-asg", refused[0], refused[1])).getErrorCode(), refused[0]);
+            assertEquals("ValidationError", assertThrows(AwsException.class, () -> service.requireNewSettings(
+                    REGION, "test-asg", refused[0], null, refused[1], null)).getErrorCode(), refused[0]);
         }
     }
 
@@ -1930,30 +1938,26 @@ class AutoScalingServiceTest {
         return new ScalingPolicy.StepAdjustment(lower, upper, adjustment);
     }
 
-    private static ScalingPolicy.PredictiveScalingConfiguration predictive(Double targetValue) {
-        ScalingPolicy.PredefinedMetricSpecification pair = new ScalingPolicy.PredefinedMetricSpecification();
-        pair.setPredefinedMetricType("ASGCPUUtilization");
-        ScalingPolicy.PredictiveScalingMetricSpecification specification =
-                new ScalingPolicy.PredictiveScalingMetricSpecification();
-        specification.setTargetValue(targetValue);
-        specification.setPredefinedMetricPairSpecification(pair);
-        ScalingPolicy.PredictiveScalingConfiguration configuration = new ScalingPolicy.PredictiveScalingConfiguration();
-        configuration.setMetricSpecifications(List.of(specification));
-        return configuration;
+    private static PredictiveScalingConfiguration predictive(Double targetValue) {
+        return predictive(targetValue, null, null, null, null);
     }
 
-    private ScalingPolicy putPolicy(ScalingPolicy.Steps steps, ScalingPolicy.PredictiveScalingConfiguration predictive) {
+    private static PredictiveScalingConfiguration predictive(Double targetValue, String mode, Integer bufferTime,
+                                                             String breachBehavior, Integer maxCapacityBuffer) {
+        return new PredictiveScalingConfiguration(List.of(new MetricSpecification(targetValue,
+                new PredefinedMetric("ASGCPUUtilization", null), null, null, null, null, null)), mode, bufferTime,
+                breachBehavior, maxCapacityBuffer);
+    }
+
+    private ScalingPolicy putPolicy(ScalingPolicy.Steps steps, PredictiveScalingConfiguration predictive) {
         return service.putScalingPolicy(REGION, "test-asg", "policy", "StepScaling", "ChangeInCapacity",
                 null, null, null, null, steps, predictive);
     }
 
     @Test
     void scalingPolicyStoresAndDescribesTheStepAggregationAndPredictiveSettings() {
-        ScalingPolicy.PredictiveScalingConfiguration predictive = predictive(40.0);
-        predictive.setMode("ForecastOnly");
-        predictive.setMaxCapacityBreachBehavior("IncreaseMaxCapacity");
-        predictive.setSchedulingBufferTime(120);
-        predictive.setMaxCapacityBuffer(15);
+        PredictiveScalingConfiguration predictive =
+                predictive(40.0, "ForecastOnly", 120, "IncreaseMaxCapacity", 15);
 
         putPolicy(new ScalingPolicy.Steps(List.of(step(0.0, 10.0, 1), step(10.0, null, 2)), 3, "Maximum", null),
                 predictive);
@@ -1964,9 +1968,7 @@ class AutoScalingServiceTest {
         assertEquals(2, stored.getStepAdjustments().size());
         assertEquals(10.0, stored.getStepAdjustments().get(1).metricIntervalLowerBound());
         assertNull(stored.getStepAdjustments().get(1).metricIntervalUpperBound());
-        assertEquals("ForecastOnly", stored.getPredictiveScalingConfiguration().getMode());
-        assertEquals(15, stored.getPredictiveScalingConfiguration().getMaxCapacityBuffer());
-        assertEquals(40.0, stored.getPredictiveScalingConfiguration().getMetricSpecifications().getFirst().getTargetValue());
+        assertEquals(predictive, stored.getPredictiveScalingConfiguration());
     }
 
     @Test
@@ -2003,16 +2005,14 @@ class AutoScalingServiceTest {
         assertTrue(error.getMessage().contains("stepAdjustments.1.member.scalingAdjustment"), error.getMessage());
     }
 
+    private void requirePredictive(PredictiveScalingConfiguration predictive) {
+        service.requireNewSettings(REGION, "test-asg", "policy", "PredictiveScaling", null, predictive);
+    }
+
     @Test
     void predictiveSettingsOutsideTheModelAreRefusedTogether() {
-        ScalingPolicy.PredictiveScalingConfiguration predictive = predictive(null);
-        predictive.setMode("ForecastNow");
-        predictive.setMaxCapacityBreachBehavior("Ignore");
-        predictive.setSchedulingBufferTime(-1);
-        predictive.setMaxCapacityBuffer(101);
-
         AwsException error = assertThrows(AwsException.class,
-                () -> putPolicy(ScalingPolicy.Steps.NONE, predictive));
+                () -> requirePredictive(predictive(null, "ForecastNow", -1, "Ignore", 101)));
 
         assertEquals("ValidationError", error.getErrorCode());
         String message = error.getMessage();
@@ -2021,19 +2021,60 @@ class AutoScalingServiceTest {
         assertTrue(message.contains("predictiveScalingConfiguration.maxCapacityBreachBehavior"), message);
         assertTrue(message.contains("predictiveScalingConfiguration.schedulingBufferTime"), message);
         assertTrue(message.contains("predictiveScalingConfiguration.maxCapacityBuffer"), message);
-        assertTrue(service.describePolicies(REGION, "test-asg", null).isEmpty());
     }
 
     @Test
     void predictiveConfigurationWithoutMetricSpecificationsIsRefused() {
-        ScalingPolicy.PredictiveScalingConfiguration predictive = new ScalingPolicy.PredictiveScalingConfiguration();
-        predictive.setMode("ForecastAndScale");
-
-        AwsException error = assertThrows(AwsException.class,
-                () -> putPolicy(ScalingPolicy.Steps.NONE, predictive));
+        AwsException error = assertThrows(AwsException.class, () -> requirePredictive(
+                new PredictiveScalingConfiguration(null, "ForecastAndScale", null, null, null)));
 
         assertTrue(error.getMessage().contains("predictiveScalingConfiguration.metricSpecifications"),
                 error.getMessage());
+    }
+
+    /** What a policy has from before it was refused may be put again with the rest of the policy, and not on another. */
+    @Test
+    void aPredictiveConfigurationThePolicyHasIsNotRefusedAgain() {
+        PredictiveScalingConfiguration two = new PredictiveScalingConfiguration(List.of(
+                predictive(40.0).metricSpecifications().getFirst(), predictive(50.0).metricSpecifications().getFirst()),
+                null, null, null, null);
+        service.putScalingPolicy(REGION, "test-asg", "policy", "PredictiveScaling", null, null, null, null, null,
+                ScalingPolicy.Steps.NONE, two);
+
+        requirePredictive(two);
+        assertThrows(AwsException.class, () -> requirePredictive(null));
+        assertThrows(AwsException.class, () -> service.requireNewSettings(REGION, "test-asg", "other",
+                "PredictiveScaling", null, two));
+        assertThrows(AwsException.class, () -> service.requireNewSettings(REGION, "test-asg", "policy",
+                "SimpleScaling", null, two));
+    }
+
+    @Test
+    void aPredictiveConfigurationSavedUnderItsFormerNamesIsRead() {
+        ScalingPolicy read = JacksonConfig.jsonMapper().readValue("""
+                {"policyName": "policy", "policyType": "PredictiveScaling", "predictiveScalingConfiguration": {
+                  "metricSpecifications": [{"targetValue": 40.0, "predefinedMetricPairSpecification": null,
+                    "predefinedScalingMetricSpecification":
+                      {"predefinedMetricType": "ASGAverageCPUUtilization", "resourceLabel": null},
+                    "predefinedLoadMetricSpecification": null, "customizedScalingMetricDataQueries": [],
+                    "customizedLoadMetricDataQueries": [{"id": "load", "expression": null, "metricStat": {
+                      "metric": {"metricName": "Jobs", "namespace": "Mine", "dimensions": []},
+                      "stat": "Sum", "unit": null, "period": 60}, "label": null, "returnData": true,
+                      "period": null}],
+                    "customizedCapacityMetricDataQueries": []}],
+                  "mode": "ForecastOnly", "schedulingBufferTime": 300, "maxCapacityBreachBehavior": null,
+                  "maxCapacityBuffer": null}}
+                """, ScalingPolicy.class);
+
+        PredictiveScalingConfiguration expected = new PredictiveScalingConfiguration(List.of(new MetricSpecification(
+                40.0, null, new PredefinedMetric("ASGAverageCPUUtilization", null), null, null,
+                new CustomizedMetric(List.of(new MetricDataQuery("load", null,
+                        new MetricStat(new Metric(null, "Jobs", "Mine"), "Sum", null), null, true))), null)),
+                "ForecastOnly", 300, null, null);
+        assertEquals(expected, read.getPredictiveScalingConfiguration());
+        String saved = JacksonConfig.jsonMapper().writeValueAsString(read);
+        assertEquals(expected, JacksonConfig.jsonMapper().readValue(saved, ScalingPolicy.class)
+                .getPredictiveScalingConfiguration(), saved);
     }
 
     @ParameterizedTest(name = "{0}")
