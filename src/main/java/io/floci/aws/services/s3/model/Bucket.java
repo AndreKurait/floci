@@ -2,6 +2,7 @@ package io.floci.aws.services.s3.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.XmlParser;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -16,6 +17,7 @@ public class Bucket {
     private String name;
     private Instant creationDate;
     private String versioningStatus; // null (never enabled), "Enabled", "Suspended"
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private String mfaDelete; // "Disabled"; null until a PutBucketVersioning names it
     private String loggingConfiguration;
     private volatile Map<String, String> tags;
