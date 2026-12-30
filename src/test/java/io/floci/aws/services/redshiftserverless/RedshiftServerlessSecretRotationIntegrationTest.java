@@ -1,8 +1,8 @@
 package io.floci.aws.services.redshiftserverless;
 
-import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -26,8 +26,6 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -71,10 +69,8 @@ class RedshiftServerlessSecretRotationIntegrationTest {
     }
 
     private void stubRuntime(RedshiftServerlessRuntime mock) {
+        RedshiftServerlessRuntimeMocks.startWithoutDocker(mock);
         when(mock.generatePassword()).thenReturn(INITIAL_PASSWORD, ROTATED_PASSWORD);
-        when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
     }
 
     @Test

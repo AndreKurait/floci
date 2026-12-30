@@ -142,7 +142,7 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
     }
 
     @Override
-    public Map<String, Set<String>> listAttributes() {
+    public Map<String, Set<String>> commaListAttributes() {
         return Map.of(NAMESPACE, Set.of("Namespace.IamRoles", "Namespace.LogExports"),
                 WORKGROUP, Set.of("Workgroup.SecurityGroupIds", "Workgroup.SubnetIds"));
     }

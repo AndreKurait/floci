@@ -5,7 +5,6 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.organizations.ManagedPolicyArns;
 import io.floci.aws.services.redshift.TempCredential;
-import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CloudTrailRequests;
@@ -15,6 +14,7 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.Route53ResolverRequests;
 import io.floci.aws.testing.StubbedMocks;
@@ -79,7 +79,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.when;
 
@@ -4801,9 +4800,7 @@ class IamRequestResourceEnforcementIntegrationTest {
     @Test
     void aDataApiRequestIsCheckedOnTheClusterOrWorkgroupItNames() {
         runtime = StubbedMocks.install(RedshiftServerlessRuntime.class,
-                mock -> when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                        any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                        .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432)));
+                RedshiftServerlessRuntimeMocks::startWithoutDocker);
         String name = "res-wg-" + suffix();
         String arn = createWorkgroup(name);
         assertTrue(arn.startsWith(WORKGROUPS), arn);
@@ -4838,9 +4835,7 @@ class IamRequestResourceEnforcementIntegrationTest {
     @Test
     void aRedshiftServerlessResourceTagConditionReadsTheTagsOfTheNamespaceAndTheWorkgroup() {
         runtime = StubbedMocks.install(RedshiftServerlessRuntime.class,
-                mock -> when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                        any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                        .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432)));
+                RedshiftServerlessRuntimeMocks::startWithoutDocker);
         String tagged = "res-tag-rss-" + suffix();
         String other = "res-tag-rss-" + suffix();
         taggedWorkgroup(tagged, "data");
@@ -4867,9 +4862,7 @@ class IamRequestResourceEnforcementIntegrationTest {
     @Test
     void redshiftServerlessCredentialsAreCheckedOnTheWorkgroupTheRequestNamesAlone() {
         runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> {
-            when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                    any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                    .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+            RedshiftServerlessRuntimeMocks.startWithoutDocker(mock);
             when(mock.issueCredential(any(), any(), any(), any(), anyInt()))
                     .thenAnswer(invocation -> new TempCredential("admin", "temporary-password",
                             Instant.now().plusSeconds(900), List.of()));

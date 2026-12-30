@@ -43,7 +43,7 @@ public class Route53DelegationCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public Map<String, Set<String>> listAttributes() {
+    public Map<String, Set<String>> commaListAttributes() {
         return Map.of(DELEGATION_SET, Set.of("NameServers"));
     }
 

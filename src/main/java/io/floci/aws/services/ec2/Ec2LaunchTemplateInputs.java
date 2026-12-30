@@ -43,9 +43,6 @@ public final class Ec2LaunchTemplateInputs {
     /** EC2's refusal of security groups by name beside a subnet, word for word. */
     public static final String GROUP_NAMES_AND_SUBNET =
             "The parameter groupName cannot be used with the parameter subnet";
-    /** Its refusal of an instance's own security groups beside network interfaces, word for word. */
-    static final String INTERFACES_AND_INSTANCE_GROUPS =
-            "Network interfaces and an instance-level security groups may not be specified on the same request";
 
     private Ec2LaunchTemplateInputs() {
     }
@@ -362,6 +359,40 @@ public final class Ec2LaunchTemplateInputs {
             MultivaluedMap<String, String> p, String prefix) {
         return fieldOfEach(p, prefix + "LicenseSpecification", "LicenseConfigurationArn").stream()
                 .map(LaunchTemplateData.LicenseSpecification::new).toList();
+    }
+
+    /** RunInstances' refusals of an instance's own groups, subnet and addresses beside network interfaces. */
+    public static void validateInstanceGroups(boolean instanceGroups, boolean interfaceGroups) {
+        if (instanceGroups && interfaceGroups) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Network interfaces and an instance-level security groups may not be specified on the same request", 400);
+        }
+    }
+
+    public static void validateInstanceIpv6(boolean instanceAddresses, boolean anyInterfaces) {
+        if (instanceAddresses && anyInterfaces) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Network interfaces and instance-level IPv6 addresses may not be specified on the same request", 400);
+        }
+    }
+
+    public static void validateInstancePlacement(String subnetId, String instancePrivateIp, boolean anyInterfaces) {
+        if (subnetId != null && anyInterfaces) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Network interfaces and an instance-level subnet ID may not be specified on the same request", 400);
+        }
+        if (instancePrivateIp != null && anyInterfaces) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Network interfaces and an instance-level private IP address may not be specified on the same request", 400);
+        }
+    }
+
+    public static void validateInterfaceDeletion(String networkInterfaceId, Boolean deleteOnTermination) {
+        // AWS only allows DeleteOnTermination=true for a newly created interface.
+        if (Boolean.TRUE.equals(deleteOnTermination) && isSet(networkInterfaceId)) {
+            throw new AwsException("InvalidParameterCombination",
+                    "You can specify true for DeleteOnTermination only when creating a new network interface.", 400);
+        }
     }
 
     /** Whether a launch request sends a network interface of its own, which the template's then do not place. */
