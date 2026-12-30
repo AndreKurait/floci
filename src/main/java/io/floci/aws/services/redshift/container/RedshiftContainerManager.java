@@ -3,6 +3,7 @@ package io.floci.aws.services.redshift.container;
 import com.github.dockerjava.api.exception.NotModifiedException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -25,6 +26,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -627,9 +629,12 @@ public class RedshiftContainerManager {
         return execInContainer(containerId, cmd, List.of(), timeoutSeconds);
     }
 
+    /** Runs {@code cmd}, a PostgreSQL client or a script of them, with {@link PostgresSuperuserSession#ENVIRONMENT}. */
     private ContainerExec.Result execInContainer(String containerId, String[] cmd, List<String> env,
                                                  int timeoutSeconds) {
-        return ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd, env, timeoutSeconds);
+        List<String> environment = new ArrayList<>(env);
+        environment.add(PostgresSuperuserSession.ENVIRONMENT);
+        return ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd, environment, timeoutSeconds);
     }
 
     private void waitForReady(String containerName, String containerId, String username, String dbName) {
