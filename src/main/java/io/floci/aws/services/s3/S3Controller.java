@@ -1328,7 +1328,7 @@ public class S3Controller {
                             .withGrantReadAcp(httpHeaders.getHeaderString("x-amz-grant-read-acp"))
                             .withGrantWriteAcp(httpHeaders.getHeaderString("x-amz-grant-write-acp"))
                             .withChecksumAlgorithm(checksumAlgorithm)
-                            .withClientChecksum(extractChecksum(httpHeaders))
+                            .withClientChecksum(extractChecksum(httpHeaders::getHeaderString))
                             .withIfMatch(ifMatch)
                             .withIfNoneMatch(ifNoneMatch)
                             .withTagging(inlineTags),
@@ -2142,7 +2142,7 @@ public class S3Controller {
                     return preconditionResponse;
                 }
                 String checksumType = httpHeaders.getHeaderString("x-amz-checksum-type");
-                S3Checksum expectedChecksum = extractChecksum(httpHeaders);
+                S3Checksum expectedChecksum = extractChecksum(httpHeaders::getHeaderString);
                 S3Object obj = s3Service.completeMultipartUpload(bucket, key, uploadId, partNumbers,
                         completedPartETags(completedParts), completedPartChecksums(completedParts), checksumType,
                         expectedChecksum, multipartObjectSize(httpHeaders, uriInfo), ifMatch, ifNoneMatch);
@@ -4281,13 +4281,14 @@ public class S3Controller {
         return null;
     }
 
-    private S3Checksum extractChecksum(HttpHeaders httpHeaders) {
+    /** The checksums the headers {@code header} reads give the body: a request's, or a browser POST's form fields. */
+    private static S3Checksum extractChecksum(Function<String, String> header) {
         // AWS signs hoisted checksum query parameters but does not use them as integrity headers.
-        String crc32 = httpHeaders.getHeaderString("x-amz-checksum-crc32");
-        String crc32c = httpHeaders.getHeaderString("x-amz-checksum-crc32c");
-        String crc64nvme = httpHeaders.getHeaderString("x-amz-checksum-crc64nvme");
-        String sha1 = httpHeaders.getHeaderString("x-amz-checksum-sha1");
-        String sha256 = httpHeaders.getHeaderString("x-amz-checksum-sha256");
+        String crc32 = header.apply("x-amz-checksum-crc32");
+        String crc32c = header.apply("x-amz-checksum-crc32c");
+        String crc64nvme = header.apply("x-amz-checksum-crc64nvme");
+        String sha1 = header.apply("x-amz-checksum-sha1");
+        String sha256 = header.apply("x-amz-checksum-sha256");
         if (crc32 == null && crc32c == null && crc64nvme == null && sha1 == null && sha256 == null) {
             return null;
         }
@@ -4310,7 +4311,10 @@ public class S3Controller {
     }
 
     private void validateChecksumHeaders(HttpHeaders httpHeaders, UriInfo uriInfo, byte[] data) {
-        UploadChecksums checksums = uploadChecksums(httpHeaders, uriInfo);
+        verifyChecksums(uploadChecksums(httpHeaders, uriInfo), data);
+    }
+
+    private static void verifyChecksums(UploadChecksums checksums, byte[] data) {
         checksums.requireWellFormedContentMd5();
         checksums.verify(Digests.md5(data), claimedAlgorithm -> claimedAlgorithm.compute(data));
     }
@@ -4320,14 +4324,18 @@ public class S3Controller {
     }
 
     private UploadChecksums uploadChecksums(HttpHeaders httpHeaders, String trailer) {
+        return uploadChecksums(httpHeaders::getHeaderString, trailer);
+    }
+
+    private static UploadChecksums uploadChecksums(Function<String, String> header, String trailer) {
         Map<ChecksumAlgorithm, String> claimed = new EnumMap<>(ChecksumAlgorithm.class);
         for (ChecksumAlgorithm algorithm : ChecksumAlgorithm.values()) {
-            String value = httpHeaders.getHeaderString(algorithm.headerName());
+            String value = header.apply(algorithm.headerName());
             if (value != null) {
                 claimed.put(algorithm, value);
             }
         }
-        return new UploadChecksums(httpHeaders.getHeaderString("Content-MD5"), claimed,
+        return new UploadChecksums(header.apply("Content-MD5"), claimed,
                 trailerChecksumAlgorithm(trailer));
     }
 
@@ -4832,8 +4840,6 @@ public class S3Controller {
         for (Map.Entry<String, String> e : form.fields().entrySet()) {
             lcFields.put(e.getKey().toLowerCase(Locale.ROOT), e.getValue().replace("${filename}", fileName));
         }
-        byte[] fileData = form.file().map(MultipartFormParser.FilePart::content).orElse(null);
-        String fileContentType = form.file().map(MultipartFormParser.FilePart::contentType).orElse(null);
 
         String key = lcFields.get("key");
         if (key == null || key.isEmpty()) {
@@ -4842,10 +4848,11 @@ public class S3Controller {
         }
         validateKeyNoTraversal(key);
 
-        if (fileData == null) {
+        if (form.fileParts() != 1) {
             throw new AwsException("InvalidArgument",
-                    "Bucket POST must contain a file field.", 400);
+                    "POST requires exactly one file upload per request.", 400);
         }
+        byte[] fileData = form.file().orElseThrow().content();
 
         // A form field standing for a header of the operation the form's fields are (postObjectFields: PutObject), as
         // the POST Object page says they are, read as that header is, trimmed, both for the keys the request condition
@@ -4954,13 +4961,10 @@ public class S3Controller {
             }
         }
 
-        // Use Content-Type from form fields, fall back to file part Content-Type
-        String objectContentType = lcFields.get("content-type");
+        // The Content-Type is the form's field, which the policy covers, and not the one the file's part names.
+        String objectContentType = headerField.apply("Content-Type");
         if (objectContentType == null || objectContentType.isEmpty()) {
-            objectContentType = fileContentType;
-        }
-        if (objectContentType == null || objectContentType.isEmpty()) {
-            objectContentType = "application/octet-stream";
+            objectContentType = "binary/octet-stream";
         }
 
         Map<String, String> metadata = new LinkedHashMap<>();
@@ -5010,6 +5014,7 @@ public class S3Controller {
                     requestContext.setSessionToken(lcFields.get("x-amz-security-token"));
                 }
             }
+            verifyChecksums(uploadChecksums(headerField, null), fileData);
             // The object is written by the form's account, as a PutObject is by its caller's.
             obj = s3Service.postObject(formAccount, bucket, key, fileData, objectContentType,
                 metadata.isEmpty() ? null : metadata, new PutObjectOptions()
@@ -5022,6 +5027,11 @@ public class S3Controller {
                     .withSseCustomerKey(lcFields.get("x-amz-server-side-encryption-customer-key"))
                     .withSseCustomerKeyMd5(lcFields.get("x-amz-server-side-encryption-customer-key-md5"))
                     .withTagging(formTags)
+                    .withCacheControl(headerField.apply("Cache-Control"))
+                    .withContentDisposition(headerField.apply("Content-Disposition"))
+                    .withContentEncoding(toPersistedContentEncoding(headerField.apply("Content-Encoding")))
+                    .withChecksumAlgorithm(headerField.apply("x-amz-checksum-algorithm"))
+                    .withClientChecksum(extractChecksum(headerField))
                     .withStorageClass(headerField.apply("x-amz-storage-class"))
                     .withWebsiteRedirectLocation(S3Service.validatedWebsiteRedirectLocation(
                             headerField.apply("x-amz-website-redirect-location"))));

@@ -453,7 +453,7 @@ class S3PresignedPostIntegrationTest {
             .contentType("application/xml")
             .body(hasXPath("/Error/Code", equalTo("InvalidArgument")))
             .body(hasXPath("/Error/Message", equalTo(
-                    "Bucket POST must contain a file field.")));
+                    "POST requires exactly one file upload per request.")));
     }
 
     @Test
@@ -914,6 +914,72 @@ class S3PresignedPostIntegrationTest {
             .header("x-amz-meta-name", equalTo("was " + fileName))
             .body(equalTo("content of " + fileName));
         given().delete("/" + BUCKET + "/uploads/named/" + fileName).then().statusCode(204);
+    }
+
+    /** The POST Object page lists the headers and the checksums a form may name; the object has them as a PutObject's. */
+    @Test
+    @Order(71)
+    void theHeadersAndTheChecksumAFormNamesAreStored() {
+        String key = "uploads/headers.csv";
+        String sha256 = Base64.getEncoder().encodeToString(Digests.sha256("q4,42".getBytes(StandardCharsets.UTF_8)));
+        given()
+            .multiPart("key", key)
+            .multiPart("Cache-Control", "private, max-age=90")
+            .multiPart("Content-Disposition", "attachment; filename=\"q4.csv\"")
+            .multiPart("Content-Encoding", "identity")
+            .multiPart("x-amz-checksum-algorithm", "SHA256")
+            .multiPart("x-amz-checksum-sha256", sha256)
+            .multiPart("file", "q4.csv", "q4,42".getBytes(StandardCharsets.UTF_8), "text/csv")
+        .when()
+            .post("/" + BUCKET)
+        .then()
+            .statusCode(204);
+
+        given().header("x-amz-checksum-mode", "ENABLED").head("/" + BUCKET + "/" + key)
+        .then()
+            .statusCode(200)
+            .header("Cache-Control", equalTo("private, max-age=90"))
+            .header("Content-Disposition", equalTo("attachment; filename=\"q4.csv\""))
+            .header("Content-Encoding", equalTo("identity"))
+            .header("Content-Type", equalTo("binary/octet-stream"))
+            .header("x-amz-checksum-sha256", equalTo(sha256));
+        given().delete("/" + BUCKET + "/" + key).then().statusCode(204);
+    }
+
+    @Test
+    @Order(72)
+    void aFileThatIsNotTheOneOfTheFormsChecksumIsRefused() {
+        given()
+            .multiPart("key", "uploads/another-file.txt")
+            .multiPart("x-amz-checksum-sha256", Base64.getEncoder().encodeToString(
+                    Digests.sha256("the file meant".getBytes(StandardCharsets.UTF_8))))
+            .multiPart("file", "a.txt", "another file".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + BUCKET)
+        .then()
+            .statusCode(400)
+            .body(hasXPath("/Error/Code", equalTo("BadDigest")))
+            .body(hasXPath("/Error/Message", equalTo(
+                    "The SHA256 you specified did not match the calculated checksum.")));
+
+        given().head("/" + BUCKET + "/uploads/another-file.txt").then().statusCode(404);
+    }
+
+    @Test
+    @Order(73)
+    void aFormWithTwoFilesIsRefused() {
+        given()
+            .multiPart("key", "uploads/two-files.txt")
+            .multiPart("file", "one.txt", "one".getBytes(StandardCharsets.UTF_8), "text/plain")
+            .multiPart("file", "two.txt", "two".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + BUCKET)
+        .then()
+            .statusCode(400)
+            .body(hasXPath("/Error/Code", equalTo("InvalidArgument")))
+            .body(hasXPath("/Error/Message", equalTo("POST requires exactly one file upload per request.")));
+
+        given().head("/" + BUCKET + "/uploads/two-files.txt").then().statusCode(404);
     }
 
     /** A field sent under two spellings has one value, for the policy's conditions and for the upload alike. */
