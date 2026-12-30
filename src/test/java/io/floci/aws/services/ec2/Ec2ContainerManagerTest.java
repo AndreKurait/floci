@@ -9917,19 +9917,47 @@ class Ec2ContainerManagerTest {
         Instance instance = startProtectedInstance(metadataServer, metadataHelperLabels(), docker,
                 () -> asTheGuestStarts.addAll(List.of(metadataServer.registeredContainer("10.0.1.10"),
                         metadataServer.registeredContainer("172.18.0.2"))),
-                existing -> existing.setContainerBridgeIp("10.0.1.10"), (hostResolver, networks) -> {
-                    InspectContainerResponse helper = docker.inspectContainerCmd("helper-1").exec();
-                    NetworkSettings settings = helper.getNetworkSettings();
-                    when(settings.getNetworks()).thenReturn(Map.of(
-                            "vpc", new ContainerNetwork().withIpv4Address("10.0.1.10"),
-                            CONTROL_NETWORK, new ContainerNetwork().withIpv4Address("172.18.0.2")));
-                    HostConfig onControlNetwork = mock(HostConfig.class);
-                    when(onControlNetwork.getNetworkMode()).thenReturn(CONTROL_NETWORK);
-                    when(helper.getHostConfig()).thenReturn(onControlNetwork);
-                });
+                existing -> existing.setContainerBridgeIp("10.0.1.10"),
+                (hostResolver, networks) -> attachHelperToVpcAndControlNetwork(docker));
 
         awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(5));
         assertEquals(List.of(Optional.of(instance), Optional.of(instance)), asTheGuestStarts);
+    }
+
+    // Catches: a start that fails and leaves the helper's address on one of its networks registered for the instance.
+    @Test
+    void aFailedStartTakesBackTheMetadataAddressesOfEveryNetworkOfItsHelper() throws Exception {
+        Ec2MetadataServer metadataServer = new Ec2MetadataServer(null, null, null, (InstanceConnectKeys) null);
+        DockerClient docker = mock(DockerClient.class);
+        ContainerExecStubs.completeEveryExec(docker, "helper-1", 0, "", "");
+        List<Optional<Instance>> asTheGuestStarts = new CopyOnWriteArrayList<>();
+        Instance instance = startProtectedInstance(metadataServer, metadataHelperLabels(), docker,
+                () -> {
+                    asTheGuestStarts.addAll(List.of(metadataServer.registeredContainer("10.0.1.10"),
+                            metadataServer.registeredContainer("172.18.0.2")));
+                    throw new IllegalStateException("Docker start failed");
+                },
+                existing -> existing.setContainerBridgeIp("10.0.1.10"),
+                (hostResolver, networks) -> attachHelperToVpcAndControlNetwork(docker));
+
+        awaitUntil(() -> "stopped".equals(instance.getState().getName())
+                && metadataServer.registeredContainer("10.0.1.10").isEmpty()
+                && metadataServer.registeredContainer("172.18.0.2").isEmpty(), Duration.ofSeconds(5));
+        assertEquals(List.of(Optional.of(instance), Optional.of(instance)), asTheGuestStarts);
+        assertEquals("stopped", instance.getState().getName());
+        assertEquals(Optional.empty(), metadataServer.registeredContainer("10.0.1.10"));
+        assertEquals(Optional.empty(), metadataServer.registeredContainer("172.18.0.2"));
+    }
+
+    private static void attachHelperToVpcAndControlNetwork(DockerClient docker) {
+        InspectContainerResponse helper = docker.inspectContainerCmd("helper-1").exec();
+        NetworkSettings settings = helper.getNetworkSettings();
+        when(settings.getNetworks()).thenReturn(Map.of(
+                "vpc", new ContainerNetwork().withIpv4Address("10.0.1.10"),
+                CONTROL_NETWORK, new ContainerNetwork().withIpv4Address("172.18.0.2")));
+        HostConfig onControlNetwork = mock(HostConfig.class);
+        when(onControlNetwork.getNetworkMode()).thenReturn(CONTROL_NETWORK);
+        when(helper.getHostConfig()).thenReturn(onControlNetwork);
     }
 
     /**
