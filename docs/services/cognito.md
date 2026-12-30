@@ -1270,7 +1270,7 @@ the callback in `CallbackURLs`. No domain is needed; on a custom domain the same
 5. `GET /cognito-idp/logout?client_id=...&logout_uri=...` ends the session and redirects to
    `logout_uri`, which must be one of the client's `LogoutURLs`. With `redirect_uri` and
    `response_type=code` instead of `logout_uri`, it ends the session and redirects to the
-   sign-in form for that request.
+   sign-in page for that request.
 
 Choice-based sign-in applies when the pool's `SignInPolicy.AllowedFirstAuthFactors` includes
 `EMAIL_OTP` and the client's `ExplicitAuthFlows` includes `ALLOW_USER_AUTH` (on a pool above the
