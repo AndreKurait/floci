@@ -3,6 +3,8 @@ package io.floci.aws.services.lambdaweb;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.FileTrees;
+import io.floci.aws.core.storage.MemoryRunDirectory;
+import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -41,20 +43,30 @@ public class LambdaWebCode {
     /** AWS refuses a larger object and fails a revision whose files add up to more. */
     static final long MAX_BYTES = 512L * 1024 * 1024;
 
-    private final Path baseDir;
+    private final Path codePath;
+    private final boolean inMemory;
 
     @Inject
     public LambdaWebCode(EmulatorConfig config) {
-        this(Path.of(config.services().lambda().codePath()).resolve(ROOT));
+        this(Path.of(config.services().lambda().codePath()), CodeStore.inMemory(config));
     }
 
-    LambdaWebCode(Path baseDir) {
-        this.baseDir = baseDir;
+    LambdaWebCode(Path codePath) {
+        this(codePath, false);
+    }
+
+    LambdaWebCode(Path codePath, boolean inMemory) {
+        this.codePath = codePath;
+        this.inMemory = inMemory;
+    }
+
+    private Path baseDir() {
+        return MemoryRunDirectory.of(codePath, inMemory).resolve(ROOT);
     }
 
     /** Returns the number of bytes kept. */
     long store(String accountId, String region, String functionName, String revisionId, InputStream zip) {
-        Path file = file(accountId, region, functionName, revisionId);
+        Path file = ownFile(accountId, region, functionName, revisionId);
         try {
             Files.createDirectories(file.getParent());
             return Files.copy(zip, file, StandardCopyOption.REPLACE_EXISTING);
@@ -84,24 +96,24 @@ public class LambdaWebCode {
 
     void deleteRevision(String accountId, String region, String functionName, String revisionId) {
         try {
-            Files.deleteIfExists(file(accountId, region, functionName, revisionId));
+            Files.deleteIfExists(ownFile(accountId, region, functionName, revisionId));
         } catch (IOException e) {
             LOG.warnv("Could not delete the code of {0} revision {1}: {2}", functionName, revisionId, e.getMessage());
         }
     }
 
     void deleteFunction(String accountId, String region, String functionName) {
-        deleteTree(functionDir(accountId, region, functionName));
+        deleteTree(functionDir(baseDir(), accountId, region, functionName));
     }
 
     void clear() {
-        deleteTree(baseDir);
+        deleteTree(baseDir());
     }
 
     /** Removes every copy of the account, or throws when one stays. */
     void deleteAccount(String accountId) {
         try {
-            FileTrees.delete(baseDir.resolve(segment(accountId)));
+            FileTrees.delete(baseDir().resolve(segment(accountId)));
         } catch (IOException e) {
             throw new UncheckedIOException("Could not delete the web function code of account " + accountId, e);
         }
@@ -112,14 +124,15 @@ public class LambdaWebCode {
      * any a failed delete left behind.
      */
     void retainOnly(List<WebFunction> functions) {
-        if (!Files.isDirectory(baseDir)) {
+        Path baseDir = MemoryRunDirectory.existing(codePath, inMemory).map(own -> own.resolve(ROOT)).orElse(null);
+        if (baseDir == null || !Files.isDirectory(baseDir)) {
             return;
         }
         Set<Path> kept = new HashSet<>();
         for (WebFunction fn : functions) {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(fn.functionArn);
             for (String revisionId : fn.revisions.keySet()) {
-                kept.add(file(arn.accountId(), arn.region(), fn.functionName, revisionId));
+                kept.add(ownFile(arn.accountId(), arn.region(), fn.functionName, revisionId));
             }
         }
         try (Stream<Path> walk = Files.walk(baseDir)) {
@@ -145,11 +158,25 @@ public class LambdaWebCode {
         }
     }
 
+    /** Where the code of the revision is: for one of a seeded record in memory mode, where another run kept it. */
     Path file(String accountId, String region, String functionName, String revisionId) {
-        return functionDir(accountId, region, functionName).resolve(segment(revisionId) + ".zip");
+        Path own = ownFile(accountId, region, functionName, revisionId);
+        if (!inMemory || Files.exists(own)) {
+            return own;
+        }
+        Path seed = functionDir(codePath.resolve(ROOT), accountId, region, functionName).resolve(zipName(revisionId));
+        return Files.exists(seed) ? seed : own;
     }
 
-    private Path functionDir(String accountId, String region, String functionName) {
+    private Path ownFile(String accountId, String region, String functionName, String revisionId) {
+        return functionDir(baseDir(), accountId, region, functionName).resolve(zipName(revisionId));
+    }
+
+    private static String zipName(String revisionId) {
+        return segment(revisionId) + ".zip";
+    }
+
+    private static Path functionDir(Path baseDir, String accountId, String region, String functionName) {
         return baseDir.resolve(segment(accountId)).resolve(segment(region)).resolve(segment(functionName));
     }
 
