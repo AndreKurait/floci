@@ -58,7 +58,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup, ImportCond
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayV2OpenApiImporter.class);
     private static final ObjectMapper MAP_VALUE_WRITER = JacksonConfig.jsonMapper();
-    /** Reads the envelope of a definition within the limits the routes' mapper has. */
+    /** Reads the envelope of a definition, for the route and for the check of the roles it names. */
     private static final ObjectMapper ENVELOPE_READER = JacksonConfig.largePayloadMapperBuilder().build();
 
     private static final String EXT_INTEGRATION = "x-amazon-apigateway-integration";
@@ -77,9 +77,9 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup, ImportCond
      * the body itself, a raw YAML or JSON definition, so a hand-rolled curl still works. A JSON object that is neither,
      * such as an envelope whose {@code body} is null, holds none.
      */
-    public static String restDefinition(ObjectMapper mapper, String payload) {
+    public static String restDefinition(String payload) {
         try {
-            JsonNode root = mapper.readTree(payload);
+            JsonNode root = ENVELOPE_READER.readTree(payload);
             if (root != null && root.isObject() && root.hasNonNull("body") && root.get("body").isString()) {
                 return JsonNodes.asText(root.get("body"));
             }
@@ -103,7 +103,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup, ImportCond
             return List.of();
         }
         Set<String> definitions = new LinkedHashSet<>();
-        definitions.add(restDefinition(ENVELOPE_READER, body));
+        definitions.add(restDefinition(body));
         try {
             JsonNode root = ENVELOPE_READER.readTree(body);
             if (root != null && root.path("Body").isString()) {
