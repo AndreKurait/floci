@@ -28,6 +28,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -299,6 +300,9 @@ class LambdaVersionAliasCfnProvisionerTest {
         real.createFunction("us-east-1", new HashMap<>(Map.of("FunctionName", "my-fn", "Runtime", "nodejs20.x",
                 "Role", "arn:aws:iam::000000000000:role/test-role", "Handler", "index.handler",
                 "Timeout", 10, "MemorySize", 256)));
+        for (String version : List.of("1", "2", "3")) {
+            assertEquals(version, real.publishVersion("us-east-1", "my-fn", "cut " + version).getVersion());
+        }
         return real;
     }
 
