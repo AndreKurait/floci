@@ -59,7 +59,7 @@ class DockerSweepsInventoryTest {
             "TransitGatewayPeeringLinks.retainOnly", "VpcAddressRelays.ownRelays", "VpcAwsApiBridge.retireOrphans",
             "VpcRouters.retainOnly");
 
-    /** Removes what the caller names: a container, an instance, a cluster, or the account that is closed. */
+    /** Removes what the caller names: a container, an instance, a gateway, a cluster, or the account that is closed. */
     private static final Set<String> NAMED_BY_THE_CALLER = Set.of(
             "AccountContainers.containers", "AccountContainers.listNetworks", "AccountContainers.listVolumes",
             "AccountContainers.resourceIds", "AccountContainers.volumes", "BatchDockerRunner.purgeAccount",
@@ -73,7 +73,7 @@ class DockerSweepsInventoryTest {
             "SageMakerTrainingRunner.purgeAccount", "ScraperCollectorManager.purgeAccount",
             "SecurityGroupFirewallManager.removeNamespaceWorkloads",
             "SecurityGroupFirewallManager.stopNamespaceWorkloads",
-            "TimestreamInfluxDbContainerManager.removeContainers");
+            "TimestreamInfluxDbContainerManager.removeContainers", "VpcRoutingManager.removeLeftoverNats");
 
     /** Removes nothing it lists. */
     private static final Set<String> READING = Set.of(
