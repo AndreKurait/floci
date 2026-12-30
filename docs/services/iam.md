@@ -991,6 +991,7 @@ Admin for the calling account, `GetOpenIDConnectProvider` also returns its resol
 | ListSAMLProviderTags | Lists tags stored for a SAML identity provider. |
 
 A provider is identified by name, giving an ARN of the form `arn:aws:iam::<account>:saml-provider/<name>`.
+`<account>` is the caller's own account: an IAM user's or a role session's as much as a root user's.
 The name must match `[A-Za-z0-9+=,.@_-]{1,128}`, and creating the same name twice returns
 `EntityAlreadyExists`. An empty or unparseable metadata document returns `InvalidInput`. `Tags` on the
 create request are validated before anything is stored, so a request carrying more than 50 of them
