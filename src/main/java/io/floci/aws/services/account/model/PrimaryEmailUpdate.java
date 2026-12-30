@@ -1,5 +1,6 @@
 package io.floci.aws.services.account.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -10,5 +11,5 @@ import java.time.Instant;
  */
 @RegisterForReflection
 public record PrimaryEmailUpdate(String email, String passcode, String status, Instant updatedAt,
-                                 String mpaSessionArn) {
+                                 @JsonInclude(JsonInclude.Include.NON_NULL) String mpaSessionArn) {
 }

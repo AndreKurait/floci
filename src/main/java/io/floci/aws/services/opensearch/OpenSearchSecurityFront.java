@@ -1,9 +1,10 @@
 package io.floci.aws.services.opensearch;
 
-import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.HttpServerListener;
 import io.floci.aws.core.common.auth.SigV4HttpRequestAuthenticator;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.vertx.core.MultiMap;
@@ -20,9 +21,10 @@ import org.jboss.logging.Logger;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The HTTP front of a domain whose Security plugin takes the tokens it signs, which the domain's {@code Endpoint}
@@ -30,44 +32,47 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * as the IAM identity that signed it, by a token in place of its signature. Any other request reaches the plugin as
  * sent, for the plugin's own authentication to answer: HTTP basic for an internal user, and 401 for a signature that
  * doesn't hold. A bearer token a client sends doesn't reach the plugin, which takes only the front's.
+ *
+ * <p>With IAM enforcement on, the domain's access policy decides first which requests the plugin sees at all
+ * ({@link OpenSearchDomainAccess}).
  */
 final class OpenSearchSecurityFront {
 
     private static final Logger LOG = Logger.getLogger(OpenSearchSecurityFront.class);
 
-    /** The largest body a request can carry, as the node's own {@code http.max_content_length} defaults to. */
-    static final int MAX_BODY_BYTES = 100 * 1024 * 1024;
-
-    private static final String SERVICE = "es";
     private static final Duration BIND_TIMEOUT = Duration.ofSeconds(10);
 
     private final Vertx vertx;
-    private final SigV4HttpRequestAuthenticator authenticator;
+    private final OpenSearchDomainAccess access;
     private final IamService iamService;
     private final Clock clock;
+    private final String domainArn;
     private final String domainName;
     private final String region;
     private final String signingKey;
     private final String backendHost;
     private final int backendPort;
     private final int maxBodyBytes;
-    private HttpServerListener listener;
+    /** One listener per address, all on one port. */
+    private List<HttpServerListener> listeners = List.of();
     private HttpClient client;
     private int port;
 
     /**
-     * @param region          the Region the domain is in, which a signature's scope names
+     * @param domainArn       the domain, whose Region a signature's scope names
      * @param signingKey      the key, base64, the domain's plugin verifies the front's tokens with
      * @param backendEndpoint the domain's node, as {@code http://host:port}
      */
-    OpenSearchSecurityFront(Vertx vertx, IamService iamService, Clock clock, String domainName, String region,
-                            String signingKey, String backendEndpoint, int maxBodyBytes) {
+    OpenSearchSecurityFront(Vertx vertx, IamService iamService, OpenSearchDomainAccess access, Clock clock,
+                            String domainArn, String signingKey, String backendEndpoint, int maxBodyBytes) {
         this.vertx = vertx;
-        this.authenticator = new SigV4HttpRequestAuthenticator(iamService);
+        this.access = access;
         this.iamService = iamService;
         this.clock = clock;
-        this.domainName = domainName;
-        this.region = region;
+        AwsArnUtils.Arn domain = AwsArnUtils.parse(domainArn);
+        this.domainArn = domainArn;
+        this.domainName = domain.resource().substring(OpenSearchResourceType.DOMAIN.prefix().length());
+        this.region = domain.region();
         this.signingKey = signingKey;
         URI backend = URI.create(backendEndpoint);
         this.backendHost = backend.getHost();
@@ -75,15 +80,29 @@ final class OpenSearchSecurityFront {
         this.maxBodyBytes = maxBodyBytes;
     }
 
-    /** Listens on {@code port}, or any free one for 0, and waits for the listener to start. */
+    /** Listens on {@code port}, or any free one for 0, waiting until it does; throws when it can't, holding nothing. */
     void start(int port) {
+        start(port, List.of("127.0.0.1"));
+    }
+
+    /**
+     * {@link #start(int)} on each of {@code hosts}, one server apiece: the first on {@code port}, or any free one for
+     * 0, the rest on the port the first listens on.
+     */
+    void start(int port, List<String> hosts) {
+        start(port, hosts, ConnectionAdmission.ALL);
+    }
+
+    /** {@link #start(int, List)}, serving only the connections {@code admission} admits. */
+    void start(int port, List<String> hosts, ConnectionAdmission admission) {
         client = vertx.createHttpClient(new HttpClientOptions().setConnectTimeout(5000).setKeepAlive(true));
-        listener = new HttpServerListener(vertx,
-                () -> vertx.createHttpServer(new HttpServerOptions().setHost("0.0.0.0").setPort(port)),
-                server -> server.requestHandler(this::handle).listen(), BIND_TIMEOUT);
+        List<HttpServerListener> created = new ArrayList<>();
+        listeners = created;
+        int listening = port;
         try {
-            HttpServer bound = listener.listen(port, true).toCompletionStage().toCompletableFuture().get();
-            this.port = bound.actualPort();
+            for (String host : hosts) {
+                listening = listen(host, listening, admission, created).actualPort();
+            }
         } catch (ExecutionException e) {
             stop();
             throw new IllegalStateException("Could not listen on port " + port + " for the SigV4 front of OpenSearch "
@@ -93,9 +112,30 @@ final class OpenSearchSecurityFront {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted listening for the SigV4 front of OpenSearch domain "
                     + domainName, e);
+        } catch (RuntimeException e) {
+            // One that throws while it opens leaves none of those before it listening.
+            stop();
+            throw e;
         }
+        this.port = listening;
         LOG.infov("SigV4 front of OpenSearch domain {0} listens on port {1}", domainName,
                 String.valueOf(this.port));
+    }
+
+    /**
+     * A listener on {@code port} of {@code host}, added to {@code created} as it is made so a failed start closes it.
+     * A bind on a given port that is refused as in use is tried again ({@link HttpServerListener}): the port may be the
+     * one the front before this one listened on, which the operating system can keep a moment after that front's
+     * {@link #stop} returned.
+     */
+    private HttpServer listen(String host, int port, ConnectionAdmission admission, List<HttpServerListener> created)
+            throws ExecutionException, InterruptedException {
+        HttpServerListener listener = new HttpServerListener(vertx,
+                () -> vertx.createHttpServer(new HttpServerOptions().setHost(host).setPort(port)),
+                server -> server.requestHandler(ConnectionAdmission.requests(vertx, admission, this::handle)).listen(),
+                BIND_TIMEOUT);
+        created.add(listener);
+        return listener.listen(port, true).toCompletionStage().toCompletableFuture().get();
     }
 
     /** The port the front listens on. */
@@ -103,83 +143,58 @@ final class OpenSearchSecurityFront {
         return port;
     }
 
-    /** Stops listening and waits for the server to close. */
+    /**
+     * Stops listening, waiting until each listener is closed. The operating system can keep a port a moment longer, so
+     * a front started on it right after retries a refused bind.
+     */
     void stop() {
-        try {
-            if (listener != null) {
+        for (HttpServerListener listener : listeners) {
+            try {
                 listener.close().toCompletionStage().toCompletableFuture().get();
+            } catch (ExecutionException e) {
+                LOG.debugv("SigV4 front of OpenSearch domain {0} did not close cleanly: {1}", domainName,
+                        e.getMessage());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
-        } catch (ExecutionException e) {
-            LOG.debugv("SigV4 front of OpenSearch domain {0} did not close cleanly: {1}", domainName,
-                    e.getMessage());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
         }
+        listeners = List.of();
         if (client != null) {
             client.close();
             client = null;
         }
     }
 
-    private void handle(HttpServerRequest request) {
-        String declared = request.getHeader(HttpHeaders.CONTENT_LENGTH);
-        if (declared != null && tooLarge(declared)) {
-            refuseTooLarge(request);
-            return;
-        }
-        Buffer body = Buffer.buffer();
-        AtomicBoolean refused = new AtomicBoolean();
-        request.handler(chunk -> {
-            if (refused.get()) {
-                return;
-            }
-            if (body.length() + chunk.length() > maxBodyBytes) {
-                refused.set(true);
-                refuseTooLarge(request);
-                return;
-            }
-            body.appendBuffer(chunk);
+    void handle(HttpServerRequest request) {
+        OpenSearchRequestBody.read(request, maxBodyBytes, body -> {
+            OpenSearchDomainAccess.Call call = access.call(request, body);
+            vertx.executeBlocking(() -> admit(call), false)
+                    .onSuccess(admitted -> admitted.refusal().ifPresentOrElse(
+                            refusal -> OpenSearchDomainAccess.refuse(request, refusal),
+                            () -> relay(request, body, admitted.token())))
+                    .onFailure(e -> {
+                        LOG.warnv(e, "SigV4 front of OpenSearch domain {0} could not check a request", domainName);
+                        request.response().setStatusCode(500).end();
+                    });
         });
-        request.endHandler(end -> {
-            if (!refused.get()) {
-                vertx.executeBlocking(() -> identityToken(request, body), false)
-                        .onSuccess(token -> relay(request, body, token))
-                        .onFailure(e -> {
-                            LOG.warnv(e, "SigV4 front of OpenSearch domain {0} could not check a request''s signature",
-                                    domainName);
-                            request.response().setStatusCode(500).end();
-                        });
-            }
-        });
-    }
-
-    private boolean tooLarge(String contentLength) {
-        try {
-            return Long.parseLong(contentLength.trim()) > maxBodyBytes;
-        } catch (NumberFormatException e) {
-            return false;
-        }
-    }
-
-    // As the node answers a body over its limit: 413, and the connection closed, the rest of the body unread.
-    private static void refuseTooLarge(HttpServerRequest request) {
-        request.response().setStatusCode(413).putHeader(HttpHeaders.CONNECTION, "close").end()
-                .onComplete(sent -> request.connection().close());
     }
 
     /**
-     * The token naming the IAM identity whose key signed {@code request}, or null when its SigV4 signature doesn't
-     * hold for {@code es} in the domain's Region.
+     * What the front makes of a request: why it is refused, or, let in, the token naming the IAM identity whose key
+     * signed it, null when no SigV4 signature holds for {@code es} in the domain's Region.
      */
-    private String identityToken(HttpServerRequest request, Buffer body) {
-        String accessKeyId = authenticator.authenticate(new SigV4HttpRequestAuthenticator.Request(
-                request.method().name(), request.path(), request.query(), request.headers(), request.params(),
-                Digests.sha256Hex(body.getBytes())), SERVICE, region);
-        if (accessKeyId == null) {
-            return null;
+    private record Admitted(Optional<String> refusal, String token) {
+    }
+
+    private Admitted admit(OpenSearchDomainAccess.Call call) {
+        String signer = access.signer(call, region);
+        Optional<String> refusal = access.refusal(domainArn, call, signer);
+        if (refusal.isPresent() || signer == null) {
+            return new Admitted(refusal, null);
         }
-        Optional<CallerArns> caller = iamService.resolveCallerArns(accessKeyId);
-        return caller.map(found -> OpenSearchSecurityPlugin.token(signingKey, found, clock.instant())).orElse(null);
+        Optional<CallerArns> caller = iamService.resolveCallerArns(signer);
+        return new Admitted(refusal, caller.map(found ->
+                OpenSearchSecurityPlugin.token(signingKey, found, clock.instant())).orElse(null));
     }
 
     private void relay(HttpServerRequest request, Buffer body, String token) {
@@ -196,7 +211,7 @@ final class OpenSearchSecurityFront {
             // The only bearer tokens the node takes are the front's: one a client presents was never its to send.
             headers.remove(HttpHeaders.AUTHORIZATION);
         }
-        HttpRelay.forward(client, request, uri, body, backendHost, backendPort, headers);
+        HttpRelay.forward(client, request, access.nodeUri(uri), body, backendHost, backendPort, headers);
     }
 
     private static boolean isBearer(String authorization) {

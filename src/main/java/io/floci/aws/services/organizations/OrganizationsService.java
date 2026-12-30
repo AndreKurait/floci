@@ -13,6 +13,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.PrincipalOrganization;
 import io.floci.aws.services.iam.RootAccessOrganization;
 import io.floci.aws.services.iam.ScpProvider;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.organizations.model.CreateAccountStatus;
 import io.floci.aws.services.organizations.model.Handshake;
 import io.floci.aws.services.organizations.model.HandshakeParty;
@@ -190,6 +191,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     private final String managementAccountEmail;
     private final AccountAccessRoleProvisioner accountAccessRoleProvisioner;
     private final Iterable<AccountPlacementListener> placementListeners;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public OrganizationsService(StorageFactory storageFactory, ObjectMapper objectMapper,
@@ -356,10 +358,10 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
         Organization organization = new Organization();
         organization.setId(organizationId);
-        organization.setArn(arn(callerAccountId, "organization/" + organizationId));
+        organization.setArn(arn(callerAccountId, OrganizationsResourceType.ORGANIZATION.prefix() + organizationId));
         organization.setFeatureSet(resolvedFeatureSet);
         organization.setMasterAccountId(callerAccountId);
-        organization.setMasterAccountArn(arn(callerAccountId, "account/" + organizationId + "/" + callerAccountId));
+        organization.setMasterAccountArn(arn(callerAccountId, OrganizationsResourceType.ACCOUNT.prefix() + organizationId + "/" + callerAccountId));
         organization.setMasterAccountEmail(changedEmail(callerAccountId).orElse(managementAccountEmail != null
                 ? managementAccountEmail
                 : "master@" + callerAccountId + ".example.com"));
@@ -367,7 +369,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
         Root root = new Root();
         root.setId(rootId);
-        root.setArn(arn(callerAccountId, "root/" + organizationId + "/" + rootId));
+        root.setArn(arn(callerAccountId, OrganizationsResourceType.ROOT.prefix() + organizationId + "/" + rootId));
         root.setName("Root");
         // A new root has no policy types enabled, whatever the feature set: callers enable SCPs with
         // EnablePolicyType, and Terraform's enabled_policy_types does exactly that right after
@@ -424,6 +426,9 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         createAccountStatusesIn(organization)
                 .forEach(status -> createAccountStatuses.deleteForAccount(master, status.getId()));
         organizations.deleteForAccount(master, organization.getId());
+        if (organization.getResourcePolicyArn() != null) {
+            policyPrincipals.keep(organization.getResourcePolicyArn(), null);
+        }
 
         LOG.infov("Deleted organization {0}", organization.getId());
     }
@@ -478,7 +483,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
         OrganizationalUnit unit = new OrganizationalUnit();
         unit.setId(ouId);
-        unit.setArn(arn(organization.getMasterAccountId(), "ou/" + organization.getId() + "/" + ouId));
+        unit.setArn(arn(organization.getMasterAccountId(), OrganizationsResourceType.ORGANIZATIONAL_UNIT.prefix() + organization.getId() + "/" + ouId));
         unit.setName(name);
         unit.setOrganizationId(organization.getId());
         unit.setParentId(parentId);
@@ -1315,8 +1320,8 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
      * {@inheritDoc}
      *
      * <p>Levels are ordered root → OUs on the path → account. Only bites when
-     * {@code floci.services.organizations.scp-enforcement-enabled} is set (and, in practice,
-     * IAM enforcement too — {@code IamEnforcementFilter} is the only consumer). The management
+     * {@code floci.services.organizations.scp-enforcement-enabled} is set and, for requests, IAM
+     * enforcement too. A simulation of a principal's policies reads them without it. The management
      * account is exempt, matching AWS.</p>
      */
     @Override
@@ -1414,6 +1419,24 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
     // ──────────────────────────── Tags ────────────────────────────
 
+
+
+    /** The organization this account manages, which is the one holding no member row for it. */
+
+
+    /**
+     * The path an account's principals carry, which stops at the account's parent rather than at
+     * the account: the published condition for the key compares a path ending in an OU. An
+     * account the organization holds no row for is at its root, which is where the management
+     * account sits.
+     *
+     * <p>A chain that cannot be walked, an account naming a parent the organization no longer
+     * holds, is no path rather than a failed call: the caller asked for an authorization decision,
+     * and a key with no value is answered by every condition written on it. {@link
+     * #effectiveScpLevels} answers an organization it cannot resolve the same way.
+     */
+
+
     public Map<String, String> listTagsForResource(String callerAccountId, String resourceId) {
         Organization organization = requireOrganizationForCaller(callerAccountId);
         return new LinkedHashMap<>(resolveTagOwner(organization, resourceId).tags());
@@ -1430,6 +1453,11 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     }
 
     // ──────────────────────────── What IAM reads ────────────────────────────
+
+    /** The id of the organization the account is in; empty for an account in none. */
+    public Optional<String> findOrganizationId(String accountId) {
+        return findOrganizationForAccount(accountId).map(Organization::getId);
+    }
 
     /** The ARN of the account in the caller's organization, as DescribeAccount finds it; empty for none. */
     public Optional<String> findAccountArn(String callerAccountId, String accountId) {
@@ -1463,6 +1491,29 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 .map(OrganizationPolicy::getArn);
     }
 
+    /** The type of the policy {@code policyArn} names in the caller's organization; empty for none. */
+    public Optional<String> findPolicyType(String callerAccountId, String policyArn) {
+        return findOrganizationForAccount(callerAccountId).stream()
+                .flatMap(organization -> policiesIn(organization).stream())
+                .filter(policy -> policyArn.equals(policy.getArn()))
+                .findFirst()
+                .map(OrganizationPolicy::getType);
+    }
+
+    /**
+     * The ARN of the account, root, OU, policy or resource policy of the caller's organization with that id, for a
+     * request that may name any of them; empty for none.
+     */
+    public Optional<String> findResourceArn(String callerAccountId, String id) {
+        return findAccountArn(callerAccountId, id)
+                .or(() -> findRootArn(callerAccountId, id))
+                .or(() -> findOrganizationalUnitArn(callerAccountId, id))
+                .or(() -> findPolicyArn(callerAccountId, id))
+                .or(() -> findOrganizationForAccount(callerAccountId)
+                        .filter(organization -> id.equals(organization.getResourcePolicyId()))
+                        .map(Organization::getResourcePolicyArn));
+    }
+
     /**
      * The ARN of the handshake when the caller is its organization's management account or one of its recipients
      * ({@link #isRecipient}), the accounts its handlers let act on it; empty otherwise.
@@ -1485,14 +1536,54 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
      * handshake being no action a delegation policy grants.
      */
     public boolean handshakeSentTo(String arn, String accountId) {
+        return heldHandshake(arn).filter(handshake -> isRecipient(handshake, accountId)).isPresent();
+    }
+
+    /**
+     * Whether {@code arn} names a handshake, held in the management account the ARN names, that names
+     * {@code accountId} as its invitee ({@link #isInvitee}), the one account besides the management account that sent
+     * it that DescribeHandshake lets read it. Any other account, a member of the organization included, is no party
+     * to it.
+     */
+    public boolean handshakeAddressedTo(String arn, String accountId) {
+        return heldHandshake(arn).filter(handshake -> isInvitee(handshake, accountId)).isPresent();
+    }
+
+    /**
+     * Whether {@code accountId} is a member account of the organization whose management account {@code arn} names,
+     * registered as a delegated administrator of a service of it, whichever the service.
+     */
+    public boolean administersOrganizationOf(String arn, String accountId) {
+        return managedByAnother(arn, accountId)
+                .flatMap(organization -> accountIn(organization, accountId))
+                .filter(account -> !account.getDelegatedServices().isEmpty()).isPresent();
+    }
+
+    /** Whether {@code arn} is the ARN of {@code accountId} as a member account of its organization. */
+    public boolean isMemberAccount(String arn, String accountId) {
+        return managedByAnother(arn, accountId)
+                .flatMap(organization -> accountIn(organization, accountId))
+                .filter(account -> arn.equals(account.getArn())).isPresent();
+    }
+
+    /** The organization of {@code accountId}, when {@code arn} is of its management account and that is another one. */
+    private Optional<Organization> managedByAnother(String arn, String accountId) {
+        if (accountId == null || !AwsArnUtils.isArnFor(arn, "organizations")) {
+            return Optional.empty();
+        }
+        String owner = AwsArnUtils.parse(arn).accountId();
+        return owner.equals(accountId) ? Optional.empty() : findOrganizationForAccount(accountId)
+                .filter(organization -> owner.equals(organization.getMasterAccountId()));
+    }
+
+    private Optional<Handshake> heldHandshake(String arn) {
         String[] path = AwsArnUtils.resourceIfArnFor(arn, "organizations")
                 .map(resource -> resource.split("/", -1)).orElse(new String[0]);
-        if (path.length != 4 || !"handshake".equals(path[0])) {
-            return false;
+        if (path.length != 4 || !OrganizationsResourceType.HANDSHAKE.stem().equals(path[0])) {
+            return Optional.empty();
         }
         return AccountAwareStorageBackend.readInAccount(handshakes, AwsArnUtils.parse(arn).accountId(), path[3])
-                .filter(handshake -> arn.equals(handshake.getArn()) && isRecipient(handshake, accountId))
-                .isPresent();
+                .filter(handshake -> arn.equals(handshake.getArn()));
     }
 
     /**
@@ -1649,6 +1740,11 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
     // ──────────────────────────── Resource policy ────────────────────────────
 
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
+    }
+
     public ResourcePolicyView putResourcePolicy(String callerAccountId, String content, Map<String, String> tags) {
         Organization organization = requireManagementAccount(callerAccountId);
         if (content == null || content.isBlank()) {
@@ -1659,7 +1755,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
             String policyId = "rp-" + randomId(8);
             organization.setResourcePolicyId(policyId);
             organization.setResourcePolicyArn(
-                    arn(organization.getMasterAccountId(), "resourcepolicy/" + organization.getId() + "/" + policyId));
+                    arn(organization.getMasterAccountId(), OrganizationsResourceType.RESOURCE_POLICY.prefix() + organization.getId() + "/" + policyId));
             if (tags != null) {
                 organization.getResourcePolicyTags().putAll(tags);
             }
@@ -1671,6 +1767,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         }
         organization.setResourcePolicyContent(content);
         organizations.putForAccount(organization.getMasterAccountId(), organization.getId(), organization);
+        policyPrincipals.keep(organization.getResourcePolicyArn(), content);
         return resourcePolicyView(organization);
     }
 
@@ -1688,7 +1785,12 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         String management = AwsArnUtils.parse(arn).accountId();
         return organizations.getForAccount(management, path[1])
                 .filter(organization -> management.equals(organization.getMasterAccountId()))
-                .map(Organization::getResourcePolicyContent);
+                .map(this::resourcePolicyOf);
+    }
+
+    /** The organization's resource policy as it is shown and evaluated, null for none. */
+    String resourcePolicyOf(Organization organization) {
+        return policyPrincipals.shown(organization.getResourcePolicyArn(), organization.getResourcePolicyContent());
     }
 
     /**
@@ -1730,11 +1832,13 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
             throw new AwsException("ResourcePolicyNotFoundException",
                     "The organization doesn't have a resource policy.", 400);
         }
+        String arn = organization.getResourcePolicyArn();
         organization.setResourcePolicyId(null);
         organization.setResourcePolicyArn(null);
         organization.setResourcePolicyContent(null);
         organization.getResourcePolicyTags().clear();
         organizations.putForAccount(organization.getMasterAccountId(), organization.getId(), organization);
+        policyPrincipals.keep(arn, null);
     }
 
     // ──────────────────────────── Handshakes ────────────────────────────
@@ -1932,11 +2036,8 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
     /**
      * The management account that owns the given organization, root, OU, account, policy or
-     * resource-policy id, or empty when nothing matches.
-     *
-     * <p>CloudFormation's delete path carries no caller identity — {@code CfnResourceProvisioner}
-     * hands over a physical id and a region only — so the owner has to be recovered from the
-     * resource itself before a management-account-scoped operation can run against it.
+     * resource-policy id, or empty when nothing matches. It says whose the resource is, not that the caller may
+     * act for that account.
      */
     public Optional<String> findManagementAccountForResource(String resourceId) {
         if (resourceId == null || resourceId.isEmpty()) {
@@ -2332,7 +2433,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         OrganizationAccount account = new OrganizationAccount();
         account.setId(accountId);
         account.setArn(arn(organization.getMasterAccountId(),
-                "account/" + organization.getId() + "/" + accountId));
+                OrganizationsResourceType.ACCOUNT.prefix() + organization.getId() + "/" + accountId));
         account.setEmail(email);
         account.setName(name);
         account.setStatus(STATUS_ACTIVE);
@@ -2382,7 +2483,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         handshake.setExpirationTimestamp(now.plus(HANDSHAKE_TTL_DAYS, ChronoUnit.DAYS));
         handshake.setOrganizationId(organization.getId());
         handshake.setArn(arn(organization.getMasterAccountId(),
-                "handshake/" + organization.getId() + "/" + action.toLowerCase(Locale.ROOT)
+                OrganizationsResourceType.HANDSHAKE.prefix() + organization.getId() + "/" + action.toLowerCase(Locale.ROOT)
                         + "/" + handshake.getId()));
         return handshake;
     }
@@ -2469,7 +2570,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         return new ResourcePolicyView(
                 organization.getResourcePolicyId(),
                 organization.getResourcePolicyArn(),
-                organization.getResourcePolicyContent(),
+                resourcePolicyOf(organization),
                 new LinkedHashMap<>(organization.getResourcePolicyTags()));
     }
 
@@ -2512,7 +2613,8 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
     private String policyArn(Organization organization, String policyId, String type) {
         return arn(organization.getMasterAccountId(),
-                "policy/" + organization.getId() + "/" + type.toLowerCase(Locale.ROOT) + "/" + policyId);
+                OrganizationsResourceType.POLICY.prefix() + organization.getId() + "/"
+                        + type.toLowerCase(Locale.ROOT) + "/" + policyId);
     }
 
     /** Organizations ARNs carry no region; they take the request's partition. */

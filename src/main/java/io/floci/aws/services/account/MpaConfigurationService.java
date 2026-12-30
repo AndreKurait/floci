@@ -31,7 +31,6 @@ public class MpaConfigurationService implements Resettable {
     private static final String CONFIGURATION_KEY = "mpa";
     private static final String PUT = "PutMpaConfiguration";
     private static final String DELETE = "DeleteMpaConfiguration";
-    private static final String TEAM_RESOURCE = "approval-team/";
 
     private final AccountAwareStorageBackend<MpaConfiguration> configurations;
     private final OrganizationsService organizationsService;
@@ -146,7 +145,9 @@ public class MpaConfigurationService implements Resettable {
     private static String newSessionArn(String teamArn) {
         AwsArnUtils.Arn team = AwsArnUtils.parse(teamArn);
         return new AwsArnUtils.Arn(team.partition(), team.service(), team.region(), team.accountId(),
-                "session/" + team.resource().substring(TEAM_RESOURCE.length()) + "/" + UUID.randomUUID()).toString();
+                AccountResourceType.APPROVAL_SESSION.prefix()
+                        + team.resource().substring(AccountResourceType.APPROVAL_TEAM.prefix().length())
+                        + "/" + UUID.randomUUID()).toString();
     }
 
     private void requireManagementAccount(String callerAccountId) {

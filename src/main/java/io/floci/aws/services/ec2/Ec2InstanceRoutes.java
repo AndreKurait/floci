@@ -232,7 +232,7 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
             Optional<ContainerExec.Result> result;
             try {
                 result = containers.runInNetworkNamespace(instance,
-                        VpcRoutes.script(routes, containers.flociHosts(instance)), TIMEOUT_SECONDS);
+                        VpcRoutes.script(routes, containers.flociAddresses(instance)), TIMEOUT_SECONDS);
             } catch (RuntimeException e) {
                 LOG.warnv("Could not program the routes of EC2 instance {0}: {1}", instanceId, e.getMessage());
                 return;

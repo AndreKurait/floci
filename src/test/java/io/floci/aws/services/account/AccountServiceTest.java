@@ -2,8 +2,6 @@ package io.floci.aws.services.account;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -13,8 +11,6 @@ import io.floci.aws.services.account.model.ContactInformation;
 import io.floci.aws.services.account.model.MpaConfiguration;
 import io.floci.aws.services.account.model.PhoneVerification;
 import io.floci.aws.services.account.model.PrimaryEmailUpdate;
-import io.floci.aws.services.account.model.RegionStatus;
-import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
@@ -31,14 +27,12 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InOrder;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -55,11 +49,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class AccountServiceTest {
@@ -72,8 +64,6 @@ class AccountServiceTest {
     private OrganizationsService organizations;
     private SnsService sns;
     private SesService ses;
-    private EventBridgeService eventBridge;
-    private AccountRegions regions;
     private ManualClock clock;
 
     @BeforeEach
@@ -96,9 +86,6 @@ class AccountServiceTest {
         AccountAwareStorageBackend<PrimaryEmailUpdate> emailStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
         when(storageFactory.create(eq("account"), eq("account-primary-email-updates.json"), any(TypeReference.class)))
                 .thenReturn((AccountAwareStorageBackend) emailStore);
-        AccountAwareStorageBackend<Boolean> regionStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
-        when(storageFactory.create(eq("account"), eq("account-regions.json"), any(TypeReference.class)))
-                .thenReturn((AccountAwareStorageBackend) regionStore);
         AccountAwareStorageBackend<MpaConfiguration> mpaStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
         when(storageFactory.create(eq("account"), eq("account-mpa-configurations.json"), any(TypeReference.class)))
                 .thenReturn((AccountAwareStorageBackend) mpaStore);
@@ -106,79 +93,8 @@ class AccountServiceTest {
         sns = mock(SnsService.class);
         clock = new ManualClock(Instant.parse("2026-12-01T12:00:00Z"));
         ses = mock(SesService.class);
-        eventBridge = mock(EventBridgeService.class);
-        regions = new AccountRegions(storageFactory);
-        service = new AccountService(storageFactory, organizations, sns, ses, regions,
-                new MpaConfigurationService(storageFactory, organizations, clock),
-                new AccountEventPublisher(eventBridge, mapper), new RegionResolver("us-east-1", ACCOUNT_ID), clock);
-    }
-
-    @Test
-    void anOptInRegionIsEnabledAndDisabled() {
-        ObjectNode request = mapper.createObjectNode().put("RegionName", "ap-east-1");
-        assertEquals("DISABLED", service.getRegionOptStatus(ACCOUNT_ID, request, "us-east-1").regionOptStatus());
-
-        service.enableRegion(ACCOUNT_ID, request, "us-east-1");
-        service.enableRegion(ACCOUNT_ID, request, "us-east-1");
-        assertEquals("ENABLED", service.getRegionOptStatus(ACCOUNT_ID, request, "us-east-1").regionOptStatus());
-        assertEquals("DISABLED", service.getRegionOptStatus("210987654321", request, "us-east-1").regionOptStatus());
-
-        service.disableRegion(ACCOUNT_ID, request, "us-east-1");
-        assertEquals("DISABLED", service.getRegionOptStatus(ACCOUNT_ID, request, "us-east-1").regionOptStatus());
-
-        InOrder inOrder = inOrder(eventBridge);
-        for (String status : List.of("ENABLING", "ENABLED", "DISABLING", "DISABLED")) {
-            inOrder.verify(eventBridge).publishServiceEvent("aws.account", "Region Opt-In Status Change",
-                    "{\"accountId\":\"" + ACCOUNT_ID + "\",\"regionName\":\"ap-east-1\",\"status\":\"" + status + "\"}",
-                    "arn:aws:account::" + ACCOUNT_ID + ":account", "us-east-1");
-        }
-        verifyNoMoreInteractions(eventBridge);
-    }
-
-    @Test
-    void aDefaultOrUnknownRegionIsNotChanged() {
-        for (String region : List.of("us-west-2", "xx-nowhere-1", "cn-north-1")) {
-            ObjectNode request = mapper.createObjectNode().put("RegionName", region);
-            for (Executable change : List.<Executable>of(
-                    () -> service.enableRegion(ACCOUNT_ID, request, "us-east-1"),
-                    () -> service.disableRegion(ACCOUNT_ID, request, "us-east-1"))) {
-                assertEquals("ValidationException", assertThrows(AwsException.class, change).getErrorCode());
-            }
-        }
-        assertEquals("ENABLED_BY_DEFAULT", service.getRegionOptStatus(ACCOUNT_ID,
-                mapper.createObjectNode().put("RegionName", "us-west-2"), "us-east-1").regionOptStatus());
-    }
-
-    @Test
-    void regionsAreListedByStatusAndPage() {
-        service.enableRegion(ACCOUNT_ID, mapper.createObjectNode().put("RegionName", "ap-east-1"), "us-east-1");
-        ObjectNode enabled = mapper.createObjectNode();
-        enabled.putArray("RegionOptStatusContains").add("ENABLED");
-        assertEquals(List.of(new RegionStatus("ap-east-1", "ENABLED")),
-                service.listRegions(ACCOUNT_ID, enabled, "us-east-1").items());
-
-        ObjectNode page = mapper.createObjectNode().put("MaxResults", 50);
-        List<RegionStatus> all = service.listRegions(ACCOUNT_ID, page, "us-east-1").items();
-        List<RegionStatus> paged = new ArrayList<>();
-        page.put("MaxResults", 10);
-        String token;
-        do {
-            PaginatedResult<RegionStatus> result = service.listRegions(ACCOUNT_ID, page, "us-east-1");
-            paged.addAll(result.items());
-            token = result.nextToken();
-            page.put("NextToken", token);
-        } while (token != null);
-        assertEquals(all, paged);
-        page.put("MaxResults", 1);
-        page.remove("NextToken");
-        String unfiltered = service.listRegions(ACCOUNT_ID, page, "us-east-1").nextToken();
-        ObjectNode filtered = mapper.createObjectNode().put("NextToken", unfiltered);
-        filtered.putArray("RegionOptStatusContains").add("DISABLED");
-        assertEquals("ValidationException", assertThrows(AwsException.class,
-                () -> service.listRegions(ACCOUNT_ID, filtered, "us-east-1")).getErrorCode());
-        page.put("NextToken", "not-a-token");
-        assertEquals("ValidationException", assertThrows(AwsException.class,
-                () -> service.listRegions(ACCOUNT_ID, page, "us-east-1")).getErrorCode());
+        service = new AccountService(storageFactory, organizations, sns, ses,
+                new MpaConfigurationService(storageFactory, organizations, clock), clock);
     }
 
     @Test
@@ -390,6 +306,31 @@ class AccountServiceTest {
         when(organizations.describeOrganization(ACCOUNT_ID))
                 .thenThrow(new AwsException("AWSOrganizationsNotInUseException", "no organization", 400));
         assertEquals(Optional.empty(), service.find("accountInOrganization", List.of("111122223333"), "us-east-1"));
+    }
+
+    @Test
+    void organizationMemberAccessUsesOnlyTheCanonicalArnOfTheCallersOrganization() {
+        Organization organization = new Organization();
+        organization.setId("o-abcdefghij");
+        organization.setArn("arn:aws:organizations::" + MANAGEMENT_ACCOUNT_ID + ":organization/o-abcdefghij");
+        organization.setMasterAccountId(MANAGEMENT_ACCOUNT_ID);
+        when(organizations.describeOrganization(ACCOUNT_ID)).thenReturn(organization);
+        when(organizations.describeAccount(ACCOUNT_ID, "999988887777"))
+                .thenThrow(new AwsException("AccountNotFoundException", "not a member", 400));
+        String member = "arn:aws:account::" + MANAGEMENT_ACCOUNT_ID + ":account/o-abcdefghij/111122223333";
+
+        assertTrue(service.reachedInItsAccount(member, ACCOUNT_ID));
+        for (String other : List.of(
+                member.replace("arn:aws:", "arn:aws-cn:"),
+                member.replace(":account:", ":organizations:"),
+                member.replace("::", ":us-east-1:"),
+                member.replace(MANAGEMENT_ACCOUNT_ID, "555566667777"),
+                member.replace("o-abcdefghij", "o-otherorg"),
+                member.replace("111122223333", "999988887777"),
+                member + "/extra",
+                "not-an-arn")) {
+            assertEquals(false, service.reachedInItsAccount(other, ACCOUNT_ID), other);
+        }
     }
 
     @Test

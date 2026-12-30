@@ -48,7 +48,7 @@ Account Management also keeps a name for each account through `StorageFactory`: 
 
 ## Regions
 
-A Region that needs no opt-in is `ENABLED_BY_DEFAULT`, and enabling or disabling it fails with `ValidationException`. An opt-in Region is `DISABLED` until `EnableRegion`, and EC2 `DescribeRegions` then lists it as `opted-in` for that account. AWS takes minutes to hours to change a Region. Floci changes it at once, so a Region is never read as `ENABLING` or `DISABLING`. The two `Region Opt-In Status Change` events, one for the start and one for the end, still go to the default event bus of the calling account in `us-east-1` (or the matching Region of another partition).
+A Region that needs no opt-in is `ENABLED_BY_DEFAULT`, and enabling or disabling it fails with `ValidationException`. An opt-in Region is `DISABLED` until `EnableRegion`, and EC2 `DescribeRegions` then lists it as `opted-in` for that account. AWS takes minutes to hours to change a Region. In Floci it takes half a second, in which the status is `ENABLING` or `DISABLING` and the opposite change fails with `ConflictException`. The two `Region Opt-In Status Change` events, one for the start and one for the end, go to the default event bus of the calling account in `us-east-1` (or the matching Region of another partition). The second is not sent when Floci stops in between.
 
 Floci does not refuse requests to a disabled Region.
 
@@ -77,6 +77,29 @@ Three behaviors are Floci's own. An account has no primary contact until `PutCon
 AWS models provider-side `InternalServerException` and `TooManyRequestsException`; Floci does not synthesize those failures without an actual triggering condition.
 
 See the [AWS Account Management API Reference](https://docs.aws.amazon.com/accounts/latest/reference/API_Operations.html).
+
+## Region opt-in state
+
+`ListRegions` and `GetRegionOptStatus` use Floci's vendored partition catalog, including Taipei and New Zealand.
+`EnableRegion` and `DisableRegion` return empty HTTP 200 responses and change opt-in Regions through
+`ENABLING` or `DISABLING` to `ENABLED` or `DISABLED`. Regions enabled by default cannot be changed.
+
+State belongs to the owning account and partition, shared across signing Regions in that partition.
+An explicit `AccountId` uses the existing Organizations membership, trusted-access and administrator checks.
+The four operations authorize the account or actual organization-member ARN. Enable, disable and named
+status reads support `account:TargetRegion`; list requests do not invent that condition.
+The three operations on an alternate contact support `account:AlternateContactTypes`.
+
+Transition intents and deadlines use the existing Account storage configuration. Floci settles a transition
+after a local 500 ms schedule, including after restart. AWS completion may take much longer. Opposing requests during a transition conflict; repeated requests toward the same state are
+local no-ops. Reset drains admitted writes before clearing state.
+
+Lists filter before paging, with `MaxResults` from 1 to 50 (local default 50). Local opaque tokens bind the
+account, partition, filters, page size and state generation. State changes, settlement, restart or reset can
+invalidate a token. Sorted output and this token lifetime are local implementation choices.
+
+EC2 `DescribeRegions` reads this state. IAM regional access and the other regional services don't, and AWS
+Region-request quotas and rates are not enforced.
 
 ## Configuration
 

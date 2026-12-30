@@ -1,6 +1,10 @@
 package io.floci.aws.services.cognito;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.storage.PersistentStorage;
+import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import io.floci.aws.services.cognito.model.UserPool;
@@ -8,13 +12,12 @@ import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolClientSecret;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ParkingStore;
-import io.floci.core.storage.InMemoryStorage;
-import io.floci.core.storage.PersistentStorage;
-import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
@@ -27,6 +30,7 @@ import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 
 /** The secrets added to and deleted from an app client are stored, and an update beside the call loses neither. */
@@ -115,6 +119,49 @@ class CognitoUserPoolClientSecretTest {
 
         assertEquals("renamed", service.describeUserPoolClient(client).getClientName());
         assertEquals(List.of(SECRET), secrets());
+    }
+
+    @Test
+    void aClientDeletedWhileASecretIsAddedStaysDeleted() throws Exception {
+        createClient();
+
+        clients.parkNextWrite();
+        assertOperationWaitsForParkedStore(clients, () -> service.addUserPoolClientSecret(client, SECRET, pool),
+                () -> service.deleteUserPoolClient(pool, client));
+
+        assertEquals(List.of(), clients.scan(key -> true));
+    }
+
+    /** As CloudFormation deletes one, by its ID alone. */
+    @Test
+    void aClientDeletedByItsIdWhileItIsUpdatedStaysDeleted() throws Exception {
+        createClient();
+
+        clients.parkNextWrite();
+        assertOperationWaitsForParkedStore(clients, this::rename, () -> service.deleteUserPoolClient(client));
+
+        assertEquals(List.of(), clients.scan(key -> true));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"b2C3d4E5f6G7h8I9j0K1l2M3-x", "b2C3d4E5f6G7h8I9j0K1l2M3+x"})
+    void aSecretOfTheCallersOwnMayHaveAHyphenOrAPlus(String secret) {
+        createClient();
+
+        service.addUserPoolClientSecret(client, secret, pool);
+
+        assertEquals(secret, secrets().getLast());
+    }
+
+    @Test
+    void aRefusedSecretChangesNothing() {
+        createClient();
+        List<String> before = secrets();
+
+        assertThrows(AwsException.class, () -> service.addUserPoolClientSecret(client, "short", pool));
+        assertThrows(AwsException.class, () -> service.deleteUserPoolClientSecret(client, "other", pool));
+
+        assertEquals(before, secrets());
     }
 
     private void createClient() {

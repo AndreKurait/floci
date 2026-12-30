@@ -3,11 +3,6 @@ package io.floci.aws.services.account;
 import io.floci.aws.core.common.AccountEmails;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsPartition;
-import io.floci.aws.core.common.AwsPartitions;
-import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.Pagination;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -21,7 +16,6 @@ import io.floci.aws.services.account.model.GovCloudAccount;
 import io.floci.aws.services.account.model.PhoneVerification;
 import io.floci.aws.services.account.model.PrimaryContact;
 import io.floci.aws.services.account.model.PrimaryEmailUpdate;
-import io.floci.aws.services.account.model.RegionStatus;
 import io.floci.aws.services.organizations.AccountPlacementListener;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
@@ -40,17 +34,16 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class AccountService implements Resettable, StoredResourceArns, AccountPlacementListener {
+    private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
     private static final String ACCOUNT_MANAGEMENT_SERVICE_PRINCIPAL = ServicePrincipals.of("account");
     private static final Set<String> COUNTRIES_REQUIRING_STATE_OR_REGION =
             Set.of("US", "CA", "GB", "DE", "JP", "IN", "BR");
@@ -76,20 +69,13 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
     private static final String UPDATE_COMPLETED = "COMPLETED";
     /** The address the user guide says the passcode for a new primary email comes from. */
     private static final String PASSCODE_SENDER = "no-reply@verify.signin.aws"; // partition-literal: mail sender
-    private static final String REGION_ENABLED = "ENABLED";
-    private static final String REGION_DISABLED = "DISABLED";
-    private static final int MAX_REGIONS_PER_PAGE = 50;
-    private static final int MAX_TOKEN_LENGTH = 1000;
 
     private final AccountAwareStorageBackend<AlternateContact> contacts;
     private final AccountAwareStorageBackend<ContactInformation> contactInformation;
     private final AccountAwareStorageBackend<PhoneVerification> phoneVerifications;
     private final AccountAwareStorageBackend<String> accountNames;
     private final AccountAwareStorageBackend<PrimaryEmailUpdate> primaryEmailUpdates;
-    private final AccountRegions accountRegions;
     private final MpaConfigurationService mpaConfigurations;
-    private final AccountEventPublisher eventPublisher;
-    private final RegionResolver regionResolver;
     private final OrganizationsService organizationsService;
     private final SesService sesService;
     private final SnsService snsService;
@@ -98,9 +84,8 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
 
     @Inject
     public AccountService(StorageFactory storageFactory, OrganizationsService organizationsService,
-                          SnsService snsService, SesService sesService, AccountRegions accountRegions,
-                          MpaConfigurationService mpaConfigurations, AccountEventPublisher eventPublisher,
-                          RegionResolver regionResolver, Clock clock) {
+                          SnsService snsService, SesService sesService,
+                          MpaConfigurationService mpaConfigurations, Clock clock) {
         this.contacts = storageFactory.create("account", "account-alternate-contacts.json",
                 new TypeReference<Map<String, AlternateContact>>() {});
         this.contactInformation = storageFactory.create("account", "account-contact-information.json",
@@ -112,10 +97,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
         this.primaryEmailUpdates = storageFactory.create("account", "account-primary-email-updates.json",
                 new TypeReference<Map<String, PrimaryEmailUpdate>>() {});
         this.sesService = sesService;
-        this.accountRegions = accountRegions;
         this.mpaConfigurations = mpaConfigurations;
-        this.eventPublisher = eventPublisher;
-        this.regionResolver = regionResolver;
         this.organizationsService = organizationsService;
         this.snsService = snsService;
         this.clock = clock;
@@ -283,6 +265,12 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
                         null, ACCOUNT_STATE_ACTIVE));
     }
 
+    /** The name of an account: the one its organization has, or the one that was put. */
+    public Optional<String> nameOf(String accountId) {
+        return organizationsService.findAccount(accountId).map(OrganizationAccount::getName)
+                .or(() -> accountNames.getForAccount(accountId, ACCOUNT_NAME_KEY));
+    }
+
     public void putAccountName(String callerAccountId, JsonNode request) {
         AccountRequestShapes.check("PutAccountName", request);
         String targetAccountId = resolveTargetAccount(callerAccountId, request);
@@ -316,82 +304,6 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
                 ? ACCOUNT_STATE_ACTIVE
                 : organizationsState;
         return new AccountInformation(account.getId(), account.getName(), created, state);
-    }
-
-    public PaginatedResult<RegionStatus> listRegions(String callerAccountId, JsonNode request, String region) {
-        AccountRequestShapes.check("ListRegions", request);
-        String targetAccountId = resolveTargetAccount(callerAccountId, request);
-        Set<String> wanted = new TreeSet<>();
-        request.path("RegionOptStatusContains").forEach(status -> wanted.add(status.stringValue()));
-        AwsPartition partition = partitionOf(region);
-        List<RegionStatus> statuses = partition.regions().stream()
-                .map(listed -> statusOf(targetAccountId, listed))
-                .filter(status -> wanted.isEmpty() || wanted.contains(status.regionOptStatus()))
-                .sorted(Comparator.comparing(RegionStatus::regionName))
-                .toList();
-        Integer maxResults = request.hasNonNull("MaxResults") ? request.get("MaxResults").intValue() : null;
-        return Pagination.paginate(statuses, RegionStatus::regionName, maxResults, text(request, "NextToken"),
-                MAX_REGIONS_PER_PAGE, MAX_REGIONS_PER_PAGE, MAX_TOKEN_LENGTH, "ValidationException",
-                "account:ListRegions:" + targetAccountId + ":" + partition.id() + ":" + wanted);
-    }
-
-    public RegionStatus getRegionOptStatus(String callerAccountId, JsonNode request, String region) {
-        AccountRequestShapes.check("GetRegionOptStatus", request);
-        String targetAccountId = resolveTargetAccount(callerAccountId, request);
-        return statusOf(targetAccountId, requireRegion(partitionOf(region), request));
-    }
-
-    /** Enables an opt-in Region at once, where AWS takes minutes to hours; one already enabled stays as it is. */
-    public void enableRegion(String callerAccountId, JsonNode request, String region) {
-        AccountRequestShapes.check("EnableRegion", request);
-        changeRegion(callerAccountId, request, region, true);
-    }
-
-    /** Disables an opt-in Region at once, and keeps the resources in it, as AWS does. */
-    public void disableRegion(String callerAccountId, JsonNode request, String region) {
-        AccountRequestShapes.check("DisableRegion", request);
-        changeRegion(callerAccountId, request, region, false);
-    }
-
-    private void changeRegion(String callerAccountId, JsonNode request, String region, boolean enable) {
-        String targetAccountId = resolveTargetAccount(callerAccountId, request);
-        AwsPartition partition = partitionOf(region);
-        AwsPartition.Region changed = requireRegion(partition, request);
-        if (!changed.optIn()) {
-            throw validation("The Region " + changed.id() + " is enabled by default and can't be enabled or disabled.");
-        }
-        synchronized (this) {
-            if (accountRegions.isEnabled(targetAccountId, changed) == enable) {
-                return;
-            }
-            if (enable) {
-                accountRegions.enable(targetAccountId, changed.id());
-            } else {
-                accountRegions.disable(targetAccountId, changed.id());
-            }
-            // The user guide: one event when the process starts, and one when it completes. Sent before another change
-            // of the Region can start, so the events of two changes don't mix.
-            for (String status : enable ? List.of("ENABLING", REGION_ENABLED) : List.of("DISABLING", REGION_DISABLED)) {
-                eventPublisher.regionStatusChanged(callerAccountId, targetAccountId, partition.id(), changed.id(),
-                        status);
-            }
-        }
-    }
-
-    private AwsPartition partitionOf(String region) {
-        return AwsPartitions.byId(regionResolver.partitionForRegion(region));
-    }
-
-    private static AwsPartition.Region requireRegion(AwsPartition partition, JsonNode request) {
-        String name = text(request, "RegionName");
-        return partition.region(name)
-                .orElseThrow(() -> validation("The Region " + name + " doesn't exist."));
-    }
-
-    private RegionStatus statusOf(String accountId, AwsPartition.Region region) {
-        String status = !region.optIn() ? "ENABLED_BY_DEFAULT"
-                : accountRegions.isEnabled(accountId, region) ? REGION_ENABLED : REGION_DISABLED;
-        return new RegionStatus(region.id(), status);
     }
 
     public String getPrimaryEmail(String callerAccountId, JsonNode request) {
@@ -480,20 +392,39 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
     /** The GovCloud account Organizations {@code CreateGovCloudAccount} made with the standard account. */
     public GovCloudAccount getGovCloudAccountInformation(String callerAccountId, JsonNode request) {
         AccountRequestShapes.check("GetGovCloudAccountInformation", request);
-        String standardAccountId = resolveTargetAccount(callerAccountId, text(request, "StandardAccountId"));
+        String standardAccountId = resolveTargetAccount(callerAccountId, text(request, "StandardAccountId"), false);
         return organizationsService.findGovCloudAccountId(standardAccountId)
                 .map(govCloudAccountId -> new GovCloudAccount(govCloudAccountId, ACCOUNT_STATE_ACTIVE))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "GovCloud Account ID not found for Standard Account - " + standardAccountId + ".", 404));
     }
 
-    private String resolveTargetAccount(String callerAccountId, JsonNode request) {
-        return resolveTargetAccount(callerAccountId, text(request, "AccountId"));
+    String resolveTargetAccount(String callerAccountId, JsonNode request) {
+        return resolveTargetAccount(callerAccountId, accountId(request), false);
     }
 
-    private String resolveTargetAccount(String callerAccountId, String requestedAccountId) {
+    String resolveRegionTargetAccount(String callerAccountId, JsonNode request) {
+        return resolveTargetAccount(callerAccountId, accountId(request), true);
+    }
+
+    private static String accountId(JsonNode request) {
+        JsonNode accountId = request == null ? null : request.get("AccountId");
+        if (accountId == null || accountId.isNull()) {
+            return null;
+        }
+        if (!accountId.isTextual()) {
+            throw new AwsException("SerializationException",
+                    "AccountId must be a string.", 400);
+        }
+        return accountId.textValue();
+    }
+
+    private String resolveTargetAccount(String callerAccountId, String requestedAccountId, boolean regionOperation) {
         if (requestedAccountId == null) {
             return callerAccountId;
+        }
+        if (!ACCOUNT_ID.matcher(requestedAccountId).matches()) {
+            throw validation("AccountId must be a 12 digit account ID.");
         }
 
         Organization organization;
@@ -524,10 +455,46 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
                     "The calling account is not the management account or a delegated administrator.", 403);
         }
         if (requestedAccountId.equals(organization.getMasterAccountId())) {
+            if (regionOperation) {
+                throw validation("AccountId must name a member account, not the management account of the organization.");
+            }
             throw new AwsException("AccessDeniedException",
                     "AccountId must name a member account, not the management account of the organization.", 403);
         }
         return requestedAccountId;
+    }
+
+    /**
+     * Resolves only the new Region operations' organization member target. Alternate-contact admission
+     * retains its existing path. Execution separately enforces trusted access and caller membership.
+     */
+    public Optional<String> regionMemberArn(String callerAccountId, String requestedAccountId) {
+        if (requestedAccountId == null || !ACCOUNT_ID.matcher(requestedAccountId).matches()) {
+            return Optional.empty();
+        }
+        Organization organization;
+        try {
+            organization = organizationsService.describeOrganization(callerAccountId);
+            organizationsService.describeAccount(callerAccountId, requestedAccountId);
+        } catch (AwsException e) {
+            return Optional.empty();
+        }
+        return Optional.of(AwsArnUtils.Arn.global(AwsArnUtils.parse(organization.getArn()).partition(), "account",
+                organization.getMasterAccountId(), AccountResourceType.ACCOUNT.prefix() + organization.getId() + "/" + requestedAccountId)
+                .toString());
+    }
+
+    @Override
+    public boolean reachedInItsAccount(String arn, String accountId) {
+        if (!AwsArnUtils.isArnFor(arn, "account")) {
+            return false;
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.region().isEmpty() || !parsed.resource().startsWith(AccountResourceType.ACCOUNT.prefix())) {
+            return false;
+        }
+        String target = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);
+        return regionMemberArn(accountId, target).filter(arn::equals).isPresent();
     }
 
     @Override
@@ -565,7 +532,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
             return Optional.empty();
         }
         return Optional.of(AwsArnUtils.Arn.global(AwsArnUtils.parse(organization.getArn()).partition(), "account",
-                organization.getMasterAccountId(), "account/" + organization.getId() + "/" + names.getFirst())
+                organization.getMasterAccountId(), AccountResourceType.ACCOUNT.prefix() + organization.getId() + "/" + names.getFirst())
                 .toString());
     }
 
