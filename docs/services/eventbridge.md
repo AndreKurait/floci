@@ -165,6 +165,10 @@ aws events put-events \
 
 ## Target Settings
 
+`[*]` in an `InputPath` or `InputPathsMap` path gives the array of what each element has at the rest of the path:
+`$.detail.items[*].id` is the list of ids. An element without that member is left out, and a second `[*]` gives one flat
+list; both are Floci's choice.
+
 `PutTargets` defaults omitted ECS `TaskCount` to `1`, and `EnableECSManagedTags` and
 `EnableExecuteCommand` to `false`. Explicit values are preserved. When the rule fires, the
 target's `Group`, `Tags`, `PropagateTags`, `EnableECSManagedTags`, `EnableExecuteCommand`,
@@ -453,6 +457,7 @@ aws events put-targets \
 
 - `InvocationEndpoint` must be an `http` or `https` URL.
 - Path parameter wildcards (`*`) in the path of `InvocationEndpoint` are substituted in order by `PathParameterValues`. Each value is percent-encoded as a single path segment, and a `*` in the host or query is never substituted.
+- A value in `HttpParameters` that is a JSON path such as `$.detail.orderId` is read from each event, as an SQS target's `MessageGroupId` is. An event without that member isn't delivered: it goes to the dead-letter queue.
 - Query string and header parameters from both the Connection and the Target are merged and forwarded on the outgoing HTTP request. Connection `BodyParameters` are merged into the event body when it is a JSON object.
 - `OAUTH_CLIENT_CREDENTIALS` connections run the RFC 6749 client-credentials exchange against `AuthorizationEndpoint` for each delivery: the client ID and secret go in a `Basic` `Authorization` header, the body is form-encoded `grant_type=client_credentials` plus any `BodyParameters`, and the returned `access_token` is sent as `Authorization: <token_type> <access_token>`. Tokens are not cached.
 - If the connection is missing, or its authorization cannot be obtained, the delivery is dropped instead of being sent unauthenticated.
@@ -505,6 +510,7 @@ refuses it. Across accounts the bus policy and the caller's identity policies bo
 - `PutEvents` reports success once the source bus accepts an event. Target delivery failures are retried and dead-lettered as described above, and otherwise surface only as a `WARN` in the Floci logs.
 - A `PutEvents` entry for an event bus that does not exist is answered as AWS answers it: with an event id, not counted in `FailedEntryCount`, and dropped, as no rule matches it. Floci logs the drop at `INFO`. Floci's own deliveries to a bus, for a rule, a pipe or a schedule, are unchanged: an entry for a bus that does not exist fails there.
 - A `Detail` forwarded to an event bus must be a JSON object, as in AWS; anything else is dropped, including an `InputPath` selecting a scalar such as `$.detail.orderId` or an envelope carrying `"detail": null`.
+- An `InputPath` gives the JSON at its path, so a string keeps its quotes: `"alice"`.
 - A bus ARN naming another account is forwarded under that account, so the target bus and its rules resolve there.
 - Onward delivery from that bus follows each target type: SQS and Step Functions resolve cross-account, while Lambda, SNS, Batch and Firehose resolve in the caller's account.
 - An event is forwarded between buses only once, matching AWS: a bus that received an event from another bus does not forward it on to a third. The second hop is dropped with only a `WARN` rather than reported to the caller.

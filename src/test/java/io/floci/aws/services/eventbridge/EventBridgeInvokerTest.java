@@ -18,6 +18,7 @@ import io.floci.aws.services.eventbridge.model.BatchParameters;
 import io.floci.aws.services.eventbridge.model.EcsParameters;
 import io.floci.aws.services.eventbridge.model.InputTransformer;
 import io.floci.aws.services.eventbridge.model.NetworkConfiguration;
+import io.floci.aws.services.eventbridge.model.SqsParameters;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.firehose.FirehoseService;
@@ -30,6 +31,8 @@ import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
@@ -38,6 +41,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.AdditionalMatchers.aryEq;
 import static org.mockito.ArgumentMatchers.*;
@@ -161,6 +165,34 @@ class EventBridgeInvokerTest {
         invoker.invokeTarget(target, event, "eu-west-1");
 
         verify(sqsService).sendMessage(anyString(), eq(event), isNull(), isNull(), isNull(), eq("eu-west-1"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"orders, orders", "$.detail.customer, c-7", "$.detail.lines[1].sku, b", "$.detail.count, 3",
+            "a$.detail.customer, a$.detail.customer"})
+    void invokeTarget_sqsTargetReadsAMessageGroupThatIsAPathFromEachEvent(String messageGroupId, String expected) {
+        String event = """
+                {"detail":{"customer":"c-7","count":3,"lines":[{"sku":"a"},{"sku":"b"}]}}""";
+
+        invoker.invokeTarget(queueTarget(messageGroupId), event, "eu-west-1");
+
+        verify(sqsService).sendMessage(anyString(), eq(event), isNull(), eq(expected), isNull(), eq("eu-west-1"));
+    }
+
+    @Test
+    void invokeTarget_sqsTargetWhoseMessageGroupPathTheEventLacksFails() {
+        assertRefused("ValidationException", "Cannot resolve target parameter path: $.detail.customer",
+                () -> invoker.invokeTarget(queueTarget("$.detail.customer"), "{\"detail\":{}}", "eu-west-1"));
+
+        verifyNoInteractions(sqsService);
+    }
+
+    private static Target queueTarget(String messageGroupId) {
+        SqsParameters parameters = new SqsParameters();
+        parameters.setMessageGroupId(messageGroupId);
+        Target target = new Target("id1", "arn:aws:sqs:eu-west-1:000000000000:orders.fifo", null, null);
+        target.setSqsParameters(parameters);
+        return target;
     }
 
     @Test
@@ -434,7 +466,7 @@ class EventBridgeInvokerTest {
     @Test
     void indexedPathsAreSharedByInputPathAndInputTransformer() {
         String event = "{\"detail\":{\"items\":[{\"name\":\"first\"},{\"name\":\"second\"}]}}";
-        assertEquals("second", invoker.applyInputPath("$.detail.items[1].name", event));
+        assertEquals("\"second\"", invoker.applyInputPath("$.detail.items[1].name", event));
 
         InputTransformer transformer = new InputTransformer();
         transformer.setInputPathsMap(Map.of("name", "$.detail.items[0].name"));
@@ -451,7 +483,7 @@ class EventBridgeInvokerTest {
                   "name~/query":"select 2","name/query":"wrong"}}
                 """;
         String path = "$.detail.sql/query[0].name~1/query";
-        assertEquals("select 1", invoker.applyInputPath(path, event));
+        assertEquals("\"select 1\"", invoker.applyInputPath(path, event));
 
         InputTransformer transformer = new InputTransformer(
                 Map.of("sql", path), "{\"sql\":<sql>}");
@@ -479,9 +511,9 @@ class EventBridgeInvokerTest {
     }
 
     @Test
-    void applyInputPath_scalarField_returnsText() {
+    void applyInputPath_stringField_keepsItsQuotes() {
         String event = "{\"detail\":{\"name\":\"test\"}}";
-        assertEquals("test", invoker.applyInputPath("$.detail.name", event));
+        assertEquals("\"test\"", invoker.applyInputPath("$.detail.name", event));
     }
 
     @Test
@@ -503,6 +535,23 @@ class EventBridgeInvokerTest {
                 "bucket=<bucket>"
         );
         assertEquals("bucket=", invoker.applyInputTransformer(transformer, eventJson));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            $.detail.objs[*].id | ["o1","o2"]
+            $.detail.objs[*].v | [1]
+            $.detail.numbers[*] | [10,20]
+            $.detail.objs[*].tags[*] | ["a","b","c"]
+            $.detail.none[*] | []
+            """)
+    void applyInputTransformer_everyElementOfAnArray(String path, String rendered) {
+        String event = """
+                {"detail":{"objs":[{"id":"o1","v":1,"tags":["a","b"]},{"id":"o2","tags":["c"]}],
+                  "numbers":[10,20],"none":[]}}
+                """;
+        assertEquals("{\"v\":" + rendered + "}", invoker.applyInputTransformer(
+                new InputTransformer(Map.of("v", path), "{\"v\":<v>}"), event));
     }
 
     @Test
