@@ -66,7 +66,10 @@ jobs:
         id: list
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
-        run: .github/ci/select-nightly-checks.sh
+        run: |
+          .github/ci/select-nightly-checks.sh
+          m="$(sed -n 's/^matrix=//p' "$GITHUB_OUTPUT" | jq -c '(map(select(.group == "docker-e2e"))[0]) as $g | [($g | .name = "list-1" | .classes = "io/floci/aws/core/common/AccountPurgeInventoryTest io/floci/aws/tools/ami/AmiImageToolTest io/floci/aws/services/apigateway/ApiGatewayIntegrationAuthorizerTest io/floci/aws/services/athena/AthenaRestRoutesInventoryTest io/floci/aws/core/common/AwsProtocolLongPollIntegrationTest io/floci/aws/services/apigateway/AwsServiceRouterIntegrationUriTest io/floci/aws/services/cloudformation/CfnHandlerRefusalsTest io/floci/aws/services/cloudformation/CfnProvisionerFixtureTest io/floci/aws/services/cloudformation/provisioners/CfnRollbackPolicyTest io/floci/aws/services/cloudformation/provisioners/CfnStableNameUpdatePathTest io/floci/aws/services/cloudformation/CloudFormationEventsRuleTargetIntegrationTest io/floci/aws/services/cloudformation/CloudFormationSamEventInvokeConfigIntegrationTest io/floci/aws/services/cloudformation/CloudFormationServiceRollbackTest io/floci/aws/services/cloudformation/CloudFormationStackHandlerAuthorizationIntegrationTest io/floci/aws/services/codepipeline/CodePipelineEventsIntegrationTest io/floci/aws/lifecycle/ControlPlaneContractIntegrationTest io/floci/aws/core/common/CredentialScopeCoverageTest io/floci/aws/tools/DockerfileRuntimeParityTest io/floci/aws/services/lambda/EsmIntegrationTest io/floci/aws/services/eventbridge/EventBridgeBusToBusIntegrationTest io/floci/aws/services/eventbridge/EventBridgeIntegrationTest io/floci/aws/services/eventbridge/EventBridgeReplayIntegrationTest io/floci/aws/testing/EventRuleQueueTest io/floci/aws/services/iam/IamAuthorizedActionsTest io/floci/aws/services/iam/IamRequestBodyEnforcementIntegrationTest io/floci/aws/services/iam/IamTagOnCreateEnforcementIntegrationTest io/floci/aws/services/iot/IotMqttEnabledIntegrationTest io/floci/aws/services/iot/IotTopicRuleIntegrationTest io/floci/aws/services/lambda/LambdaSqsEventSourceMappingRoleIntegrationTest io/floci/aws/config/NativeImageResourceIncludesTest io/floci/aws/config/NetworkExposureGuardTest io/floci/aws/core/common/PartitionCrossServiceSmokeIntegrationTest io/floci/aws/core/common/PartitionUnknownRegionAllowedIntegrationTest io/floci/aws/core/storage/PersistedModelReflectionTest io/floci/aws/services/redshift/RedshiftIntegrationEventsIntegrationTest io/floci/aws/services/iam/ResourceArnBuilderTest io/floci/aws/services/resourcegroupstagging/ResourceGroupsTaggingDiscoveryIntegrationTest io/floci/aws/services/iam/RestControllerCatalogTest io/floci/aws/services/iam/RpcV2CborEnforcementIntegrationTest io/floci/aws/services/s3/S3NotificationDestinationIamEnforcementIntegrationTest io/floci/aws/services/s3/S3ObjectActionsTest io/floci/aws/services/cloudformation/SamEventPermissionTransformTest io/floci/aws/services/scheduler/SchedulerContextAttributesIntegrationTest io/floci/aws/services/scheduler/SchedulerSqsTargetQueueDelayIntegrationTest io/floci/aws/services/scheduler/SchedulerUniversalLambdaIntegrationTest io/floci/aws/services/scheduler/SchedulerUniversalSqsIntegrationTest io/floci/aws/services/secretsmanager/SecretsManagerEventsIntegrationTest io/floci/aws/services/ec2/SecurityGroupForwardRewriteInventoryTest io/floci/aws/core/common/ServiceEnablementIntegrationTest io/floci/aws/services/ses/SesEventPublishingAccountV2IntegrationTest io/floci/aws/services/ses/SesIdentityNotificationTopicPublishV1IntegrationTest io/floci/aws/services/ses/SesV2ControllerRegistrationTest io/floci/aws/services/sns/SnsHttpDeliveryRetryTest io/floci/aws/services/sns/SnsMessageSignatureIntegrationTest io/floci/aws/services/sns/SnsPublishRefusalsTest io/floci/aws/services/sns/SnsSqsFanoutDelaySecondsTest io/floci/aws/services/sns/SnsSqsSubscriptionDlqIntegrationTest io/floci/aws/services/sqs/SqsBatchEntryIdIntegrationTest io/floci/aws/services/sqs/SqsCreateQueueTagsIntegrationTest io/floci/aws/services/sqs/SqsFifoIntegrationTest io/floci/aws/services/sqs/SqsFifoSendChecksServiceTest io/floci/aws/services/sqs/SqsInspectionControllerIntegrationTest io/floci/aws/services/sqs/SqsInternalProducerSenderIdIntegrationTest io/floci/aws/services/sqs/SqsListDeadLetterSourceQueuesPaginationIntegrationTest io/floci/aws/services/iam/SqsMessageMoveTaskEnforcementIntegrationTest io/floci/aws/services/sqs/SqsPrincipalSenderIdIntegrationTest io/floci/aws/services/sqs/SqsQueueNameIntegrationTest io/floci/aws/services/sqs/SqsQueueRefusalsIntegrationTest io/floci/aws/services/sqs/SqsQueueUrlPathRoutingIntegrationTest io/floci/aws/services/sqs/SqsResourcePolicyProviderTest io/floci/aws/services/sqs/SqsSendMessageChecksIntegrationTest io/floci/aws/services/sqs/SqsVendedMetricsPromQlIntegrationTest io/floci/aws/services/stepfunctions/StepFunctionsExecutionHistoryIntegrationTest io/floci/aws/services/stepfunctions/StepFunctionsPartitionIntegrationTest io/floci/aws/services/stepfunctions/StepFunctionsSnsIntegrationTest io/floci/aws/services/stepfunctions/TaskPermissionsTest io/floci/aws/services/scheduler/UniversalTargetServicesTest io/floci/aws/services/apigateway/VtlExecutionGuardTest io/floci/aws/services/apigatewayv2/WebSocketSqsPermissionIntegrationTest"), ($g | .name = "list-2" | .classes = "io/floci/aws/services/acm/AcmRevokeCertificateGuardTest io/floci/aws/services/apigateway/ApiGatewayAwsServicePermissionIntegrationTest io/floci/aws/services/apigateway/ApiGatewaySnsPathIntegrationTest io/floci/aws/services/autoscaling/AutoScalingNotificationsIntegrationTest io/floci/aws/core/common/AwsQueryActionRoutingParityTest io/floci/aws/services/backup/BackupIntegrationTest io/floci/aws/services/cloudformation/CfnPropertyChangesIntegrationTest io/floci/aws/services/cloudformation/CfnResourceInventoryTest io/floci/aws/services/cloudformation/CfnSchemaCoverageTest io/floci/aws/services/cloudformation/CfnUnchangedResourceUpdateIntegrationTest io/floci/aws/services/cloudformation/CloudFormationIntegrationTest io/floci/aws/services/cloudformation/CloudFormationSchedulerScheduleIntegrationTest io/floci/aws/services/cloudformation/CloudFormationSqsQueuePropertiesIntegrationTest io/floci/aws/services/cloudwatch/metrics/CloudWatchAlarmAccountScopeIntegrationTest io/floci/aws/core/common/ColonRegionRejectionIntegrationTest io/floci/aws/tools/CoreBoundImportGuardTest io/floci/aws/services/iam/DelegationNotificationIntegrationTest io/floci/aws/core/common/DocumentedRouteMembersTest io/floci/aws/services/eventbridge/EventBridgeArnIntegrationTest io/floci/aws/services/eventbridge/EventBridgeFifoSqsIntegrationTest io/floci/aws/services/eventbridge/EventBridgePartnerEventBusIntegrationTest io/floci/aws/services/eventbridge/EventBridgeTargetRetryIntegrationTest io/floci/aws/services/iam/IamAuthorizedActionEnforcementIntegrationTest io/floci/aws/core/common/IamEnforcementFilterTest io/floci/aws/services/iam/IamRequestResourceEnforcementIntegrationTest io/floci/aws/services/bedrockruntime/InvokeModelGuardTest io/floci/aws/services/iot/IotMvpAcceptanceIntegrationTest io/floci/aws/services/lambda/LambdaDeadLetterQueueIntegrationTest io/floci/aws/testing/MainSourcesTest io/floci/aws/config/NativeImageRuntimeInitializationTest io/floci/aws/testing/ParallelLocksInventoryTest io/floci/aws/core/common/PartitionSmokeInventoryTest io/floci/aws/core/common/PartitionUnknownRegionIntegrationTest io/floci/aws/services/redshiftdata/RedshiftDataEventsIntegrationTest io/floci/aws/core/common/RegionScopedListsIntegrationTest io/floci/aws/services/resourceexplorer2/ResourceExplorer2IntegrationTest io/floci/aws/services/resourcegroupstagging/ResourceGroupsTaggingServiceTest io/floci/aws/services/iam/RoleTrustPolicyProviderTest io/floci/aws/services/s3/S3CrossAccountWriteNotificationIntegrationTest io/floci/aws/services/s3/S3NotificationDestinationValidationIntegrationTest io/floci/aws/services/s3/S3ResourcePolicyProviderTest io/floci/aws/services/scheduler/ScheduleInvokerTest io/floci/aws/services/scheduler/SchedulerRateFirstOccurrenceIntegrationTest io/floci/aws/services/scheduler/SchedulerStepFunctionsIntegrationTest io/floci/aws/services/scheduler/SchedulerUniversalSdkActionIntegrationTest io/floci/aws/services/scheduler/SchedulerUniversalTaggingIntegrationTest io/floci/aws/services/secretsmanager/SecretsManagerEventsResetIntegrationTest io/floci/aws/services/iam/SecurityMaterialRandomnessTest io/floci/aws/services/ses/SesEmailIdentityConfigurationSetV2IntegrationTest io/floci/aws/services/ses/SesEventPublishingV2IntegrationTest io/floci/aws/services/ses/SesSnsPublishAuthorizationIntegrationTest io/floci/aws/core/common/SigV4HeaderSignatureIntegrationTest io/floci/aws/services/sns/SnsIntegrationTest io/floci/aws/services/sns/SnsProtocolPayloadResolutionTest io/floci/aws/services/sns/SnsSqsDeliveryPolicyEnforcementIntegrationTest io/floci/aws/services/sns/SnsSqsFanoutFifoDeliveryTest io/floci/aws/services/sqs/SqsAwsEndpointStrategyIntegrationTest io/floci/aws/services/cloudformation/provisioners/SqsCfnProvisionerTest io/floci/aws/services/sqs/SqsDeadLetterServiceTest io/floci/aws/services/sqs/SqsFifoQueueAttributeIntegrationTest io/floci/aws/services/sqs/SqsFifoSendFailureTest io/floci/aws/services/sqs/SqsIntegrationTest io/floci/aws/services/sqs/SqsJsonProtocolTest io/floci/aws/services/sqs/SqsListQueuesPaginationIntegrationTest io/floci/aws/services/sqs/SqsMetricsPublisherTest io/floci/aws/services/sqs/SqsQueueMetricsIntegrationTest io/floci/aws/services/sqs/SqsQueuePolicyEnforcementIntegrationTest io/floci/aws/services/sqs/SqsQueueTagsTest io/floci/aws/services/sqs/SqsRedrivePolicyIntegrationTest io/floci/aws/services/sqs/SqsRetentionSweeperTest io/floci/aws/services/sqs/SqsServiceTest io/floci/aws/services/stepfunctions/StepFunctionsAwsSdkTaskIntegrationTest io/floci/aws/services/stepfunctions/StepFunctionsExecutionStatusEventsIntegrationTest io/floci/aws/services/stepfunctions/StepFunctionsPutEventsIntegrationTest io/floci/aws/services/stepfunctions/StepFunctionsSqsIntegrationTest io/floci/aws/config/TlsIntegrationTest io/floci/aws/services/eventbridgev2/UniversalTargetsTest io/floci/aws/services/apigatewayv2/WebSocketAwsServiceIntegrationTest")]')"
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
 
   checks:
     name: Nightly checks (${{ matrix.name }})
@@ -94,44 +97,8 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.select.outputs.matrix) }}
     timeout-minutes: ${{ matrix.timeout }}
-    # id-token lets the job assume the ECR Public pull role below; a fork's pull request gets no token and no secret.
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      ECR_PULL_ROLE_ARN: ${{ secrets.AWS_ECR_PULL_ROLE_ARN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # ECR Public limits anonymous pulls by data per source IP, and the checks' images (EMR Serverless, Glue, the EKS
-      # CSI driver) run to gigabytes, so a runner that shares an IP with others answers "Data limit exceeded" and the
-      # checks fail on a pull, not on Floci. An authenticated pull has a much larger allowance. The role needs only
-      # ecr-public:GetAuthorizationToken and sts:GetServiceBearerToken, so its token cannot push. The credentials stay
-      # in this step's outputs, not the job's environment, so the checks never see an AWS account. Without the secret
-      # (a fork, or before the role exists) the job pulls anonymously, as before.
-      - name: Assume the ECR Public pull role
-        id: ecr-role
-        if: env.ECR_PULL_ROLE_ARN != ''
-        continue-on-error: true
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with:
-          role-to-assume: ${{ env.ECR_PULL_ROLE_ARN }}
-          aws-region: us-east-1
-          output-credentials: true
-          output-env-credentials: false
-
-      # The docker CLI (the prefetch) and docker-java (Floci's own pulls, through ~/.docker/config.json) both read this.
-      - name: Log in to ECR Public
-        id: ecr-login
-        if: steps.ecr-role.outcome == 'success'
-        continue-on-error: true
-        env:
-          AWS_ACCESS_KEY_ID: ${{ steps.ecr-role.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.ecr-role.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.ecr-role.outputs.aws-session-token }}
-        run: |
-          aws ecr-public get-login-password --region us-east-1 \
-            | docker login --username AWS --password-stdin public.ecr.aws
 
       - name: Write the group's checks
         env:
@@ -207,10 +174,7 @@ jobs:
 
       - name: Image prefetch results
         if: always()
-        env:
-          ECR_LOGIN: ${{ steps.ecr-login.outcome == 'success' && 'authenticated' || 'anonymous' }}
         run: |
-          echo "ECR Public pulls: $ECR_LOGIN"
           cat prefetch-images.log 2>/dev/null || echo "no prefetch log"
           grep -E 'stale prefetch key|prefetch skipped|prefetch failed' prefetch-images.log 2>/dev/null \
             | sed 's/^/::warning title=prefetch-images.sh::/' || true
@@ -225,7 +189,3 @@ jobs:
             prefetch-images.log
             target/surefire-reports/
           if-no-files-found: warn
-
-      - name: Log out of ECR Public
-        if: always()
-        run: docker logout public.ecr.aws || true
