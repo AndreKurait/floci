@@ -825,7 +825,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
         String issuer = new ObjectMapper().readTree(Base64.getUrlDecoder().decode(token.split("\\.")[1]))
                 .path("iss").asText();
         PartitionMatrix.assertHostIn(partitionCase, issuer);
-        assertEquals("cognito-identity." + region + "." + partitionCase.dnsSuffix(), issuer);
+        assertEquals("https://cognito-identity." + region + "." + partitionCase.dnsSuffix(), issuer);
     }
 
     @ParameterizedTest
