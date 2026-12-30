@@ -1492,6 +1492,8 @@ name, as in the API model.
 
 A route keeps the `requestParameters` it declares, and `UpdateRoute` adds to them or changes them;
 `DeleteRouteRequestParameter` removes one. Floci does not refuse a request that lacks a required one.
+`CreateRoute` and `UpdateRoute` refuse `apiKeyRequired` `true` for a route of an HTTP API with "ApiKeyRequired is not
+currently supported for HTTP APIs", as AWS does.
 A stage without access log settings answers `DeleteAccessLogSettings` with `204`, as on AWS.
 
 `GetApis` pages with `MaxResults` and `NextToken`: a page holds at most `MaxResults` APIs and

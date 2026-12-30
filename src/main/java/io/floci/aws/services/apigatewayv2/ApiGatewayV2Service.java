@@ -558,7 +558,7 @@ public class ApiGatewayV2Service {
     // ──────────────────────────── Route CRUD ────────────────────────────
 
     public Route createRoute(String region, String apiId, Map<String, Object> request) {
-        getApi(region, apiId);
+        requireApiKeysOfProtocol(getApi(region, apiId), request, null);
         String requestedRouteKey = (String) request.get("routeKey");
         ensureRouteKeyAvailable(region, apiId, requestedRouteKey, null);
         Route route = new Route();
@@ -573,6 +573,14 @@ public class ApiGatewayV2Service {
 
         routeStore.put(routeKey(region, apiId, route.getRouteId()), route);
         return route;
+    }
+
+    /** Refuses a route of an HTTP API that requires an API key: no call would be asked for one. */
+    private static void requireApiKeysOfProtocol(Api api, Map<String, Object> request, String routeId) {
+        if (Boolean.TRUE.equals(request.get("apiKeyRequired")) && !"WEBSOCKET".equals(api.getProtocolType())) {
+            throw new AwsException("BadRequestException", "ApiKeyRequired is not currently supported for HTTP APIs. "
+                    + "Please set ApiKeyRequired to false for route " + routeId, 400);
+        }
     }
 
     public Route getRoute(String region, String apiId, String routeId) {
@@ -633,6 +641,7 @@ public class ApiGatewayV2Service {
 
     public Route updateRoute(String region, String apiId, String routeId, Map<String, Object> request) {
         Route route = getRoute(region, apiId, routeId);
+        requireApiKeysOfProtocol(getApi(region, apiId), request, routeId);
         Map<String, Route.ParameterConstraints> parameters = toRouteParameters(request.get("requestParameters"));
 
         if (request.containsKey("routeKey") && request.get("routeKey") != null) {
