@@ -31,6 +31,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -50,6 +52,7 @@ import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -486,6 +489,43 @@ class EmrBootstrapRunnerTest {
         runner.removeImages(Set.of());
 
         verify(lifecycle, never()).removeImage(anyString());
+    }
+
+    // Catches: a run in memory removes the image that the nodes of a cluster from a state directory's files start from.
+    @Test
+    void aRunInMemoryKeepsTheImageOfAClusterThatASeedFileNames() {
+        String madeId = "sha256:" + "4".repeat(64);
+        String unknownId = "sha256:" + "5".repeat(64);
+        when(config.storage().mode()).thenReturn("memory");
+        when(docker.inspectImageCmd(IMAGE_ID).exec().getConfig().getLabels())
+                .thenReturn(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
+        when(docker.inspectImageCmd(madeId).exec().getConfig().getLabels()).thenReturn(Map.of());
+        when(docker.inspectImageCmd(unknownId).exec()).thenThrow(new IllegalStateException("no answer"));
+        when(lifecycle.removeImage(madeId)).thenReturn(true);
+
+        assertTrue(runner.removeImage(IMAGE_ID));
+        assertTrue(runner.removeImage(madeId));
+        assertFalse(runner.removeImage(unknownId));
+
+        verify(lifecycle).removeImage(madeId);
+        verify(lifecycle, never()).removeImage(IMAGE_ID);
+        verify(lifecycle, never()).removeImage(unknownId);
+    }
+
+    // Catches: as above, but where an earlier version of Floci made the image, whose labels name no state directory.
+    @ParameterizedTest
+    @CsvSource({"memory, false", "persistent, true"})
+    void onlyARunInMemoryKeepsTheImagesItsRecordsNamedAsItStarted(String mode, boolean goes) {
+        when(config.storage().mode()).thenReturn(mode);
+        Image named = mock(Image.class);
+        when(named.getId()).thenReturn(IMAGE_ID);
+        when(docker.listImagesCmd().withLabelFilter(anyMap()).exec()).thenReturn(List.of(named));
+        when(docker.inspectImageCmd(IMAGE_ID).exec().getConfig().getLabels()).thenReturn(Map.of());
+        runner.namedAtStart(Set.of(IMAGE_ID));
+
+        runner.removeImages(Set.of());
+
+        verify(lifecycle, times(goes ? 1 : 0)).removeImage(IMAGE_ID);
     }
 
     // Catches: a closed account's bootstrap runs on, or is taken for over while it may still leave its image.

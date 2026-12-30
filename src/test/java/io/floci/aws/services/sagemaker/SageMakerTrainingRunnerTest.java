@@ -19,6 +19,7 @@ import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
 import io.floci.aws.testing.DockerArchiveUploadFixture;
+import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -48,6 +49,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -390,8 +392,30 @@ class SageMakerTrainingRunnerTest {
         verify(fixture.specBuilder, times(3)).withName(created.capture());
         assertEquals(3, Set.copyOf(created.getAllValues()).size(), created.getAllValues().toString());
         ArgumentCaptor<String> replaced = ArgumentCaptor.captor();
-        verify(fixture.lifecycle, times(3)).removeIfExists(replaced.capture());
-        assertEquals(created.getAllValues(), replaced.getAllValues());
+        verify(fixture.lifecycle, atLeastOnce())
+                .removeIfFlociCreatedExistsStrict(replaced.capture(), eq(true), any());
+        assertEquals(created.getAllValues(), replaced.getAllValues().stream()
+                .filter(name -> name.startsWith("floci-aws-")).toList());
+        fixture.runner.stopManagedContainers();
+    }
+
+    // Catches: a training job that removes the container in which another Floci trains a job of the same name.
+    @Test
+    void anotherFlocisContainerUnderTheTrainingJobsNameStaysAndFailsTheJob() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        TrainingJobResource job = fixture.job(ACCOUNT);
+        String name = SageMakerTrainingRunner.containerName(fixture.config, ACCOUNT, "us-east-1", "purged");
+        DockerClient docker = SharedDaemon.holdingAnotherFlocis(name, "sagemaker");
+        SharedDaemon.asks(fixture.lifecycle, docker);
+
+        fixture.run(job);
+
+        assertEquals("Failed", job.trainingJobStatus);
+        assertTrue(job.failureReason.contains(name + ": name held by a container Floci did not create"),
+                job.failureReason);
+        verify(docker, never()).removeContainerCmd(any());
+        verify(fixture.lifecycle, never()).create(any());
+        verify(fixture.lifecycle, never()).removeIfExists(any());
         fixture.runner.stopManagedContainers();
     }
 

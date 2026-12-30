@@ -201,7 +201,7 @@ public class CognitoIdentityCredentials {
     /**
      * What a token of a pool and an identity that are there says.
      *
-     * <p>A pool that hasn't turned the basic flow on gives out no token by {@code GetOpenIdToken}. A developer's token
+     * <p>A pool that turned the basic flow off gives out no token by {@code GetOpenIdToken}. A developer's token
      * comes from a call that IAM authorizes and is taken all the same, as AWS's evaluation suite records it.
      */
     private CognitoIdentityTokens.Verified verifyOfHeldPool(String token) {
@@ -214,7 +214,7 @@ public class CognitoIdentityCredentials {
         } catch (AwsException e) {
             throw new AwsException("AccessDenied", "The token's identity is not there any more.", 403);
         }
-        if (!pool.isAllowClassicFlow() && !isOfDeveloper(verified, pool)
+        if (!pool.allowsClassicFlow() && !isOfDeveloper(verified, pool)
                 || !verified.poolId().equals(identity.identityPoolId())
                 || !verified.poolId().equals(pool.getIdentityPoolId())
                 || !verified.accountId().equals(identity.accountId())

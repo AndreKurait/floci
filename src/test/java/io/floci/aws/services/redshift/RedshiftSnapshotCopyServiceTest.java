@@ -364,15 +364,15 @@ class RedshiftSnapshotCopyServiceTest {
                 "arn:aws:redshift:" + SOURCE + "::snapshot:warehouse/nightly")) {
             assertThrows(AwsException.class, () -> source.createTags(altered, Map.of("env", "test")), altered);
             assertThrows(AwsException.class, () -> source.deleteTags(altered, List.of("env")), altered);
-            assertThrows(AwsException.class, () -> source.describeTags(altered, null, null), altered);
+            assertThrows(AwsException.class, () -> source.describeTags(altered, null, null, null), altered);
         }
         RedshiftService elsewhere = fixture.service(DESTINATION);
         String arnElsewhere = arn.replace(SOURCE, DESTINATION);
         assertThrows(AwsException.class, () -> elsewhere.createTags(arnElsewhere, Map.of("env", "test")));
 
-        assertEquals(List.of(), elsewhere.describeTags(null, "snapshot", null));
+        assertEquals(List.of(), elsewhere.describeTags(null, "snapshot", null, null));
         assertEquals(List.of(new RedshiftService.TaggedResource(arn, "snapshot", "env", "prod")),
-                source.describeTags(null, "snapshot", null));
+                source.describeTags(null, "snapshot", null, null));
     }
 
     @Test
@@ -387,7 +387,7 @@ class RedshiftSnapshotCopyServiceTest {
         fixture.service(DESTINATION).createTags(copyArn, Map.of("env", "test"));
 
         List<RedshiftService.TaggedResource> tags = fixture.service(DESTINATION)
-                .describeTags(null, "snapshot", null);
+                .describeTags(null, "snapshot", null, null);
 
         assertEquals(List.of(new RedshiftService.TaggedResource(copyArn, "snapshot", "env", "test")), tags);
     }

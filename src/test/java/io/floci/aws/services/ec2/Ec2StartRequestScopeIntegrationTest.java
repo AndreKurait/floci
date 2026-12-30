@@ -77,7 +77,7 @@ class Ec2StartRequestScopeIntegrationTest {
                         observed.complete(scope());
                         // Fail before Docker access, as a failed account-scoped VPC lookup does.
                         throw new IllegalStateException("start prerequisite refused");
-                    }, null);
+                    }, null, null);
                     assertEquals(caller, scope(), "Scheduling must preserve the caller's context");
                 });
 

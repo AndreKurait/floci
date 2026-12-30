@@ -2592,21 +2592,20 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     static String notCreatedByFlociMessage(String name, Map<String, String> labels) {
         String message = "Stale container " + name + ": name held by a container Floci did not create";
         String service = labels == null ? null : labels.get(ContainerStorageHelper.SERVICE_LABEL);
-        if (service == null || service.isBlank()) {
+        boolean named = service != null && !service.isBlank();
+        if (!named && (labels == null || !"true".equals(labels.get(FlociLabels.MANAGED)))) {
             return message;
         }
         String owner = ContainerStorageHelper.labelValue(labels, ContainerStorageHelper.OWNER_LABEL);
         if (owner == null) {
-            return message + "; it carries Floci's service label but predates owner labels, so Floci cannot tell"
+            return message + "; it carries Floci's " + (named ? "service label" : "labels")
+                    + " but predates owner labels, so Floci cannot tell"
                     + " whether this deployment created it. Remove it (docker rm " + name + ") if it is a leftover of"
                     + " this deployment, or set floci.docker.resource-namespace so this Floci uses its own names";
         }
-        String state = labels.get(ContainerStorageHelper.STATE_LABEL);
-        String usedAgain = state == null ? "" : ". A Floci started on the state directory with the ID "
-                + state.substring(state.lastIndexOf('/') + 1) + " uses it again, so remove it (docker rm -f -v " + name
-                + ") only if that directory is gone";
-        return message + "; it carries the owner label " + owner + usedAgain + ". Set floci.docker.resource-namespace"
-                + " so this Floci uses its own names";
+        return message + "; it carries the owner label " + owner + (labels.get(ContainerStorageHelper.STATE_LABEL) == null
+                ? ". Set floci.docker.resource-namespace so this Floci uses its own names"
+                : FlociOwnership.usedAgain(labels, "docker rm -f -v " + name));
     }
 
     /**
@@ -2873,6 +2872,21 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         } catch (DockerException e) {
             LOG.warnv("Failed to read labels of volume ''{0}'': {1}", name, e.getMessage());
             return Optional.empty();
+        }
+    }
+
+    /**
+     * The labels on a named volume, none when it does not exist. Throws when the runtime does not say, so that a caller
+     * which would remove the volume keeps it.
+     */
+    public Map<String, String> volumeLabelsStrict(String name) {
+        try {
+            Map<String, String> labels = dockerClient.inspectVolumeCmd(name).exec().getLabels();
+            return labels == null ? Map.of() : labels;
+        } catch (NotFoundException missing) {
+            return Map.of();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("Failed to read the labels of volume " + name + "; it is kept", e);
         }
     }
 

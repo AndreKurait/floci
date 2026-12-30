@@ -87,6 +87,14 @@ class CognitoIdentityUserPoolSignInIntegrationTest {
                     assertEquals("arn:aws:sts::" + ACCOUNT + ":assumed-role/" + name + "/CognitoIdentityCredentials",
                             session.getCallerIdentity().arn());
                 }
+                String token = browser.getOpenIdToken(r -> r.identityId(identity)
+                        .logins(Map.of(provider, alice.get("IdToken")))).token();
+                try (StsClient basicFlow = StsClient.builder().endpointOverride(endpoint).region(REGION)
+                        .credentialsProvider(AnonymousCredentialsProvider.create()).build()) {
+                    assertEquals("arn:aws:sts::" + ACCOUNT + ":assumed-role/" + name + "/basic",
+                            basicFlow.assumeRoleWithWebIdentity(r -> r.roleArn(role).roleSessionName("basic")
+                                    .webIdentityToken(token)).assumedRoleUser().arn());
+                }
                 assertRefused("Logins don't match. Please include at least one valid login for this identity or"
                         + " identity pool.", browser, identity, provider, bob.get("IdToken"));
                 assertRefused("Invalid login token. Missing a required claim: aud", browser, identity, provider,
@@ -180,7 +188,7 @@ class CognitoIdentityUserPoolSignInIntegrationTest {
                                           String token) {
         NotAuthorizedException refused = assertThrows(NotAuthorizedException.class, () -> browser
                 .getId(r -> r.identityPoolId(identityPool).logins(Map.of(provider, token))));
-        assertEquals("Invalid login token. Couldn't verify signed token.", refused.awsErrorDetails().errorMessage());
+        assertEquals("Invalid login token. Token signature invalid.", refused.awsErrorDetails().errorMessage());
     }
 
     private static void assertRefused(String message, CognitoIdentityClient browser, String identity, String provider,

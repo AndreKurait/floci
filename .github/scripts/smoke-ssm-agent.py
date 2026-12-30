@@ -242,6 +242,8 @@ class Smoke:
             "--mount", f"type=bind,source={self.work / 'catalog.json'},target=/catalog.json,readonly",
             *[part for key, value in settings.items() for part in ("--env", key + "=" + value)],
             self.image,
+            # On a runner the first start after the pulls has taken longer than the default.
+            timeout=120,
         )
         self.created["server"] = True
         def healthy():
@@ -264,6 +266,7 @@ class Smoke:
             "--mount", f"type=bind,source={ca},target=/floci-root-ca.crt,readonly",
             "--entrypoint", "/bin/sh", AWS_CLI_IMAGE,
             "-ec", "exec sleep 2147483647",
+            timeout=120,
         )
         self.record["aws_cli_version"] = docker("exec", self.cli, "aws", "--version").stdout.strip()
 

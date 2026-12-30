@@ -120,6 +120,29 @@ class LambdaLayerCodePathIsolationTest {
         assertEqualsContent(accountB.getCodeLocalPath(), "B");
     }
 
+    // Catches: a run in memory that writes over, or deletes, the content of the layer versions another run kept. It can
+    // have their records too, as seeds.
+    @Test
+    void aRunInMemoryLeavesTheContentAnotherRunKept(@TempDir Path baseDir) throws Exception {
+        LambdaLayerStore store = new LambdaLayerStore(AccountAwareStorageBackend.inMemory("111111111111"));
+        LambdaLayerVersion kept = publish(serviceFor(baseDir, "111111111111", store), "kept");
+        EmulatorConfig config = config(baseDir);
+        when(config.storage().mode()).thenReturn("memory");
+
+        LambdaLayerService fresh = serviceFor(config, "111111111111",
+                new LambdaLayerStore(AccountAwareStorageBackend.inMemory("111111111111")));
+        LambdaLayerVersion own = publish(fresh, "memory");
+        assertEqualsContent(own.getCodeLocalPath(), "memory");
+        fresh.deleteLayerVersion("us-east-1", LAYER_NAME, own.getVersion());
+        fresh.purgeAccount("111111111111");
+        serviceFor(config, "111111111111", store)
+                .deleteLayerVersion("us-east-1", LAYER_NAME, kept.getVersion());
+
+        assertEquals(kept.getVersion(), own.getVersion());
+        assertFalse(Files.exists(Path.of(own.getCodeLocalPath())));
+        assertEqualsContent(kept.getCodeLocalPath(), "kept");
+    }
+
     @Test
     void restartedServiceUsesThePersistedCodePath(@TempDir Path baseDir) throws Exception {
         LambdaLayerStore store = new LambdaLayerStore(AccountAwareStorageBackend.inMemory("111111111111"));
@@ -296,10 +319,25 @@ class LambdaLayerCodePathIsolationTest {
     private static LambdaLayerService serviceFor(Path baseDir, String account, LambdaLayerStore store,
                                                  LambdaFunctionStore functions, S3Service s3Service,
                                                  IamEnforcementFilter enforcement) {
+        return serviceFor(config(baseDir), account, store, functions, s3Service, enforcement);
+    }
+
+    private static LambdaLayerService serviceFor(EmulatorConfig config, String account, LambdaLayerStore store) {
+        return serviceFor(config, account, store, new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>()),
+                null, null);
+    }
+
+    private static EmulatorConfig config(Path baseDir) {
         EmulatorConfig config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
         when(config.services().lambda().codePath()).thenReturn(baseDir.toString());
         when(config.services().lambda().zipMaxEntries()).thenReturn(100_000);
         when(config.services().lambda().executor()).thenReturn("docker");
+        return config;
+    }
+
+    private static LambdaLayerService serviceFor(EmulatorConfig config, String account, LambdaLayerStore store,
+                                                 LambdaFunctionStore functions, S3Service s3Service,
+                                                 IamEnforcementFilter enforcement) {
         RegionResolver regions = new RegionResolver("us-east-1", account);
         return new LambdaLayerService(store, functions, new ZipExtractor(), config, regions, s3Service,
                 new LambdaPackageAccess(enforcement, null, mock(IamConditionContextResolver.class), s3Service, regions));

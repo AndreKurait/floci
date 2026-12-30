@@ -4,6 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.docker.OwnMounts;
+import io.floci.aws.core.storage.MemoryRunDirectory;
+import io.floci.core.storage.StorageSettings;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -95,11 +97,13 @@ public class CodeStore implements AccountPurgeable {
     /** How long ago somebody last began a package that is not whole before nobody is at it any more. */
     private static final Duration ABANDONED = Duration.ofHours(1);
 
-    private final Path baseDir;
+    private final Path codePath;
+    /** Whether the functions' records are in memory, so that their code does not go to what another run kept. */
+    private final boolean inMemory;
     /**
      * Where each account's packages stay, named by their digest, also when nobody has them any more. Null when each
      * deployment unpacks its package into a directory of its own, which goes with the last function that has it. Several
-     * running Flocis can have the same directory here, which none can for {@link #baseDir}.
+     * running Flocis can have the same directory here, which none can for {@link #baseDir()}.
      */
     private final Path keptDir;
     private final OwnMounts mounts;
@@ -118,7 +122,13 @@ public class CodeStore implements AccountPurgeable {
     @Inject
     public CodeStore(EmulatorConfig config, OwnMounts mounts) {
         this(Path.of(config.services().lambda().codePath()),
-                config.services().lambda().packagesPath().map(Path::of).orElse(null), mounts);
+                config.services().lambda().packagesPath().map(Path::of).orElse(null), mounts, inMemory(config));
+    }
+
+    /** Whether the records of functions and layers are in memory. */
+    public static boolean inMemory(EmulatorConfig config) {
+        return StorageSettings.MEMORY.equals(config.storage().services().lambda().mode()
+                .orElseGet(() -> config.storage().mode()));
     }
 
     public CodeStore(Path baseDir) {
@@ -126,9 +136,18 @@ public class CodeStore implements AccountPurgeable {
     }
 
     public CodeStore(Path baseDir, Path keptDir, OwnMounts mounts) {
-        this.baseDir = baseDir;
+        this(baseDir, keptDir, mounts, false);
+    }
+
+    CodeStore(Path codePath, Path keptDir, OwnMounts mounts, boolean inMemory) {
+        this.codePath = codePath;
+        this.inMemory = inMemory;
         this.keptDir = keptDir == null ? null : keptDir.toAbsolutePath().normalize();
         this.mounts = mounts;
+    }
+
+    private Path baseDir() {
+        return MemoryRunDirectory.of(codePath, inMemory);
     }
 
     /**
@@ -137,6 +156,14 @@ public class CodeStore implements AccountPurgeable {
      * may be the only one its function has ({@link ZipExtractor#install}).
      */
     void deleteUnfinished(@Observes @Priority(Interceptor.Priority.PLATFORM_BEFORE) StartupEvent ignored) {
+        MemoryRunDirectory.existing(codePath, inMemory).ifPresent(this::deleteUnfinished);
+        if (keptDir != null) {
+            FileTime abandoned = FileTime.from(Instant.now().minus(ABANDONED));
+            entries(keptDir).forEach(account -> deleteStaged(account, path -> changedBefore(path, abandoned)));
+        }
+    }
+
+    private void deleteUnfinished(Path baseDir) {
         for (Path account : entries(baseDir)) {
             deleteStaged(account.resolve(PACKAGES_DIR));
             for (Path region : entries(account.resolve(REGIONS_DIR))) {
@@ -144,10 +171,6 @@ public class CodeStore implements AccountPurgeable {
                 entries(region).stream().filter(path -> path.toString().endsWith(VERSIONS_DIR_SUFFIX))
                         .forEach(this::deleteStaged);
             }
-        }
-        if (keptDir != null) {
-            FileTime abandoned = FileTime.from(Instant.now().minus(ABANDONED));
-            entries(keptDir).forEach(account -> deleteStaged(account, path -> changedBefore(path, abandoned)));
         }
         Path layers = baseDir.resolve(LAYERS_DIR);
         deleteStaged(layers);
@@ -182,7 +205,7 @@ public class CodeStore implements AccountPurgeable {
     }
 
     public Path getCodePath(String accountId, String region, String functionName) {
-        return baseDir.resolve(sanitizeName(accountId))
+        return baseDir().resolve(sanitizeName(accountId))
                 .resolve(REGIONS_DIR)
                 .resolve(sanitizeName(region))
                 .resolve(sanitizeName(functionName));
@@ -194,7 +217,7 @@ public class CodeStore implements AccountPurgeable {
      * directory left behind by a function created before that migration.
      */
     public Path getLegacyCodePath(String functionName) {
-        return baseDir.resolve(sanitizeName(functionName));
+        return baseDir().resolve(sanitizeName(functionName));
     }
 
     /**
@@ -215,7 +238,7 @@ public class CodeStore implements AccountPurgeable {
      * silently corrupts the other.
      */
     public Path getVersionsPath(String accountId, String region, String functionName) {
-        return baseDir.resolve(sanitizeName(accountId))
+        return baseDir().resolve(sanitizeName(accountId))
                 .resolve(REGIONS_DIR)
                 .resolve(sanitizeName(region))
                 .resolve(sanitizeName(functionName) + VERSIONS_DIR_SUFFIX);
@@ -393,7 +416,7 @@ public class CodeStore implements AccountPurgeable {
 
     /** Where the packages of the account are that {@code codePath} belongs to. */
     private Path packagesOf(Path codePath) {
-        Path base = baseDir.toAbsolutePath().normalize();
+        Path base = baseDir().toAbsolutePath().normalize();
         Path account = base.relativize(codePath).getName(0);
         return keptDir == null ? base.resolve(account).resolve(PACKAGES_DIR) : keptDir.resolve(account);
     }
@@ -519,7 +542,8 @@ public class CodeStore implements AccountPurgeable {
         }
         deleteDirectory(target, functionName);
         try {
-            FileTrees.copy(source, target);
+            // A link into the packages of another run is followed, as only its own are shared.
+            FileTrees.copy(source.toRealPath(), target);
         } catch (IOException e) {
             deleteDirectory(target, functionName);
             throw e;
@@ -563,7 +587,7 @@ public class CodeStore implements AccountPurgeable {
     /** Deletes the code of every function and version of the account, also what no record leads to any more. */
     @Override
     public void purgeAccount(String accountId) {
-        Path account = baseDir.toAbsolutePath().normalize().resolve(sanitizeName(accountId));
+        Path account = baseDir().toAbsolutePath().normalize().resolve(sanitizeName(accountId));
         synchronized (users) {
             users.keySet().removeIf(directory -> directory.startsWith(account));
             countedAccounts.remove(account);
@@ -609,7 +633,7 @@ public class CodeStore implements AccountPurgeable {
      * Replaces disallowed characters, then collapses any segment that consists entirely of dots
      * ({@code "."}, {@code ".."}, ...) to a safe placeholder: dots alone survive the character
      * replacement above but are special path segments that {@link Path#resolve} would otherwise
-     * follow outside {@link #baseDir}.
+     * follow outside {@link #baseDir()}.
      */
     private String sanitizeName(String name) {
         String sanitized = name.replaceAll("[^a-zA-Z0-9_\\-.]", "_");

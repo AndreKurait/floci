@@ -1777,7 +1777,6 @@ class CodePipelineServiceTest {
         CountDownLatch approvalPolling = new CountDownLatch(1);
         CountDownLatch stopPublished = new CountDownLatch(1);
         CountDownLatch releaseStop = new CountDownLatch(1);
-        AtomicReference<Thread> requester = new AtomicReference<>();
         AtomicReference<Thread> worker = new AtomicReference<>();
         try (ExecutorService requests = Executors.newSingleThreadExecutor()) {
             createExternalActionPipeline(service, pipeline, """
@@ -1787,15 +1786,11 @@ class CodePipelineServiceTest {
             CodePipelineExecution execution = spy(waitingExecution(storage, pipeline, executionId, 1, null));
             doAnswer(invocation -> {
                 boolean requested = (boolean) invocation.callRealMethod();
-                if (requested && Thread.currentThread() != requester.get()) {
-                    worker.compareAndSet(null, Thread.currentThread());
-                } else if (!requested && approvalPolling.getCount() > 0) {
+                if (!requested && approvalPolling.getCount() > 0) {
                     synchronized (execution) {
                         if (execution.getActionExecutions().stream().anyMatch(action -> action.getToken() != null)) {
-                            // The polling thread is the approval worker. An abandoning stop marks the action
-                            // abandoned before it publishes the stop flag, so the worker can leave its loop on that
-                            // status and block on the monitor without ever reading the flag as true.
-                            worker.compareAndSet(null, Thread.currentThread());
+                            // Taken here: a stop that abandons the action ends the polling before the worker sees it.
+                            worker.set(Thread.currentThread());
                             approvalPolling.countDown();
                         }
                     }
@@ -1815,15 +1810,11 @@ class CodePipelineServiceTest {
             assertTrue(approvalPolling.await(5, TimeUnit.SECONDS),
                     "Approval worker must enter polling before stop holds the execution monitor");
             Future<?> stopped = requests.submit(() -> {
-                requester.set(Thread.currentThread());
                 stopExecution(service, pipeline, executionId, abandon);
                 return null;
             });
             try {
                 assertTrue(stopPublished.await(5, TimeUnit.SECONDS));
-                // The worker polls every 100 ms; a loaded runner can leave it unscheduled for seconds, and the stop
-                // request waits on releaseStop for longer than that.
-                await().atMost(Duration.ofSeconds(10)).until(() -> worker.get() != null);
                 ThreadStates.awaitBlockedOrDone(worker.get());
             } finally {
                 releaseStop.countDown();

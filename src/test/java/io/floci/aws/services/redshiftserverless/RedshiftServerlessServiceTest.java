@@ -23,6 +23,8 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
@@ -80,6 +82,7 @@ class RedshiftServerlessServiceTest {
     private AccountAwareStorageBackend<RedshiftServerlessSnapshot> snapshotStore;
     private RedshiftServerlessEndpoints endpoints;
     private RedshiftServerlessRuntime runtime;
+    private EmulatorConfig config;
     private int nextPort;
     private StorageFactory storageFactory;
 
@@ -134,7 +137,7 @@ class RedshiftServerlessServiceTest {
         when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
                 any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
                 .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
-        EmulatorConfig config = mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        config = mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(dumpDir.toString());
         service = new RedshiftServerlessService(storageFactory, regionResolver, endpoints, runtime, config);
     }
@@ -1129,6 +1132,20 @@ class RedshiftServerlessServiceTest {
         assertNull(service.getWorkgroup("rec-bad-wg", REGION).getRuntimeHost());
         assertEquals(0, service.getWorkgroup("rec-bad-wg", REGION).getRuntimePort());
         assertEquals("AVAILABLE", service.getWorkgroup("rec-bad-wg", REGION).getStatus());
+    }
+
+    // Catches: a run in memory that removes the container of a workgroup it knows from a seed file, or a persistent one
+    // that keeps the container of a workgroup it deletes.
+    @ParameterizedTest
+    @ValueSource(strings = {"memory", "persistent"})
+    void onlyARunInMemoryNamesTheWorkgroupsItStartedWith(String mode) {
+        create("seed-ns");
+        createWorkgroup("seed-wg", "seed-ns");
+        when(config.storage().mode()).thenReturn(mode);
+
+        service.onStart(null);
+
+        verify(runtime, times("memory".equals(mode) ? 1 : 0)).seeded(ACCOUNT_ID, REGION, "seed-wg");
     }
 
     @Test

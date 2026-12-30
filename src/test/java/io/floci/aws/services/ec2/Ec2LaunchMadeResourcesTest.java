@@ -541,6 +541,50 @@ class Ec2LaunchMadeResourcesTest {
         assertEquals(List.of(), reader.used("ec2:CreateFleet", "volume", Map.of("ImageId", IMAGE), REGION));
     }
 
+    /**
+     * A launch naming no subnet uses the one it is placed in: its zone's, else the first zone's default subnet, else
+     * that of the interface it is placed on. One its request or its template names is read from there, and a launch
+     * placed in none is refused, using none.
+     */
+    @Test
+    void aLaunchNamingNoSubnetUsesTheOneItIsPlacedIn() {
+        String first = Ec2Service.defaultSubnetId(REGION, "a", ACCOUNT);
+        // A region not given its defaults yet: the subnet the launch gives it first.
+        assertEquals(List.of(new StoredResourceArns.Used(first)), subnets(Map.of("ImageId", IMAGE)));
+        assertTrue(rawVpcs.keys().isEmpty() && rawSubnets.keys().isEmpty());
+
+        service.ensureDefaultResources(REGION);
+        Vpc other = service.createVpc(REGION, "10.20.0.0/16", false);
+        String own = service.createSubnet(REGION, other.getVpcId(), "10.20.1.0/24", REGION + "b").getSubnetId();
+        String existing = service.createNetworkInterface(REGION, own, null, null, null, List.of(), List.of())
+                .getNetworkInterfaceId();
+        assertEquals(List.of(new StoredResourceArns.Used(first)), subnets(Map.of("ImageId", IMAGE)));
+        assertEquals(List.of(new StoredResourceArns.Used(Ec2Service.defaultSubnetId(REGION, "b", ACCOUNT))),
+                subnets(Map.of("ImageId", IMAGE, "Placement.AvailabilityZone", REGION + "b")));
+        assertEquals(List.of(new StoredResourceArns.Used(own)),
+                subnets(Map.of("ImageId", IMAGE, "NetworkInterface.1.NetworkInterfaceId", existing)));
+
+        LaunchTemplateData data = new LaunchTemplateData();
+        data.setImageId(IMAGE);
+        LaunchTemplateData.NetworkInterface placed = new LaunchTemplateData.NetworkInterface();
+        placed.setDeviceIndex(0);
+        placed.setSubnetId(own);
+        data.setNetworkInterfaces(List.of(placed));
+        String template = service.createLaunchTemplate(REGION, "placed", data, List.of()).getLaunchTemplateId();
+        for (Map<String, String> none : List.of(Map.of("ImageId", IMAGE, "SubnetId", own),
+                Map.of("ImageId", IMAGE, "NetworkInterface.1.SubnetId", own),
+                Map.of("LaunchTemplate.LaunchTemplateId", template),
+                Map.of("ImageId", IMAGE, "Placement.AvailabilityZone", REGION + "z"),
+                Map.of("ImageId", IMAGE, "NetworkInterface.1.NetworkInterfaceId", "eni-0none"))) {
+            assertEquals(List.of(), subnets(none), String.valueOf(none));
+        }
+        assertEquals(List.of(), reader.used("ec2:CreateFleet", "subnet", Map.of("ImageId", IMAGE), REGION));
+    }
+
+    private List<StoredResourceArns.Used> subnets(Map<String, String> request) {
+        return reader.used("ec2:RunInstances", "subnet", request, REGION);
+    }
+
     private static List<String> interfacePlacement(JsonNode made) {
         return texts(made, "SubnetId", "VpcId", "AvailabilityZone");
     }

@@ -29,11 +29,11 @@ enhanced and classic credential flows backed by real IAM role sessions.
 | `DescribeIdentity` | Read an identity: its dates and the providers it has a login of |
 | `ListIdentities` | Page through the identities of a pool, newest first, optionally without the disabled ones |
 | `DeleteIdentities` | Delete up to 60 identities and their logins |
-| `GetOpenIdToken` | Issue a signed guest token for an enabled classic flow |
 | `LookupDeveloperIdentity` | Page through the developer users of an identity, or find the identity of one |
 | `MergeDeveloperIdentities` | Move the logins of one developer user's identity to another's and disable it |
 | `UnlinkDeveloperIdentity` | Unlink a developer user from its identity |
 | `UnlinkIdentity` | Unlink the logins of public providers from an identity |
+| `GetOpenIdToken` | Issue a 10-minute OpenID token to a guest, or to a member that presents one of its logins |
 | `GetOpenIdTokenForDeveloperIdentity` | Link developer users and issue a signed identity token |
 | `GetCredentialsForIdentity` | Exchange a guest identity or signed developer token for a scoped role session |
 <!-- floci:actions:end -->
@@ -78,8 +78,8 @@ sessions with expiration, session-token authentication, role policies, and Cogni
 context. Enhanced guest permissions are restricted to the combined documented inline and
 managed guest policy allow sets, intersected with role permissions. Enhanced sessions cannot
 call identity-pool or Cognito Sync APIs. Classic sessions retain role grants and any requested
-inline session-policy restriction. A token of `GetOpenIdToken` requires a pool with
-`AllowClassicFlow` enabled, a previously issued one too; a token of
+inline session-policy restriction. A token of `GetOpenIdToken` requires a pool that does not set
+`AllowClassicFlow` to false, a previously issued one too; a token of
 `GetOpenIdTokenForDeveloperIdentity` is taken by `AssumeRoleWithWebIdentity` without it, as on AWS.
 STS answers a refusal in the words it has for every web identity token.
 
@@ -105,6 +105,16 @@ the `(DeveloperProviderName, developerUserIdentifier)` pair (or reuses an explic
 parties can fetch the AWS-shaped OIDC discovery document and public signing keys from
 `/.well-known/openid-configuration` and `/.well-known/jwks_uri`.
 
+`GetOpenIdToken` is the basic (classic) flow. It returns a 10-minute token of the same kind, `amr` saying whether
+the caller signed in and with which providers, and needs no AWS credentials. A guest gets one by its id alone, and a
+member has to present one of its logins, with the same token checks as `GetId`. A login no identity holds is linked to
+the identity. A guest presented with another identity's login is taken over by that identity, whose id is returned,
+and a member takes over the identities that hold the other logins presented with its own. As on AWS, the call is
+refused with `InvalidParameterException` in a pool with `AllowClassicFlow` set to false or with role mappings; a pool
+that leaves `AllowClassicFlow` out allows it. A pool that an earlier version created without `AllowClassicFlow` has
+false stored and needs an `UpdateIdentityPool`. It is refused with `InvalidIdentityPoolConfigurationException`, which
+AWS does not do, in a pool with principal tag attribute mappings.
+
 `GetId` returns the identity the logins resolve to, linking any login presented with it
 that no identity holds yet, or mints a `{region}:{uuid}` identity holding them all. With no
 login it mints a new unauthenticated identity on every call, and only in a pool with
@@ -127,7 +137,8 @@ AWS makes those token checks whatever `ServerSideTokenCheck` says. A user pool p
 with it set also asks the user pool about the token on every call, and a token whose user has
 been signed out globally since it was issued, or disabled, or deleted, is refused with
 `NotAuthorizedException` (`Token is inactive`). The keys of an OpenID Connect provider are on
-that provider's servers, which Floci does not ask, so its tokens' signatures go unchecked.
+that provider's servers, which Floci does not ask, so its tokens' signatures go unchecked. A login
+of a social provider in `SupportedLoginProviders` is not checked at all.
 
 A user pool's login may be keyed by the provider name AWS documents,
 `cognito-idp.<region>.amazonaws.com/<user pool id>`, or by the `iss` of a Floci token without
@@ -189,18 +200,17 @@ loses its last developer user and still has a login of another provider stays in
 A developer token names its user in `amr`. `GetCredentialsForIdentity` takes it only while the
 identity has that user, `AssumeRoleWithWebIdentity` until the token ends.
 
-The discovery endpoint publishes public signing keys for both guest and developer token
-formats. Developer `PrincipalTags` remain signed claims and become session tags only after
+The discovery endpoint publishes the public half of the one key that signs a pool's tokens. Developer `PrincipalTags` remain signed claims and become session tags only after
 normal STS tag validation and a matching `sts:TagSession` grant in the role trust policy.
 Tag conditions are evaluated before a session is registered.
 
 ## Limitations
 
-`GetOpenIdToken` supports guests without `Logins`. The enhanced flow, `GetCredentialsForIdentity`,
-accepts the logins of user pools and locally signed developer identity tokens. An identity returned for another external
-provider by `GetId` does not by itself authorize credential issuance: the credentials of these
-providers are not accepted by the enhanced flow. The external-provider signature and opaque-token
-limitations described above still apply to `GetId` resolution.
+`GetOpenIdToken` accepts the logins of user pools, and the enhanced flow, `GetCredentialsForIdentity`,
+these and locally signed developer identity tokens. An identity returned for another external
+provider by `GetId` does not by itself authorize credential issuance: Floci cannot check the tokens of
+these providers, so neither flow accepts them (`NotAuthorizedException`). The external-provider signature
+and opaque-token limitations described above still apply to `GetId` resolution.
 
 Credential requests with active role mappings, principal-tag attribute mappings, or
 `CustomRoleArn` are refused instead of silently selecting a default role. These attribute

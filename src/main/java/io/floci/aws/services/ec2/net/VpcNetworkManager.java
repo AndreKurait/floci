@@ -147,6 +147,9 @@ public class VpcNetworkManager implements AccountPurgeable {
     private final AtomicBoolean warnedPrefixClamp =
             new AtomicBoolean();
 
+    /** The instances that seed files name ({@link #seeded}). */
+    private volatile Set<String> seededInstances = Set.of();
+
     /** Runs the retries of a network removal that Docker refused, each NETWORK_REMOVAL_RETRY_DELAY after the last. */
     private final ScheduledExecutorService retries;
 
@@ -1734,6 +1737,13 @@ public class VpcNetworkManager implements AccountPurgeable {
                     attachCurrentContainer(vpc, existing);
                     return vpc.networkName;
                 }
+                if (holdsInstanceOfAnotherState(existing.getId())) {
+                    LOG.warnv("Docker network {0} for VPC {1} has the range {2}, not {3}, and a container that another "
+                                    + "state directory keeps, so it is left alone. Instances in this VPC stay on the "
+                                    + "shared bridge. Give this Floci another port or floci.docker.resource-namespace.",
+                            vpc.networkName, vpc.vpcId, actual, vpc.effective);
+                    return null;
+                }
                 // A leftover under this VPC's own name, routing a range this VPC does not plan
                 // from. Adopting it would hand out addresses from vpc.effective on a bridge that
                 // routes something else: the exact quiet lie this class exists to remove.
@@ -1979,6 +1989,11 @@ public class VpcNetworkManager implements AccountPurgeable {
 
     // ─── Teardown ────────────────────────────────────────────────────────────
 
+    /** Names the instances that seed files name, whose guests stay for a later start on these with their networks. */
+    public void seeded(Set<String> instanceIds) {
+        seededInstances = Set.copyOf(instanceIds);
+    }
+
     /**
      * Removes this deployment's networks before reset discards their records.
      * The caller must first stop guest admission and finish guest teardown.
@@ -1988,7 +2003,7 @@ public class VpcNetworkManager implements AccountPurgeable {
             for (Network network : networksToReset()) {
                 Map<String, String> labels = network.getLabels() == null ? Map.of() : network.getLabels();
                 if (!ALIASES.consistent(network.getName(), labels) || !ownedByThisDeployment(labels)
-                        || holdsInstanceOfAnotherState(network)) {
+                        || holdsInstanceOfAnotherState(network.getId())) {
                     continue;
                 }
                 disconnectAll(network);
@@ -2148,7 +2163,8 @@ public class VpcNetworkManager implements AccountPurgeable {
 
     /**
      * Removes the network {@code name}, which Docker knows by {@code network} too: its id, or the same name. Throws
-     * when Docker refuses, as it does while a container is on it.
+     * when Docker refuses, as it does while a running container is on it. The network of the default VPC has the same
+     * name for every state directory, and stays while another one keeps an instance on it.
      */
     private void removeNetwork(String network, String name, String flociContainerId) {
         if (flociContainerId != null && disconnect(network, flociContainerId) == Disconnect.DISCONNECTED
@@ -2160,6 +2176,10 @@ public class VpcNetworkManager implements AccountPurgeable {
             disconnect(network, router);
         }
         try {
+            if (holdsInstanceOfAnotherState(network)) {
+                DockerNetworkSubnets.PROCESS.unregisterOwned(name);
+                return;
+            }
             dockerClient.removeNetworkCmd(network).exec();
             LOG.infov("Removed Docker network {0}", name);
         } catch (NotFoundException alreadyGone) {
@@ -2287,7 +2307,7 @@ public class VpcNetworkManager implements AccountPurgeable {
                             new VpcNetworkOwner(accountId, region, vpcId), BridgeGatewayRelay.subnetsOfCreated(network));
                     continue;
                 }
-                if (!reap || holdsInstanceOfAnotherState(network)) {
+                if (!reap || holdsInstanceOfAnotherState(network.getId())) {
                     continue;
                 }
                 disconnectAll(network);
@@ -2323,27 +2343,36 @@ public class VpcNetworkManager implements AccountPurgeable {
 
     /**
      * Whether a container is on the network, running or not, that {@link FlociOwnership#keptByAnotherState another
-     * state directory keeps}, such as a stopped instance: Docker does not start a container again whose network is
-     * gone. Without one the network goes, as the other Floci makes it again when it needs it, and its range is free.
+     * state directory keeps}, such as a stopped instance, or one of a {@link #seeded} instance: Docker does not start a
+     * container again whose network is gone. Without one the network goes, as the other Floci makes it again when it
+     * needs it, and its range is free.
      */
-    private boolean holdsInstanceOfAnotherState(Network network) {
-        return dockerClient.listContainersCmd().withShowAll(true).withNetworkFilter(List.of(network.getId())).exec()
-                .stream().anyMatch(container -> FlociOwnership.keptByAnotherState(config, container.getLabels()));
+    private boolean holdsInstanceOfAnotherState(String network) {
+        return dockerClient.listContainersCmd().withShowAll(true).withNetworkFilter(List.of(network)).exec()
+                .stream().anyMatch(container -> isSeeded(container.getLabels())
+                        || FlociOwnership.keptByAnotherState(config, container.getLabels()));
+    }
+
+    private boolean isSeeded(Map<String, String> labels) {
+        String instanceId = labels == null ? null : labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL);
+        return instanceId != null && seededInstances.contains(instanceId);
     }
 
     /**
      * The addresses on the network {@code networkName} of the containers there that were created on another state
-     * directory, none when there is no such network or Docker can't say. The default VPC's network has one name for
-     * every state directory, so this Floci's instances join it beside them. Docker refuses an address that a running
-     * container has, such as a stopped instance's network helper, and starts no container whose address another one has
-     * by then. That one the network's own inspection leaves out while it is stopped, so the containers are asked.
+     * directory or are a {@link #seeded} instance's, none when there is no such network or Docker can't say. The default
+     * VPC's network has one name for every state directory, so this Floci's instances join it beside them. Docker refuses
+     * an address that a running container has, such as a stopped instance's network helper, and starts no container whose
+     * address another one has by then. That one the network's own inspection leaves out while it is stopped, so the
+     * containers are asked.
      */
     private Set<String> addressesOfOtherStates(String networkName) {
         Set<String> addresses = new HashSet<>();
         try {
             for (Container container : dockerClient.listContainersCmd().withShowAll(true)
                     .withNetworkFilter(List.of(networkName)).exec()) {
-                if (!FlociOwnership.ofAnotherState(config, container.getLabels())) {
+                if (!isSeeded(container.getLabels())
+                        && !FlociOwnership.ofAnotherState(config, container.getLabels())) {
                     continue;
                 }
                 ContainerNetworkSettings settings = container.getNetworkSettings();

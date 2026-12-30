@@ -129,7 +129,6 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
             String name = containerName(config, endpoint.accountId, endpoint.region, endpoint.endpointName);
             LaunchedContainerAwsEnv.warnRoleNotVended(LaunchedContainerAwsEnv.iamEnforced(config), "SageMaker",
                     "endpoint " + endpoint.endpointName, model.executionRoleArn);
-            lifecycleManager.removeIfExists(name);
             ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                     .withName(name)
                     .withEnv(environment(endpoint.region, map(c.get("Environment"))))
@@ -143,6 +142,8 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
                             securityGroupIds(model.vpcConfig));
             applyEntrypoint(builder, c, "serve");
             ContainerSpec spec = builder.build();
+            // A leftover of this Floci goes. A name held by anything else fails the start, and the container is kept.
+            ContainerStorageHelper.removeStaleDatalessContainerStrict(config, lifecycleManager, name);
             containerId = createContainer(endpoint, model, spec);
             requireNotPurged(endpoint);
             String modelDataUrl = string(c.get("ModelDataUrl"));
@@ -233,7 +234,8 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
 
     /**
      * Stops and removes the endpoint's container: the one its record names, else the one a start of this process
-     * brought up, else any container of the endpoint's name, which a crash can leave behind with no record of it.
+     * brought up, else one this Floci created under the endpoint's name, which a crash can leave behind with no record
+     * of it.
      */
     public void stopEndpoint(EndpointResource endpoint) {
         String tracked = containers.remove(identity(endpoint));
@@ -241,8 +243,13 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
         if (containerId != null) {
             lifecycleManager.stopAndRemove(containerId, null);
         } else {
-            lifecycleManager.removeIfExists(containerName(config, endpoint.accountId, endpoint.region,
-                    endpoint.endpointName));
+            String name = containerName(config, endpoint.accountId, endpoint.region, endpoint.endpointName);
+            try {
+                ContainerStorageHelper.ownExactNameContainerId(config, lifecycleManager, name)
+                        .ifPresent(lifecycleManager::removeIfExists);
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not look for a container left under {0}: {1}", name, e.getMessage());
+            }
         }
     }
 

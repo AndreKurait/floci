@@ -304,6 +304,26 @@ class Ec2ShutdownTest {
         order.verify(volumeManager).stored(argThat(ids -> atTheReset.equals(Set.copyOf(ids))), eq(List.of()));
     }
 
+    /** What EC2 has in memory before it serves a request came from seed files, and only that is reported. */
+    @ParameterizedTest
+    @ValueSource(strings = {"memory", "persistent"})
+    void aStartReportsWhatSeedFilesName(String mode) throws Exception {
+        seed(config(dir, false, true), OTHER_ACCOUNT, instanceWithLocalDisk());
+        Ec2ContainerManager containers = mock(Ec2ContainerManager.class);
+        Ec2VolumeBlockDeviceManager volumeManager = mock(Ec2VolumeBlockDeviceManager.class);
+        Ec2Service service = service(true, containers, volumeManager, mode);
+
+        service.restoreMetadataRegistrations();
+        service.createVolume(REGION, REGION + "a", "gp3", 1, false, 0, null, null, List.of());
+
+        int reports = "memory".equals(mode) ? 1 : 0;
+        verify(containers, times(reports)).seeded(
+                Map.of("i-node", "c-node", "i-plain", "c-plain", "i-0123456789abcdef2", "c-disk"), Set.of());
+        verify(volumeManager, times(reports)).seeded(argThat(ids -> Set.of("vol-node", "vol-plain", "vol-root",
+                "vol-0123456789abcdef2").equals(Set.copyOf(ids))), eq(List.of()));
+        verify(volumeManager, times(reports)).seeded(any(), any());
+    }
+
     /** A reset or nuke releases every loop device, so EC2 reports nothing for it to keep. */
     @Test
     void aResetReportsNoVolumesToKeep() throws Exception {

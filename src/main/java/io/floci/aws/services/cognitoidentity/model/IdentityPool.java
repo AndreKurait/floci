@@ -1,5 +1,6 @@
 package io.floci.aws.services.cognitoidentity.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
 
@@ -23,7 +24,9 @@ public class IdentityPool {
     private String identityPoolId;
     private String identityPoolName;
     private boolean allowUnauthenticatedIdentities;
-    private boolean allowClassicFlow;
+    // Null when the request left it out, which allows the flow and is not reported.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean allowClassicFlow;
     private Map<String, String> supportedLoginProviders = new LinkedHashMap<>();
     private String developerProviderName;
     private List<String> openIdConnectProviderArns = new ArrayList<>();
@@ -67,11 +70,16 @@ public class IdentityPool {
         this.allowUnauthenticatedIdentities = allowUnauthenticatedIdentities;
     }
 
-    public boolean isAllowClassicFlow() {
+    public Boolean getAllowClassicFlow() {
         return allowClassicFlow;
     }
 
-    public void setAllowClassicFlow(boolean allowClassicFlow) {
+    /** Whether {@code GetOpenIdToken} serves the pool: only one that turned the basic (classic) flow off refuses. */
+    public boolean allowsClassicFlow() {
+        return !Boolean.FALSE.equals(allowClassicFlow);
+    }
+
+    public void setAllowClassicFlow(Boolean allowClassicFlow) {
         this.allowClassicFlow = allowClassicFlow;
     }
 

@@ -12,6 +12,7 @@ import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.exception.InternalServerErrorException;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
@@ -39,10 +40,12 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+import org.mockito.stubbing.Answer;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -59,6 +62,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -67,6 +71,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -75,6 +80,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -486,6 +492,62 @@ class RedshiftContainerManagerTest {
         verify(ownLeftover).removeContainerCmd(SharedDaemon.HELD_ID);
     }
 
+    // Catches: a seeded container that is removed, a cluster's or a workgroup's; and one that this run made under the
+    // name after the seeded one had gone, and that is kept.
+    @ParameterizedTest
+    @ValueSource(strings = {"warehouse", "serverless_us-east-1_reports"})
+    void aSeededContainerIsKeptAndTheNextOneOfItsNameIsNot(String cluster) {
+        when(lifecycleManager.flociCreatedContainerId(anyString(), any())).thenReturn(Optional.of("seeded"));
+        when(lifecycleManager.adopt(eq("seeded"), any(), any())).thenReturn(
+                new ContainerInfo("seeded", Map.of(5432, new EndpointInfo("localhost", 6000))));
+        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.stopContainerCmd("seeded")).thenReturn(stop);
+        manager.seeded(ACCOUNT_ID, cluster);
+        manager.adoptOrStart(ACCOUNT_ID, cluster, "admin", "pass");
+
+        manager.stop(ACCOUNT_ID, cluster);
+
+        verify(stop).exec();
+        assertEquals(Set.of(), manager.clusterIdentifiers(ACCOUNT_ID));
+        ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
+        when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(
+                new ContainerInfo("made", Map.of(5432, new EndpointInfo("localhost", 5432))));
+        assertThrows(IllegalStateException.class, () -> manager.start(ACCOUNT_ID, cluster, "admin", "pass"));
+        manager.rollbackStartup(ACCOUNT_ID, cluster);
+        verify(lifecycleManager, never()).removeIfFlociCreatedExistsStrict(anyString(), anyBoolean(), any());
+
+        when(lifecycleManager.flociCreatedContainerId(anyString(), any())).thenReturn(Optional.empty());
+        manager.start(ACCOUNT_ID, cluster, "admin", "pass");
+        manager.stop(ACCOUNT_ID, cluster);
+
+        verify(lifecycleManager).removeIfExistsStrict("made", true);
+        verify(lifecycleManager, never()).removeIfExistsStrict("seeded", true);
+    }
+
+    // Catches: a seeded container that somebody has removed by hand, and that every delete and reset then asks for.
+    @Test
+    void aSeededContainerThatIsGoneIsNotHeldAnyMore() {
+        when(lifecycleManager.flociCreatedContainerId(anyString(), any())).thenReturn(Optional.of("seeded"));
+        when(lifecycleManager.adopt(eq("seeded"), any(), any())).thenReturn(
+                new ContainerInfo("seeded", Map.of(5432, new EndpointInfo("localhost", 6000))));
+        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.stopContainerCmd("seeded")).thenReturn(stop);
+        when(stop.exec()).thenThrow(new NotFoundException("No such container: seeded"));
+        manager.seeded(ACCOUNT_ID, "warehouse");
+        manager.adoptOrStart(ACCOUNT_ID, "warehouse", "admin", "pass");
+
+        manager.stop(ACCOUNT_ID, "warehouse");
+
+        assertEquals(Set.of(), manager.clusterIdentifiers(ACCOUNT_ID));
+        when(lifecycleManager.flociCreatedContainerId(anyString(), any())).thenReturn(Optional.empty());
+        ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
+        when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(
+                new ContainerInfo("made", Map.of(5432, new EndpointInfo("localhost", 5432))));
+        assertEquals("made", manager.start(ACCOUNT_ID, "warehouse", "admin", "pass").getContainerId());
+    }
+
     // Catches: a recovery whose look at the cluster's container fails, as while Docker is busy, and whose rollback
     // finds the container a moment later and removes it with the only copy of the data.
     @Test
@@ -874,6 +936,76 @@ class RedshiftContainerManagerTest {
         assertFalse(adoptable.getValue().test(Map.of("com.example.team", "payments")));
         assertFalse(adoptable.getValue().test(Map.of("io.floci.service", "rds", "io.floci.owner", owner)));
         assertFalse(adoptable.getValue().test(Map.of("io.floci.service", "redshift", "io.floci.owner", owner + "9")));
+    }
+
+    /** What Floci 2.2.0 to 2.5.0 gave a cluster's container: the default labels alone. */
+    private static final Map<String, String> LABELS_OF_2_5_0 = Map.of("floci", "true", "floci_emulator", "floci-aws");
+
+    /** What looks for the container of a cluster on record. */
+    private enum ByRecord {
+        RECOVERY(manager -> manager.adoptOrStart(ACCOUNT_ID, "test-cluster", "admin", "pass")),
+        RESUME(manager -> manager.resume(ACCOUNT_ID, "test-cluster", "admin", "dev")),
+        PAUSE(manager -> manager.pause(ACCOUNT_ID, "test-cluster")),
+        LOOK(manager -> manager.hasContainer(ACCOUNT_ID, "test-cluster")),
+        DELETE(manager -> manager.stop(ACCOUNT_ID, "test-cluster")),
+        RESET(manager -> manager.stopForReset(ACCOUNT_ID, "test-cluster"));
+
+        private final Consumer<RedshiftContainerManager> call;
+
+        ByRecord(Consumer<RedshiftContainerManager> call) {
+            this.call = call;
+        }
+    }
+
+    // Catches: an upgrade after which a cluster's own container is another's: its data out of reach, or left behind by
+    // a delete.
+    @ParameterizedTest
+    @EnumSource(ByRecord.class)
+    void aRecordFindsTheContainerThatAnEarlierVersionMade(ByRecord look) {
+        assertTrue(takes(look, LABELS_OF_2_5_0));
+        assertTrue(takes(look, with(LABELS_OF_2_5_0, "io.floci.service", "redshift")), "2.6.0 and 2.7.0");
+
+        assertFalse(takes(look, Map.of()));
+        assertFalse(takes(look, Map.of("floci", "true")));
+        assertFalse(takes(look, Map.of("floci", "true", "floci_emulator", "floci-gcp")));
+        assertFalse(takes(look, with(LABELS_OF_2_5_0, "floci_namespace", "team-b")));
+        assertFalse(takes(look, with(LABELS_OF_2_5_0, "io.floci.service", "rds")));
+        assertFalse(takes(look, with(LABELS_OF_2_5_0, "io.floci.owner", "another-floci")));
+
+        when(config.docker().resourceNamespace()).thenReturn(Optional.of("team-a"));
+        assertTrue(takes(look, with(LABELS_OF_2_5_0, "floci_namespace", "team-a")));
+        assertFalse(takes(look, with(LABELS_OF_2_5_0, "floci_namespace", "team-b")));
+        assertFalse(takes(look, LABELS_OF_2_5_0));
+    }
+
+    private boolean takes(ByRecord look, Map<String, String> labels) {
+        Answer<?> answer = ask ->
+                fail(ask.<Predicate<Map<String, String>>>getArgument(1).test(labels) ? "taken" : "refused");
+        doAnswer(answer).when(lifecycleManager).flociCreatedContainerId(anyString(), any());
+        doAnswer(answer).when(lifecycleManager).ownContainerId(anyString(), any());
+        return "taken".equals(assertThrows(AssertionError.class, () -> look.call.accept(manager)).getMessage());
+    }
+
+    private static Map<String, String> with(Map<String, String> labels, String key, String value) {
+        Map<String, String> more = new HashMap<>(labels);
+        more.put(key, value);
+        return more;
+    }
+
+    // Catches: a new cluster that removes such a container, which no record names, so that it may be the only copy of
+    // what another state directory has on record.
+    @Test
+    void aNewClusterTakesNoContainerThatAnEarlierVersionMade() {
+        String name = "floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster";
+        DockerClient docker = SharedDaemon.holding(name, LABELS_OF_2_5_0);
+        RedshiftContainerManager onSharedDaemon = new RedshiftContainerManager(containerBuilder,
+                SharedDaemon.lifecycleOn(docker), logStreamer, containerDetector, NOBODY_SIGNED_IN, config);
+
+        SharedDaemon.assertRefusesToStart(docker, name,
+                () -> onSharedDaemon.start(ACCOUNT_ID, "test-cluster", "admin", "pass"));
+
+        onSharedDaemon.stop(ACCOUNT_ID, "test-cluster");
+        verify(docker).removeContainerCmd(SharedDaemon.HELD_ID);
     }
 
     @Test

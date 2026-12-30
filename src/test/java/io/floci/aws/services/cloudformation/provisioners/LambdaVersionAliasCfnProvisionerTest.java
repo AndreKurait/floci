@@ -998,10 +998,9 @@ class LambdaVersionAliasCfnProvisionerTest {
         real.createFunction("us-east-1", new HashMap<>(Map.of("FunctionName", "my-fn", "Runtime", "nodejs20.x",
                 "Role", "arn:aws:iam::000000000000:role/test-role", "Handler", "index.handler",
                 "Timeout", 10, "MemorySize", 256)));
-        for (int version = 1; version <= 3; version++) {
-            real.updateFunctionConfiguration("us-east-1", "my-fn", Map.of("Timeout", 10 + version));
-            real.publishVersion("us-east-1", "my-fn", null);
-        }
+        real.publishVersion("us-east-1", "my-fn", "first");
+        real.publishVersion("us-east-1", "my-fn", "second");
+        real.publishVersion("us-east-1", "my-fn", "third");
         return real;
     }
 

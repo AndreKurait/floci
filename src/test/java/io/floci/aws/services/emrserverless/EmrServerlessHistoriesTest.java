@@ -9,10 +9,14 @@ import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -265,6 +269,27 @@ class EmrServerlessHistoriesTest {
         histories.removeAllBut(runId -> false);
 
         verify(lifecycle, never()).removeOwnedVolume(anyString());
+    }
+
+    // Catches: a sweep removes a run's history that an earlier version of Floci kept, whose labels name no state
+    // directory, though a seed file names the run.
+    @Test
+    void theHistoriesThatStoodBeforeARunOnSeedFilesStay(@TempDir Path directory) {
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+        Map<String, String> unnamed = new HashMap<>(ContainerStorageHelper.defaultLabels(config));
+        unnamed.put(ContainerStorageHelper.RESOURCE_ID_LABEL, RUN);
+        InspectVolumeResponse before = volume("before", RUN);
+        InspectVolumeResponse made = volume("made", RUN);
+        when(before.getLabels()).thenReturn(unnamed);
+        when(made.getLabels()).thenReturn(unnamed);
+        when(docker.listVolumesCmd().withFilter(eq("label"), any()).exec().getVolumes())
+                .thenReturn(List.of(before, made));
+        StateDirectories.startOnSeedFiles(directory, config, StateDirectories.docker(Map.of("before", unnamed)));
+
+        histories.removeAllBut(runId -> false);
+
+        verify(lifecycle).removeOwnedVolume("made");
+        verify(lifecycle, never()).removeOwnedVolume("before");
     }
 
     // Catches: a closed account's event logs or the server showing them stay, or another account's go.

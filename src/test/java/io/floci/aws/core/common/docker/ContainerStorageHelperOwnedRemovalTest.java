@@ -9,14 +9,23 @@ import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.FlociLabels;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Answers.RETURNS_DEEP_STUBS;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -64,6 +73,80 @@ class ContainerStorageHelperOwnedRemovalTest {
         ContainerStorageHelper.removeOwnedNamedVolume(config, manager, NAME);
 
         verify(docker, never()).removeVolumeCmd(anyString());
+    }
+
+    /** A record from the files of a state directory names its volume; one this run created names no directory. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRunInMemoryRemovesItsOwnVolumeAndKeepsThatOfAStateDirectory(boolean strict) {
+        Map<String, String> seeded = labels(OWNER);
+        seeded.put(ContainerStorageHelper.STATE_LABEL, "0a1b2c3d");
+        doReturn(volume(seeded)).when(inspect).exec();
+        remove(strict);
+        verify(docker, never()).removeVolumeCmd(anyString());
+
+        doReturn(volume(labels(OWNER))).when(inspect).exec();
+        remove(strict);
+        verify(remove).exec();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRunInMemoryKeepsAVolumeWhoseLabelsDockerDoesNotSay(boolean strict) {
+        InspectVolumeResponse own = volume(labels(OWNER));
+        doThrow(new IllegalStateException("no answer")).doReturn(own).when(inspect).exec();
+
+        if (strict) {
+            assertThrows(IllegalStateException.class, () -> remove(true));
+        } else {
+            remove(false);
+        }
+
+        verify(docker, never()).removeVolumeCmd(anyString());
+    }
+
+    /** A state directory that was moved has a new ID, and its records name the volumes that carry the old one. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRunOnAStateDirectoryRemovesAVolumeItsRecordNames(boolean strict) {
+        when(config.storage().mode()).thenReturn("persistent");
+        when(config.storage().pruneVolumesOnDelete()).thenReturn(true);
+        Map<String, String> before = labels(OWNER);
+        before.put(ContainerStorageHelper.STATE_LABEL, "0a1b2c3d");
+        doReturn(volume(before)).when(inspect).exec();
+
+        remove(strict);
+
+        verify(remove).exec();
+    }
+
+    private void remove(boolean strict) {
+        remove(strict, config, manager, NAME);
+    }
+
+    private static void remove(boolean strict, EmulatorConfig config, ContainerLifecycleManager manager, String name) {
+        if (strict) {
+            ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, manager, name);
+        } else {
+            ContainerStorageHelper.removeOwnedNamedVolume(config, manager, name);
+        }
+    }
+
+    /** A volume that an earlier version of Floci created names no state directory, and a seed file can name it. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRunOnSeedFilesRemovesWhatItMadeAndKeepsWhatStoodBefore(boolean strict, @TempDir Path directory) {
+        Map<String, Map<String, String>> volumes = new HashMap<>(Map.of("before", labels(OWNER)));
+        DockerClient daemon = StateDirectories.docker(volumes);
+        EmulatorConfig seeded = StateDirectories.startOnSeedFiles(directory, Integer.parseInt(OWNER), daemon);
+        ContainerLifecycleManager lifecycle = new ContainerLifecycleManager(daemon, daemon,
+                mock(ImageCacheService.class), mock(ContainerDetector.class), seeded);
+        volumes.put("made", labels(OWNER));
+
+        remove(strict, seeded, lifecycle, "before");
+        remove(strict, seeded, lifecycle, "made");
+
+        assertEquals(Set.of("before"), volumes.keySet());
     }
 
     @Test

@@ -6086,6 +6086,18 @@ class EmrServiceContainerStepsTest {
         assertEquals(List.of(Set.of()), bootstrap.kept);
     }
 
+    // Catches: a run in memory that is not told which images the clusters of its seed files start their nodes from.
+    @Test
+    void theImagesOfTheClustersOnRecordAreToldAsFlociStarts() {
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.service.runJobFlow(bootstrapped(cluster("up", true)), REGION);
+        bootstrapping.runStepThread();
+
+        bootstrapping.restart();
+
+        assertEquals(Set.of(IMAGE), bootstrap.namedAtStart);
+    }
+
     // A cluster's ErrorDetails, each as its code, each of its ErrorData maps as its pairs in order, and its message.
     private static List<List<Object>> errorDetails(EmrCluster cluster) {
         List<List<Object>> details = new ArrayList<>();
@@ -6182,6 +6194,7 @@ class EmrServiceContainerStepsTest {
         final List<String> stopped = new ArrayList<>();
         final List<String> removed = Collections.synchronizedList(new ArrayList<>());
         final List<Set<String>> kept = new ArrayList<>();
+        Set<String> namedAtStart;
         Outcome outcome = Outcome.succeeded(IMAGE);
         // How each bootstrap ends, where not as outcome says.
         Function<Bootstrap, Outcome> outcomes;
@@ -6213,6 +6226,11 @@ class EmrServiceContainerStepsTest {
         @Override
         public void removeImages(Set<String> kept) {
             this.kept.add(kept);
+        }
+
+        @Override
+        public void namedAtStart(Set<String> images) {
+            namedAtStart = images;
         }
     }
 
