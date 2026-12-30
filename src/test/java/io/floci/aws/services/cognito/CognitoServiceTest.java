@@ -1720,6 +1720,37 @@ class CognitoServiceTest {
         assertEquals(List.of("MySSO"), providersOf(otherPool, elsewhere));
     }
 
+    /** For a stack that goes back to a template from before a setting was checked, or before its scope was dropped. */
+    @Test
+    void aClientThatGoesBackGetsTheFormerSettingsARequestIsRefusedFor() {
+        String poolId = service.createUserPool(Map.of("PoolName", "ClientPool"), "us-east-1").getId();
+        service.createIdentityProvider(poolId, "MySSO", "OIDC", Map.of(), null, null);
+        String clientId = clientOf(poolId, null, List.of("openid"), List.of("COGNITO")).getClientId();
+        List<String> scopes = List.of("openid", "notes/read");
+        Map<String, Object> rotation = Map.of("Feature", "ENABLED", "RetryGracePeriodSeconds", 90);
+        AwsRefusals.assertRefused("ScopeDoesNotExistException", 400, "Invalid scope requested: notes/read",
+                () -> clientOf(poolId, clientId, scopes, List.of("COGNITO")));
+
+        service.updateUserPoolClient(poolId, clientId, "client", true, List.of("code"), scopes, null,
+                List.of("https://client.example/callback"), null, List.of("ALLOW_REFRESH_TOKEN_AUTH"), null, null, null,
+                null, List.of("email", "custom:gone"), null, List.of("Gone", "MySSO"), null, List.of("custom:gone"),
+                rotation, null, null, null, true);
+
+        UserPoolClient client = service.describeUserPoolClient(poolId, clientId);
+        assertEquals(scopes, client.getAllowedOAuthScopes());
+        assertEquals(List.of("email", "custom:gone"), client.getReadAttributes());
+        assertEquals(List.of("custom:gone"), client.getWriteAttributes());
+        assertEquals(List.of("ALLOW_REFRESH_TOKEN_AUTH"), client.getExplicitAuthFlows());
+        assertEquals(rotation, client.getRefreshTokenRotation());
+        // A provider the pool does not have stays out: one of its name made later is not the client's.
+        assertEquals(List.of("MySSO"), client.getSupportedIdentityProviders());
+        // Whose word on a user's address a sign-in takes is no matter of form.
+        AwsRefusals.assertRefused("InvalidParameterException", 400,
+                "Client Secret is required to set EnablePropagateAdditionalUserContextData as true",
+                () -> service.updateUserPoolClient(poolId, clientId, null, null, null, null, null, null, null, null,
+                        null, null, null, null, null, null, null, null, null, null, null, null, true, true));
+    }
+
     private List<String> providersOf(String poolId, String clientId) {
         return service.describeUserPoolClient(poolId, clientId).getSupportedIdentityProviders();
     }

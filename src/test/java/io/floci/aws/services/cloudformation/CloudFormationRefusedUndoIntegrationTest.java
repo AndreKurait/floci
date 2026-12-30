@@ -63,6 +63,16 @@ class CloudFormationRefusedUndoIntegrationTest {
             "Subject": {"Type": "AWS::RDS::DBParameterGroup", "Properties": {"Description": "refused undo",
               "Family": "postgres16", "Parameters": {"log_statement": "%s"},
               "Tags": [{"Key": "stage", "Value": "%s"}]}}""";
+    private static final String ATTACHMENT = """
+            "Database": {"Type": "AWS::RDS::DBInstance", "Properties": {"Engine": "postgres",
+              "MasterUsername": "dbadmin", "MasterUserPassword": "database-password",
+              "DBInstanceClass": "db.t3.micro", "AllocatedStorage": 20}},
+            "One": {"Type": "AWS::SecretsManager::Secret", "Properties": {
+              "SecretString": "{\\"username\\":\\"one\\",\\"password\\":\\"own\\"}"}},
+            "Two": {"Type": "AWS::SecretsManager::Secret", "Properties": {
+              "SecretString": "{\\"username\\":\\"two\\",\\"password\\":\\"first\\",\\"host\\":\\"own.test\\"}"}},
+            "Subject": {"Type": "AWS::SecretsManager::SecretTargetAttachment", "Properties": {
+              "SecretId": {"Ref": "%s"}, "TargetType": "AWS::RDS::DBInstance", "TargetId": {"Ref": "Database"}}}""";
     private static final String QUEUE = ", \"More\": {\"Type\": \"AWS::SQS::Queue\"}";
 
     @InjectSpy
@@ -358,19 +368,8 @@ class CloudFormationRefusedUndoIntegrationTest {
     @Test
     void aSecretLosesTheConnectionDataOfTheDatabase() {
         doAnswer(this::asPlanned).when(secrets).putSecretValue(any(), any(), any(), any(), any(), any());
-        String resources = """
-                "Database": {"Type": "AWS::RDS::DBInstance", "Properties": {"Engine": "postgres",
-                  "MasterUsername": "dbadmin", "MasterUserPassword": "database-password",
-                  "DBInstanceClass": "db.t3.micro", "AllocatedStorage": 20}},
-                "One": {"Type": "AWS::SecretsManager::Secret", "Properties": {
-                  "SecretString": "{\\"username\\":\\"one\\",\\"password\\":\\"own\\"}"}},
-                "Two": {"Type": "AWS::SecretsManager::Secret", "Properties": {
-                  "SecretString": "{\\"username\\":\\"two\\",\\"password\\":\\"first\\",\\"host\\":\\"own.test\\"}"}},
-                "Subject": {"Type": "AWS::SecretsManager::SecretTargetAttachment", "Properties": {
-                  "SecretId": {"Ref": "%s"}, "TargetType": "AWS::RDS::DBInstance", "TargetId": {"Ref": "Database"}}}""";
-
         // The second secret gets the data, the first keeps its own, and the second is not put back, twice.
-        failToRollBack(resources.formatted("One"), resources.formatted("Two"), "+---");
+        failToRollBack(ATTACHMENT.formatted("One"), ATTACHMENT.formatted("Two"), "+---");
         String two = physicalId("Two");
         JsonNode attached = secret(two);
         assertEquals(physicalId("Database"), attached.path("dbInstanceIdentifier").asString());
@@ -381,6 +380,41 @@ class CloudFormationRefusedUndoIntegrationTest {
         assertEquals(JacksonConfig.jsonMapper().readTree(
                 "{\"username\": \"two\", \"password\": \"rotated\", \"host\": \"own.test\"}"), secret(two));
         assertEquals(physicalId("Database"), secret(physicalId("One")).path("dbInstanceIdentifier").asString());
+    }
+
+    /** Nothing is written while the former secret has another attachment or is to be deleted. */
+    @Test
+    void aMovedAttachmentComesBackOnceItsFormerSecretIsFree() {
+        doAnswer(this::asPlanned).when(secrets).putSecretValue(any(), any(), any(), any(), any(), any());
+        SecretsManagerClient client = stack.client(SecretsManagerClient.builder());
+        // Both secrets are written, and the first one does not get its connection data back.
+        failToRollBack(ATTACHMENT.formatted("One"), withLater(ATTACHMENT.formatted("Two")), "++-");
+        String one = physicalId("One");
+        String two = physicalId("Two");
+        JsonNode moved = secret(two);
+        assertEquals(physicalId("Database"), moved.path("dbInstanceIdentifier").asString());
+        client.putSecretValue(request -> request.secretId(one)
+                .secretString("{\"username\":\"one\",\"password\":\"rotated\"}"));
+
+        secrets.claimTargetAttachment(one, "other/Attachment", "us-east-1");
+        failToContinue("A target is already attached to secret " + one + ".");
+        assertEquals(moved, secret(two));
+        secrets.releaseTargetAttachment(one, "other/Attachment", "us-east-1");
+
+        client.deleteSecret(request -> request.secretId(one));
+        failToContinue("You can't perform this operation on the secret because it was marked for deletion.");
+        assertEquals(moved, secret(two));
+        client.restoreSecret(request -> request.secretId(one));
+
+        continueRollback();
+        assertEquals(JacksonConfig.jsonMapper().readTree(
+                "{\"username\": \"two\", \"password\": \"first\", \"host\": \"own.test\"}"), secret(two));
+        JsonNode back = secret(one);
+        assertEquals("rotated", back.path("password").asString());
+        for (String key : List.of("engine", "host", "port", "dbInstanceIdentifier")) {
+            assertEquals(moved.path(key), back.path(key), key);
+        }
+        assertEquals(one, physicalId("Subject"));
     }
 
     @Test
@@ -474,6 +508,12 @@ class CloudFormationRefusedUndoIntegrationTest {
         CloudFormationClient client = stack.client(CloudFormationClient.builder());
         client.continueUpdateRollback(request -> request.stackName(stack.name()));
         CfnStackWaits.awaitStatus(client, stack.name(), "UPDATE_ROLLBACK_COMPLETE");
+    }
+
+    private void failToContinue(String reason) {
+        CfnStackWaits.continueUpdateRollback(stack.name(), null);
+        CfnStackWaits.awaitStatus(stack.name(), "UPDATE_ROLLBACK_FAILED");
+        assertEquals(reason, stack.reasonOf(stack.name(), "Subject"));
     }
 
     private String physicalId(String logicalId) {

@@ -222,8 +222,27 @@ public class RedshiftContainerManager {
         int enginePort = 5432;
         ContainerInfo info = lifecycleManager.adopt(existingId, List.of(enginePort),
                 containerBuilder.resolveDockerNetwork(config.services().redshift().dockerNetwork()));
-        return initializeAndRegisterHandle(info, accountId, clusterIdentifier, masterUsername, containerName, enginePort,
-                effectiveDb, bootstrap);
+        RedshiftContainerHandle handle = initializeAndRegisterHandle(info, accountId, clusterIdentifier, masterUsername,
+                containerName, enginePort, effectiveDb, bootstrap);
+        takeBackCatalogPrivileges(existingId, clusterIdentifier, masterUsername, effectiveDb);
+        return handle;
+    }
+
+    /** Before the proxy lets anybody in again. A cluster where it fails stays closed, and its container is kept. */
+    private void takeBackCatalogPrivileges(String containerId, String clusterIdentifier, String username,
+                                           String dbName) {
+        String[] cmd = {"sh", "-c", CATALOG_PRIVILEGES_SCRIPT, "sh", userOrDefault(username), dbName};
+        ContainerExec.Result result;
+        try {
+            result = execInContainer(containerId, cmd, 30);
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not look at the catalog privileges of cluster " + clusterIdentifier,
+                    e);
+        }
+        if (result.exitCode() != 0) {
+            throw new IllegalStateException("Could not take back the catalog privileges of cluster " + clusterIdentifier
+                    + " (exit " + result.exitCode() + "): " + result.stderr());
+        }
     }
 
     static int maxConnections(String clusterIdentifier, String nodeType) {
@@ -388,6 +407,58 @@ public class RedshiftContainerManager {
         return (dbname != null && !dbname.isBlank()) ? dbname : DEFAULT_DATABASE;
     }
 
+    /**
+     * Gives {@code PUBLIC} the rights initdb gave it on PostgreSQL's own tables and views, and no others: some of them
+     * hold password hashes. An earlier version had granted all of them, and the dump of a database that had such a
+     * grant brings it back. A {@code REVOKE} on a table takes those on its columns with it.
+     */
+    static final String CATALOG_PRIVILEGES_SQL = """
+            DO $floci$
+            DECLARE
+                granted record;
+                readable name;
+            BEGIN
+                PERFORM pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true);
+                FOR granted IN SELECT c.oid, c.oid::regclass AS name FROM pg_class c
+                        WHERE c.relnamespace = 'pg_catalog'::regnamespace AND c.oid < 16384
+                            AND EXISTS (SELECT FROM aclexplode(c.relacl) a
+                                WHERE a.grantee = 0 AND a.privilege_type = 'SELECT')
+                            AND NOT EXISTS (SELECT FROM pg_init_privs i, aclexplode(i.initprivs) a
+                                WHERE i.classoid = 'pg_class'::regclass AND i.objoid = c.oid AND i.objsubid = 0
+                                    AND a.grantee = 0 AND a.privilege_type = 'SELECT') LOOP
+                    EXECUTE format('REVOKE SELECT ON %s FROM PUBLIC', granted.name);
+                    FOR readable IN SELECT t.attname FROM pg_init_privs i
+                            JOIN pg_attribute t ON t.attrelid = i.objoid AND t.attnum = i.objsubid,
+                            aclexplode(i.initprivs) a
+                            WHERE i.classoid = 'pg_class'::regclass AND i.objoid = granted.oid
+                                AND a.grantee = 0 AND a.privilege_type = 'SELECT' LOOP
+                        EXECUTE format('GRANT SELECT (%I) ON %s TO PUBLIC', readable, granted.name);
+                    END LOOP;
+                END LOOP;
+            END
+            $floci$;
+            """;
+
+    /**
+     * Runs {@link #CATALOG_PRIVILEGES_SQL} in every database of a container that may be an earlier version's, those
+     * users made too: each has rights of its own. One that is closed to connections is left for the next time. The
+     * names are NUL-delimited, and libpq takes one from its variable as it is.
+     */
+    static final String CATALOG_PRIVILEGES_SCRIPT = """
+            set -e
+            CATALOG_PRIVILEGES_SQL=$(cat <<'SQL'
+            """ + CATALOG_PRIVILEGES_SQL + """
+            SQL
+            )
+            export CATALOG_PRIVILEGES_SQL
+            psql -h 127.0.0.1 -X -A -t -0 -z -v ON_ERROR_STOP=1 -U "$1" -d "$2" \
+              -o /tmp/catalog-databases \
+              -c "SELECT datname FROM pg_catalog.pg_database WHERE datallowconn AND datconnlimit <> -2"
+            xargs -0 -n 1 sh -c '
+              PGDATABASE="$1" psql -h 127.0.0.1 -X -q -v ON_ERROR_STOP=1 -U "$0" -c "$CATALOG_PRIVILEGES_SQL"
+              ' "$1" < /tmp/catalog-databases
+            """;
+
     /** Schema {@code bootstrap-catalog.sql} owns; the catalog views read it, so snapshots leave it alone. */
     public static final String BOOTSTRAP_SCHEMA = "floci_internal";
 
@@ -506,7 +577,8 @@ public class RedshiftContainerManager {
 
     /**
      * Replays the dump with psql. With {@code stopOnError} the first failing statement aborts the
-     * replay and fails the call, instead of psql skipping it and exiting successfully.
+     * replay and fails the call, instead of psql skipping it and exiting successfully. It fails too when the rights
+     * on PostgreSQL's catalog that the dump may hold cannot be taken back.
      */
     public void restoreSnapshot(String accountId, String clusterIdentifier, String username, String dbname,
                                 Path sqlDumpFile, boolean stopOnError) {
@@ -527,8 +599,9 @@ public class RedshiftContainerManager {
 
             String[] cmd = stopOnError
                     ? new String[]{"psql", "-U", effectiveUser, "-d", effectiveDb, "-v", "ON_ERROR_STOP=1",
-                            "-f", "/tmp/" + fileName}
-                    : new String[]{"psql", "-U", effectiveUser, "-d", effectiveDb, "-f", "/tmp/" + fileName};
+                            "-f", "/tmp/" + fileName, "-c", CATALOG_PRIVILEGES_SQL}
+                    : new String[]{"psql", "-U", effectiveUser, "-d", effectiveDb, "-f", "/tmp/" + fileName,
+                            "-c", CATALOG_PRIVILEGES_SQL};
             ContainerExec.Result result = execInContainer(handle.getContainerId(), cmd, 60);
             if (result.exitCode() != 0) {
                 LOG.warnv("psql restore failed for cluster {0} (exit {1}): {2}", clusterIdentifier, result.exitCode(), result.stderr());

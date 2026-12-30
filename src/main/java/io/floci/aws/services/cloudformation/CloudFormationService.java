@@ -2180,7 +2180,8 @@ public class CloudFormationService implements ResourceProvider {
                             CfnReplacement referenceReplacement = CfnReplacement.NEVER;
                             for (Map.Entry<String, CfnReplacement> pointer : replacementRequirements(resourceType,
                                     props, props, conditional).entrySet()) {
-                                for (JsonNode subtree : CfnCreateOnlyProperties.subtreesAt(pointer.getKey(), props)) {
+                                for (JsonNode subtree : CfnCreateOnlyProperties.subtreesAt(resourceType,
+                                        pointer.getKey(), props)) {
                                     Set<String> fieldDeps = new LinkedHashSet<>();
                                     collectDependencies(subtree, allResourceIds, fieldDeps, newConditions);
                                     for (String dependency : fieldDeps) {
@@ -2458,12 +2459,13 @@ public class CloudFormationService implements ResourceProvider {
                 if (!CfnCreateOnlyProperties.isUnder(pointer, property) || entry.getValue() == CfnReplacement.NEVER) {
                     continue;
                 }
-                List<JsonNode> newValues = CfnCreateOnlyProperties.subtreesAt(pointer, newPreview);
+                List<JsonNode> newValues = CfnCreateOnlyProperties.subtreesAt(resourceType, pointer, newPreview);
                 boolean weakOutput = newValues.stream().anyMatch(value -> value.findValue("Fn::GetStackOutput") != null);
                 boolean externalOutput = weakOutput
                         || newValues.stream().anyMatch(value -> value.findValue("Fn::ImportValue") != null);
-                boolean previewChanged = CfnCreateOnlyProperties.createOnlyPointerChanged(pointer, oldPreview, newPreview)
-                        || !comparedAvailable && writtenPointerChanged(pointer, written[0], written[1]);
+                boolean previewChanged = CfnCreateOnlyProperties.createOnlyPointerChanged(resourceType, pointer,
+                        oldPreview, newPreview)
+                        || !comparedAvailable && writtenPointerChanged(resourceType, pointer, written[0], written[1]);
                 if (weakOutput || externalOutput && previewChanged) {
                     result = result.stronger(entry.getValue().weaker(CfnReplacement.CONDITIONAL));
                     continue;
@@ -2477,21 +2479,23 @@ public class CloudFormationService implements ResourceProvider {
                             || anyCreateOnlyValue(resourceType, written[1], null,
                                     ReplacementDecider::holdsDynamicReference);
                     if (dynamic && comparedAvailable) {
-                        changed = comparedPointerChanged(pointer, logicalId, written[0], written[1]);
+                        changed = comparedPointerChanged(resourceType, pointer, logicalId, written[0], written[1]);
                     } else {
                         if (!resolvedAttempted) {
                             resolved = resolvedForms(logicalId, written[0], written[1]);
                             resolvedAttempted = true;
                         }
                         changed = resolved == null || dynamic
-                                ? writtenPointerChanged(pointer, written[0], written[1])
-                                        || comparedPointerChanged(pointer, logicalId, written[0], written[1])
-                                : CfnCreateOnlyProperties.createOnlyPointerChanged(pointer, resolved[0], resolved[1]);
+                                ? writtenPointerChanged(resourceType, pointer, written[0], written[1])
+                                        || comparedPointerChanged(resourceType, pointer, logicalId, written[0],
+                                                written[1])
+                                : CfnCreateOnlyProperties.createOnlyPointerChanged(resourceType, pointer, resolved[0],
+                                        resolved[1]);
                     }
                 } else {
                     // Going back to the last stable state, a resource keeps what no update was let replace it for.
-                    changed = isRollingBack(stack) && comparedAvailable && noEvidence(pointer, oldPreview)
-                            ? writtenPointerChanged(pointer, written[0], written[1]) : previewChanged;
+                    changed = isRollingBack(stack) && comparedAvailable && noEvidence(resourceType, pointer, oldPreview)
+                            ? writtenPointerChanged(resourceType, pointer, written[0], written[1]) : previewChanged;
                 }
                 if (changed) {
                     CfnReplacement certainty = !schemaPointer && newValues.stream()
@@ -2503,8 +2507,8 @@ public class CloudFormationService implements ResourceProvider {
             return result;
         }
 
-        private boolean comparedPointerChanged(String pointer, String logicalId, JsonNode oldProps,
-                                               JsonNode newProps) {
+        private boolean comparedPointerChanged(String resourceType, String pointer, String logicalId,
+                                               JsonNode oldProps, JsonNode newProps) {
             if (compared == null || compared[0] == null || compared[1] == null) {
                 return false;
             }
@@ -2512,8 +2516,10 @@ public class CloudFormationService implements ResourceProvider {
             JsonNode after = compared[1].path(logicalId).path("Properties");
             JsonNode oldCompared = withoutMissing(before, after);
             JsonNode newCompared = withoutMissing(after, before);
-            return noEvidence(pointer, oldCompared) ? writtenPointerChanged(pointer, oldProps, newProps)
-                    : CfnCreateOnlyProperties.createOnlyPointerChanged(pointer, digested(oldCompared), digested(newCompared));
+            return noEvidence(resourceType, pointer, oldCompared)
+                    ? writtenPointerChanged(resourceType, pointer, oldProps, newProps)
+                    : CfnCreateOnlyProperties.createOnlyPointerChanged(resourceType, pointer,
+                            digested(resourceType, oldCompared), digested(resourceType, newCompared));
         }
 
         boolean decide(String resourceType, String logicalId, JsonNode oldDef, JsonNode newDef) {
@@ -2635,15 +2641,16 @@ public class CloudFormationService implements ResourceProvider {
             if (!before.isObject() || !after.isObject()) {
                 return false;
             }
-            JsonNode digestedBefore = digested(before);
-            JsonNode digestedAfter = digested(after);
+            JsonNode digestedBefore = digested(resourceType, before);
+            JsonNode digestedAfter = digested(resourceType, after);
             for (String pointer : CfnCreateOnlyProperties.replacementPointers(resourceType)) {
                 if (!CfnCreateOnlyProperties.isUnder(pointer, property)) {
                     continue;
                 }
-                boolean changed = noEvidence(pointer, before)
-                        ? writtenPointerChanged(pointer, oldProps, newProps)
-                        : CfnCreateOnlyProperties.createOnlyPointerChanged(pointer, digestedBefore, digestedAfter);
+                boolean changed = noEvidence(resourceType, pointer, before)
+                        ? writtenPointerChanged(resourceType, pointer, oldProps, newProps)
+                        : CfnCreateOnlyProperties.createOnlyPointerChanged(resourceType, pointer, digestedBefore,
+                                digestedAfter);
                 if (changed) {
                     return true;
                 }
@@ -2652,15 +2659,16 @@ public class CloudFormationService implements ResourceProvider {
         }
 
         /** Whether the old compared form under the pointer holds a form made up for a missing digest. */
-        private boolean noEvidence(String pointer, JsonNode oldCompared) {
-            return CfnCreateOnlyProperties.subtreesAt(pointer, oldCompared).stream()
+        private boolean noEvidence(String resourceType, String pointer, JsonNode oldCompared) {
+            return CfnCreateOnlyProperties.subtreesAt(resourceType, pointer, oldCompared).stream()
                     .anyMatch(subtree -> holdsText(subtree, noEvidenceForms::contains));
         }
 
         /** The answer of the template text for one pointer, as {@code requiresReplacement} gives it for all. */
-        private boolean writtenPointerChanged(String pointer, JsonNode oldProps, JsonNode newProps) {
-            return CfnCreateOnlyProperties.createOnlyPointerChanged(pointer, oldProps, newProps)
-                    || CfnCreateOnlyProperties.subtreesAt(pointer, newProps).stream().anyMatch(subtree ->
+        private boolean writtenPointerChanged(String resourceType, String pointer, JsonNode oldProps,
+                                              JsonNode newProps) {
+            return CfnCreateOnlyProperties.createOnlyPointerChanged(resourceType, pointer, oldProps, newProps)
+                    || CfnCreateOnlyProperties.subtreesAt(resourceType, pointer, newProps).stream().anyMatch(subtree ->
                             referencesAnyParameter(subtree, changedParams)
                                     || referencesAnyCondition(subtree, changedConditions));
         }
@@ -2675,6 +2683,11 @@ public class CloudFormationService implements ResourceProvider {
                 }
             }
             return false;
+        }
+
+        /** {@link #digested(JsonNode)} for what is compared of the properties, which a digest no longer tells. */
+        private JsonNode digested(String resourceType, JsonNode props) {
+            return digested(CfnCreateOnlyProperties.comparable(resourceType, props));
         }
 
         /** The node with every plain text value replaced by the digest the stack would keep for it. */

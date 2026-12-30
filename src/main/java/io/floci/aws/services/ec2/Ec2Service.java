@@ -5797,9 +5797,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Runs an action that checks subnets and then records a reference to them, holding the lock
-     * {@link #deleteSubnet} and {@link #deleteVpc} take while they ask each
-     * {@link VpcDependencyProvider} whether anything still uses what they delete. Without it the
+     * Runs an action that checks subnets or security groups and then records a reference to them, holding
+     * the lock {@link #deleteSubnet}, {@link #deleteVpc} and {@link #deleteSecurityGroup} take while they ask
+     * each {@link VpcDependencyProvider} whether anything still uses what they delete. Without it the
      * check and the write straddle the delete: the delete sees no reference because the referring
      * resource is not saved yet, removes the subnet, and the resource is then saved pointing at a
      * subnet that is gone.
@@ -12699,9 +12699,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     public record InstanceBlockDeviceMappingChange(String deviceName, String volumeId, boolean deleteOnTermination) {}
 
-    public void checkInstanceBlockDeviceMappings(String region, String instanceId,
-                                                 List<InstanceBlockDeviceMappingChange> changes) {
-        resolveInstanceBlockDeviceMappings(region, instanceId, changes);
+    /**
+     * Refuses what {@link #modifyInstanceBlockDeviceMappings} would refuse and changes nothing. Returns
+     * what the volumes of {@code changes} have now, each by its own ID.
+     */
+    public List<InstanceBlockDeviceMappingChange> checkInstanceBlockDeviceMappings(
+            String region, String instanceId, List<InstanceBlockDeviceMappingChange> changes) {
+        List<InstanceBlockDeviceMappingChange> current = new ArrayList<>();
+        for (String volumeId : resolveInstanceBlockDeviceMappings(region, instanceId, changes).keySet()) {
+            getRequiredVolume(region, volumeId).getAttachments().stream()
+                    .filter(attachment -> instanceId.equals(attachment.getInstanceId())).findFirst()
+                    .ifPresent(attachment -> current.add(new InstanceBlockDeviceMappingChange(
+                            null, volumeId, attachment.isDeleteOnTermination())));
+        }
+        return current;
     }
 
     public void modifyInstanceBlockDeviceMappings(String region, String instanceId,
@@ -16032,8 +16043,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (!"Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())) {
             return null;
         }
-        String region = endpoint.getRegion();
-        String serviceToken = endpointServiceToken(endpoint.getServiceName(), region);
+        return awsServicePrivateDnsName(endpoint.getServiceName(), endpoint.getRegion());
+    }
+
+    /**
+     * The private DNS name of the interface endpoints of an AWS service, such as
+     * {@code api.ecr.<region>.amazonaws.com} for {@code com.amazonaws.<region>.ecr.api}, or null for an
+     * endpoint service ({@code vpce-svc-*}) and for the services AWS serves no private name for.
+     * DescribeVpcEndpoints reports it as the private DnsEntry and DescribeVpcEndpointServices as the
+     * service's PrivateDnsName, so both agree.
+     */
+    static String awsServicePrivateDnsName(String serviceName, String region) {
+        String serviceToken = endpointServiceToken(serviceName, region);
         String privateName = serviceToken.startsWith("vpce-svc-") ? ""
                 : PRIVATE_DNS_NAMES.getOrDefault(serviceToken, serviceToken);
         return privateName.isEmpty() ? null : privateName + "." + region + "." + AwsRegions.dnsSuffixFor(region);
@@ -16713,9 +16734,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * appear between this check and the delete.
      */
     private void requireNoProviderDependency(Predicate<VpcDependencyProvider> dependsOnIt, String message) {
-        if (vpcDependencyProviders != null && vpcDependencyProviders.stream().anyMatch(dependsOnIt)) {
+        if (hasProviderDependency(dependsOnIt)) {
             throw new AwsException("DependencyViolation", message, 400);
         }
+    }
+
+    private boolean hasProviderDependency(Predicate<VpcDependencyProvider> dependsOnIt) {
+        return vpcDependencyProviders != null && vpcDependencyProviders.stream().anyMatch(dependsOnIt);
     }
 
     /**
@@ -17266,7 +17291,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private boolean hasSecurityGroupDependencies(String region, SecurityGroup selected) {
         String groupId = selected.getGroupId();
-        if (!selected.getAssociatedVpcIds().isEmpty() || securityGroupUsedIn(region, groupId, vpcId -> true)) {
+        if (!selected.getAssociatedVpcIds().isEmpty() || securityGroupUsedIn(region, groupId, vpcId -> true)
+                || hasProviderDependency(provider -> provider.hasSecurityGroupDependency(region, groupId))) {
             return true;
         }
         return securityGroups.scan(k -> k.startsWith(region + "::")).stream()
@@ -28797,24 +28823,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         String interfaceKey = key(address.getRegion(), address.getNetworkInterfaceId());
         networkInterfaces.get(interfaceKey).ifPresent(ni -> {
-            // The address sits on the secondary private address it names, otherwise on the primary.
-            boolean onSecondary = ni.getPrivateIpAddresses().stream()
-                    .anyMatch(ip -> !ip.isPrimary() && Objects.equals(ip.getPrivateIpAddress(), address.getPrivateIpAddress()));
-            for (NetworkInterfacePrivateIpAddress ip : ni.getPrivateIpAddresses()) {
-                boolean target = onSecondary
-                        ? !ip.isPrimary() && Objects.equals(ip.getPrivateIpAddress(), address.getPrivateIpAddress())
-                        : ip.isPrimary();
-                if (address.getAssociationId() != null) {
-                    if (target) {
-                        ip.setAssociation(networkInterfaceAssociation(address, ni.getOwnerId()));
-                    }
-                } else if (ip.getAssociation() != null
-                        && address.getAllocationId().equals(ip.getAssociation().getAllocationId())) {
-                    ip.setAssociation(null);
-                }
-            }
+            setAddressAssociation(ni, address);
             networkInterfaces.put(interfaceKey, ni);
         });
+    }
+
+    private static void setAddressAssociation(NetworkInterface ni, Address address) {
+        // The address sits on the secondary private address it names, otherwise on the primary.
+        boolean onSecondary = ni.getPrivateIpAddresses().stream()
+                .anyMatch(ip -> !ip.isPrimary() && Objects.equals(ip.getPrivateIpAddress(), address.getPrivateIpAddress()));
+        for (NetworkInterfacePrivateIpAddress ip : ni.getPrivateIpAddresses()) {
+            boolean target = onSecondary
+                    ? !ip.isPrimary() && Objects.equals(ip.getPrivateIpAddress(), address.getPrivateIpAddress())
+                    : ip.isPrimary();
+            if (address.getAssociationId() != null) {
+                if (target) {
+                    ip.setAssociation(networkInterfaceAssociation(address, ni.getOwnerId()));
+                }
+            } else if (ip.getAssociation() != null
+                    && address.getAllocationId().equals(ip.getAssociation().getAllocationId())) {
+                ip.setAssociation(null);
+            }
+        }
     }
 
     private static NetworkInterfaceAssociation networkInterfaceAssociation(Address address, String ownerId) {
@@ -29120,10 +29150,29 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (deleted) {
                 disassociateAddress(region, address.getAssociationId());
             } else {
-                address.setInstanceId(null);
-                addresses.put(key(region, address.getAllocationId()), address);
+                leaveInstance(region, address);
             }
         }
+    }
+
+    /**
+     * Takes the instance off an Elastic IP that stays on its interface. It shows its allocated address again: nothing
+     * answers any more on the one {@link #pointAddressAtInstance} gave it.
+     */
+    private void leaveInstance(String region, Address address) {
+        String own = ownPublicIp(address);
+        if (address.getInstanceId() == null && Objects.equals(own, address.getPublicIp())) {
+            return;
+        }
+        address.setInstanceId(null);
+        address.setPublicIp(own);
+        updateStoredAddressAssociation(address);
+        addresses.put(key(region, address.getAllocationId()), address);
+    }
+
+    /** The address it was allocated with, whatever an instance's address it shows. */
+    private static String ownPublicIp(Address address) {
+        return address.getAllocatedPublicIp() != null ? address.getAllocatedPublicIp() : address.getPublicIp();
     }
 
     public List<Address> describeAddresses(String region, List<String> allocationIds, Map<String, List<String>> filters) {
@@ -29163,21 +29212,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .filter(Objects::nonNull)
                         .collect(Collectors.toList());
                 for (Address addr : candidates) {
-                    String holder = addr.getAssociationId() == null ? null : addressHolder(region, addr);
-                    if (holder != null) {
-                        Instance host = instances.get(key(region, holder)).orElse(null);
-                        if (isMissingOrTerminated(host)) {
-                            if (addr.getInstanceId() != null) {
-                                addr.setInstanceId(null);
-                                addresses.put(key(region, addr.getAllocationId()), addr);
-                            }
-                            continue;
-                        }
-                        String before = addr.getPublicIp();
-                        pointAddressAtInstance(addr, region, holder);
-                        if (!Objects.equals(before, addr.getPublicIp())) {
-                            addresses.put(key(region, addr.getAllocationId()), addr);
-                        }
+                    if (addr.getAssociationId() == null) {
+                        continue;
+                    }
+                    String holder = addressHolder(region, addr);
+                    if (holder == null || isMissingOrTerminated(instances.get(key(region, holder)).orElse(null))) {
+                        leaveInstance(region, addr);
+                        continue;
+                    }
+                    String before = addr.getPublicIp();
+                    pointAddressAtInstance(addr, region, holder);
+                    if (!Objects.equals(before, addr.getPublicIp())) {
+                        addresses.put(key(region, addr.getAllocationId()), addr);
                     }
                 }
             }
@@ -29713,6 +29759,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         };
     }
 
+    private boolean matchesAttachment(NetworkInterface ni, Function<NetworkInterfaceAttachment, String> property,
+                                      List<String> values) {
+        NetworkInterfaceAttachment attachment = ni.getAttachment();
+        if (attachment == null) {
+            return false;
+        }
+        String value = property.apply(attachment);
+        return value != null && matchesValue(values, value);
+    }
+
     private boolean matchesFilters(Object resource, List<Map.Entry<String, List<String>>> filters, String region) {
         if (filters == null || filters.isEmpty()) {
             return true;
@@ -30187,10 +30243,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "requester-managed" -> matchesValue(values, String.valueOf(ni.isRequesterManaged()));
                 case "ipv6-addresses.ipv6-address" -> ni.getIpv6Addresses().stream()
                         .anyMatch(address -> matchesValue(values, address));
+                case "attachment.attachment-id" ->
+                        matchesAttachment(ni, NetworkInterfaceAttachment::getAttachmentId, values);
+                case "attachment.attach-time" ->
+                        matchesAttachment(ni, NetworkInterfaceAttachment::getAttachTime, values);
+                case "attachment.delete-on-termination" ->
+                        matchesAttachment(ni, attachment -> String.valueOf(attachment.isDeleteOnTermination()), values);
+                case "attachment.device-index" ->
+                        matchesAttachment(ni, attachment -> String.valueOf(attachment.getDeviceIndex()), values);
                 case "attachment.instance-id" -> ni.getAttachment() != null
                         && matchesValue(values, ni.getAttachment().getInstanceId());
-                case "attachment.instance-owner-id" -> ni.getAttachment() != null
-                        && matchesValue(values, ni.getAttachment().getInstanceOwnerId());
+                case "attachment.instance-owner-id" ->
+                        matchesAttachment(ni, NetworkInterfaceAttachment::getInstanceOwnerId, values);
+                case "attachment.status" ->
+                        matchesAttachment(ni, held -> attachmentStatus(held.getAttachmentId()), values);
                 case "association.ip-owner-id" -> ni.getPrivateIpAddresses().stream()
                         .anyMatch(ip -> ip.isPrimary() && ip.getAssociation() != null
                                 && ip.getAssociation().getIpOwnerId() != null
@@ -30209,16 +30275,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     matchesAssociation(ni, false, NetworkInterfaceAssociation::getIpOwnerId, values);
                 case "addresses.association.public-ip" ->
                     matchesAssociation(ni, false, NetworkInterfaceAssociation::getPublicIp, values);
-                case "attachment.attachment-id" ->
-                    matchesAttachment(ni, NetworkInterfaceAttachment::getAttachmentId, values);
-                case "attachment.attach-time" ->
-                    matchesAttachment(ni, NetworkInterfaceAttachment::getAttachTime, values);
-                case "attachment.delete-on-termination" ->
-                    matchesAttachment(ni, attachment -> String.valueOf(attachment.isDeleteOnTermination()), values);
-                case "attachment.device-index" ->
-                    matchesAttachment(ni, attachment -> String.valueOf(attachment.getDeviceIndex()), values);
-                case "attachment.status" ->
-                    matchesAttachment(ni, held -> attachmentStatus(held.getAttachmentId()), values);
                 case "private-ip-address", "addresses.private-ip-address" ->
                     matchesValue(values, ni.getPrivateIpAddress()) ||
                     ni.getPrivateIpAddresses().stream()
@@ -31978,16 +32034,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "operator.managed", "operator.principal", "owner-id", "private-dns-name", "private-ip-address",
             "requester-id", "requester-managed", "source-dest-check", "status", "subnet-id", "tag-key",
             "tag-value", "vpc-id");
-
-    private boolean matchesAttachment(NetworkInterface ni, Function<NetworkInterfaceAttachment, String> property,
-                                      List<String> values) {
-        NetworkInterfaceAttachment attachment = ni.getAttachment();
-        if (attachment == null) {
-            return false;
-        }
-        String value = property.apply(attachment);
-        return value != null && matchesValue(values, value);
-    }
 
     /**
      * Whether an Elastic IP association of {@code ni} has {@code property} as one of {@code values}: the primary
@@ -35995,11 +36041,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 continue;
             }
             address.setInstanceId(null);
+            address.setPublicIp(ownPublicIp(address));
             if (addresses instanceof AccountAwareStorageBackend<Address> aware) {
                 aware.putForAccount(safeAccount, key(region, address.getAllocationId()), address);
             } else {
                 addresses.put(key(region, address.getAllocationId()), address);
             }
+            setAddressAssociation(ni, address);
         }
         markReleased(ni);
         if (networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware) {
@@ -36017,7 +36065,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * As {@link #releaseIfHostIsGone}, for a read that must leave the store as it is: the interface as releasing it
-     * leaves it, in a copy, with nothing written. Describing or using the interface writes the release.
+     * leaves it, in a copy, with nothing written; an Elastic IP on it shows the address of the instance until then.
+     * Describing or using the interface writes the release.
      */
     private Optional<NetworkInterface> releasedIfHostIsGone(String accountId, String region, NetworkInterface ni) {
         if (!hostIsGone(interfaceAccount(accountId, ni), region, ni)) {

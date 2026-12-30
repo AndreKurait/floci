@@ -1535,7 +1535,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 explicitAuthFlows, accessTokenValidity, idTokenValidity, logoutURLs, preventUserExistenceErrors,
                 readAttributes, refreshTokenValidity, supportedIdentityProviders, tokenValidityUnits,
                 writeAttributes, refreshTokenRotation, enableTokenRevocation, authSessionValidity,
-                enablePropagateAdditionalUserContextData);
+                enablePropagateAdditionalUserContextData, false);
         if (client.getSupportedIdentityProviders().isEmpty()) {
             client.setSupportedIdentityProviders(List.of("COGNITO"));
         }
@@ -1777,23 +1777,59 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                                List<String> writeAttributes, Map<String, Object> refreshTokenRotation,
                                                Boolean enableTokenRevocation, Integer authSessionValidity,
                                                Boolean enablePropagateAdditionalUserContextData) {
+        return updateUserPoolClient(userPoolId, clientId, clientName, allowedOAuthFlowsUserPoolClient,
+                allowedOAuthFlows, allowedOAuthScopes, analyticsConfiguration, callbackURLs,
+                defaultRedirectURI, explicitAuthFlows, accessTokenValidity, idTokenValidity,
+                logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
+                supportedIdentityProviders, tokenValidityUnits, writeAttributes, refreshTokenRotation,
+                enableTokenRevocation, authSessionValidity, enablePropagateAdditionalUserContextData, false);
+    }
+
+    /**
+     * As above. With {@code formerSettings}, for a stack that goes back to settings the client had, a scope, an
+     * attribute name or a refresh token rotation that a request is refused for today is taken as it was. An identity
+     * provider the pool no longer has stays out, as in {@link #restoreUserPoolClientSettings}. The secret that
+     * {@code EnablePropagateAdditionalUserContextData} needs is asked for all the same, since that setting decides
+     * which address a sign-in is checked with.
+     */
+    public UserPoolClient updateUserPoolClient(String userPoolId, String clientId, String clientName,
+                                               Boolean allowedOAuthFlowsUserPoolClient,
+                                               List<String> allowedOAuthFlows, List<String> allowedOAuthScopes,
+                                               Map<String, Object> analyticsConfiguration, List<String> callbackURLs,
+                                               String defaultRedirectURI, List<String> explicitAuthFlows,
+                                               Integer accessTokenValidity, Integer idTokenValidity,
+                                               List<String> logoutURLs, String preventUserExistenceErrors,
+                                               List<String> readAttributes, Integer refreshTokenValidity,
+                                               List<String> supportedIdentityProviders,
+                                               Map<String, String> tokenValidityUnits, List<String> writeAttributes,
+                                               Map<String, Object> refreshTokenRotation,
+                                               Boolean enableTokenRevocation, Integer authSessionValidity,
+                                               Boolean enablePropagateAdditionalUserContextData,
+                                               boolean formerSettings) {
         validateAuthSessionValidity(authSessionValidity);
         synchronized (poolLock(userPoolId)) {
             UserPoolClient stored = addressedUserPoolClient(userPoolId, clientId);
             requireSecretToPropagateContext(enablePropagateAdditionalUserContextData, ClientSecrets.has(stored));
-            requireKnownClientAttributes(describeUserPool(userPoolId), readAttributes, writeAttributes, stored,
-                    "updating");
+            UserPool pool = describeUserPool(userPoolId);
+            if (!formerSettings) {
+                requireKnownClientAttributes(pool, readAttributes, writeAttributes, stored, "updating");
+            }
             UserPoolClient settings = requestedClientSettings(
                     clientName != null ? clientName : stored.getClientName(),
                     Boolean.TRUE.equals(allowedOAuthFlowsUserPoolClient), allowedOAuthFlows, allowedOAuthScopes,
                     analyticsConfiguration, callbackURLs, defaultRedirectURI, explicitAuthFlows, accessTokenValidity,
                     idTokenValidity, logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
                     supportedIdentityProviders, tokenValidityUnits, writeAttributes, refreshTokenRotation,
-                    enableTokenRevocation, authSessionValidity, enablePropagateAdditionalUserContextData);
-            requireExistingScopes(userPoolId, settings.getAllowedOAuthScopes(),
-                    normalizeStringList(stored.getAllowedOAuthScopes()));
-            requireExistingProviders(userPoolId, settings.getSupportedIdentityProviders(),
-                    normalizeStringList(stored.getSupportedIdentityProviders()));
+                    enableTokenRevocation, authSessionValidity, enablePropagateAdditionalUserContextData,
+                    formerSettings);
+            if (formerSettings) {
+                leaveOutMissingProviders(userPoolId, settings);
+            } else {
+                requireExistingScopes(userPoolId, settings.getAllowedOAuthScopes(),
+                        normalizeStringList(stored.getAllowedOAuthScopes()));
+                requireExistingProviders(userPoolId, settings.getSupportedIdentityProviders(),
+                        normalizeStringList(stored.getSupportedIdentityProviders()));
+            }
             UserPoolClient client = copyOf(stored);
             copyUserPoolClientSettings(settings, client);
 
@@ -1843,6 +1879,12 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
+    /** For settings the client had: a provider deleted since then is not put back into the client it was taken out of. */
+    private void leaveOutMissingProviders(String userPoolId, UserPoolClient settings) {
+        settings.setSupportedIdentityProviders(normalizeStringList(settings.getSupportedIdentityProviders()).stream()
+                .filter(provider -> hasProvider(userPoolId, provider)).toList());
+    }
+
     private boolean hasProvider(String userPoolId, String provider) {
         return "COGNITO".equals(provider)
                 || identityProviderStore.get(identityProviderKey(userPoolId, provider)).isPresent();
@@ -1881,8 +1923,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         synchronized (poolLock(settings.getUserPoolId())) {
             restored = copyOf(describeUserPoolClient(settings.getUserPoolId(), settings.getClientId()));
             copyUserPoolClientSettings(copyOf(settings), restored);
-            restored.setSupportedIdentityProviders(normalizeStringList(restored.getSupportedIdentityProviders())
-                    .stream().filter(provider -> hasProvider(settings.getUserPoolId(), provider)).toList());
+            leaveOutMissingProviders(settings.getUserPoolId(), restored);
             restored.setLastModifiedDate(System.currentTimeMillis() / 1000L);
             clientStore.put(restored.getClientId(), restored);
         }
@@ -1908,7 +1949,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                                    Map<String, String> tokenValidityUnits, List<String> writeAttributes,
                                                    Map<String, Object> refreshTokenRotation,
                                                    Boolean enableTokenRevocation, Integer authSessionValidity,
-                                                   Boolean enablePropagateAdditionalUserContextData) {
+                                                   Boolean enablePropagateAdditionalUserContextData,
+                                                   boolean formerSettings) {
         List<String> normalizedAllowedOAuthFlows = normalizeStringList(allowedOAuthFlows);
         List<String> normalizedAllowedOAuthScopes = normalizeStringList(allowedOAuthScopes);
         List<String> normalizedCallbackUrls = normalizeStringList(callbackURLs);
@@ -1954,11 +1996,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 ? List.of("COGNITO")
                 : normalizeStringList(supportedIdentityProviders));
         settings.setTokenValidityUnits(copiedTokenValidityUnits);
-        requireNamedAttributes(readAttributes, "readAttributes");
-        requireNamedAttributes(writeAttributes, "writeAttributes");
+        if (!formerSettings) {
+            requireNamedAttributes(readAttributes, "readAttributes");
+            requireNamedAttributes(writeAttributes, "writeAttributes");
+        }
         settings.setWriteAttributes(normalizeStringList(writeAttributes));
-        settings.setRefreshTokenRotation(
-                CognitoRefreshTokenRotation.checked(refreshTokenRotation, settings.getExplicitAuthFlows()));
+        settings.setRefreshTokenRotation(formerSettings ? CognitoRefreshTokenRotation.former(refreshTokenRotation)
+                : CognitoRefreshTokenRotation.checked(refreshTokenRotation, settings.getExplicitAuthFlows()));
         settings.setEnableTokenRevocation(enableTokenRevocation != null ? enableTokenRevocation : Boolean.TRUE);
         settings.setEnablePropagateAdditionalUserContextData(
                 Boolean.TRUE.equals(enablePropagateAdditionalUserContextData));

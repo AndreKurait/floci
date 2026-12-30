@@ -160,7 +160,8 @@ class RedshiftArchiveRetryTest {
         if (stopOnError) {
             expected.addAll(List.of("-v", "ON_ERROR_STOP=1"));
         }
-        expected.addAll(List.of("-f", "/tmp/snapshot.sql"));
+        // The dump of an earlier version may give everybody what holds password hashes.
+        expected.addAll(List.of("-f", "/tmp/snapshot.sql", "-c", RedshiftContainerManager.CATALOG_PRIVILEGES_SQL));
         assertEquals(List.of(expected), commands);
         InOrder order = inOrder(succeeded, docker);
         order.verify(succeeded).exec();

@@ -1144,7 +1144,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (host == null || host.isBlank() || RequestHost.isOwnName(host, config)) {
             return new ViewerHostMatch(null, false);
         }
-        String hostname = stripPort(host);
+        String hostname = RequestHost.withoutPort(host);
         Distribution best = null;
         int bestSpecificity = -1;
         boolean ambiguous = false;
@@ -1406,17 +1406,6 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         // marketing.product.example.com. AWS is explicit that names at a level higher or lower
         // than the wildcard are not covered.
         return hostname.lastIndexOf('.', hostname.length() - suffix.length() - 1) < 0;
-    }
-
-    private static String stripPort(String host) {
-        int colon = host.lastIndexOf(':');
-        if (colon > 0) {
-            String maybePort = host.substring(colon + 1);
-            if (!maybePort.isEmpty() && maybePort.chars().allMatch(Character::isDigit)) {
-                return host.substring(0, colon);
-            }
-        }
-        return host;
     }
 
     // ── Connection groups ─────────────────────────────────────────────────────
@@ -3567,7 +3556,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
      */
     private static Pattern lambdaOriginHost(EmulatorConfig config) {
         String authority = URI.create(config.effectiveBaseUrl()).getAuthority();
-        String flociHost = Pattern.quote(authority.replaceFirst(":\\d+$", "")) + "(?::\\d+)?";
+        String flociHost = Pattern.quote(RequestHost.withoutPort(authority)) + "(?::\\d+)?";
         return Pattern.compile(".+\\.(lambda-web|lambda-url)\\.(global|[a-z]{2,4}-[a-z-]+-\\d+)\\.(?:on\\.aws|"
                 + flociHost + ")");
     }

@@ -127,7 +127,11 @@ public class ResourcePolicyCfnProvisioner implements CfnResourceProvisioner {
             throw CfnExceptions.alreadyExists(type, id);
         }
         String priorClaims = r.getAttributes().get(CfnWrittenPolicy.CLAIMS_ATTR);
-        store.put(id, policy, ctx.region());
+        if (ctx.takesFormerValues()) {
+            store.putFormer(id, policy, ctx.region());
+        } else {
+            store.put(id, policy, ctx.region());
+        }
         r.setPhysicalId(id);
         String claimKey = claimKey(type, id);
         if (claimKey != null) {

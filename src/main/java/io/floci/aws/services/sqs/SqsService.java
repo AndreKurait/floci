@@ -965,29 +965,43 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public Queue createQueue(String queueName, Map<String, String> attributes, Map<String, String> tags, String region) {
         try (Operation operation = resetAdmission.enter()) {
-            return createQueueAdmitted(queueName, attributes, tags, region);
+            return createQueueAdmitted(queueName, attributes, tags, region, AttributeValues.REQUESTED);
+        }
+    }
+
+    /**
+     * Creates a queue again for a stack that goes back to its last stable state. Its attributes are taken as
+     * {@link #setFormerQueueAttributes} takes them.
+     */
+    public Queue recreateQueue(String queueName, Map<String, String> attributes, String region) {
+        try (Operation operation = resetAdmission.enter()) {
+            return createQueueAdmitted(queueName, attributes, null, region, AttributeValues.FORMER);
         }
     }
 
     private Queue createQueueAdmitted(String queueName, Map<String, String> attributes, Map<String, String> tags,
-                                      String region) {
+                                      String region, AttributeValues values) {
         boolean fifoRequested = attributes != null && "true".equalsIgnoreCase(attributes.get("FifoQueue"));
         validateQueueName(queueName, fifoRequested);
         validateFifoQueueAttribute(attributes, fifoRequested);
-        SqsQueueAttributes.checkNames(attributes, fifoRequested);
         String accountId = regionResolver.getAccountId();
         String queueUrl = buildQueueUrl(region, accountId, queueName);
         String storageKey = regionKey(region, queueUrl);
-        // A retry may leave out what the queue has already, such as the scope its throughput limit needs.
-        SqsQueueAttributes.checkValues(attributes,
-                queueStore.get(storageKey).map(Queue::getAttributes).orElse(Map.of()));
+        if (values == AttributeValues.REQUESTED) {
+            SqsQueueAttributes.checkNames(attributes, fifoRequested);
+            // A retry may leave out what the queue has already, such as the scope its throughput limit needs.
+            SqsQueueAttributes.checkValues(attributes,
+                    queueStore.get(storageKey).map(Queue::getAttributes).orElse(Map.of()));
+        }
         SqsQueueTags.checkAdded(queueName, Map.of(), tags);
 
         validateMaximumMessageSize(attributes);
         attributes = validateMessageRetentionPeriod(attributes);
         validateTimeoutAttributes(attributes);
-        validatePolicy(attributes, PolicyUse.CREATE);
-        validateRedriveAllowPolicy(attributes);
+        validatePolicy(attributes, values, true);
+        if (values == AttributeValues.REQUESTED) {
+            validateRedriveAllowPolicy(attributes);
+        }
         String redrivePolicy = validateRedrivePolicy(attributes);
         attributes = compactRedrivePolicies(attributes);
 
@@ -1035,7 +1049,9 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             requireDeadLetterTarget(redrivePolicy, fifoRequested, region);
             requireRedrivePermission(redrivePolicy,
                     regionResolver.buildArn("sqs", region, accountId, queueName), region);
-            SqsQueueAttributes.checkValues(attributes, Map.of());
+            if (values == AttributeValues.REQUESTED) {
+                SqsQueueAttributes.checkValues(attributes, Map.of());
+            }
             Queue queue = new Queue(queueName, queueUrl);
             Instant createdAt = timing.clock().instant();
             queue.setCreatedTimestamp(createdAt);
@@ -1741,9 +1757,14 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
-    private enum PolicyUse { CREATE, SET, RESTORE }
+    /**
+     * Where the attributes of a write come from. SQS checks the form of {@code REQUESTED} ones. {@code FORMER} ones are
+     * those of a stack's last stable state, {@code RESTORED} ones what the queue had before an update that failed; both
+     * can be from before a check. Of the three, only {@code RESTORED} ones are not asked for a right again.
+     */
+    private enum AttributeValues { REQUESTED, FORMER, RESTORED }
 
-    private static void validatePolicy(Map<String, String> attributes, PolicyUse use) {
+    private static void validatePolicy(Map<String, String> attributes, AttributeValues values, boolean creating) {
         String value = attributes == null ? null : attributes.get("Policy");
         // An empty value removes the policy.
         if (value == null || value.isEmpty()) {
@@ -1759,8 +1780,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             throw invalidPolicy();
         }
         // One stored before the limits were checked goes back as it was.
-        if (use != PolicyUse.RESTORE) {
-            SqsQueueAttributes.checkPolicy(policy, use == PolicyUse.CREATE);
+        if (values == AttributeValues.REQUESTED) {
+            SqsQueueAttributes.checkPolicy(policy, creating);
         }
     }
 
@@ -2788,7 +2809,16 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
      * still being stored has already replaced, and must not store them before that write is committed.
      */
     public synchronized void setQueueAttributes(String queueUrl, Map<String, String> attributes, String region) {
-        writeQueueAttributes(queueUrl, attributes, region, false);
+        writeQueueAttributes(queueUrl, attributes, region, AttributeValues.REQUESTED);
+    }
+
+    /**
+     * Gives a queue the attributes of its stack's last stable state, with values too that a request can no longer set.
+     * Whether its dead-letter queue takes messages from it is asked as for any request: the stable template can name
+     * another queue by now.
+     */
+    public synchronized void setFormerQueueAttributes(String queueUrl, Map<String, String> attributes, String region) {
+        writeQueueAttributes(queueUrl, attributes, region, AttributeValues.FORMER);
     }
 
     /**
@@ -2797,23 +2827,23 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
      * the queues that already use the dead-letter queue as they are.
      */
     public synchronized void restoreQueueAttributes(String queueUrl, Map<String, String> attributes, String region) {
-        writeQueueAttributes(queueUrl, attributes, region, true);
+        writeQueueAttributes(queueUrl, attributes, region, AttributeValues.RESTORED);
     }
 
     private void writeQueueAttributes(String queueUrl, Map<String, String> attributes, String region,
-                                      boolean restoring) {
+                                      AttributeValues values) {
         try (Operation operation = resetAdmission.enter()) {
-            writeQueueAttributesAdmitted(queueUrl, attributes, region, restoring);
+            writeQueueAttributesAdmitted(queueUrl, attributes, region, values);
         }
     }
 
     private void writeQueueAttributesAdmitted(String queueUrl, Map<String, String> attributes, String region,
-                                              boolean restoring) {
+                                              AttributeValues values) {
         String storageKey = regionKey(region, queueUrl);
         Queue queue = queueStore.get(storageKey)
                 .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                         "The specified queue does not exist.", 400));
-        if (!restoring) {
+        if (values == AttributeValues.REQUESTED) {
             SqsQueueAttributes.checkAny(attributes);
             SqsQueueAttributes.checkNames(attributes, queue.isFifo());
             SqsQueueAttributes.checkValues(attributes, queue.getAttributes());
@@ -2822,12 +2852,12 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         validateMaximumMessageSize(attributes);
         attributes = validateMessageRetentionPeriod(attributes);
         validateTimeoutAttributes(attributes);
-        validatePolicy(attributes, restoring ? PolicyUse.RESTORE : PolicyUse.SET);
+        validatePolicy(attributes, values, false);
         String redrivePolicy = validateRedrivePolicy(attributes);
         validateFifoQueueAttribute(attributes, queue.isFifo());
         attributes = compactRedrivePolicies(attributes);
         requireDeadLetterTarget(redrivePolicy, queue.isFifo(), region);
-        if (!restoring) {
+        if (values != AttributeValues.RESTORED) {
             requireRedrivePermission(redrivePolicy, ownedQueueArn(queue, region), region);
         }
         Map<String, String> requested = attributes;

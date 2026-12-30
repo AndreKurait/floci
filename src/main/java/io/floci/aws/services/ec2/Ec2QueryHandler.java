@@ -2571,9 +2571,11 @@ public class Ec2QueryHandler {
                         .start("supportedIpAddressTypeSet");
                 for (String ipType : own.getSupportedIpAddressTypes()) xml.elem("item", ipType);
                 xml.end("supportedIpAddressTypeSet")
-                        .elem("privateDnsName", own.getPrivateDnsName())
+                        .elem("privateDnsName", svc.privateDnsName)
                         .elem("privateDnsNameVerificationState", Ec2PrivateLinkService.privateDnsVerificationState(own))
                         .raw(tagSetXml(svc.tags));
+            } else if (svc.privateDnsName != null) {
+                xml.elem("privateDnsName", svc.privateDnsName);
             }
             xml.end("item");
         }
@@ -2596,13 +2598,14 @@ public class Ec2QueryHandler {
             String serviceRegion,
             List<String> supportedIpAddressTypes,
             VpcEndpointServiceConfiguration endpointService,
+            String privateDnsName,
             List<Tag> tags) {
 
         private ServiceDetail(String serviceName, List<String> serviceTypes, List<String> availabilityZones,
                               String owner, String acceptanceRequired, String managesVpcEndpoints,
-                              String serviceRegion, List<String> supportedIpAddressTypes) {
+                              String serviceRegion, List<String> supportedIpAddressTypes, String privateDnsName) {
             this(serviceName, serviceTypes, availabilityZones, owner, acceptanceRequired, managesVpcEndpoints,
-                    serviceRegion, supportedIpAddressTypes, null, List.of());
+                    serviceRegion, supportedIpAddressTypes, null, privateDnsName, List.of());
         }
     }
 
@@ -2610,7 +2613,7 @@ public class Ec2QueryHandler {
         return new ServiceDetail(own.getServiceName(), List.of(own.getServiceType()),
                 privateLinkService.availabilityZones(own.getRegion(), own),
                 own.getOwnerId(), String.valueOf(own.isAcceptanceRequired()), "false", own.getRegion(),
-                own.getSupportedIpAddressTypes(), own,
+                own.getSupportedIpAddressTypes(), own, own.getPrivateDnsName(),
                 privateLinkService.ownedByCaller(own) ? service.resourceTags(own.getRegion(), own.getServiceId())
                         : List.of());
     }
@@ -2669,13 +2672,34 @@ public class Ec2QueryHandler {
                     "false",
                     "false",
                     region,
-                    List.of("ipv4", "ipv6")));
+                    List.of("ipv4", "ipv6"),
+                    gatewayInterfaces.containsKey(full) || gatewayInterfaces.containsValue(full)
+                            ? null : regionalServicePrivateDnsName(full, region)));
         }
         if (requested.isEmpty() && privateLinkService != null) {
             privateLinkService.visibleServices(region).forEach(own -> services.add(endpointServiceDetail(own)));
         }
 
         return services;
+    }
+
+    /**
+     * The private DNS name of an AWS interface service named the way the region names its services
+     * ({@code com.amazonaws.<region>.<service>}), null for any other name, such as an endpoint
+     * service of another account. The caller leaves out S3 and DynamoDB: their interface endpoints
+     * answer to names floci does not model.
+     */
+    private static String regionalServicePrivateDnsName(String serviceName, String region) {
+        String regionSegment = "." + region + ".";
+        int at = serviceName.indexOf(regionSegment);
+        if (at < 0) {
+            return null;
+        }
+        String service = serviceName.substring(at + regionSegment.length());
+        if (service.isEmpty() || !serviceName.equals(AwsRegionFacts.vpcEndpointServiceName(region, service))) {
+            return null;
+        }
+        return Ec2Service.awsServicePrivateDnsName(serviceName, region);
     }
 
     private List<ServiceDetail> applyVpcEndpointServiceFilters(List<ServiceDetail> services,

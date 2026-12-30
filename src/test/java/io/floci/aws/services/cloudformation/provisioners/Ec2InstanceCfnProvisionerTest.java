@@ -11,6 +11,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2HostNames;
 import io.floci.aws.services.ec2.Ec2InstanceLaunchSettings;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2Service.InstanceBlockDeviceMappingChange;
 import io.floci.aws.services.ec2.LaunchAddresses;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
@@ -24,6 +25,7 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VolumeAttachment;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.SsmStateManagerService;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -33,6 +35,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
@@ -1629,6 +1632,89 @@ class Ec2InstanceCfnProvisionerTest {
         assertTrue(rolledBack(r, PROFILE_B));
 
         verifyProfileReplacedWith(PROFILE_A);
+    }
+
+    @Test
+    void aRolledBackUpdateGivesEachVolumeItsDeleteOnTerminationBack() throws Exception {
+        reusable("i-1");
+        List<InstanceBlockDeviceMappingChange> wanted =
+                List.of(flag("/dev/sdf", null, false), flag("/dev/sdg", null, false));
+        when(ec2.checkInstanceBlockDeviceMappings("us-east-1", "i-1", wanted))
+                .thenReturn(List.of(flag(null, "vol-f", true), flag(null, "vol-g", true)));
+        StackResource r = resource("Server");
+
+        provisioner.provision(r, withDevices(false), ctx("i-1", withDevices(true)));
+
+        assertEquals("i-1", r.getPhysicalId());
+        verify(ec2).modifyInstanceBlockDeviceMappings("us-east-1", "i-1", wanted);
+
+        // One of them was detached in between, which leaves nothing to give back to it.
+        List<InstanceBlockDeviceMappingChange> detached = List.of(flag(null, "vol-f", true));
+        doThrow(new AwsException("InvalidParameterValue", "not attached", 400)).when(ec2)
+                .modifyInstanceBlockDeviceMappings("us-east-1", "i-1", detached);
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(ec2).modifyInstanceBlockDeviceMappings("us-east-1", "i-1", detached);
+        verify(ec2).modifyInstanceBlockDeviceMappings("us-east-1", "i-1", List.of(flag(null, "vol-g", true)));
+    }
+
+    @Test
+    void aDeviceTheInstanceDoesNotHaveRefusesTheUpdateBeforeAnythingChanges() throws Exception {
+        reusable("i-1");
+        when(ec2.checkInstanceBlockDeviceMappings(anyString(), anyString(), anyList()))
+                .thenThrow(new AwsException("InvalidParameterValue", "not attached", 400));
+        ObjectNode resized = withDevices(false).put("InstanceType", "t3.large");
+
+        AwsRefusals.assertRefused("InvalidParameterValue", "not attached", () -> provisioner.provision(
+                resource("Server"), resized, ctx("i-1", withDevices(true))));
+
+        verify(ec2, never()).modifyInstanceAttribute(any(), any(), any(), any());
+    }
+
+    /** A failed update that was not undone may have given it another one, whatever the previous template says. */
+    @Test
+    void anAttachedVolumeWhoseUpdateWasNotUndoneGetsItsDeleteOnTerminationAgain() throws Exception {
+        reusable("i-1");
+        VolumeAttachment attached = new VolumeAttachment();
+        attached.setDevice("/dev/sdf");
+        when(ec2.instanceVolumeAttachments(any(), eq("i-1"))).thenReturn(List.of(attached));
+
+        provisioner.provision(resource("Server"), withDevices(false),
+                ProvisionContexts.afterAFailedUpdate(ctx("i-1", withDevices(false))));
+
+        verify(ec2).checkInstanceBlockDeviceMappings("us-east-1", "i-1", List.of(flag("/dev/sdf", null, false)));
+    }
+
+    @Test
+    void volumesWhosePreviousSettingsCannotBeReadStayAsTheyAre() throws Exception {
+        reusable("i-1");
+        ProvisionContext context = ctx("i-1", withDevices(true));
+        CloudFormationTemplateEngine unreadable = mock(CloudFormationTemplateEngine.class);
+        when(unreadable.resolveNodeOmittingNoValue(any())).thenThrow(new IllegalStateException("gone"));
+        StackResource r = resource("Server");
+
+        provisioner.provision(r, withDevices(false), new ProvisionContext(context.engine(), "us-east-1",
+                "000000000000", "my-stack", "i-1", event -> {}, context.priorProperties(), null, null, unreadable,
+                null, null));
+
+        assertEquals("i-1", r.getPhysicalId());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+        verify(ec2, never()).modifyInstanceBlockDeviceMappings(any(), any(), any());
+    }
+
+    private static InstanceBlockDeviceMappingChange flag(String device, String volumeId, boolean deleteOnTermination) {
+        return new InstanceBlockDeviceMappingChange(device, volumeId, deleteOnTermination);
+    }
+
+    /** Properties of image ami-1 with two data volumes that both have {@code deleteOnTermination}. */
+    private ObjectNode withDevices(boolean deleteOnTermination) {
+        ObjectNode props = mapper.createObjectNode().put("ImageId", "ami-1");
+        ArrayNode devices = props.putArray("BlockDeviceMappings");
+        for (String device : List.of("/dev/sdf", "/dev/sdg")) {
+            devices.addObject().put("DeviceName", device).putObject("Ebs").put("VolumeSize", 8)
+                    .put("DeleteOnTermination", deleteOnTermination);
+        }
+        return props;
     }
 
     @Test
