@@ -1,6 +1,7 @@
 package io.floci.aws.services.autoscaling.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -26,9 +27,11 @@ public class InstanceRefresh {
     private InstanceRefreshRollback rollback;
 
     /** What the group launched from before this refresh, or null for a refresh an earlier Floci started. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public InstanceRefreshLaunch getPreviousLaunch() { return previousLaunch; }
     public void setPreviousLaunch(InstanceRefreshLaunch value) { previousLaunch = value; }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public InstanceRefreshRollback getRollback() { return rollback; }
     public void setRollback(InstanceRefreshRollback value) { rollback = value; }
 

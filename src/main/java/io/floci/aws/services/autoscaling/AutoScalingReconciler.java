@@ -1,8 +1,12 @@
 package io.floci.aws.services.autoscaling;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.concurrent.KeyedWorkQueue;
 import io.floci.aws.core.common.docker.ContainerLiveness;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.autoscaling.AutoScalingNotifications.Type;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -14,8 +18,12 @@ import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMapping;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
+import io.floci.aws.services.ec2.EbsKeyUser;
+import io.floci.aws.services.ec2.Ec2InstanceLaunchSettings;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2UserDataDecoder;
+import io.floci.aws.services.ec2.LaunchAddresses;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
@@ -24,26 +32,36 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.elb.ElbClassicService;
 import io.floci.aws.services.elbv2.ElbV2Service;
+import io.floci.aws.services.elbv2.model.TargetDescription;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.aws.services.ssm.SsmCommandService;
+import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -54,10 +72,12 @@ public class AutoScalingReconciler {
     private static final Logger LOG = Logger.getLogger(AutoScalingReconciler.class);
     private static final String SCALE_OUT_CAUSE = "An instance was started in response to a desired capacity change.";
     private static final String LAUNCH_ABANDONED = "The instance stopped before it came into service.";
+    static final int MAX_PENDING_CHANGES = 4096;
 
-    /** The codes DescribeLaunchTemplates raises for an explicit name or id that does not exist. */
+    /** The codes DescribeLaunchTemplates raises for a name or id of no template, be it one none can have. */
     private static final Set<String> LAUNCH_TEMPLATE_NOT_FOUND_CODES =
-            Set.of("InvalidLaunchTemplateName.NotFoundException", "InvalidLaunchTemplateId.NotFound");
+            Set.of("InvalidLaunchTemplateName.NotFoundException", "InvalidLaunchTemplateName.MalformedException",
+                    "InvalidLaunchTemplateId.NotFound");
 
     /** EC2 states in which a launch that never came up is given up on. */
     private static final Set<String> ABANDONED_LAUNCH_STATES =
@@ -81,33 +101,102 @@ public class AutoScalingReconciler {
     private final ElbClassicService elbClassicService;
     private final SsmCommandService ssmCommandService;
     private final AutoScalingNotifications notifications;
-    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(
-            r -> new Thread(r, "asg-reconciler"));
+    private final ScheduledExecutorService scheduler;
+    private final Clock clock;
+    private final KeyedWorkQueue<AutoScalingGroupChanged> changes;
+    private String repairCursor;
+    private final ExecutorService launchWaiters = Executors.newVirtualThreadPerTaskExecutor();
+    private final Set<PendingLaunch> pendingLaunches = ConcurrentHashMap.newKeySet();
+
+    private record PendingLaunch(AutoScalingGroupChanged group, String instanceId) {}
 
     @Inject
     AutoScalingReconciler(AutoScalingService asgService, Ec2Service ec2Service,
                           ElbV2Service elbV2Service, ElbClassicService elbClassicService,
                           SsmCommandService ssmCommandService, AutoScalingNotifications notifications) {
+        this(asgService, ec2Service, elbV2Service, elbClassicService, ssmCommandService, notifications,
+                Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "asg-reconciler")), Clock.systemUTC());
+    }
+
+    /** With the clock launch lifecycle actions start and time out on, the one the service was given. */
+    AutoScalingReconciler(AutoScalingService asgService, Ec2Service ec2Service,
+                          ElbV2Service elbV2Service, ElbClassicService elbClassicService,
+                          SsmCommandService ssmCommandService, AutoScalingNotifications notifications,
+                          ScheduledExecutorService scheduler, Clock clock) {
+        this.clock = clock;
         this.asgService = asgService;
         this.ec2Service = ec2Service;
         this.elbV2Service = elbV2Service;
         this.elbClassicService = elbClassicService;
         this.ssmCommandService = ssmCommandService;
         this.notifications = notifications;
+        this.scheduler = scheduler;
+        this.changes = new KeyedWorkQueue<>("asg-work", 4, MAX_PENDING_CHANGES,
+                change -> RequestScopes.runAs(change.accountId(), change.region(),
+                        () -> reconcileChangedGroup(change)));
     }
 
     @PostConstruct
     void start() {
-        scheduler.scheduleAtFixedRate(this::reconcileAll, 5, 10, TimeUnit.SECONDS);
+        scheduler.scheduleWithFixedDelay(this::requestAll, 5, 10, TimeUnit.SECONDS);
     }
 
     @PreDestroy
     void stop() {
         scheduler.shutdownNow();
+        launchWaiters.shutdownNow();
+        changes.close();
+    }
+
+    void onStop(@Observes @Priority(1000) ShutdownEvent ignored) {
+        // Stop replacement launches before EC2 drains its workers and removes containers.
+        stop();
     }
 
     void onStart(@Observes StartupEvent event) {
         LOG.debug("Auto Scaling reconciler initialized");
+    }
+
+    void onGroupChanged(@Observes AutoScalingGroupChanged change) {
+        changes.submit(change);
+    }
+
+    void requestAll() {
+        try {
+            Map<String, AccountAwareStorageBackend.AccountEntry<AutoScalingGroup>> page =
+                    asgService.repairInventoryPage(repairCursor, MAX_PENDING_CHANGES);
+            if (page.isEmpty()) {
+                repairCursor = null;
+                return;
+            }
+            for (Map.Entry<String, AccountAwareStorageBackend.AccountEntry<AutoScalingGroup>> row : page.entrySet()) {
+                AccountAwareStorageBackend.AccountEntry<AutoScalingGroup> entry = row.getValue();
+                AutoScalingGroup group = entry.value();
+                if (group != null && group.getRegion() != null && group.getAutoScalingGroupName() != null) {
+                    AutoScalingGroupChanged change = new AutoScalingGroupChanged(entry.accountId(),
+                            group.getRegion(), group.getAutoScalingGroupName());
+                    if (!changes.submit(change)) {
+                        // Keep the rejected row after the cursor so the next sweep retries it.
+                        return;
+                    }
+                }
+                repairCursor = row.getKey();
+            }
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Could not schedule Auto Scaling repair; the next sweep will retry");
+        }
+    }
+
+    private void reconcileChangedGroup(AutoScalingGroupChanged change) {
+        try {
+            for (AutoScalingGroup group : asgService.describeAutoScalingGroups(
+                    change.region(), List.of(change.name()))) {
+                reconcile(group);
+            }
+        } catch (Exception error) {
+            LOG.warnv(error, "Reconcile failed for changed ASG {0} in account {1}",
+                    change.name(), change.accountId());
+        }
     }
 
     void reconcileAll() {
@@ -146,9 +235,11 @@ public class AutoScalingReconciler {
         }
         asgService.reconcileIfPresent(asg, () -> {
             settleStandbyMoves(asg);
+            asgService.settleLaunchLifecycleActions(asg, clock.instant());
+            asgService.markImpairedInstances(asg, ec2Service::failedStatusChecks, ec2Service::failsStatusCheckNow);
+            asgService.selectUnhealthyInstances(asg);
             removeTerminatingInstances(asg);
             removeStaleInstances(asg);
-            replaceMarkedUnhealthy(asg);
             promoteReadyInstances(asg);
             reconcileRefreshReplacements(asg);
             InstanceRefresh refresh = asgService.activeInstanceRefresh(asg);
@@ -164,6 +255,9 @@ public class AutoScalingReconciler {
                 if (!scaleOut(asg, (int) (desired - activeCapacity - reservedCapacity))) {
                     return;
                 }
+                // A synchronous EC2 launch can already be running. Observe that state
+                // now instead of imposing another periodic-reconciliation interval.
+                promoteReadyInstances(asg);
             } else if (activeCapacity > desired && !asg.getSuspendedProcesses().contains("Terminate")) {
                 scaleIn(asg, (int) (activeCapacity - desired));
             }
@@ -323,17 +417,18 @@ public class AutoScalingReconciler {
 
     static long activeCapacity(AutoScalingGroup asg) {
         return asg.getInstances().stream()
-                .filter(i -> {
-                    String state = i.getLifecycleState();
-                    return "Pending".equals(state) || "InService".equals(state);
-                })
+                .filter(instance -> isActiveLifecycleState(instance.getLifecycleState()))
                 .count();
     }
 
+    private record CompletedLaunch(AsgInstance member, Instance instance, ScalingActivity activity) {}
+
     private void promoteReadyInstances(AutoScalingGroup asg) {
         boolean changed = false;
+        List<CompletedLaunch> completed = new ArrayList<>();
         for (AsgInstance asgInst : asg.getInstances()) {
-            if (!"Pending".equals(asgInst.getLifecycleState())) {
+            if (!"Pending".equals(asgInst.getLifecycleState())
+                    && !"Pending:Proceed".equals(asgInst.getLifecycleState())) {
                 continue;
             }
             try {
@@ -344,30 +439,46 @@ public class AutoScalingReconciler {
                     continue;
                 }
                 String ec2State = ec2Instances.get(0).getState().getName();
+                if ("pending".equals(ec2State)) {
+                    watchPendingLaunch(asg, ec2Instances.getFirst());
+                }
                 if ("running".equals(ec2State)) {
-                    String standbyActivityId = asgInst.getStandbyActivityId();
-                    boolean returningFromStandby = standbyActivityId != null;
-                    AutoScalingService.registerWithTargetGroups(elbV2Service, asg,
-                            AutoScalingService.attachedTargetGroups(asg),
-                            asgInst.getInstanceId(), returningFromStandby);
-                    // Without this a Classic Load Balancer would stay empty, and a min_elb_capacity wait would never
-                    // be satisfied.
-                    AutoScalingService.registerWithClassicLoadBalancers(elbClassicService, asg,
-                            AutoScalingService.attachedClassicLoadBalancers(asg), List.of(asgInst.getInstanceId()),
-                            returningFromStandby);
+                    boolean returningFromStandby = asgInst.getStandbyActivityId() != null;
+                    // An attached instance was not launched by the group, so it only waits for registration.
+                    if (!returningFromStandby && !asgInst.isPendingAttachment()
+                            && "Pending".equals(asgInst.getLifecycleState())
+                            && asgService.beginLaunchLifecycleActions(asg, asgInst, clock.instant())) {
+                        changed = true;
+                        continue;
+                    }
+                    if (asgInst.isPendingAttachment()) {
+                        registerWithTargetGroups(asg, asgInst, returningFromStandby);
+                        registerWithClassicLoadBalancers(asg, asgInst, returningFromStandby);
+                    } else {
+                        AutoScalingService.registerWithTargetGroups(elbV2Service, asg,
+                                AutoScalingService.attachedTargetGroups(asg), asgInst.getInstanceId(), returningFromStandby);
+                        AutoScalingService.registerWithClassicLoadBalancers(elbClassicService, asg,
+                                AutoScalingService.attachedClassicLoadBalancers(asg),
+                                List.of(asgInst.getInstanceId()), returningFromStandby);
+                    }
                     asgInst.setLifecycleState("InService");
-                    asgInst.setInServiceSince(Instant.now());
-                    changed = true;
-                    if (standbyActivityId != null) {
-                        // An instance back from standby keeps the health it had there and completes its
-                        // ExitStandby activity; nothing was launched.
-                        asgInst.setStandbyActivityId(null);
-                        asgService.completeActivity(standbyActivityId, "Successful", null);
+                    asgInst.setInServiceSince(clock.instant());
+                    if (asgInst.isPendingAttachment()) {
+                        asgInst.setPendingAttachment(false);
+                        asgService.recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
+                                "Attaching an EC2 instance: " + asgInst.getInstanceId(),
+                                "An instance was attached to the Auto Scaling group.", "Successful");
+                    } else if (returningFromStandby) {
+                        asgService.completeStandbyActivity(asgInst, "Successful", null);
                     } else {
                         asgInst.setHealthStatus("Healthy");
-                        recordSuccess(asg, Type.LAUNCH, "Launching a new EC2 instance: " + asgInst.getInstanceId(),
-                                SCALE_OUT_CAUSE, List.of(asgInst));
+                        ScalingActivity activity = asgService.recordActivity(
+                                asg.getRegion(), asg.getAutoScalingGroupName(),
+                                "Launching a new EC2 instance: " + asgInst.getInstanceId(),
+                                SCALE_OUT_CAUSE, "Successful");
+                        completed.add(new CompletedLaunch(asgInst, ec2Instances.getFirst(), activity));
                     }
+                    changed = true;
                     LOG.infov("ASG {0}: instance {1} is now InService",
                             asg.getAutoScalingGroupName(), asgInst.getInstanceId());
                 }
@@ -376,8 +487,57 @@ public class AutoScalingReconciler {
                         asg.getAutoScalingGroupName(), asgInst.getInstanceId(), e.getMessage());
             }
         }
-        if (changed) {
-            asgService.saveAutoScalingGroupIfPresent(asg);
+        if (changed && asgService.saveAutoScalingGroupIfPresent(asg)) {
+            completed.forEach(launch -> {
+                asgService.instanceLaunched(asg, launch.instance(), launch.activity());
+                tell(asg, Type.LAUNCH, launch.activity(), List.of(launch.member()));
+            });
+        }
+    }
+
+    void watchPendingLaunch(AutoScalingGroup asg, Instance instance) {
+        String account = AwsArnUtils.accountOrDefault(asg.getAutoScalingGroupArn(), instance.getOwnerId());
+        if (account == null || account.isBlank()) {
+            return;
+        }
+        PendingLaunch launch = new PendingLaunch(
+                new AutoScalingGroupChanged(account, asg.getRegion(), asg.getAutoScalingGroupName()),
+                instance.getInstanceId());
+        synchronized (pendingLaunches) {
+            if (launchWaiters.isShutdown() || pendingLaunches.size() >= MAX_PENDING_CHANGES
+                    || !pendingLaunches.add(launch)) {
+                return;
+            }
+        }
+        try {
+            launchWaiters.execute(() -> {
+                try {
+                    long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
+                    synchronized (instance) {
+                        while (instance.getState() != null
+                                && "pending".equals(instance.getState().getName())) {
+                            long remaining = deadline - System.nanoTime();
+                            if (remaining <= 0) {
+                                return;
+                            }
+                            TimeUnit.NANOSECONDS.timedWait(instance, remaining);
+                        }
+                    }
+                    // A launch that failed is tried again by the next sweep, not at once: its cause may well last.
+                    if (instance.getState() != null && "running".equals(instance.getState().getName())) {
+                        onGroupChanged(launch.group());
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    pendingLaunches.remove(launch);
+                }
+            });
+        } catch (RejectedExecutionException rejected) {
+            pendingLaunches.remove(launch);
+            if (!launchWaiters.isShutdown()) {
+                LOG.warn("Could not watch pending EC2 launch; periodic reconciliation will retry", rejected);
+            }
         }
     }
 
@@ -389,8 +549,7 @@ public class AutoScalingReconciler {
                 .filter(instance -> instance.getStandbyActivityId() != null)
                 .toList();
         if (!backFromStandby.isEmpty()) {
-            replaceUnhealthy(asg, backFromStandby,
-                    "an EC2 health check indicating it has been terminated or stopped");
+            replaceUnhealthyReturns(asg, backFromStandby);
             staleInstances.removeAll(backFromStandby);
         }
         if (staleInstances.isEmpty()) {
@@ -403,80 +562,96 @@ public class AutoScalingReconciler {
         failActiveSsmInvocations(asg, instanceIds);
         AutoScalingService.deregisterFromTargetGroups(elbV2Service, asg, instanceIds);
         AutoScalingService.deregisterFromClassicLoadBalancers(elbClassicService, asg, instanceIds);
+        staleInstances.forEach(instance -> asgService.completeStandbyActivity(instance, "Failed",
+                "The EC2 instance is no longer running."));
+        List<AsgInstance> abandoned = staleInstances.stream()
+                .filter(instance -> AutoScalingService.isPendingLaunch(instance.getLifecycleState()))
+                .toList();
+        List<String> untracked = untrackedTerminations(staleInstances.stream()
+                .filter(instance -> !abandoned.contains(instance)).toList(), instanceIds);
+        staleInstances.forEach(instance -> asgService.completeTerminationActivity(instance, "Successful", null));
         asg.getInstances().removeIf(instance -> instanceIds.contains(instance.getInstanceId()));
         asgService.saveAutoScalingGroupIfPresent(asg);
-        for (AsgInstance instance : staleInstances) {
-            if ("Pending".equals(instance.getLifecycleState())) {
-                String description = "Launching a new EC2 instance: " + instance.getInstanceId();
-                recordFailedActivity(asg, Type.LAUNCH_ERROR, description + "  Status Reason: " + LAUNCH_ABANDONED,
-                        SCALE_OUT_CAUSE, LAUNCH_ABANDONED, description, List.of(instance));
-            }
+        for (AsgInstance instance : abandoned) {
+            String description = "Launching a new EC2 instance: " + instance.getInstanceId();
+            recordFailedActivity(asg, Type.LAUNCH_ERROR, description + "  Status Reason: " + LAUNCH_ABANDONED,
+                    SCALE_OUT_CAUSE, LAUNCH_ABANDONED, description, List.of(instance));
         }
-        List<AsgInstance> terminated = staleInstances.stream()
-                .filter(instance -> !"Pending".equals(instance.getLifecycleState()))
-                .toList();
-        if (!terminated.isEmpty()) {
-            recordSuccess(asg, Type.TERMINATE, "Removing stale EC2 instance reference(s): "
-                            + terminated.stream().map(AsgInstance::getInstanceId).toList(),
+        if (!untracked.isEmpty()) {
+            ScalingActivity activity = asgService.recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
+                    "Removing stale EC2 instance reference(s): " + untracked,
                     "Persisted Auto Scaling state referenced instance containers that are no longer running.",
-                    terminated);
+                    "Successful");
+            tell(asg, Type.TERMINATE, activity, withIds(staleInstances, untracked));
         }
         LOG.infov("ASG {0}: removed stale instance reference(s) {1}",
                 asg.getAutoScalingGroupName(), instanceIds);
     }
 
     /**
-     * The ReplaceUnhealthy process, for InService members marked with SetInstanceHealth. It is inactive while it or
-     * Terminate is suspended. Scale-in protection and a suspended HealthCheck have no say in it: AWS keeps acting on
-     * custom health checks in both cases.
+     * Instances back from standby whose EC2 instance stopped or went away fail the health check AWS runs on their
+     * return: each is terminated, if EC2 still has it, and leaves the group with AWS's termination activity, and the
+     * group launches a replacement for the capacity ExitStandby restored. A termination EC2 refuses is retried on
+     * the next pass.
      */
-    private void replaceMarkedUnhealthy(AutoScalingGroup asg) {
-        if (asg.getSuspendedProcesses().contains("ReplaceUnhealthy")
-                || asg.getSuspendedProcesses().contains("Terminate")) {
-            return;
-        }
-        List<AsgInstance> marked = asg.getInstances().stream()
-                .filter(instance -> "InService".equals(instance.getLifecycleState()))
-                .filter(instance -> "Unhealthy".equals(instance.getHealthStatus()))
-                .toList();
-        if (!marked.isEmpty()) {
-            replaceUnhealthy(asg, marked, "a user health-check");
-        }
-    }
-
-    /**
-     * Takes unhealthy members out of the group: each is terminated, if EC2 still has it, and leaves the group with
-     * AWS's termination activity, which gives {@code reason}. The group then launches replacements up to its desired
-     * capacity. A termination EC2 refuses is retried on the next pass.
-     */
-    private void replaceUnhealthy(AutoScalingGroup asg, List<AsgInstance> unhealthy, String reason) {
-        List<String> instanceIds = unhealthy.stream().map(AsgInstance::getInstanceId).toList();
-        List<String> stillThere = instanceIds.stream()
+    private void replaceUnhealthyReturns(AutoScalingGroup asg, List<AsgInstance> returning) {
+        List<AsgInstance> leaving = returning;
+        List<String> stillThere = returning.stream().map(AsgInstance::getInstanceId)
                 .filter(id -> !isMissingOrTerminalEc2Instance(asg, id, TERMINATED_STATES))
                 .toList();
+        AutoScalingEventPublisher.Termination termination = null;
         if (!stillThere.isEmpty()) {
+            termination = asgService.terminationObserver(asg, stillThere);
             try {
-                ec2Service.terminateInstances(asg.getRegion(), stillThere);
+                terminateEc2Instances(asg, stillThere, termination);
             } catch (Exception e) {
-                LOG.warnv("ASG {0}: could not terminate unhealthy instance(s) {1}: {2}",
+                LOG.warnv("ASG {0}: could not terminate instance(s) {1} back from standby: {2}",
                         asg.getAutoScalingGroupName(), stillThere, e.getMessage());
-                return;
+                leaving = withIds(returning, endingIn(termination));
+                if (leaving.isEmpty()) {
+                    return;
+                }
             }
         }
+        removeUnhealthyReturns(asg, leaving, termination);
+    }
+
+    private void removeUnhealthyReturns(AutoScalingGroup asg, List<AsgInstance> returning,
+                                        AutoScalingEventPublisher.Termination termination) {
+        List<String> instanceIds = returning.stream().map(AsgInstance::getInstanceId).toList();
         failActiveSsmInvocations(asg, instanceIds);
         AutoScalingService.deregisterFromTargetGroups(elbV2Service, asg, instanceIds);
         AutoScalingService.deregisterFromClassicLoadBalancers(elbClassicService, asg, instanceIds);
-        asgService.cancelStandbyMoves(unhealthy);
+        asgService.cancelStandbyMoves(returning);
         asg.getInstances().removeIf(instance -> instanceIds.contains(instance.getInstanceId()));
         asgService.saveAutoScalingGroupIfPresent(asg);
-        String now = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
-        for (AsgInstance instance : unhealthy) {
-            recordSuccess(asg, Type.TERMINATE, "Terminating EC2 instance: " + instance.getInstanceId(),
-                    "At " + now + " an instance was taken out of service in response to " + reason + ".",
-                    List.of(instance));
+        String now = clock.instant().truncatedTo(ChronoUnit.SECONDS).toString();
+        for (String instanceId : instanceIds) {
+            ScalingActivity activity = asgService.recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
+                    "Terminating EC2 instance: " + instanceId,
+                    "At " + now + " an instance was taken out of service in response to an EC2 health check"
+                            + " indicating it has been terminated or stopped.",
+                    "Successful");
+            if (termination != null) {
+                termination.activity(List.of(instanceId), activity);
+            }
         }
-        LOG.infov("ASG {0}: took instance(s) {1} out of service in response to {2}",
-                asg.getAutoScalingGroupName(), instanceIds, reason);
+        LOG.infov("ASG {0}: instance(s) {1} back from standby were not running and were replaced",
+                asg.getAutoScalingGroupName(), instanceIds);
+    }
+
+    /** The instances that end although EC2's call failed: they leave now, as no later call tells of them. */
+    private static List<String> endingIn(AutoScalingEventPublisher.Termination termination) {
+        return termination == null ? List.of() : termination.ending();
+    }
+
+    private void terminateEc2Instances(AutoScalingGroup group, List<String> instanceIds,
+                                       AutoScalingEventPublisher.Termination observer) {
+        if (observer == null) {
+            ec2Service.terminateInstances(group.getRegion(), instanceIds);
+        } else {
+            ec2Service.terminateInstancesWithCompletion(group.getRegion(), instanceIds, observer);
+        }
     }
 
     private void failActiveSsmInvocations(AutoScalingGroup asg, List<String> instanceIds) {
@@ -496,15 +671,83 @@ public class AutoScalingReconciler {
     private boolean isStaleInstance(AutoScalingGroup asg, AsgInstance instance) {
         String lifecycleState = instance.getLifecycleState();
         if ("InService".equals(lifecycleState)) {
-            return ec2Service.instanceContainerLiveness(instance.getInstanceId()) == ContainerLiveness.NOT_RUNNING;
+            return ec2Service.instanceContainerLiveness(instance.getInstanceId()) == ContainerLiveness.NOT_RUNNING
+                    && terminateExitedInstance(asg, instance.getInstanceId());
         }
-        if ("Pending".equals(lifecycleState)) {
+        if (AutoScalingService.isPendingLaunch(lifecycleState)) {
+            if (instance.getStandbyActivityId() != null) {
+                return isFailedStandbyReturn(asg, instance.getInstanceId());
+            }
             return isMissingOrTerminalEc2Instance(asg, instance.getInstanceId(), ABANDONED_LAUNCH_STATES);
         }
         if ("Terminating".equals(lifecycleState)) {
             return isMissingOrTerminalEc2Instance(asg, instance.getInstanceId(), TERMINATED_STATES);
         }
         return false;
+    }
+
+    private boolean terminateExitedInstance(AutoScalingGroup asg, String instanceId) {
+        if (isMissingOrTerminalEc2Instance(asg, instanceId, TERMINATED_STATES)) {
+            return true;
+        }
+        if (asg.getSuspendedProcesses().stream()
+                .anyMatch(Set.of("Terminate", "HealthCheck", "ReplaceUnhealthy")::contains)) {
+            return false;
+        }
+        // Container exit alone does not release EC2 identity, ENIs or volumes.
+        // Keep membership until normal EC2 termination succeeds so cleanup can retry.
+        AutoScalingEventPublisher.Termination termination = asgService.terminationObserver(asg, List.of(instanceId));
+        try {
+            terminateEc2Instances(asg, List.of(instanceId), termination);
+        } catch (Exception failure) {
+            if (failure instanceof AwsException aws && "InvalidInstanceID.NotFound".equals(aws.getErrorCode())) {
+                return true;
+            }
+            if (endingIn(termination).isEmpty()) {
+                LOG.debugv("ASG {0}: keeping exited instance {1} for cleanup retry: {2}",
+                        asg.getAutoScalingGroupName(), instanceId, failure.getMessage());
+                return false;
+            }
+        }
+        if (termination != null) {
+            try {
+                ScalingActivity activity = asgService.recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
+                        "Terminating EC2 instance: " + instanceId,
+                        "An instance failed the EC2 health check.", "Successful");
+                termination.activity(List.of(instanceId), activity);
+            } catch (RuntimeException failure) {
+                LOG.warnv(failure, "Could not record termination event activity for {0}", instanceId);
+            }
+        }
+        return true;
+    }
+
+    private boolean isFailedStandbyReturn(AutoScalingGroup asg, String instanceId) {
+        // Terminate suspension protects InService members, not instances that fail to resume from standby.
+        try {
+            List<Instance> instances = ec2Service.describeInstances(asg.getRegion(), List.of(instanceId), null)
+                    .stream().flatMap(reservation -> reservation.getInstances().stream()).toList();
+            if (instances.isEmpty()) {
+                return true;
+            }
+            Instance instance = instances.getFirst();
+            String state = instance.getState() == null ? null : instance.getState().getName();
+            if ("stopping".equals(state) || "stopped".equals(state)) {
+                return true;
+            }
+            return state != null && TERMINATED_STATES.contains(state);
+        } catch (AwsException failure) {
+            if ("InvalidInstanceID.NotFound".equals(failure.getErrorCode())) {
+                return true;
+            }
+            LOG.debugv("ASG {0}: keeping returning standby instance {1} for retry: {2}",
+                    asg.getAutoScalingGroupName(), instanceId, failure.getMessage());
+            return false;
+        } catch (Exception failure) {
+            LOG.debugv("ASG {0}: keeping returning standby instance {1} for retry: {2}",
+                    asg.getAutoScalingGroupName(), instanceId, failure.getMessage());
+            return false;
+        }
     }
 
     /**
@@ -550,46 +793,99 @@ public class AutoScalingReconciler {
             return;
         }
 
+        terminateSelectedInstances(asg, terminatingInstances.stream()
+                .filter(AsgInstance::isScaleInTermination).toList(), true);
+        terminateSelectedInstances(asg, terminatingInstances.stream()
+                .filter(instance -> !instance.isScaleInTermination()).toList(), false);
+    }
+
+    private void terminateSelectedInstances(AutoScalingGroup asg, List<AsgInstance> selected, boolean scaleIn) {
         // A terminating instance whose EC2 record is already gone is not a failure: it is pruned as stale by
         // removeStaleInstances in this same pass. It stays out of the batch, which EC2 would stop at its id.
-        List<String> instanceIds = terminatingInstances.stream()
+        List<String> instanceIds = selected.stream()
                 .map(AsgInstance::getInstanceId)
                 .filter(id -> !hasNoEc2Record(asg, id))
                 .collect(Collectors.toList());
         if (instanceIds.isEmpty()) {
             return;
         }
+        retainInstancesReadyForTermination(asg, instanceIds);
+        if (instanceIds.isEmpty()) {
+            return;
+        }
+        String description = scaleIn ? "Terminating EC2 instance(s): "
+                : "Terminating EC2 instance(s) for refresh: ";
+        String cause = scaleIn ? "An instance was terminated in response to a desired capacity change."
+                : "An instance refresh requested replacement of active instances.";
+        AutoScalingEventPublisher.Termination termination = asgService.terminationObserver(asg, instanceIds);
         try {
-            ec2Service.terminateInstances(asg.getRegion(), instanceIds);
+            terminateEc2Instances(asg, instanceIds, termination);
         } catch (Exception e) {
-            LOG.warnv("ASG {0}: failed to terminate refreshing instances {1}: {2}",
+            LOG.warnv("ASG {0}: failed to terminate selected instances {1}: {2}",
                     asg.getAutoScalingGroupName(), instanceIds, e.getMessage());
+            List<String> ending = endingIn(termination);
             // Only real failures are recorded, not an instance that is going away or has gone in the meantime.
             List<String> stillPresent = instanceIds.stream()
+                    .filter(id -> !ending.contains(id))
                     .filter(id -> !isMissingOrTerminalEc2Instance(asg, id, TERMINATED_STATES))
                     .toList();
-            if (!stillPresent.isEmpty()) {
-                recordFailedActivity(asg, Type.TERMINATE_ERROR,
-                        "Terminating EC2 instance(s) for refresh: " + stillPresent,
-                        "An instance refresh requested replacement of active instances.", e,
-                        withIds(terminatingInstances, stillPresent));
+            List<String> untracked = untrackedTerminations(selected, stillPresent);
+            selected.stream().filter(instance -> stillPresent.contains(instance.getInstanceId()))
+                    .forEach(instance -> {
+                        String activityId = instance.getTerminationActivityId();
+                        asgService.completeTerminationActivity(instance, "Failed", statusMessage(e, ""));
+                        tell(asg, Type.TERMINATE_ERROR, asgService.activityForEvent(activityId), List.of(instance));
+                    });
+            if (!untracked.isEmpty()) {
+                recordFailedActivity(asg, Type.TERMINATE_ERROR, description + untracked, cause, e,
+                        withIds(selected, untracked));
+            }
+            if (!ending.isEmpty()) {
+                removeTerminated(asg, selected, ending, termination, description, cause);
             }
             return;
         }
+        removeTerminated(asg, selected, instanceIds, termination, description, cause);
+    }
 
-        AutoScalingService.deregisterFromTargetGroups(elbV2Service, asg, instanceIds);
-        AutoScalingService.deregisterFromClassicLoadBalancers(elbClassicService, asg, instanceIds);
+    private void removeTerminated(AutoScalingGroup asg, List<AsgInstance> selected, List<String> instanceIds,
+                                  AutoScalingEventPublisher.Termination termination, String description,
+                                  String cause) {
+        Map<String, ScalingActivity> tracked = new LinkedHashMap<>();
+        if (termination != null) {
+            selected.forEach(instance -> {
+                ScalingActivity activity = asgService.activityForEvent(instance.getTerminationActivityId());
+                if (activity != null) {
+                    tracked.put(instance.getInstanceId(), activity);
+                }
+            });
+        }
+        List<String> untracked = untrackedTerminations(selected, instanceIds);
+        selected.stream().filter(instance -> instanceIds.contains(instance.getInstanceId()))
+                .forEach(instance -> asgService.completeTerminationActivity(instance, "Successful", null));
         asg.getInstances().removeIf(instance -> instanceIds.contains(instance.getInstanceId()));
         asgService.saveAutoScalingGroupIfPresent(asg);
-        recordSuccess(asg, Type.TERMINATE, "Terminating EC2 instance(s) for refresh: " + instanceIds,
-                "An instance refresh requested replacement of active instances.",
-                withIds(terminatingInstances, instanceIds));
-        LOG.infov("ASG {0}: terminated instance(s) for refresh {1}",
-                asg.getAutoScalingGroupName(), instanceIds);
+        if (!untracked.isEmpty()) {
+            ScalingActivity activity = asgService.recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
+                    description + untracked, cause, "Successful");
+            if (termination != null) {
+                termination.activity(untracked, activity);
+            }
+        }
+        if (termination != null) {
+            tracked.forEach((id, activity) -> termination.activity(List.of(id), activity));
+        }
+        LOG.infov("ASG {0}: terminated selected instance(s) {1}", asg.getAutoScalingGroupName(), instanceIds);
+    }
+
+    private static List<String> untrackedTerminations(List<AsgInstance> selected, List<String> instanceIds) {
+        return selected.stream().filter(instance -> instanceIds.contains(instance.getInstanceId()))
+                .filter(instance -> instance.getTerminationActivityId() == null)
+                .map(AsgInstance::getInstanceId).toList();
     }
 
     private static boolean isActiveLifecycleState(String state) {
-        return "Pending".equals(state) || "InService".equals(state);
+        return AutoScalingService.isPendingLaunch(state) || "InService".equals(state);
     }
 
     private boolean scaleOut(AutoScalingGroup asg, int count) {
@@ -607,6 +903,7 @@ public class AutoScalingReconciler {
                 LaunchPlacement placement = leastPopulatedPlacement(asg, placements);
                 List<Instance> launched = launchInstance(asg, launchSource, placement, null, null,
                         List.of(), launchedInstanceIds, false);
+
                 if (placement.subnetId() != null) {
                     placements.set(placements.indexOf(placement), new LaunchPlacement(placement.subnetId(),
                             placement.availabilityZone(), Math.max(0,
@@ -708,7 +1005,7 @@ public class AutoScalingReconciler {
     private Reservation launchWithGroupCapacity(AutoScalingGroup asg, LaunchSource launchSource,
                                                  LaunchPlacement placement, String clientToken) {
         CapacityReservationSpecification groupSpecification = asg.getCapacityReservationSpecification();
-        AutoScalingService.validateCapacityReservationSpecification(groupSpecification);
+        asgService.validateCapacityReservationSpecification(groupSpecification, asg.getRegion());
         String preference = groupSpecification == null ? null
                 : groupSpecification.getCapacityReservationPreference();
         if (preference == null || "default".equals(preference)) {
@@ -717,36 +1014,41 @@ public class AutoScalingReconciler {
         }
         LaunchTemplateData.CapacityReservationSpecification specification =
                 new LaunchTemplateData.CapacityReservationSpecification();
-        if (!"none".equals(preference)) {
-            specification.setCapacityReservationTarget(capacityTarget(groupSpecification,
-                    launchSource.capacityReservationSpecification()));
-        }
         boolean fallback = "capacity-reservations-first".equals(preference);
-        specification.setCapacityReservationPreference(fallback
-                ? specification.getCapacityReservationTarget() == null ? "open" : "capacity-reservations-only"
-                : preference);
-        try {
-            return launchWithCapacity(asg, launchSource, placement, clientToken, specification);
-        } catch (AwsException failure) {
-            if (!fallback || !Set.of("InsufficientInstanceCapacity", "ReservationCapacityExceeded")
-                    .contains(failure.getErrorCode())) {
-                throw failure;
+        int targetCount = Math.max(1, groupSpecification.getCapacityReservationIds().size());
+        for (int index = 0; index < targetCount; index++) {
+            if (!"none".equals(preference)) {
+                specification.setCapacityReservationTarget(capacityTarget(groupSpecification,
+                        launchSource.capacityReservationSpecification(), index));
             }
-            specification.setCapacityReservationPreference("none");
-            specification.setCapacityReservationTarget(null);
-            return launchWithCapacity(asg, launchSource, placement, clientToken, specification);
+            specification.setCapacityReservationPreference(fallback
+                    ? specification.getCapacityReservationTarget() == null ? "open" : "capacity-reservations-only"
+                    : preference);
+            try {
+                return launchWithCapacity(asg, launchSource, placement, clientToken, specification);
+            } catch (AwsException failure) {
+                // EC2 owns zone, type, platform, tenancy and capacity matching for each target.
+                // Try the remaining supplied reservations before considering on-demand capacity.
+                if (!Set.of("InsufficientInstanceCapacity", "ReservationCapacityExceeded")
+                        .contains(failure.getErrorCode()) || (!fallback && index + 1 == targetCount)) {
+                    throw failure;
+                }
+            }
         }
+        specification.setCapacityReservationPreference("none");
+        specification.setCapacityReservationTarget(null);
+        return launchWithCapacity(asg, launchSource, placement, clientToken, specification);
     }
 
     private static LaunchTemplateData.CapacityReservationTarget capacityTarget(
             CapacityReservationSpecification groupSpecification,
-            LaunchTemplateData.CapacityReservationSpecification templateSpecification) {
+            LaunchTemplateData.CapacityReservationSpecification templateSpecification, int index) {
         if (!groupSpecification.hasTarget()) {
             return templateSpecification == null ? null : templateSpecification.getCapacityReservationTarget();
         }
         LaunchTemplateData.CapacityReservationTarget target = new LaunchTemplateData.CapacityReservationTarget();
         if (!groupSpecification.getCapacityReservationIds().isEmpty()) {
-            target.setCapacityReservationId(groupSpecification.getCapacityReservationIds().getFirst());
+            target.setCapacityReservationId(groupSpecification.getCapacityReservationIds().get(index));
         } else {
             target.setCapacityReservationResourceGroupArn(
                     groupSpecification.getCapacityReservationResourceGroupArns().getFirst());
@@ -759,17 +1061,63 @@ public class AutoScalingReconciler {
                                            LaunchTemplateData.CapacityReservationSpecification capacitySpecification) {
         String launchZone = Ec2Service.isModelledAvailabilityZone(asg.getRegion(), placement.availabilityZone())
                 ? placement.availabilityZone() : null;
-        return ec2Service.runInstances(
-                asg.getRegion(), launchSource.imageId(), launchSource.instanceType(), 1, 1,
-                launchSource.keyName(), launchSource.securityGroupIds(), placement.subnetId(), clientToken,
-                AutoScalingService.propagatedInstanceTags(asg, launchSource.instanceTags()), launchSource.userData(),
-                launchSource.launchConfigurationName() == null ? launchSource.iamInstanceProfile()
-                        : asgService.resolveLaunchConfigurationProfile(launchSource.iamInstanceProfile()),
-                launchSource.associatePublicIpAddress(), null, 0, launchZone, launchSource.metadataOptions(), null,
-                launchSource.encodedUserData() != null ? launchSource.encodedUserData()
-                        : encodeLegacyUserData(launchSource.userData()),
-                false, null, null, launchSource.blockDeviceMappings(), false, null,
-                capacitySpecification);
+        // AWS: "Tags are not propagated to Amazon EBS volumes. To add tags to Amazon EBS volumes, specify the tags in a
+        // launch template."
+        Ec2Service.validateNewResourceTags(launchSource.volumeTags());
+        Ec2Service.validateNewResourceTags(launchSource.networkInterfaceTags());
+        Ec2InstanceLaunchSettings settings = Ec2InstanceLaunchSettings.ofTemplate(launchSource.options());
+        settings.validate();
+        Reservation reservation;
+        try (EbsKeyUser.Scope role = launchRole(asg).enter()) {
+            reservation = ec2Service.runInstances(
+                    asg.getRegion(), launchSource.imageId(), launchSource.instanceType(), 1, 1,
+                    launchSource.keyName(), securityGroups(asg.getRegion(), launchSource, placement),
+                    placement.subnetId(), clientToken,
+                    AutoScalingService.propagatedInstanceTags(asg, launchSource.instanceTags()), launchSource.userData(),
+                    launchSource.launchConfigurationName() == null ? launchSource.iamInstanceProfile()
+                            : asgService.resolveLaunchConfigurationProfile(launchSource.iamInstanceProfile()),
+                    launchSource.associatePublicIpAddress(), null, 0, launchZone, launchSource.metadataOptions(), null,
+                    launchSource.encodedUserData() != null ? launchSource.encodedUserData()
+                            : encodeLegacyUserData(launchSource.userData()),
+                    false, null, launchSource.tenancy(), launchSource.blockDeviceMappings(), false, null,
+                    capacitySpecification, launchSource.deleteInterface(), launchSource.shutdownBehavior(),
+                    launchSource.addresses());
+        }
+        // "Amazon EC2 Auto Scaling tries to launch an instance that has an encrypted EBS volume, but the service-linked
+        // role does not have access to the AWS KMS customer managed key used to encrypt it."
+        for (Instance instance : reservation.getInstances()) {
+            if (Ec2Service.LAUNCH_REFUSED_CODE.equals(instance.getStateReasonCode())) {
+                throw new AwsException(instance.getStateReasonCode(), instance.getStateReasonMessage() + ".", 400);
+            }
+        }
+        try {
+            ec2Service.recordLaunchOptions(asg.getRegion(), reservation.getInstances(), settings);
+            ec2Service.tagLaunch(asg.getRegion(), reservation, launchSource.volumeTags(),
+                    launchSource.networkInterfaceTags());
+        } catch (RuntimeException failure) {
+            // The group launches another one instead, so this one would stay outside it.
+            try {
+                ec2Service.rollBackLaunch(asg.getRegion(), reservation);
+            } catch (RuntimeException left) {
+                failure.addSuppressed(left);
+            }
+            throw failure;
+        }
+        return reservation;
+    }
+
+    /**
+     * The service-linked role the group launches its instances as, which needs the KMS keys of their volumes: "Your KMS
+     * keys must have a key policy that allows Amazon EC2 Auto Scaling to launch instances with Amazon EBS volumes
+     * encrypted with a customer managed key". It is the group's own, or else the account's default one, which Auto
+     * Scaling makes.
+     */
+    private static EbsKeyUser launchRole(AutoScalingGroup asg) {
+        String principal = ServicePrincipals.of("autoscaling");
+        String role = asg.getServiceLinkedRoleArn();
+        return role == null || role.isBlank() || ServiceLinkedRoles.roleName(principal)
+                .filter(name -> role.endsWith("/" + name)).isPresent()
+                ? EbsKeyUser.serviceLinkedRole(principal) : EbsKeyUser.of(Caller.role(role));
     }
 
     private List<Instance> launchInstance(AutoScalingGroup asg, LaunchSource launchSource,
@@ -803,6 +1151,7 @@ public class AutoScalingReconciler {
             asgInst.setInstanceId(ec2Inst.getInstanceId());
             asgInst.setLifecycleState("Pending");
             asgInst.setHealthStatus("Healthy");
+            asgInst.setProtectedFromScaleIn(Boolean.TRUE.equals(asg.getNewInstancesProtectedFromScaleIn()));
             if (metadata != null) {
                 asgInst.setAvailabilityZone(metadata.availabilityZone() != null ? metadata.availabilityZone()
                         : ec2Inst.getPlacement() != null ? ec2Inst.getPlacement().getAvailabilityZone() : null);
@@ -828,6 +1177,9 @@ public class AutoScalingReconciler {
                 }
             }
             asg.getInstances().add(asgInst);
+            if (ec2Inst.getState() != null && "pending".equals(ec2Inst.getState().getName())) {
+                watchPendingLaunch(asg, ec2Inst);
+            }
             LOG.infov("ASG {0}: launched instance {1} (Pending)", asg.getAutoScalingGroupName(), ec2Inst.getInstanceId());
         }
         return instances;
@@ -881,13 +1233,40 @@ public class AutoScalingReconciler {
                 .orElseGet(() -> placements.stream().min(preference).orElseThrow());
     }
 
+    /** The groups a launch gives its instance, with those its template names as EC2 looks them up for a launch. */
+    private List<String> securityGroups(String region, LaunchSource source, LaunchPlacement placement) {
+        LaunchTemplateData template = source.options();
+        return template == null || template.getSecurityGroups().isEmpty() ? source.securityGroupIds()
+                : ec2Service.templateSecurityGroupIds(region, template, !template.getNetworkInterfaces().isEmpty(),
+                        placement.subnetId());
+    }
+
     private record LaunchPlacement(String subnetId, String availabilityZone, int availableIpAddresses,
                                    boolean requiresIpv4Address) {}
 
+    private void retainInstancesReadyForTermination(AutoScalingGroup asg, List<String> instanceIds) {
+        AutoScalingService.deregisterFromTargetGroups(elbV2Service, asg, instanceIds);
+        AutoScalingService.deregisterFromClassicLoadBalancers(elbClassicService, asg, instanceIds);
+        Set<String> draining = new HashSet<>();
+        for (String loadBalancer : AutoScalingService.attachedClassicLoadBalancers(asg)) {
+            try {
+                draining.addAll(elbClassicService.deregisteringInstances(asg.getRegion(), loadBalancer));
+            } catch (AwsException failure) {
+                if (!"LoadBalancerNotFound".equals(failure.getErrorCode())) {
+                    throw failure;
+                }
+                LOG.debugv("ASG {0}: Classic load balancer {1} was deleted during deregistration",
+                        asg.getAutoScalingGroupName(), loadBalancer);
+            }
+        }
+        instanceIds.removeIf(draining::contains);
+    }
+
     private void scaleIn(AutoScalingGroup asg, int count) {
         List<AsgInstance> candidates = asg.getInstances().stream()
-                .filter(i -> "InService".equals(i.getLifecycleState()))
+                .filter(instance -> isActiveLifecycleState(instance.getLifecycleState()))
                 .filter(i -> !i.isProtectedFromScaleIn())
+                .sorted(Comparator.comparing(instance -> !"InService".equals(instance.getLifecycleState())))
                 .collect(Collectors.toList());
 
         List<AsgInstance> toTerminate = candidates.subList(0, Math.min(count, candidates.size()));
@@ -895,38 +1274,14 @@ public class AutoScalingReconciler {
             return;
         }
         LOG.infov("ASG {0}: scaling in {1} instance(s)", asg.getAutoScalingGroupName(), toTerminate.size());
-
-        List<String> instanceIds = toTerminate.stream()
-                .map(AsgInstance::getInstanceId)
-                .collect(Collectors.toList());
-
-        try {
-            ec2Service.terminateInstances(asg.getRegion(), instanceIds);
-        } catch (Exception e) {
-            LOG.warnv("ASG {0}: failed to terminate instances {1}: {2}",
-                    asg.getAutoScalingGroupName(), instanceIds, e.getMessage());
-            recordFailedActivity(asg, Type.TERMINATE_ERROR, "Terminating EC2 instance(s): " + instanceIds,
-                    "An instance was terminated in response to a desired capacity change.", e, toTerminate);
-            return;
+        for (AsgInstance instance : toTerminate) {
+            instance.setLifecycleState("Terminating");
+            instance.setScaleInTermination(true);
         }
-
-        AutoScalingService.deregisterFromTargetGroups(elbV2Service, asg, instanceIds);
-        AutoScalingService.deregisterFromClassicLoadBalancers(elbClassicService, asg, instanceIds);
-
-        asg.getInstances().removeIf(i -> instanceIds.contains(i.getInstanceId()));
-        asgService.saveAutoScalingGroupIfPresent(asg);
-        recordSuccess(asg, Type.TERMINATE, "Terminating EC2 instance(s): " + instanceIds,
-                "An instance was terminated in response to a desired capacity change.", toTerminate);
-    }
-
-    private static List<AsgInstance> withIds(List<AsgInstance> instances, List<String> instanceIds) {
-        return instances.stream().filter(instance -> instanceIds.contains(instance.getInstanceId())).toList();
-    }
-
-    private void recordSuccess(AutoScalingGroup asg, Type type, String description, String cause,
-                               List<AsgInstance> instances) {
-        notifications.send(asg, type, asgService.recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
-                description, cause, "Successful"), instances);
+        // Persist non-cancellable selection before mutating the load balancer or terminating EC2.
+        if (asgService.saveAutoScalingGroupIfPresent(asg)) {
+            terminateSelectedInstances(asg, toTerminate, true);
+        }
     }
 
     /**
@@ -957,7 +1312,24 @@ public class AutoScalingReconciler {
         ScalingActivity activity = asgService.recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
                 description, cause, "Failed");
         asgService.completeActivity(activity.getActivityId(), "Failed", statusMessage);
-        notifications.send(asg, type, activity, instances);
+        tell(asg, type, activity, instances);
+    }
+
+    /** Tells the group's topics of {@code activity}, which stands as it is recorded whatever comes of that. */
+    private void tell(AutoScalingGroup asg, Type type, ScalingActivity activity, List<AsgInstance> instances) {
+        if (activity == null) {
+            return;
+        }
+        try {
+            notifications.send(asg, type, activity, instances);
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Could not send the {0} notifications of {1}", type.event(),
+                    asg.getAutoScalingGroupName());
+        }
+    }
+
+    private static List<AsgInstance> withIds(List<AsgInstance> instances, List<String> instanceIds) {
+        return instances.stream().filter(instance -> instanceIds.contains(instance.getInstanceId())).toList();
     }
 
     private static String statusMessage(Exception failure, String suffix) {
@@ -972,6 +1344,56 @@ public class AutoScalingReconciler {
         return message.substring(0, end) + suffix;
     }
 
+
+    /**
+     * Registers a newly launched or returning instance with every Classic load balancer the group names.
+     *
+     * <p>An ASG attached through {@code LoadBalancerNames} feeds a Classic load balancer, not a
+     * target group, and the two lists are independent; a group can carry either or both. Without
+     * this the Classic load balancer would stay empty, and a {@code min_elb_capacity} wait would
+     * never be satisfied.
+     */
+    private void registerWithClassicLoadBalancers(AutoScalingGroup asg, AsgInstance asgInst,
+                                                 boolean returningFromStandby) {
+        if (elbClassicService == null) {
+            return;
+        }
+        for (String lbName : AutoScalingService.attachedClassicLoadBalancers(asg)) {
+            try {
+                elbClassicService.registerInstances(asg.getRegion(), lbName,
+                        List.of(asgInst.getInstanceId()));
+                LOG.debugv("ASG {0}: registered {1} with Classic ELB {2}",
+                        asg.getAutoScalingGroupName(), asgInst.getInstanceId(), lbName);
+            } catch (Exception e) {
+                LOG.warnv(e, "ASG {0}: could not register {1} with Classic ELB {2}: {3}",
+                        asg.getAutoScalingGroupName(), asgInst.getInstanceId(), lbName, e.getMessage());
+                if (asgInst.isPendingAttachment() || (returningFromStandby && !(e instanceof AwsException aws
+                        && "LoadBalancerNotFound".equals(aws.getErrorCode())))) {
+                    throw e;
+                }
+            }
+        }
+    }
+
+    private void registerWithTargetGroups(AutoScalingGroup asg, AsgInstance asgInst,
+                                          boolean returningFromStandby) {
+        for (String tgArn : AutoScalingService.attachedTargetGroups(asg)) {
+            try {
+                TargetDescription td = new TargetDescription();
+                td.setId(asgInst.getInstanceId());
+                elbV2Service.registerTargets(asg.getRegion(), tgArn, List.of(td));
+                LOG.debugv("ASG {0}: registered {1} with TG {2}",
+                        asg.getAutoScalingGroupName(), asgInst.getInstanceId(), tgArn);
+            } catch (Exception e) {
+                LOG.warnv(e, "ASG {0}: could not register {1} with TG {2}: {3}",
+                        asg.getAutoScalingGroupName(), asgInst.getInstanceId(), tgArn, e.getMessage());
+                if (asgInst.isPendingAttachment() || (returningFromStandby && !(e instanceof AwsException aws
+                        && "TargetGroupNotFound".equals(aws.getErrorCode())))) {
+                    throw e;
+                }
+            }
+        }
+    }
 
     private LaunchSource resolveLaunchSource(AutoScalingGroup asg) {
         LaunchConfiguration lc = resolveLaunchConfiguration(asg);
@@ -993,6 +1415,8 @@ public class AutoScalingReconciler {
                     lc.getKeyName(),
                     lc.getSecurityGroups(),
                     List.of(),
+                    List.of(),
+                    List.of(),
                     userData,
                     Boolean.TRUE.equals(lc.getUserDataBase64Encoded()) ? lc.getUserData() : null,
                     lc.getIamInstanceProfile(),
@@ -1003,7 +1427,8 @@ public class AutoScalingReconciler {
                     // subnet's MapPublicIpOnLaunch, and only null means
                     // "fall back to the subnet default".
                     lc.getAssociatePublicIpAddress(),
-                    launchConfigurationBlockDevices(lc), lc.getMetadataOptions(), null);
+                    launchConfigurationBlockDevices(lc), lc.getMetadataOptions(), null, null, null,
+                    LaunchAddresses.NONE, lc.getPlacementTenancy(), launchConfigurationOptions(lc));
         }
 
         LaunchTemplate launchTemplate = resolveLaunchTemplate(asg);
@@ -1024,6 +1449,8 @@ public class AutoScalingReconciler {
                     version.getData().getKeyName(),
                     version.getData().effectiveSecurityGroupIds(),
                     version.getData().getInstanceTags(),
+                    version.getData().tagsForResource(Ec2ResourceType.VOLUME.typeName()),
+                    version.getData().tagsForResource(Ec2ResourceType.NETWORK_INTERFACE.typeName()),
                     Ec2UserDataDecoder.decodeIfMissing(
                             version.getData().getUserData(), version.getData().getEncodedUserData()),
                     version.getData().getEncodedUserData(),
@@ -1033,7 +1460,10 @@ public class AutoScalingReconciler {
                     resolvedVersion,
                     version.getData().effectiveAssociatePublicIpAddress(),
                     version.getData().getBlockDeviceMappings(), version.getData().getMetadataOptions(),
-                    version.getData().getCapacityReservationSpecification());
+                    version.getData().getCapacityReservationSpecification(),
+                    version.getData().effectiveDeleteInterfaceOnTermination(),
+                    version.getData().getInstanceInitiatedShutdownBehavior(), LaunchAddresses.of(version.getData()),
+                    null, version.getData());
         }
 
         MixedInstancesPolicy.LaunchTemplateSpecification specification =
@@ -1058,6 +1488,8 @@ public class AutoScalingReconciler {
                         version.getData().getKeyName(),
                         version.getData().effectiveSecurityGroupIds(),
                         version.getData().getInstanceTags(),
+                        version.getData().tagsForResource(Ec2ResourceType.VOLUME.typeName()),
+                        version.getData().tagsForResource(Ec2ResourceType.NETWORK_INTERFACE.typeName()),
                         Ec2UserDataDecoder.decodeIfMissing(
                                 version.getData().getUserData(), version.getData().getEncodedUserData()),
                         version.getData().getEncodedUserData(),
@@ -1069,7 +1501,10 @@ public class AutoScalingReconciler {
                         resolvedVersion,
                         version.getData().effectiveAssociatePublicIpAddress(),
                         version.getData().getBlockDeviceMappings(), version.getData().getMetadataOptions(),
-                    version.getData().getCapacityReservationSpecification());
+                    version.getData().getCapacityReservationSpecification(),
+                    version.getData().effectiveDeleteInterfaceOnTermination(),
+                    version.getData().getInstanceInitiatedShutdownBehavior(), LaunchAddresses.of(version.getData()),
+                    null, version.getData());
             }
         }
 
@@ -1135,7 +1570,7 @@ public class AutoScalingReconciler {
      * The launch template a group points at, or null when it is gone. DescribeLaunchTemplates
      * reports an explicitly requested name or id that does not exist as an error, which must not
      * abort a reconcile pass: a group whose template was deleted simply has nothing to launch from.
-     * Only those NotFound codes read as "gone"; any other failure propagates rather than quietly
+     * Only those codes read as "gone"; any other failure propagates rather than quietly
      * skipping the group's scaling.
      */
     private LaunchTemplate lookupLaunchTemplate(AutoScalingGroup asg, String ltId, String ltName) {
@@ -1199,6 +1634,21 @@ public class AutoScalingReconciler {
         return version.getData().getInstanceType();
     }
 
+    /**
+     * The options of a launch configuration as those of launch template data. Its instances have detailed monitoring
+     * unless it says otherwise: "The default value is true (enabled)".
+     */
+    private static LaunchTemplateData launchConfigurationOptions(LaunchConfiguration lc) {
+        LaunchTemplateData options = new LaunchTemplateData();
+        options.setKernelId(lc.getKernelId());
+        options.setRamDiskId(lc.getRamDiskId());
+        options.setEbsOptimized(lc.getEbsOptimized());
+        LaunchTemplateData.Monitoring monitoring = new LaunchTemplateData.Monitoring();
+        monitoring.setEnabled(!Boolean.FALSE.equals(lc.getInstanceMonitoringEnabled()));
+        options.setMonitoring(monitoring);
+        return options;
+    }
+
     private record LaunchSource(
             String launchConfigurationName,
             String imageId,
@@ -1206,6 +1656,8 @@ public class AutoScalingReconciler {
             String keyName,
             List<String> securityGroupIds,
             List<Tag> instanceTags,
+            List<Tag> volumeTags,
+            List<Tag> networkInterfaceTags,
             String userData,
             String encodedUserData,
             String iamInstanceProfile,
@@ -1215,7 +1667,12 @@ public class AutoScalingReconciler {
             Boolean associatePublicIpAddress,
             List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings,
             LaunchTemplateData.MetadataOptions metadataOptions,
-            LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification) {}
+            LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification,
+            Boolean deleteInterface,
+            String shutdownBehavior,
+            LaunchAddresses addresses,
+            String tenancy,
+            LaunchTemplateData options) {}
 
     // Override for describeAutoScalingGroups with null region (all regions)
     // The service only filters by region when non-null; null means all.

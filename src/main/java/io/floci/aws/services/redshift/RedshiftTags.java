@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.SystemTags;
 
 import java.util.Locale;
 import java.util.Map;
@@ -15,18 +16,23 @@ final class RedshiftTags {
     private RedshiftTags() {
     }
 
+    /** Refuses more tags than a resource can have; those CloudFormation is giving it don't count. */
+    static void requireCount(Map<String, String> tags) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
+            throw new AwsException("TagLimitExceededFault", "You have exceeded the number of tags allowed.", 400);
+        }
+    }
+
     static void validate(Map<String, String> tags) {
         if (tags == null) {
             return;
         }
-        if (tags.size() > MAX_TAGS) {
-            throw new AwsException("TagLimitExceededFault", "You have exceeded the number of tags allowed.", 400);
-        }
+        requireCount(tags);
         for (Map.Entry<String, String> tag : tags.entrySet()) {
             String key = tag.getKey();
             String value = tag.getValue();
             if (key == null || key.isBlank() || key.length() > MAX_KEY_LENGTH
-                    || key.toLowerCase(Locale.ROOT).startsWith("aws:")
+                    || key.toLowerCase(Locale.ROOT).startsWith("aws:") && !SystemTags.given(key)
                     || value == null || value.length() > MAX_VALUE_LENGTH) {
                 throw new AwsException("InvalidTagFault", "The tag is invalid.", 400);
             }

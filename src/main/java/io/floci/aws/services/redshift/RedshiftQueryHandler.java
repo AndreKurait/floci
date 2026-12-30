@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshift.RedshiftEventCatalog.EventInfo;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.ClusterParameterGroup;
@@ -41,7 +42,6 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -72,6 +72,7 @@ public class RedshiftQueryHandler {
     private final RedshiftTableRestoreService tableRestores;
     private final RedshiftUsageLimitService usageLimits;
     private final RedshiftEndpointAccessService endpointAccess;
+    private final RedshiftKeyAccess keyAccess;
 
     @Inject
     public RedshiftQueryHandler(RedshiftService service, RedshiftCredentialBroker credentialBroker,
@@ -82,7 +83,7 @@ public class RedshiftQueryHandler {
                                 RedshiftScheduledActionService scheduledActions,
                                 RedshiftTableRestoreService tableRestores,
                                 RedshiftUsageLimitService usageLimits,
-                                RedshiftEndpointAccessService endpointAccess) {
+                                RedshiftEndpointAccessService endpointAccess, RedshiftKeyAccess keyAccess) {
         this.service = service;
         this.credentialBroker = credentialBroker;
         this.config = config;
@@ -94,13 +95,19 @@ public class RedshiftQueryHandler {
         this.tableRestores = tableRestores;
         this.usageLimits = usageLimits;
         this.endpointAccess = endpointAccess;
+        this.keyAccess = keyAccess;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params) {
-        return handle(action, params, null);
+        return handle(action, params, null, null);
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String authorizationHeader) {
+        return handle(action, params, authorizationHeader, Caller.signer(authorizationHeader));
+    }
+
+    private Response handle(String action, MultivaluedMap<String, String> params, String authorizationHeader,
+                            Caller caller) {
         switch (action) {
         case "CreateCluster" -> {
             String identifier = params.getFirst("ClusterIdentifier");
@@ -121,29 +128,22 @@ public class RedshiftQueryHandler {
                 // Refused before the cluster is created, as Redshift refuses a CreateCluster naming no group.
                 service.describeClusterParameterGroups(parameterGroupName);
             }
+            Boolean publiclyAccessible = booleanParam(params, "PubliclyAccessible");
+            RedshiftClusterSettings settings = clusterSettings(params, true);
+            keyAccess.requireForCluster(action, caller, identifier, settings.kmsKeyId(), region);
             Map<String, String> tags = parseTags(params);
             Cluster cluster = manageMasterPassword
                     ? service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
                             clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
                             params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn,
-                            automatedRetention, tags)
+                            automatedRetention, tags, caller)
                     : service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
                             clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn,
                             automatedRetention, tags);
             String multiAz = params.getFirst("MultiAZ");
-            if (hasParameterGroup || multiAz != null) {
-                try {
-                    cluster = service.modifyCluster(identifier, null, null, null, parameterGroupName, null,
-                            multiAz == null ? null : Boolean.parseBoolean(multiAz));
-                } catch (AwsException refused) {
-                    // The group was deleted after the check above: the create fails as a whole, leaving no cluster.
-                    try {
-                        service.deleteCluster(identifier);
-                    } catch (RuntimeException cleanupFailure) {
-                        refused.addSuppressed(cleanupFailure);
-                    }
-                    throw refused;
-                }
+            if (hasParameterGroup || multiAz != null || publiclyAccessible != null || !settings.isEmpty()) {
+                cluster = applyToNewCluster(cluster, parameterGroupName, null,
+                        multiAz == null ? null : Boolean.valueOf(multiAz), publiclyAccessible, settings);
             }
             String xml = new XmlBuilder()
                     .start("CreateClusterResponse")
@@ -332,8 +332,21 @@ public class RedshiftQueryHandler {
             RestoredSnapshot snapshot = resolveSnapshot(snapshotIdentifier,
                     params.getFirst("SnapshotClusterIdentifier"), snapshotArn, authorizationHeader);
             String ownerAccount = snapshot.owner() != null ? snapshot.owner() : params.getFirst("OwnerAccount");
-            Cluster cluster = service.restoreFromClusterSnapshot(clusterIdentifier, snapshot.name(),
-                    snapshot.cluster(), nodeType, ownerAccount);
+            Boolean publiclyAccessible = booleanParam(params, "PubliclyAccessible");
+            RedshiftClusterSettings settings = clusterSettings(params, true);
+            String subnetGroupName = params.getFirst("ClusterSubnetGroupName");
+            List<String> vpcSecurityGroupIds = memberList(params, "VpcSecurityGroupIds");
+            String region = regionResolver.resolveRegionFromAuth(authorizationHeader);
+            keyAccess.requireForCluster(action, caller, clusterIdentifier, settings.kmsKeyId(), region);
+            Cluster cluster = subnetGroupName == null || subnetGroupName.isBlank()
+                    ? service.restoreFromClusterSnapshot(clusterIdentifier, snapshot.name(), snapshot.cluster(),
+                            nodeType, ownerAccount)
+                    : service.restoreFromClusterSnapshot(clusterIdentifier, snapshot.name(), snapshot.cluster(),
+                            ownerAccount, nodeType, subnetGroupName, false, null, region, caller);
+            if (!vpcSecurityGroupIds.isEmpty() || publiclyAccessible != null || !settings.isEmpty()) {
+                cluster = applyToNewCluster(cluster, null,
+                        vpcSecurityGroupIds.isEmpty() ? null : vpcSecurityGroupIds, null, publiclyAccessible, settings);
+            }
             String xml = new XmlBuilder()
                     .start("RestoreFromClusterSnapshotResponse")
                       .start("RestoreFromClusterSnapshotResult")
@@ -586,6 +599,8 @@ public class RedshiftQueryHandler {
             return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
         }
         case "CreateIntegration" -> {
+            String region = regionResolver.resolveRegionFromAuth(authorizationHeader);
+            keyAccess.requireForIntegration(caller, params.getFirst("KMSKeyId"), region);
             Integration integration = service.createIntegration(
                     params.getFirst("IntegrationName"),
                     params.getFirst("SourceArn"),
@@ -594,7 +609,7 @@ public class RedshiftQueryHandler {
                     params.getFirst("Description"),
                     encryptionContextMap(params),
                     tagMap(params),
-                    regionResolver.resolveRegionFromAuth(authorizationHeader));
+                    region);
             if (integration.isPollingEnabled()) {
                 zeroEtlConsumer.startPolling(integration);
             }
@@ -746,6 +761,8 @@ public class RedshiftQueryHandler {
                 throw new AwsException("InvalidParameterValue", "SnapshotCopyGrantName is required", 400);
             }
             String kmsKeyId = params.getFirst("KmsKeyId");
+            keyAccess.requireForCopyGrant(caller, name, kmsKeyId,
+                    regionResolver.resolveRegionFromAuth(authorizationHeader));
             SnapshotCopyGrant grant = service.createSnapshotCopyGrant(name, kmsKeyId, parseTags(params));
             String xml = new XmlBuilder()
                     .start("CreateSnapshotCopyGrantResponse")
@@ -1045,13 +1062,16 @@ public class RedshiftQueryHandler {
             List<String> vpcSecurityGroupIds = memberList(params, "VpcSecurityGroupIds");
             String multiAz = params.getFirst("MultiAZ");
             Integer automatedRetention = parseOptionalInteger(params, "AutomatedSnapshotRetentionPeriod");
-            Cluster cluster = automatedRetention == null
-                    ? service.modifyCluster(clusterIdentifier, nodeType, numberOfNodes,
-                            masterUserPassword, clusterParameterGroupName, vpcSecurityGroupIds,
-                            multiAz == null ? null : Boolean.parseBoolean(multiAz))
-                    : service.modifyCluster(clusterIdentifier, nodeType, numberOfNodes,
-                            masterUserPassword, clusterParameterGroupName, vpcSecurityGroupIds,
-                            multiAz == null ? null : Boolean.parseBoolean(multiAz), automatedRetention);
+            RedshiftClusterSettings settings = clusterSettings(params, false);
+            keyAccess.requireForCluster(action, caller, clusterIdentifier, settings.kmsKeyId(),
+                    regionResolver.resolveRegionFromAuth(authorizationHeader));
+            Cluster cluster = service.modifyCluster(clusterIdentifier, nodeType, numberOfNodes,
+                    masterUserPassword, clusterParameterGroupName, vpcSecurityGroupIds,
+                    multiAz == null ? null : Boolean.valueOf(multiAz), automatedRetention,
+                    booleanParam(params, "PubliclyAccessible"), caller);
+            if (!settings.isEmpty()) {
+                cluster = service.applyClusterSettings(clusterIdentifier, settings);
+            }
             String xml = new XmlBuilder()
                     .start("ModifyClusterResponse")
                       .start("ModifyClusterResult")
@@ -1299,6 +1319,56 @@ public class RedshiftQueryHandler {
                 .build();
     }
 
+    /**
+     * Applies the settings a create or restore names beside the cluster itself. Refused, as when the parameter group
+     * was deleted meanwhile, the request fails as a whole and leaves no cluster of its own.
+     */
+    private Cluster applyToNewCluster(Cluster created, String parameterGroupName, List<String> vpcSecurityGroupIds,
+                                      Boolean multiAz, Boolean publiclyAccessible, RedshiftClusterSettings settings) {
+        String identifier = created.getClusterIdentifier();
+        try {
+            service.requireCreated(created);
+            Cluster cluster = null;
+            if (parameterGroupName != null && !parameterGroupName.isBlank() || vpcSecurityGroupIds != null
+                    || multiAz != null || publiclyAccessible != null) {
+                cluster = service.modifyCluster(identifier, null, null, null, parameterGroupName,
+                        vpcSecurityGroupIds, multiAz, null, publiclyAccessible);
+            }
+            return settings.isEmpty() ? cluster : service.applyClusterSettings(identifier, settings);
+        } catch (AwsException refused) {
+            try {
+                service.deleteCreated(created);
+            } catch (RuntimeException cleanupFailure) {
+                refused.addSuppressed(cleanupFailure);
+            }
+            throw refused;
+        }
+    }
+
+    private static void appendStoredSettings(XmlBuilder builder, Cluster cluster) {
+        if (cluster.getAvailabilityZone() != null) {
+            builder.elem("AvailabilityZone", cluster.getAvailabilityZone());
+        }
+        if (cluster.getPreferredMaintenanceWindow() != null) {
+            builder.elem("PreferredMaintenanceWindow", cluster.getPreferredMaintenanceWindow());
+        }
+        builder.elem("ClusterVersion", cluster.getClusterVersion());
+        if (cluster.getAllowVersionUpgrade() != null) {
+            builder.elem("AllowVersionUpgrade", String.valueOf(cluster.getAllowVersionUpgrade()));
+        }
+        builder.elem("MaintenanceTrackName", cluster.getMaintenanceTrackName());
+        builder.elem("NumberOfNodes", String.valueOf(cluster.getNumberOfNodes()));
+        if (cluster.getEnhancedVpcRouting() != null) {
+            builder.elem("EnhancedVpcRouting", String.valueOf(cluster.getEnhancedVpcRouting()));
+        }
+        if (cluster.getEncrypted() != null) {
+            builder.elem("Encrypted", String.valueOf(cluster.getEncrypted()));
+        }
+        if (cluster.getKmsKeyId() != null) {
+            builder.elem("KmsKeyId", cluster.getKmsKeyId());
+        }
+    }
+
     private String buildClusterXml(Cluster cluster) {
         XmlBuilder builder = new XmlBuilder()
             .start("Cluster")
@@ -1308,15 +1378,19 @@ public class RedshiftQueryHandler {
             .elem("ClusterStatus", cluster.getClusterStatus())
             .elem("AutomatedSnapshotRetentionPeriod", String.valueOf(cluster.getAutomatedSnapshotRetentionPeriod()))
             .elem("ClusterAvailabilityStatus", availabilityStatus(cluster.getClusterStatus()))
-            .elem("AvailabilityZoneRelocationStatus", "disabled")
+            .elem("AvailabilityZoneRelocationStatus",
+                    Boolean.TRUE.equals(cluster.getAvailabilityZoneRelocation()) ? "enabled" : "disabled")
             // AWS always returns "enabled" or "disabled" here, never blank.
             .elem("MultiAZ", cluster.isMultiAZ() ? "enabled" : "disabled")
+            .elem("PubliclyAccessible", String.valueOf(cluster.isPubliclyAccessible()))
             .elem("ClusterSubnetGroupName", cluster.getClusterSubnetGroupName());
 
         if (cluster.getMasterPasswordSecretArn() != null) {
             builder.elem("MasterPasswordSecretArn", cluster.getMasterPasswordSecretArn())
                 .elem("MasterPasswordSecretKmsKeyId", cluster.getMasterPasswordSecretKmsKeyId());
         }
+
+        appendStoredSettings(builder, cluster);
 
         if (cluster.getVpcSecurityGroupIds() != null && !cluster.getVpcSecurityGroupIds().isEmpty()) {
             builder.start("VpcSecurityGroups");
@@ -1428,7 +1502,7 @@ public class RedshiftQueryHandler {
         // arn:aws:redshift:<region>:<account>:snapshot:<clusterIdentifier>/<snapshotIdentifier>
         String resource = arn.resource();
         int slash = resource.lastIndexOf('/');
-        if (!"redshift".equals(arn.service()) || !resource.startsWith("snapshot:")
+        if (!"redshift".equals(arn.service()) || !resource.startsWith(RedshiftResourceType.SNAPSHOT.prefix())
                 || slash < 0 || slash == resource.length() - 1) {
             throw new AwsException("InvalidParameterValue", "Invalid SnapshotArn: " + snapshotArn, 400);
         }
@@ -1440,7 +1514,7 @@ public class RedshiftQueryHandler {
             throw new AwsException("ClusterSnapshotNotFound", "Snapshot " + snapshotArn + " not found", 404);
         }
         String owner = arn.accountId().equals(regionResolver.getAccountId()) ? null : arn.accountId();
-        String cluster = resource.substring("snapshot:".length(), slash);
+        String cluster = resource.substring(RedshiftResourceType.SNAPSHOT.prefix().length(), slash);
         if (cluster.isBlank() || snapshotClusterIdentifier != null && !snapshotClusterIdentifier.isBlank()
                 && !snapshotClusterIdentifier.equals(cluster)) {
             throw new AwsException("ClusterSnapshotNotFound", "Snapshot " + snapshotArn + " not found", 404);
@@ -1954,6 +2028,18 @@ public class RedshiftQueryHandler {
         return xml.end("TableRestoreStatus").build();
     }
 
+    /** The settings a request gives; a new cluster's request also gives the cluster type and node count. */
+    private static RedshiftClusterSettings clusterSettings(MultivaluedMap<String, String> params,
+                                                           boolean newCluster) {
+        return new RedshiftClusterSettings(booleanParam(params, "Encrypted"), params.getFirst("KmsKeyId"),
+                params.getFirst("PreferredMaintenanceWindow"), booleanParam(params, "AllowVersionUpgrade"),
+                booleanParam(params, "EnhancedVpcRouting"), params.getFirst("AvailabilityZone"),
+                booleanParam(params, "AvailabilityZoneRelocation"), params.getFirst("MaintenanceTrackName"),
+                newCluster ? params.getFirst("ClusterType") : null,
+                newCluster ? parseOptionalInteger(params, "NumberOfNodes") : null,
+                params.getFirst("ClusterVersion"));
+    }
+
     private static Boolean booleanParam(MultivaluedMap<String, String> params, String name) {
         String raw = params.getFirst(name);
         if (raw == null || raw.isBlank()) {
@@ -2196,14 +2282,7 @@ public class RedshiftQueryHandler {
     }
 
     private static Map<String, String> parseTags(MultivaluedMap<String, String> params) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        for (AwsQueryLists.IndexedMember tag : AwsQueryLists.members(params, "Tags", "Tag")) {
-            String key = params.getFirst(tag.prefix() + ".Key");
-            if (key != null) {
-                tags.put(key, Objects.requireNonNullElse(params.getFirst(tag.prefix() + ".Value"), ""));
-            }
-        }
-        return tags;
+        return AwsQueryLists.keyValues(params, "Tags", "Tag");
     }
 
     private static Integer parseOptionalInteger(MultivaluedMap<String, String> params, String parameterName) {

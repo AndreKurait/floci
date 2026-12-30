@@ -22,7 +22,7 @@ import static io.floci.aws.services.s3.S3ArgumentRefusals.invalidArgument;
  * answers MalformedXML even when an earlier rule holds an invalid code. Codes and messages are the ones S3 was
  * recorded answering in aws-emulator-evaluation-suite ({@code wire/s3/website-*.json}).
  */
-final class S3WebsiteConfigurationXml {
+public final class S3WebsiteConfigurationXml {
 
     private static final String ROOT = "WebsiteConfiguration";
     private static final int MAX_ROUTING_RULES = 50;
@@ -74,6 +74,13 @@ final class S3WebsiteConfigurationXml {
             configuration.setRoutingRules(rules.stream().map(S3WebsiteConfigurationXml::parseRule).toList());
         }
         return configuration;
+    }
+
+    /** The rules of a stack, refused as those of the request that sets them. Null, which is no rules, is taken. */
+    public static List<WebsiteRoutingRule> checkedRules(List<WebsiteRoutingRule> rules) {
+        WebsiteConfiguration configuration = new WebsiteConfiguration("index.html", null);
+        configuration.setRoutingRules(rules);
+        return parse(toXml(configuration)).getRoutingRules();
     }
 
     private static List<XmlElement> ruleElements(XmlElement routingRules) {
@@ -201,6 +208,8 @@ final class S3WebsiteConfigurationXml {
             xml.start("RoutingRules");
             configuration.getRoutingRules().forEach(rule -> appendRule(xml, rule));
             xml.end("RoutingRules");
+        } else if (configuration.getRoutingRulesXml() != null) {
+            xml.raw(configuration.getRoutingRulesXml());
         }
         return xml.end(ROOT).build();
     }
@@ -235,10 +244,10 @@ final class S3WebsiteConfigurationXml {
         }
     }
 
-    /** Refuses a code that is not a number, as the schema does; an empty one passes and is refused for its value. */
+    /** The schema has the codes as numbers. An empty one passes it, see {@link #shownCode}. */
     private static void requireNumber(XmlElement parent, String childName) {
         String value = textOf(parent, childName);
-        if (value != null && !value.matches("\\d*")) {
+        if (value != null && !value.matches("([+-]?\\d+)?")) {
             throw S3Controller.malformedXml();
         }
     }

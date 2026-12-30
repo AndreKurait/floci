@@ -1,6 +1,7 @@
 package io.floci.aws.services.autoscaling.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 @RegisterForReflection
@@ -22,6 +23,7 @@ public class InstanceRefreshReplacement {
     public boolean isComplete() { return "Complete".equals(phase) || "NoLongerRequired".equals(phase); }
 
     /** The state the refresh found the original instance in, or null when an earlier Floci selected it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public String getOriginalLifecycleState() { return originalLifecycleState; }
     public void setOriginalLifecycleState(String value) { originalLifecycleState = value; }
 

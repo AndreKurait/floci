@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -21,6 +22,12 @@ public class DbSnapshot {
     private String engineVersion;
     private int allocatedStorage;
     private String storageType;
+    private Integer iops;
+    private Integer storageThroughput;
+    private boolean dedicatedLogVolume;
+    /** How the master user of the source signs in, null where no request has said it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String masterUserAuthenticationType;
     private String status;
     private String masterUsername;
     private String masterPassword;
@@ -32,11 +39,10 @@ public class DbSnapshot {
     private String dbiResourceId;
     private String dbName;
     private String dbInstanceClass;
-    private Integer iops;
     private String optionGroupName;
     private Boolean storageEncrypted;
     private String kmsKeyId;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     /** Account IDs authorized to copy/restore this snapshot; the "restore" DBSnapshotAttribute. */
     private List<String> restoreAccountIds = new ArrayList<>();
 
@@ -93,6 +99,18 @@ public class DbSnapshot {
     public String getStorageType() { return storageType != null ? storageType : DbInstance.DEFAULT_STORAGE_TYPE; }
     public void setStorageType(String storageType) { this.storageType = storageType; }
 
+    /** Null where the instance the snapshot is of had none of its own. */
+    public Integer getIops() { return iops; }
+    public void setIops(Integer iops) { this.iops = iops; }
+
+    public Integer getStorageThroughput() { return storageThroughput; }
+    public void setStorageThroughput(Integer storageThroughput) { this.storageThroughput = storageThroughput; }
+
+    public String getMasterUserAuthenticationType() { return masterUserAuthenticationType; }
+    public void setMasterUserAuthenticationType(String type) { this.masterUserAuthenticationType = type; }
+    public boolean isDedicatedLogVolume() { return dedicatedLogVolume; }
+    public void setDedicatedLogVolume(boolean dedicatedLogVolume) { this.dedicatedLogVolume = dedicatedLogVolume; }
+
     public int getAllocatedStorage() { return allocatedStorage; }
     public void setAllocatedStorage(int allocatedStorage) { this.allocatedStorage = allocatedStorage; }
 
@@ -136,10 +154,6 @@ public class DbSnapshot {
     
     public String getDbInstanceClass() { return dbInstanceClass; }
     public void setDbInstanceClass(String dbInstanceClass) { this.dbInstanceClass = dbInstanceClass; }
-
-    /** The Provisioned IOPS of the DB instance when the snapshot was taken; null for an instance without them. */
-    public Integer getIops() { return iops; }
-    public void setIops(Integer iops) { this.iops = iops; }
 
     public String getOptionGroupName() { return optionGroupName; }
     public void setOptionGroupName(String optionGroupName) { this.optionGroupName = optionGroupName; }

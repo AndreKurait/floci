@@ -11,6 +11,12 @@ public class WebsiteConfiguration {
     private String errorDocument;
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private RedirectAllRequestsTo redirectAllRequestsTo;
+    /**
+     * The {@code <RoutingRules>} element of a stack's bucket as an earlier version stored it: returned as it is, and
+     * no request is routed by it, since that version left the conditions of the rules out.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String routingRulesXml;
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private List<WebsiteRoutingRule> routingRules;
 
@@ -30,6 +36,9 @@ public class WebsiteConfiguration {
 
     public String getErrorDocument() { return errorDocument; }
     public void setErrorDocument(String errorDocument) { this.errorDocument = errorDocument; }
+
+    public String getRoutingRulesXml() { return routingRulesXml; }
+    public void setRoutingRulesXml(String routingRulesXml) { this.routingRulesXml = routingRulesXml; }
 
     public RedirectAllRequestsTo getRedirectAllRequestsTo() { return redirectAllRequestsTo; }
     public void setRedirectAllRequestsTo(RedirectAllRequestsTo redirectAllRequestsTo) { this.redirectAllRequestsTo = redirectAllRequestsTo; }
