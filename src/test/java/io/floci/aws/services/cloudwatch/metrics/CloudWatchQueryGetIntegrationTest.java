@@ -10,6 +10,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.time.Instant;
 import java.util.Map;
 
+import static io.floci.aws.testing.QueryRequests.unknownNames;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -51,6 +52,12 @@ class CloudWatchQueryGetIntegrationTest {
         given().header("Authorization", authorization("monitoring"))
                 .queryParam("Operation", "ListMetrics")
                 .get("/").then().statusCode(200).body(containsString("ListMetricsResponse"));
+    }
+
+    @Test
+    void anActionBehindMoreParametersThanTheServerDecodesIsServed() {
+        given().urlEncodingEnabled(false).get("/?" + unknownNames(1024) + "&Action=ListMetrics&Version=2010-08-01")
+                .then().statusCode(200).body(containsString("ListMetricsResponse"));
     }
 
     @Test

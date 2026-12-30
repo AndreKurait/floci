@@ -1525,7 +1525,15 @@ POOL_ID=$(aws cognito-idp create-user-pool \
   --query UserPool.Id --output text \
   --endpoint-url $AWS_ENDPOINT_URL)
 
-# Create an app client
+# Register a resource server and scopes
+aws cognito-idp create-resource-server \
+  --user-pool-id $POOL_ID \
+  --identifier notes \
+  --name "Notes API" \
+  --scopes ScopeName=read,ScopeDescription="Read notes" ScopeName=write,ScopeDescription="Write notes" \
+  --endpoint-url $AWS_ENDPOINT_URL
+
+# Create an app client for machines, which names scopes the resource server has
 CLIENT_ID=$(aws cognito-idp create-user-pool-client \
   --user-pool-id $POOL_ID \
   --client-name my-client \
@@ -1543,13 +1551,13 @@ CLIENT_SECRET=$(aws cognito-idp describe-user-pool-client \
   --query UserPoolClient.ClientSecret --output text \
   --endpoint-url $AWS_ENDPOINT_URL)
 
-# Register a resource server and scopes
-aws cognito-idp create-resource-server \
+# Create an app client for users who sign in with a password
+USER_CLIENT_ID=$(aws cognito-idp create-user-pool-client \
   --user-pool-id $POOL_ID \
-  --identifier notes \
-  --name "Notes API" \
-  --scopes ScopeName=read,ScopeDescription="Read notes" ScopeName=write,ScopeDescription="Write notes" \
-  --endpoint-url $AWS_ENDPOINT_URL
+  --client-name my-user-client \
+  --explicit-auth-flows ALLOW_USER_PASSWORD_AUTH ALLOW_REFRESH_TOKEN_AUTH \
+  --query UserPoolClient.ClientId --output text \
+  --endpoint-url $AWS_ENDPOINT_URL)
 
 # Create a user
 aws cognito-idp admin-create-user \
@@ -1569,7 +1577,7 @@ aws cognito-idp admin-set-user-password \
 # Authenticate
 aws cognito-idp initiate-auth \
   --auth-flow USER_PASSWORD_AUTH \
-  --client-id $CLIENT_ID \
+  --client-id $USER_CLIENT_ID \
   --auth-parameters USERNAME=alice@example.com,PASSWORD=Perm1234! \
   --endpoint-url $AWS_ENDPOINT_URL
 

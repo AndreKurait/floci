@@ -474,6 +474,33 @@ class PipesTargetInvokerTest {
         verify(lambdaService, times(2)).invokeArn(eq(arn), any(byte[].class), eq(InvocationType.RequestResponse));
     }
 
+    /** Each element of the array AWS invokes a function with is the template rendered from one record. */
+    @Test
+    void aFunctionGetsTheTemplateRenderedFromEachEventOfTheBatch() {
+        String arn = "arn:aws:lambda:us-east-1:000000000000:function:my-fn";
+        ObjectNode template = MAPPER.createObjectNode()
+                .put("InputTemplate", "{\"id\": <$.messageId>, \"item\": <$.body.item>}");
+        ObjectNode text = MAPPER.createObjectNode().put("InputTemplate", "order <$.messageId>");
+        String batch = MAPPER.createArrayNode()
+                .add(MAPPER.createObjectNode().put("messageId", "m1").put("body", "{\"item\": \"one\"}"))
+                .add(MAPPER.createObjectNode().put("messageId", "m2").put("body", "{\"item\": 2}")).toString();
+        when(lambdaService.invokeArn(anyString(), any(byte[].class), any(InvocationType.class)))
+                .thenReturn(new InvokeResult(200, null, "{}".getBytes(StandardCharsets.UTF_8), null, "req"));
+
+        invoker.invoke(createPipe(arn, template), batch, "us-east-1");
+        invoker.invoke(createPipe(arn, text), batch, "us-east-1");
+        Pipe enriched = createPipe(FIFO_ARN, null);
+        enriched.setEnrichment(arn);
+        enriched.setEnrichmentParameters(template);
+        invoker.applyEnrichment(enriched, batch, "us-east-1");
+
+        ArgumentCaptor<byte[]> payloads = ArgumentCaptor.forClass(byte[].class);
+        verify(lambdaService, times(3)).invokeArn(eq(arn), payloads.capture(), eq(InvocationType.RequestResponse));
+        String rendered = "[{\"id\":\"m1\",\"item\":\"one\"},{\"id\":\"m2\",\"item\":2}]";
+        assertEquals(List.of(rendered, "[\"order \\\"m1\\\"\",\"order \\\"m2\\\"\"]", rendered),
+                payloads.getAllValues().stream().map(payload -> new String(payload, StandardCharsets.UTF_8)).toList());
+    }
+
     @Test
     void invoke_keepsTheQualifierOfTheTargetFunctionArn() {
         Pipe pipe = createPipe("arn:aws:lambda:us-east-1:000000000000:function:my-fn:PROD", null);

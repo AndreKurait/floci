@@ -128,6 +128,10 @@ teardown() {
     assert_failure
     assert_output --partial "not supported for a service-managed secret"
 
+    # The new rules rotate the password at once, and RDS does that only on an available instance.
+    run aws_cmd rds wait db-instance-available --db-instance-identifier "$DB_ID"
+    assert_success
+
     # The call terraform's aws_secretsmanager_secret_rotation makes: rules, no Lambda ARN.
     run aws_cmd secretsmanager rotate-secret \
         --secret-id "$MANAGED_SECRET_ARN" \

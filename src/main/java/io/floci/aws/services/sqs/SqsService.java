@@ -975,7 +975,12 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         validateQueueName(queueName, fifoRequested);
         validateFifoQueueAttribute(attributes, fifoRequested);
         SqsQueueAttributes.checkNames(attributes, fifoRequested);
-        SqsQueueAttributes.checkValues(attributes, Map.of());
+        String accountId = regionResolver.getAccountId();
+        String queueUrl = buildQueueUrl(region, accountId, queueName);
+        String storageKey = regionKey(region, queueUrl);
+        // A retry may leave out what the queue has already, such as the scope its throughput limit needs.
+        SqsQueueAttributes.checkValues(attributes,
+                queueStore.get(storageKey).map(Queue::getAttributes).orElse(Map.of()));
         SqsQueueTags.checkAdded(queueName, Map.of(), tags);
 
         validateMaximumMessageSize(attributes);
@@ -985,10 +990,6 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         validateRedriveAllowPolicy(attributes);
         String redrivePolicy = validateRedrivePolicy(attributes);
         attributes = compactRedrivePolicies(attributes);
-
-        String accountId = regionResolver.getAccountId();
-        String queueUrl = buildQueueUrl(region, accountId, queueName);
-        String storageKey = regionKey(region, queueUrl);
 
         try (Lease lease = queueLifecycle.enter(storageKey)) {
             // If queue already exists with same name, check for attribute conflicts
@@ -1034,6 +1035,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             requireDeadLetterTarget(redrivePolicy, fifoRequested, region);
             requireRedrivePermission(redrivePolicy,
                     regionResolver.buildArn("sqs", region, accountId, queueName), region);
+            SqsQueueAttributes.checkValues(attributes, Map.of());
             Queue queue = new Queue(queueName, queueUrl);
             Instant createdAt = timing.clock().instant();
             queue.setCreatedTimestamp(createdAt);

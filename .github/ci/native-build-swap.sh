@@ -9,6 +9,9 @@
 #                                    what is in use, so every collection is a full one. With a young
 #                                    generation of 2 GB it holds 11,264 MB.
 #   -J-XX:+UseCompactObjectHeaders   smaller objects.
+#   -H:DeadlockWatchdogInterval=20   the watchdog stops a build that shows no progress for 10 minutes by
+#                                    default. Building the universe shows none and took 1 to 5 minutes,
+#                                    depending on the runner. 20 is still under every job's time limit.
 # Swap takes the overflow outside the heap instead of the runner going down.
 #
 # Measured on 2026-12-30, full builds: at 14g without MaxNewSize arm64 ended when the build watchdog

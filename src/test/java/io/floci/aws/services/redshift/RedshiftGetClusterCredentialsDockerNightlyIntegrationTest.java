@@ -4,6 +4,7 @@ import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshiftdata.RedshiftDataTargetSubmitter;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.PostgresOperatorProbe;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ExtractableResponse;
@@ -25,8 +26,11 @@ import java.util.List;
 import java.util.Optional;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -297,6 +301,39 @@ class RedshiftGetClusterCredentialsDockerNightlyIntegrationTest {
             try (ResultSet callers = sql.executeQuery("SELECT count(*) FROM public.callers")) {
                 assertTrue(callers.next());
                 assertEquals(0, callers.getInt(1));
+            }
+        }
+    }
+
+    /** The names a metadata call of the Data API uses are PostgreSQL's own, so its patterns match as they always do. */
+    @Test
+    void theDataApisMetadataCallsUseNothingAUserMade() throws SQLException {
+        clusterId = "it-gcc-meta-" + System.currentTimeMillis();
+        Cluster cluster = redshift.createCluster(clusterId, "dc2.large", "admin", "Secret123");
+        String jdbcUrl = "jdbc:postgresql://127.0.0.1:" + cluster.getProxyPort() + "/dev?sslmode=disable";
+        String target = "\"ClusterIdentifier\":\"" + clusterId + "\",\"DbUser\":\"admin\",\"Database\":\"dev\"";
+
+        try (Connection maker = JdbcConnections.open(jdbcUrl, "IAMA:maker", temporaryPassword("maker"));
+             Statement sql = maker.createStatement()) {
+            for (String probe : PostgresOperatorProbe.statements("~~", "name")) {
+                sql.execute(probe);
+            }
+            sql.execute("CREATE SEQUENCE public.numbers");
+            sql.execute("CREATE TABLE public.numbered (id bigint DEFAULT nextval('public.numbers'), "
+                    + "active boolean DEFAULT false)");
+
+            RestAssuredJsonUtils.awsAction("RedshiftData", "ListSchemas",
+                    "{" + target + ",\"SchemaPattern\":\"none\"}").then().statusCode(200).body("Schemas", empty());
+            RestAssuredJsonUtils.awsAction("RedshiftData", "ListTables",
+                    "{" + target + ",\"SchemaPattern\":\"public\",\"TablePattern\":\"number%\"}")
+                    .then().statusCode(200).body("Tables.name", contains("numbered"));
+            RestAssuredJsonUtils.awsAction("RedshiftData", "DescribeTable",
+                    "{" + target + ",\"Schema\":\"public\",\"Table\":\"numbered\"}")
+                    .then().statusCode(200).body("ColumnList.columnDefault",
+                            contains("nextval('public.numbers'::regclass)", "false"));
+            try (ResultSet called = sql.executeQuery(PostgresOperatorProbe.CALLED_SQL)) {
+                assertTrue(called.next());
+                assertFalse(called.getBoolean(1));
             }
         }
     }

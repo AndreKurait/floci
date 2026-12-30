@@ -12,6 +12,7 @@ import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.PostgresOperatorProbe;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterAll;
@@ -146,6 +147,13 @@ class RedshiftFederatedPostgresDockerNightlyIntegrationTest {
                     (1, 2, 19.95, true, 'alice', '{"tier":"gold"}'::jsonb, ARRAY['vip','eu']),
                     (2, 5, 42.50, false, 'bob', '{"tier":"std"}'::jsonb, ARRAY['us'])
                     """);
+            for (String sql : PostgresOperatorProbe.statements("=", "varchar")) {
+                rdsStmt.execute(sql);
+            }
+            // The function looks remote_orders up by the search path of whoever reads the view.
+            rdsStmt.execute("CREATE FUNCTION public.order_count() RETURNS bigint LANGUAGE plpgsql STABLE AS "
+                    + "'BEGIN RETURN (SELECT count(*) FROM remote_orders); END'");
+            rdsStmt.execute("CREATE VIEW public.remote_totals AS SELECT public.order_count() AS orders");
         }
 
         clusterId = "fed-rs-" + suffix;
@@ -194,6 +202,17 @@ class RedshiftFederatedPostgresDockerNightlyIntegrationTest {
                 assertTrue(svvColumns.next());
                 assertEquals("id", svvColumns.getString("columnname"));
                 assertEquals("INTEGER", svvColumns.getString("external_type"));
+            }
+
+            try (ResultSet totals = rsStmt.executeQuery("SELECT orders FROM apg.remote_totals")) {
+                assertTrue(totals.next());
+                assertEquals(2, totals.getInt(1));
+            }
+            try (Connection rdsConn = openRdsConnection(rds, "orders", "pgadmin", "PgSecret123!");
+                 Statement rdsStmt = rdsConn.createStatement();
+                 ResultSet called = rdsStmt.executeQuery(PostgresOperatorProbe.CALLED_SQL)) {
+                assertTrue(called.next());
+                assertFalse(called.getBoolean(1), "reading the catalog called an operator a user made");
             }
 
             // Insert a third row and update an existing row in RDS, then verify the next Redshift query picks both up

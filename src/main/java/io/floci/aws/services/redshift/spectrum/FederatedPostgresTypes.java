@@ -102,6 +102,6 @@ final class FederatedPostgresTypes {
 
     private static FederatedColumn textColumn(SourceColumn column, String redshiftType) {
         return new FederatedColumn(column.name(), redshiftType,
-                PostgresWire.quoteIdentifier(column.name()) + "::text", true, column.nullable());
+                PostgresWire.quoteIdentifier(column.name()) + "::pg_catalog.text", true, column.nullable());
     }
 }
