@@ -72,7 +72,11 @@ class CloudFormationAppConfigTest {
         GetApplicationResponse application = appConfig.getApplication(r -> r.applicationId(app));
         assertThat(application.name()).isEqualTo("orders");
         assertThat(appConfig.listTagsForResource(r -> r.resourceArn(applicationArn(app))).tags())
-                .isEqualTo(Map.of("team", "payments"));
+                .isEqualTo(Map.of("team", "payments",
+                        "aws:cloudformation:stack-name", stackName,
+                        "aws:cloudformation:logical-id", "App",
+                        "aws:cloudformation:stack-id", cfn.describeStacks(r -> r.stackName(stackName))
+                                .stacks().get(0).stackId()));
         GetEnvironmentResponse environment = appConfig.getEnvironment(r -> r.applicationId(app).environmentId(env));
         assertThat(environment.name()).isEqualTo("beta");
         assertThat(environment.monitors()).singleElement()

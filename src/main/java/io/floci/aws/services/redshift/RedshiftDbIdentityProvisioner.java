@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -64,6 +65,7 @@ public class RedshiftDbIdentityProvisioner {
         if (roleName == null || roleName.isBlank()) {
             throw new SQLException("Database role name must not be blank", "28000");
         }
+        PostgresSuperuserSession.useCatalogOnly(adminConnection);
         grantPublicSchemaAccess(adminConnection);
         RoleInfo role = ensureLoginRole(adminConnection, roleName, autoCreate);
 

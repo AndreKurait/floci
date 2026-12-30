@@ -31,7 +31,7 @@ class Gen3PostgRestTest {
     private static final String NAME = "floci-aws-amplifygen3-b1-data-api";
 
     private final Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn", "b1",
-            "dev", 0, Gen3Branch.READY, null, List.of(), null, null, null);
+            "dev", 0, Gen3Branch.READY, null, List.of(), null, null, null, null);
     private final EmulatorConfig config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
     private final ContainerBuilder containers = mock(ContainerBuilder.class);
     private final ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);

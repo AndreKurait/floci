@@ -7,6 +7,8 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.UUID;
 
@@ -84,6 +86,34 @@ class ReservedTagKeysOwnCheckIntegrationTest {
                 .then().statusCode(400)
                 .body("Response.Errors.Error.Code", equalTo("InvalidParameter"))
                 .body("Response.Errors.Error.Code", not(containsString("DryRunOperation")));
+    }
+
+    /** AWS matches the prefix in lower case alone in the tags a template gives the resources launched from it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"AWS:reserved", "aWs:reserved"})
+    void aLaunchTemplateStoresANestedKeyWhosePrefixIsNotLowerCase(String key) {
+        String nested = "&LaunchTemplateData.InstanceType=t3.nano"
+                + "&LaunchTemplateData.TagSpecification.1.ResourceType=instance"
+                + "&LaunchTemplateData.TagSpecification.1.Tag.1.Value=test"
+                + "&LaunchTemplateData.TagSpecification.1.Tag.1.Key=";
+        String name = unique("rk-template");
+
+        query("ec2", "Action=CreateLaunchTemplate&LaunchTemplateName=" + name + nested + key)
+                .then().statusCode(200);
+        query("ec2", "Action=CreateLaunchTemplateVersion&LaunchTemplateName=" + name + nested + key)
+                .then().statusCode(200);
+        query("ec2", "Action=CreateLaunchTemplateVersion&LaunchTemplateName=" + name + nested + "aws:reserved")
+                .then().statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidTagKey.Malformed"));
+
+        String item = "DescribeLaunchTemplateVersionsResponse.launchTemplateVersionSet.item";
+        String tag = ".launchTemplateData.tagSpecificationSet.item.tagSet.item.key";
+        query("ec2", "Action=DescribeLaunchTemplateVersions&LaunchTemplateName=" + name)
+                .then().statusCode(200)
+                .body(item + ".size()", equalTo(2))
+                .body(item + "[0]" + tag, equalTo(key))
+                .body(item + "[1]" + tag, equalTo(key));
+        query("ec2", "Action=DeleteLaunchTemplate&LaunchTemplateName=" + name).then().statusCode(200);
     }
 
     @Test

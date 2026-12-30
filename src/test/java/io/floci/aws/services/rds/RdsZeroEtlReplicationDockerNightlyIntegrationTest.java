@@ -18,6 +18,7 @@ import java.util.List;
 import static io.floci.aws.testing.RdsRequests.assumeDocker;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.empty;
 
 /**
  * An RDS zero-ETL integration replicating its source's changes end to end: a PostgreSQL instance whose DB parameter
@@ -45,6 +46,8 @@ class RdsZeroEtlReplicationDockerNightlyIntegrationTest {
             fixture.executeSource(
                     "CREATE TABLE orders (id int PRIMARY KEY, total numeric(10,2), note text)",
                     "INSERT INTO orders VALUES (1, 9.99, NULL)",
+                    "CREATE TABLE codes (code varchar(10) PRIMARY KEY)",
+                    "INSERT INTO codes VALUES ('kept'), ('gone')",
                     "CREATE TABLE no_key (id int, n int)",
                     "INSERT INTO no_key VALUES (1, 1)");
 
@@ -75,6 +78,18 @@ class RdsZeroEtlReplicationDockerNightlyIntegrationTest {
                             contains(toasted.toArray(String[]::new))));
             assertThat(fixture.querySource("SELECT relreplident FROM pg_class WHERE relname = 'orders'"),
                     contains("d"));
+
+            // A replicated change is applied with PostgreSQL's own operators, whatever the destination database has.
+            fixture.executeTarget("appdb_dw",
+                    "CREATE TABLE public.callers (caller text)",
+                    "CREATE FUNCTION public.eq(varchar, text) RETURNS boolean LANGUAGE sql AS "
+                            + "'INSERT INTO public.callers VALUES (current_user); SELECT $1::text = $2'",
+                    "CREATE OPERATOR public.= (LEFTARG = varchar, RIGHTARG = text, FUNCTION = public.eq)");
+            fixture.executeSource("DELETE FROM codes WHERE code = 'gone'");
+            Awaitility.await().atMost(RdsZeroEtlFixture.DEFAULT_WAIT).pollInterval(Duration.ofMillis(500))
+                    .untilAsserted(() -> assertThat(fixture.queryTarget("SELECT code FROM public.codes"),
+                            contains("kept")));
+            assertThat(fixture.queryTarget("SELECT caller FROM public.callers"), empty());
 
             fixture.deleteIntegration();
             Awaitility.await().atMost(RdsZeroEtlFixture.DEFAULT_WAIT).pollInterval(Duration.ofMillis(500))

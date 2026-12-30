@@ -1,5 +1,8 @@
 """STS integration tests."""
 
+import base64
+import json
+
 import pytest
 from botocore.exceptions import ClientError, ParamValidationError
 
@@ -96,13 +99,31 @@ class TestSTSAssumeRole:
 
     def test_assume_role_with_web_identity_nonexistent_role_denied(self, sts_client):
         """Test AssumeRoleWithWebIdentity returns 403 AccessDenied for nonexistent role."""
+        parts = [{"alg": "RS256", "typ": "JWT"}, {"sub": "web-identity-subject"}, "signature"]
+        token = ".".join(
+            base64.urlsafe_b64encode(json.dumps(part).encode()).rstrip(b"=").decode() for part in parts
+        )
+        with pytest.raises(ClientError) as exc_info:
+            sts_client.assume_role_with_web_identity(
+                RoleArn="arn:aws:iam::000000000000:role/nonexistent-role-xyz",
+                RoleSessionName="web-session",
+                WebIdentityToken=token,
+            )
+        assert exc_info.value.response["Error"]["Code"] == "AccessDenied"
+
+    def test_assume_role_with_web_identity_reads_the_token_before_the_role(self, sts_client):
+        """Test AssumeRoleWithWebIdentity answers for a token that is no JWT, not for the role that isn't there."""
         with pytest.raises(ClientError) as exc_info:
             sts_client.assume_role_with_web_identity(
                 RoleArn="arn:aws:iam::000000000000:role/nonexistent-role-xyz",
                 RoleSessionName="web-session",
                 WebIdentityToken="dummy-token",
             )
-        assert exc_info.value.response["Error"]["Code"] == "AccessDenied"
+        error = exc_info.value.response["Error"]
+        assert error["Code"] == "InvalidIdentityToken"
+        assert error["Message"] == (
+            "The ID Token provided is not a valid JWT. (You may see this error if you sent an Access Token)"
+        )
 
     def test_assume_role_missing_role_arn(self, sts_client):
         """Test AssumeRole validates required RoleArn parameter."""

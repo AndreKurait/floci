@@ -42,6 +42,7 @@ class CognitoRecreatedUserIntegrationTest {
     LambdaService lambdaService;
 
     private static final String PASSWORD = "Perm1234!";
+    private static final String CHOSEN_PASSWORD = "Other-Passw0rd!";
 
     @BeforeAll
     static void configureRestAssured() {
@@ -139,11 +140,77 @@ class CognitoRecreatedUserIntegrationTest {
                 """.formatted(clientId, username, PASSWORD)).then().statusCode(200);
     }
 
-    /** A NEW_PASSWORD_REQUIRED session of a deleted user does not answer for a user of the same name. */
+    /** A NEW_PASSWORD_REQUIRED session of a deleted user does not answer for a new user who has a password. */
     @Test
     void aDeletedUsersNewPasswordSessionDoesNotAnswerForTheNewUser() throws Exception {
+        NewPasswordChallenge challenge = newPasswordChallenge();
+        deleteUser(challenge);
+        createUser(challenge.poolId(), challenge.username());
+
+        answer(challenge)
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Invalid session for the user."));
+    }
+
+    /**
+     * As AWS's evaluation suite records it, the session signs in a user made again under the name who has to choose
+     * a password as well, and the chosen one is this user's.
+     */
+    @Test
+    void aNewPasswordSessionSignsInAUserMadeAgainWithATemporaryPassword() throws Exception {
+        NewPasswordChallenge challenge = newPasswordChallenge();
+        deleteUser(challenge);
+        createTemporaryUser(challenge.poolId(), challenge.username());
+
+        answer(challenge).then().statusCode(200).body("AuthenticationResult.AccessToken", notNullValue());
+
+        cognitoAction("InitiateAuth", """
+                {"ClientId":"%s","AuthFlow":"USER_PASSWORD_AUTH",
+                 "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"}}
+                """.formatted(challenge.clientId(), challenge.username(), CHOSEN_PASSWORD))
+                .then()
+                .statusCode(200)
+                .body("AuthenticationResult.AccessToken", notNullValue());
+    }
+
+    @Test
+    void aNewPasswordSessionOfADeletedUserIsAnInvalidSession() throws Exception {
+        NewPasswordChallenge challenge = newPasswordChallenge();
+        deleteUser(challenge);
+
+        answer(challenge)
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Invalid session for the user."));
+    }
+
+    /** The session is the username's: a user who only has the name as a preferred username does not answer it. */
+    @Test
+    void aNewPasswordSessionDoesNotAnswerForAUserWithThePreferredUsername() throws Exception {
+        NewPasswordChallenge challenge = newPasswordChallenge();
+        deleteUser(challenge);
+        cognitoAction("AdminCreateUser", """
+                {"UserPoolId":"%s","Username":"other-%s","TemporaryPassword":"%s","MessageAction":"SUPPRESS",
+                 "UserAttributes":[{"Name":"preferred_username","Value":"%s"}]}
+                """.formatted(challenge.poolId(), challenge.username(), PASSWORD, challenge.username()))
+                .then().statusCode(200);
+
+        answer(challenge)
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Invalid session for the user."));
+    }
+
+    private record NewPasswordChallenge(String poolId, String clientId, String username, String session) {}
+
+    /** The first sign-in of a user with a temporary password, in a pool of its own. */
+    private static NewPasswordChallenge newPasswordChallenge() throws Exception {
         String poolId = cognitoJson("CreateUserPool", """
-                {"PoolName":"RecreatedSessionPool"}
+                {"PoolName":"RecreatedSessionPool","AliasAttributes":["preferred_username"]}
                 """).path("UserPool").path("Id").asString();
         String clientId = cognitoJson("CreateUserPoolClient", """
                 {"UserPoolId":"%s","ClientName":"app",
@@ -156,21 +223,20 @@ class CognitoRecreatedUserIntegrationTest {
                  "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"}}
                 """.formatted(poolId, clientId, username, PASSWORD));
         assertEquals("NEW_PASSWORD_REQUIRED", challenge.path("ChallengeName").asString());
-        String session = challenge.path("Session").asString();
+        return new NewPasswordChallenge(poolId, clientId, username, challenge.path("Session").asString());
+    }
 
+    private static void deleteUser(NewPasswordChallenge challenge) {
         cognitoAction("AdminDeleteUser", """
                 {"UserPoolId":"%s","Username":"%s"}
-                """.formatted(poolId, username)).then().statusCode(200);
-        createUser(poolId, username);
+                """.formatted(challenge.poolId(), challenge.username())).then().statusCode(200);
+    }
 
-        cognitoAction("RespondToAuthChallenge", """
+    private static Response answer(NewPasswordChallenge challenge) {
+        return cognitoAction("RespondToAuthChallenge", """
                 {"ClientId":"%s","ChallengeName":"NEW_PASSWORD_REQUIRED","Session":"%s",
-                 "ChallengeResponses":{"USERNAME":"%s","NEW_PASSWORD":"Other-Passw0rd!"}}
-                """.formatted(clientId, session, username))
-                .then()
-                .statusCode(400)
-                .body("__type", equalTo("NotAuthorizedException"))
-                .body("message", equalTo("Invalid session for the user."));
+                 "ChallengeResponses":{"USERNAME":"%s","NEW_PASSWORD":"%s"}}
+                """.formatted(challenge.clientId(), challenge.session(), challenge.username(), CHOSEN_PASSWORD));
     }
 
     private static void createTemporaryUser(String poolId, String username) {

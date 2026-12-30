@@ -8021,7 +8021,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    private static boolean hasTemporaryPassword(CognitoUser user) {
+    static boolean hasTemporaryPassword(CognitoUser user) {
         return user.isTemporaryPassword() || "FORCE_CHANGE_PASSWORD".equals(user.getUserStatus());
     }
 

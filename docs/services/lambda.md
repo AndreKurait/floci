@@ -2085,6 +2085,18 @@ update preserves the function's configuration and revision. Empty subnet and sec
 group lists detach the function, and the response then omits `VpcConfig`. Published
 versions retain their network configuration when `$LATEST` changes.
 
+With [IAM enforcement](iam.md) on, the function's execution role must be allowed
+`ec2:CreateNetworkInterface` for an interface in each of the subnets with the security groups, since
+Lambda [connects a function with the role's permissions](https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html);
+the managed policy `AWSLambdaVPCAccessExecutionRole` allows it. The role is asked by `CreateFunction` with a
+`VpcConfig`, and by `UpdateFunctionConfiguration` when the subnets, the security groups or the role of a
+function in a VPC change. Without the permission the request fails with `InvalidParameterValueException`,
+"The provided execution role does not have permissions to call CreateNetworkInterface on EC2", as AWS's
+[evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/tree/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral)
+records, and changes nothing. A connected function keeps running and can be updated otherwise whatever its
+role may do later, and a stack whose update failed puts the former VPC back without asking. Floci does not
+ask the role for the other permissions that page lists.
+
 As on AWS, where a function's network interfaces sit in the subnets its `VpcConfig` names,
 EC2's `DeleteSubnet` and `DeleteVpc` fail with `DependencyViolation` while a function, or a
 published version of one, names the subnet or is configured in the VPC.

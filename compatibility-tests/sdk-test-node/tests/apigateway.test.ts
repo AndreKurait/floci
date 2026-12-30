@@ -686,7 +686,8 @@ describe('API Gateway v1 — execute-api data plane', () => {
 
   describe('API key — identity.apiKey resolved from usage plan', () => {
     let akApiId: string;
-    const testKeyValue = uniqueName('ak');
+    // AWS takes no key value shorter than 20 characters.
+    const testKeyValue = uniqueName('access-key-value');
 
     beforeAll(async () => {
       const akAuthName = uniqueName('ak-auth');
