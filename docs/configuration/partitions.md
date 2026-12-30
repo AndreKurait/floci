@@ -133,7 +133,9 @@ a colon in that setting. Existing stored namespaces are not migrated or deleted 
   load balancers have their own zone, distinct from the Application/Classic one. The CloudFront
   hosted zone is published for `aws`, `aws-cn` and `aws-eusc`. The
   [European Sovereign Cloud Route 53 guide](https://docs.aws.eu/esc/latest/userguide/route53.html)
-  gives the sovereign zone ID. The SAML sign-on URL is published for five partitions. An
+  gives the sovereign zone ID. The SAML sign-on URL is published for five partitions, and the entity ID
+  an assertion names as its audience for `aws`, `aws-cn`, `aws-us-gov` and `aws-eusc`, in the service
+  provider metadata of each. An
   assertion may also be addressed to a Region's sign-in endpoint, as the
   [commercial](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_enable-console-saml.html)
   and [EUSC](https://docs.aws.eu/IAM/latest/UserGuide/id_roles_providers_enable-console-saml.html)
@@ -307,6 +309,8 @@ the commercial value or Floci's own base host until sourced:
   commercial partition: `DescribeImages` answers the commercial owner ids everywhere;
 - the SAML sign-on URL in `aws-iso-e` and `aws-iso-f`, where assertions keep being
   checked against the commercial `https://signin.aws.amazon.com/saml`;
+- the SAML entity ID in the ISO partitions, where an assertion's audience keeps being checked
+  against the commercial `urn:amazon:webservices`;
 - the exact error AWS WAF returns for the `CLOUDFRONT` scope in a partition without CloudFront
   (GovCloud, the ISO partitions): Floci refuses it with `WAFInvalidParameterException` and its own
   message.

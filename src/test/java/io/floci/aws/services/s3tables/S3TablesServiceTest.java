@@ -406,10 +406,10 @@ class S3TablesServiceTest {
     void aPagedListRefusesAMaximumOutsideOneToAThousand(String list, String maximum) {
         String arn = seedPagedList(list);
 
-        for (Integer value : List.of(0, 1001)) {
-            assertRefused("BadRequestException", maximum + " must be between 1 and 1000.",
-                    () -> listNames(list, arn, null, value, null));
-        }
+        Map.of(0, "greater than or equal to 1", 1001, "less than or equal to 1000").forEach((value, bound) ->
+                assertRefused("BadRequestException", "1 validation error detected: Value at '" + maximum
+                                + "' failed to satisfy constraint: Member must have value " + bound,
+                        () -> listNames(list, arn, null, value, null)));
     }
 
     @ParameterizedTest

@@ -89,8 +89,8 @@ response carries, and a list that did not fit answers with a `continuationToken`
 resumes after the last entry of the page. A page carries no token once the list is
 exhausted, and an absent maximum bounds nothing either: the whole listing comes back
 in one response. A maximum outside 1 to 1000, a maximum that is not a number, and a
-token the operation did not issue all answer `BadRequestException` (400); a token is bound
-to the region, bucket, namespace and prefix of the listing that produced it, so resuming
+token the operation did not issue all answer `BadRequestException` (400); a token is bound to
+the account, region, bucket, namespace and prefix of the listing that produced it, so resuming
 under another filter is refused rather than silently reinterpreted. Every list is
 in name order, and a `ListTables` listing across a bucket that holds one name in two namespaces keeps
 them apart on the resume, so a page boundary costs neither table.

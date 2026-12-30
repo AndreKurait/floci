@@ -693,7 +693,8 @@ class AutoScalingQueryHandlerTest {
         Response response = handler.handle("SetInstanceProtection", params, REGION);
 
         assertEquals(200, response.getStatus());
-        assertTrue(((String) response.getEntity()).contains("<SetInstanceProtectionResponse"));
+        assertTrue(((String) response.getEntity()).contains(
+                "<SetInstanceProtectionResult></SetInstanceProtectionResult><ResponseMetadata>"));
         assertTrue(service.describeAutoScalingInstances(REGION, List.of("i-protected"))
                 .getFirst().instance().isProtectedFromScaleIn());
     }

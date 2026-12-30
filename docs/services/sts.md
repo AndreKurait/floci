@@ -125,10 +125,27 @@ without a signature, which is Floci's reading. What the suite has no case for ke
 sentence, `The SAML assertion is invalid.`: another issuer, audience or recipient, or a `NotBefore`
 still to come. An assertion that gives no `IssueInstant` is not held to the five minutes.
 
+The audience of an assertion is AWS in the provider's partition. It is the entity ID of the metadata AWS
+publishes for identity providers there, `urn:amazon:webservices` in
+[the commercial partition](https://signin.aws.amazon.com/static/saml-metadata.xml) and EUSC,
+`urn:amazon:webservices:cn-north-1` in [China](https://signin.amazonaws.cn/static/saml-metadata.xml) and
+`urn:amazon:webservices:govcloud` in
+[GovCloud](https://docs.aws.amazon.com/govcloud-us/latest/UserGuide/govcloud-iam.html), or the sign-in URL
+without a Region, `https://signin.aws.amazon.com/saml`, which AWS's evaluation suite names. In China and
+GovCloud `urn:amazon:webservices` alone is no audience, and nowhere is a Region's sign-in URL one, which is
+a recipient. One of the `Audience` elements has to name it in every
+`AudienceRestriction` of the assertion, and an assertion without one is refused.
+
 `AssumeRoleWithSAML` is refused with `AccessDenied` on a role IAM Identity Center manages, one whose name starts
 with `AWSReservedSSO_`, whatever its trust policy says.
 
-SAML role sessions reject `DurationSeconds` above the target role maximum. Accepted requests retain the shorter assertion expiration.
+SAML role sessions reject `DurationSeconds` above the target role maximum. The session lasts for it, or until
+the `SessionNotOnOrAfter` of the assertion's authentication statement or the end of its
+`https://aws.amazon.com/SAML/Attributes/SessionDuration`, whichever comes first. The `NotOnOrAfter` of the
+assertion's conditions says until when it is taken and does not shorten the session, as AWS's evaluation suite
+records it. Floci refuses an assertion whose `SessionNotOnOrAfter` has passed with `ExpiredTokenException`, and
+a `SessionDuration` that is no number from 900 to 43200, the range the IAM User Guide gives, with
+`InvalidIdentityToken`; both are Floci's reading, as no AWS page says what AWS answers.
 
 A SAML role session is named after the assertion's `https://aws.amazon.com/SAML/Attributes/RoleSessionName`
 attribute, which is also the `sts:RoleSessionName` the role's trust policy reads. A value outside

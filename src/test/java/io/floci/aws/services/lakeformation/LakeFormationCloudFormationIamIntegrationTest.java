@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.OnFailure;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Arrays;
@@ -146,6 +147,44 @@ class LakeFormationCloudFormationIamIntegrationTest {
         }
     }
 
+    @Test
+    void theRollbackOfACreatePutsATagBackOnlyForWhoMay() {
+        String iam = auth(ACCOUNT, "iam");
+        String user = uniqueName("cfn-");
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, RestAssured.port, iam, user);
+        try (CloudFormationClient owner =
+                        AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
+                CloudFormationClient caller = AwsTestClients.create(CloudFormationClient.builder(),
+                        credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String anything = statement("Allow", "*", "*");
+            String stack = uniqueName("lake-");
+            String before = uniqueName("before-");
+            CfnStackWaits.createStack(owner, before, association(stack, "team").replace("\"v\"", "\"before\""),
+                    "CREATE_COMPLETE");
+            allow(iam, user, anything);
+            rollBackCreate(owner, caller, stack, "DELETE_COMPLETE");
+            assertEquals(List.of("before"), tags(stack).getFirst().getTagValues());
+
+            allow(iam, user, anything + "," + statement("Deny", ADD_TAGS, "*"));
+            rollBackCreate(owner, caller, stack, "DELETE_FAILED");
+            assertThat(owner.describeStackEvents(request -> request.stackName(stack)).toString(),
+                    containsString("is not authorized to perform: " + ADD_TAGS));
+            assertEquals(List.of("v"), tags(stack).getFirst().getTagValues());
+            CfnStackWaits.deleteStack(owner, stack);
+            CfnStackWaits.deleteStack(owner, before);
+        }
+    }
+
+    /** The caller rolls the failed create of the owner's stack back, which deletes it: it was never stable. */
+    private static void rollBackCreate(CloudFormationClient owner, CloudFormationClient caller, String stack,
+                                       String status) {
+        String id = owner.createStack(request -> request.stackName(stack).onFailure(OnFailure.DO_NOTHING)
+                .templateBody(failing(association(stack, "team")))).stackId();
+        CfnStackWaits.awaitStatus(owner, id, "CREATE_FAILED");
+        caller.rollbackStack(request -> request.stackName(stack));
+        CfnStackWaits.awaitStatus(owner, id, status);
+    }
+
     private static String failing(String association) {
         return association.replace("}}}}", "}}" + CfnStackWaits.failingResourceAfter("Tagged") + "}}");
     }
@@ -161,11 +200,14 @@ class LakeFormationCloudFormationIamIntegrationTest {
     }
 
     private List<String> tagKeys(String database) {
+        return tags(database).stream().map(LFTagPair::getTagKey).toList();
+    }
+
+    private List<LFTagPair> tags(String database) {
         Resource resource = mapper.convertValue(
                 Map.of("Database", Map.of("CatalogId", ACCOUNT, "Name", database)), Resource.class);
         return RequestScopes.callAs(ACCOUNT, "us-east-1",
-                () -> lakeFormation.resourceLFTags("us-east-1", null, resource)).stream()
-                .map(LFTagPair::getTagKey).toList();
+                () -> lakeFormation.resourceLFTags("us-east-1", null, resource));
     }
 
     private static String location(String bucket, String role) {

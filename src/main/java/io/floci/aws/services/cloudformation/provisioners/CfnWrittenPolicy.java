@@ -37,7 +37,7 @@ import java.util.stream.Stream;
  * another resource of the stack claims the target, whatever document it names, the target keeps the policy it has.
  *
  * <p>Other resources that attach something to an entity claim it by its key alone ({@link #isClaimed}), as a second
- * resource can name the same: a security group rule, a subscription, a listener's certificate.
+ * resource can name the same: a security group rule, a subscription, a listener's certificate, an LF-Tag.
  */
 final class CfnWrittenPolicy {
 
@@ -69,12 +69,22 @@ final class CfnWrittenPolicy {
 
     /** Records that the resource wrote {@code policy} to each of {@code keys}, and nothing else. */
     static void claim(Map<String, String> attributes, Collection<String> keys, String policy) {
-        if (keys.isEmpty()) {
-            attributes.remove(CLAIMS_ATTR);
-            return;
-        }
         String digest = digest(policy);
-        attributes.put(CLAIMS_ATTR, String.join("\n", keys.stream().map(key -> digest + "\t" + key).toList()));
+        claim(attributes, keys.stream().map(key -> digest + "\t" + key).toList());
+    }
+
+    /** As above, for what has a value of its own under each key. */
+    static void claim(Map<String, String> attributes, Map<String, String> written) {
+        claim(attributes, written.entrySet().stream()
+                .map(entry -> digest(entry.getValue()) + "\t" + entry.getKey()).toList());
+    }
+
+    private static void claim(Map<String, String> attributes, List<String> claims) {
+        if (claims.isEmpty()) {
+            attributes.remove(CLAIMS_ATTR);
+        } else {
+            attributes.put(CLAIMS_ATTR, String.join("\n", claims));
+        }
     }
 
     /**
