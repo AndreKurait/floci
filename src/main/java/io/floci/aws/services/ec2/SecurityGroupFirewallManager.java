@@ -897,6 +897,38 @@ public class SecurityGroupFirewallManager
         return createNamespace(service, resourceId, accountId, region, dockerNetwork, portBindings, extraLabels, null);
     }
 
+    /**
+     * {@link #createNamespace(String, String, String, String, Optional, Map, Map)} for what has IPv4 only: once its
+     * first process runs, none of its interfaces has an IPv6 address, link-local ones included. Otherwise each namespace whose groups allow all IPv6
+     * needs a rule of its own against the address that Docker gives the helper on a network with IPv6.
+     */
+    public Namespace createIpv4Namespace(String service, String resourceId, String accountId, String region,
+                                         Optional<String> dockerNetwork, Map<String, String> extraLabels) {
+        Namespace namespace = createNamespace(service, resourceId, accountId, region, dockerNetwork, Map.of(),
+                extraLabels, null, null, Ipv6.OFF, List.of(), List.of(), null, null);
+        // Docker before version 28 still reports the address that it did not give to the interface.
+        return hasIpv6(namespace.helperId()) ? namespace
+                : new Namespace(namespace.helperId(), namespace.transportAddress(), null, namespace.resolver());
+    }
+
+    private boolean networkHasIpv6(String networkMode) {
+        String network = networkMode == null || networkMode.isBlank() || "default".equals(networkMode) ? "bridge"
+                : networkMode;
+        return Boolean.TRUE.equals(dockerClient.inspectNetworkCmd().withNetworkId(network).exec().getEnableIPv6());
+    }
+
+    /** Whether an interface in the helper has an IPv6 address. True also when that can't be told: peers then drop it. */
+    private boolean hasIpv6(String helperId) {
+        try {
+            ContainerExec.Result addresses = ContainerExec.run(dockerClient, helperId, new String[]{"sh", "-c",
+                    "[ ! -e /proc/net/if_inet6 ] || cat /proc/net/if_inet6"}, namespaceSetupTimeoutSeconds());
+            return addresses.timedOut() || addresses.exitCode() != 0 || !addresses.stdout().isBlank();
+        } catch (RuntimeException unknown) {
+            LOG.debugv(unknown, "Could not read the IPv6 addresses of protected namespace {0}", helperId);
+            return true;
+        }
+    }
+
     /** Lets the owning service choose the host interface for published namespace ports. */
     public Namespace createNamespace(String service, String resourceId, String accountId, String region,
                                      Optional<String> dockerNetwork, Map<Integer, Integer> portBindings,
@@ -970,6 +1002,18 @@ public class SecurityGroupFirewallManager
                                      Map<String, String> extraLabels, String hostIp, List<String> workloadHosts,
                                      boolean ipv6, List<String> linkLocalIps, List<String> extraHosts,
                                      String endpointIpv4Address, String hostName) {
+        return createNamespace(service, resourceId, accountId, region, dockerNetwork, portBindings, extraLabels,
+                hostIp, workloadHosts, ipv6 ? Ipv6.ON : Ipv6.AS_ITS_NETWORK, linkLocalIps, extraHosts,
+                endpointIpv4Address, hostName);
+    }
+
+    private enum Ipv6 { ON, OFF, AS_ITS_NETWORK }
+
+    private Namespace createNamespace(String service, String resourceId, String accountId, String region,
+                                      Optional<String> dockerNetwork, Map<Integer, Integer> portBindings,
+                                      Map<String, String> extraLabels, String hostIp, List<String> workloadHosts,
+                                      Ipv6 ipv6, List<String> linkLocalIps, List<String> extraHosts,
+                                      String endpointIpv4Address, String hostName) {
         if (!enabled()) {
             throw new IllegalStateException("Security-group enforcement is disabled");
         }
@@ -1011,8 +1055,13 @@ public class SecurityGroupFirewallManager
             int separator = entry.indexOf(':');
             builder.withExtraHost(entry.substring(0, separator), entry.substring(separator + 1));
         }
-        if (ipv6) {
+        if (ipv6 == Ipv6.ON) {
             enableIpv6(builder);
+        } else if (ipv6 == Ipv6.OFF && networkHasIpv6(builder.build().networkMode())) {
+            // Only there, as a host whose kernel has no IPv6 refuses a container with these settings.
+            // Those that come later start as "default" says.
+            builder.withNetworkSysctl("net.ipv6.conf.all.disable_ipv6", "1")
+                    .withNetworkSysctl("net.ipv6.conf.default.disable_ipv6", "1");
         }
         linkLocalIps.forEach(builder::withLinkLocalIp);
         if (portBindings != null) {

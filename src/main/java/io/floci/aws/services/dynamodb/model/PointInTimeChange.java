@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb.model;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
@@ -21,7 +22,9 @@ public class PointInTimeChange {
     private String itemKey;
     private JsonNode oldItem;
     private int itemKeyVersion;
-    private Instant completeFrom;
+    // An earlier Floci stored it as completeFrom.
+    @JsonAlias("completeFrom")
+    private Instant historyStartDateTime;
 
     public PointInTimeChange() {
     }
@@ -46,14 +49,16 @@ public class PointInTimeChange {
     public int getItemKeyVersion() { return itemKeyVersion; }
     public void setItemKeyVersion(int itemKeyVersion) { this.itemKeyVersion = itemKeyVersion; }
 
+    public JsonNode getOldItem() { return oldItem; }
+    // Jackson reads a stored null into a JsonNode as NullNode.
+    public void setOldItem(JsonNode oldItem) { this.oldItem = oldItem != null && oldItem.isNull() ? null : oldItem; }
+
     /**
      * The time from which the history was whole when this change was recorded. Null in a change of an older version,
      * which does not say whether the changes before it have gone for the limit or for the recovery period.
      */
-    public Instant getCompleteFrom() { return completeFrom; }
-    public void setCompleteFrom(Instant completeFrom) { this.completeFrom = completeFrom; }
-
-    public JsonNode getOldItem() { return oldItem; }
-    // Jackson reads a stored null into a JsonNode as NullNode.
-    public void setOldItem(JsonNode oldItem) { this.oldItem = oldItem != null && oldItem.isNull() ? null : oldItem; }
+    public Instant getHistoryStartDateTime() { return historyStartDateTime; }
+    public void setHistoryStartDateTime(Instant historyStartDateTime) {
+        this.historyStartDateTime = historyStartDateTime;
+    }
 }

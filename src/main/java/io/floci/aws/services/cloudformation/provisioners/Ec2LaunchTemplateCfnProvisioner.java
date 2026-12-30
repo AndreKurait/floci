@@ -236,14 +236,18 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification(
-            JsonNode raw, CloudFormationTemplateEngine engine) {
+    private static JsonNode launchTemplateMember(String name, JsonNode raw, CloudFormationTemplateEngine engine) {
         CfnPropertyTypes.Reader types = new CfnPropertyTypes.Reader(engine);
         String shape = CfnPropertyTypes.memberShape(
-                CfnPropertyTypes.propertyShape("AWS::EC2::LaunchTemplate", "LaunchTemplateData"),
-                "CapacityReservationSpecification");
-        JsonNode block = types.read("LaunchTemplateData/CapacityReservationSpecification", raw, shape);
+                CfnPropertyTypes.propertyShape("AWS::EC2::LaunchTemplate", "LaunchTemplateData"), name);
+        JsonNode block = types.read("LaunchTemplateData/" + name, raw, shape);
         types.finish();
+        return block;
+    }
+
+    private LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification(
+            JsonNode raw, CloudFormationTemplateEngine engine) {
+        JsonNode block = launchTemplateMember("CapacityReservationSpecification", raw, engine);
         if (block == null || block.isEmpty()) {
             return null;
         }
@@ -273,16 +277,23 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         try {
-            JsonNode written = ctx.engine().omitNoValue(props.get("LaunchTemplateData"));
+            JsonNode written = ctx.engine().resolvePropertyShape(props.get("LaunchTemplateData"));
             JsonNode metadataOptions = written != null && written.isObject()
                     && !CloudFormationTemplateEngine.callsIntrinsic(written) ? written.get("MetadataOptions") : null;
             LaunchTemplateData.MetadataOptions metadata = Ec2CfnMetadataOptions.read(
                     "LaunchTemplateData/MetadataOptions", metadataOptions,
                     Ec2CfnMetadataOptions.LAUNCH_TEMPLATE_SHAPE, ctx.engine());
+            // The values a rollback puts back are taken as they were.
+            JsonNode interfaces = written != null && written.isObject() && !ctx.takesFormerValues()
+                    && !CloudFormationTemplateEngine.callsIntrinsic(written)
+                    ? launchTemplateMember("NetworkInterfaces", written.get("NetworkInterfaces"), ctx.engine()) : null;
             JsonNode dataNode = node.deepCopy();
             if (dataNode instanceof ObjectNode object) {
                 object.remove("MetadataOptions");
                 object.remove("CapacityReservationSpecification");
+                if (interfaces != null) {
+                    object.set("NetworkInterfaces", interfaces);
+                }
             }
             LaunchTemplateData data = MAPPER.treeToValue(dataNode, LaunchTemplateData.class);
             data.setMetadataOptions(metadata);
