@@ -30,7 +30,9 @@ import java.util.function.UnaryOperator;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.changing;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.goingBack;
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.SqsRedrivePolicies.storedRedrivePolicy;
+import static io.floci.aws.testing.TagFixtures.numberedTags;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -503,6 +505,53 @@ class SqsCfnProvisionerTest {
                 () -> provisioner.provision(resource("AWS::SQS::Queue", "Orders"), props, ctx())));
 
         verify(sqs).deleteCreated(made, "us-east-1");
+    }
+
+    @Test
+    void anUpdateWithATagTheQueueRefusesChangesNoAttribute() {
+        StackResource r = resource("AWS::SQS::Queue", "Jobs");
+        r.setAttributes(new HashMap<>(Map.of("QueueName", "jobs")));
+        ObjectNode props = mapper.createObjectNode().put("QueueName", "jobs").put("MessageRetentionPeriod", 60);
+        props.putArray("Tags").addObject().put("Key", "team").put("Value", "v".repeat(257));
+
+        assertRefused("InvalidParameterValue", 400, "Tag values must be between 0 and 256 characters in length.",
+                () -> provisioner.provision(r, props, updateCtx("http://localhost:4566/000000000000/jobs")));
+
+        verify(sqs, never()).setQueueAttributes(anyString(), any(), anyString());
+    }
+
+    @Test
+    void anUpdateMayGiveAFullQueueATagInPlaceOfOneTheTemplateDrops() {
+        when(sqs.listQueueTags("http://q/orders", "us-east-1")).thenReturn(numberedTags(0, 50));
+        StackResource r = resource("AWS::SQS::Queue", "Orders");
+        r.setAttributes(new HashMap<>(Map.of("QueueName", "orders")));
+        TagFixtures.gave(r, "key0");
+        ObjectNode props = mapper.createObjectNode().put("QueueName", "orders");
+        props.putArray("Tags").addObject().put("Key", "more").put("Value", "v");
+
+        provisioner.provision(r, props, updateCtx("http://q/orders"));
+
+        verify(sqs).untagQueue("http://q/orders", List.of("key0"), "us-east-1");
+        verify(sqs).tagQueue("http://q/orders", Map.of("more", "v"), "us-east-1");
+    }
+
+    @Test
+    void anUpdateLeavesATagTheQueueGotBeforeTheLimits() {
+        String longValue = "v".repeat(257);
+        when(sqs.listQueueTags("http://q/orders", "us-east-1"))
+                .thenReturn(new HashMap<>(Map.of("note", longValue, "env", "prod")));
+        StackResource r = resource("AWS::SQS::Queue", "Orders");
+        r.setAttributes(new HashMap<>(Map.of("QueueName", "orders")));
+        TagFixtures.gave(r, "note", "env");
+        ObjectNode props = mapper.createObjectNode().put("QueueName", "orders");
+        props.putArray("Tags")
+                .add(mapper.createObjectNode().put("Key", "note").put("Value", longValue))
+                .add(mapper.createObjectNode().put("Key", "env").put("Value", "staging"));
+
+        provisioner.provision(r, props, updateCtx("http://q/orders"));
+
+        verify(sqs).tagQueue("http://q/orders", Map.of("env", "staging"), "us-east-1");
+        verify(sqs, never()).untagQueue(anyString(), any(), anyString());
     }
 
     private ObjectNode queuePolicyProps(List<String> queueUrls, String version) {

@@ -2,6 +2,7 @@ package io.floci.aws.services.cognitoidentity;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentity;
@@ -11,6 +12,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.WebIdentityTrustPolicyEvaluator;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
@@ -43,8 +45,8 @@ class CognitoIdentityCredentialsBoundaryTest {
     private final ObjectMapper mapper = new ObjectMapper();
     private final IamService iam = mock(IamService.class);
     private final CognitoIdentityService identities = mock(CognitoIdentityService.class);
-    private final CognitoIdentityTokens tokens = new CognitoIdentityTokens(AccountAwareStorageBackend.inMemory(ACCOUNT),
-            mapper, new WebIdentityTokenVerifier(mapper));
+    private final CognitoIdentityTokens tokens = new CognitoIdentityTokens(mapper, new WebIdentityTokenVerifier(mapper),
+            identities);
     private final CognitoIdentityCredentials credentials = new CognitoIdentityCredentials(identities, tokens, iam,
             new WebIdentityTrustPolicyEvaluator(mapper), mapper);
 
@@ -60,7 +62,7 @@ class CognitoIdentityCredentialsBoundaryTest {
         pool.setRoles(Map.of("unauthenticated", foreignArn));
         assertEquals("InvalidIdentityPoolConfigurationException", assertThrows(AwsException.class,
                 () -> credentials.enhanced(IDENTITY, Map.of(), null, "us-east-1")).getErrorCode());
-        String token = tokens.mint(pool, identity, 600);
+        String token = guestToken();
         assertEquals("AccessDenied", assertThrows(AwsException.class,
                 () -> credentials.assumeRole(token, foreignArn, "classic", 3600, null, 200, Map.of())).getErrorCode());
         role.setAssumeRolePolicyDocument(trust(true));
@@ -86,7 +88,7 @@ class CognitoIdentityCredentialsBoundaryTest {
                 .thenReturn(Optional.of(new IamRole("AROAPOOL", "pool-role", "/", roleArn, trust(true))));
         when(identities.publicIdentity(IDENTITY, "us-east-1")).thenReturn(identity);
         when(identities.publicPool(POOL, "us-east-1")).thenReturn(pool);
-        String token = tokens.mint(pool, identity, 600);
+        String token = guestToken();
 
         assertThrows(AwsException.class,
                 () -> credentials.assumeRole(token, otherPartition, "classic", 3600, null, 512, Map.of()));
@@ -141,7 +143,7 @@ class CognitoIdentityCredentialsBoundaryTest {
                 roleArn, trustDenying("{\"IpAddress\":{\"aws:SourceIp\":\"192.0.2.0/24\"}}"))));
         when(identities.publicIdentity(IDENTITY, "us-east-1")).thenReturn(identity);
         when(identities.publicPool(POOL, "us-east-1")).thenReturn(pool);
-        String token = tokens.mint(pool, identity, 600);
+        String token = guestToken();
 
         assertEquals("AccessDenied", assertThrows(AwsException.class, () -> credentials.assumeRole(token, roleArn,
                 "classic", 3600, null, 0, Map.of("aws:SourceIp", List.of("192.0.2.7")))).getErrorCode());
@@ -184,8 +186,7 @@ class CognitoIdentityCredentialsBoundaryTest {
 
     @Test
     void classicExchangeBindsTheSignedPoolAndAccountToThePersistedIdentity() {
-        IdentityPool signingPool = pool();
-        String token = tokens.mint(signingPool, identity(), 600);
+        String token = guestToken();
         String roleArn = "arn:aws:iam::" + ACCOUNT + ":role/classic";
         for (String foreignPool : List.of(POOL, "us-east-1:bbbbbbbb-1234-1234-1234-123456789012")) {
             String owner = POOL.equals(foreignPool) ? FOREIGN : ACCOUNT;
@@ -213,6 +214,23 @@ class CognitoIdentityCredentialsBoundaryTest {
         assertEquals(List.of("authenticated", "login.example.test"), restored.getCognitoIdentityClaims().get("amr"));
         assertThrows(UnsupportedOperationException.class, () -> restored.getCognitoIdentityClaims().put("sub", List.of("forged")));
         assertTrue(mapper.readValue("{}", SessionCredential.class).getCognitoIdentityClaims().isEmpty());
+    }
+
+    /** The token {@code GetOpenIdToken} gives the guest, whose pool's key the service then knows. */
+    private String guestToken() {
+        CognitoIdentityService signing = new CognitoIdentityService(new InMemoryStorageFactory(ACCOUNT)
+                .withStore("cognitoidentity-pools.json", holding("us-east-1::" + POOL, pool()))
+                .withStore("cognitoidentity-identities.json", holding(IDENTITY, identity())),
+                new RegionResolver("us-east-1", ACCOUNT));
+        String token = signing.getOpenIdToken(IDENTITY, null, "us-east-1").token();
+        when(identities.trustedSigningKeys(POOL + ":1")).thenReturn(signing.trustedSigningKeys(POOL + ":1"));
+        return token;
+    }
+
+    private static <T> AccountAwareStorageBackend<T> holding(String key, T value) {
+        AccountAwareStorageBackend<T> store = AccountAwareStorageBackend.inMemory(ACCOUNT);
+        store.put(key, value);
+        return store;
     }
 
     private IdentityPool pool() {

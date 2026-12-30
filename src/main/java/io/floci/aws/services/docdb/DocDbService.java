@@ -2104,22 +2104,6 @@ public class DocDbService implements VpcDependencyProvider, Resettable, AccountP
     private record TagTarget(String lockKey, Map<String, String> tags,
                              Consumer<Map<String, String>> save, Consumer<Map<String, String>> restore) {}
 
-    public Optional<String> findStoredSnapshotArn(String name, String region) {
-        String arn = AwsArnUtils.isArnFor(name, "rds") ? name
-                : regionResolver.buildArn("rds", region, DocDbResourceType.CLUSTER_SNAPSHOT.prefix() + name);
-        if (!AwsArnUtils.isArnFor(arn, "rds")) {
-            return Optional.empty();
-        }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId()) || !parsed.region().equals(region)
-                || !parsed.partition().equals(regionResolver.partitionForRegion(region))
-                || !parsed.resource().startsWith(DocDbResourceType.CLUSTER_SNAPSHOT.prefix())) {
-            return Optional.empty();
-        }
-        return readTagResource(snapshots, arn, parsed.resource().substring(DocDbResourceType.CLUSTER_SNAPSHOT.prefix().length()),
-                DocDbClusterSnapshot::getDbClusterSnapshotArn).map(DocDbClusterSnapshot::getDbClusterSnapshotArn);
-    }
-
     /** Exact stored tags for IAM, without legacy-record migration or resource creation. */
     public Optional<Map<String, String>> storedResourceTags(String resourceArn) {
         if (!AwsArnUtils.isArnFor(resourceArn, "rds")) {

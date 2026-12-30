@@ -11,7 +11,6 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 
 /**
  * Reads the Object Lock settings of a request, refusing the values S3 was recorded refusing with its answer. A stored
@@ -74,8 +73,8 @@ final class S3ObjectLockSettings {
                     "DefaultRetention must specify a fixed retention (Days or Years) or a DefaultEventHold.", 400);
         }
         if (value <= 0) {
-            throw new AwsException("InvalidArgument", "Default retention period must be a positive integer value.",
-                    400, Map.of("ArgumentName", unit, "ArgumentValue", Integer.toString(value)));
+            throw S3ArgumentRefusals.invalidArgument("Default retention period must be a positive integer value.",
+                    unit, Integer.toString(value));
         }
         return new ObjectLockRetention(mode, unit, value);
     }
@@ -93,8 +92,8 @@ final class S3ObjectLockSettings {
     /** Refuses a legal hold an object is created with that is neither {@code ON} nor {@code OFF}. */
     static void requireLegalHoldHeader(String status) {
         if (status != null && !isLegalHoldStatus(status)) {
-            throw new AwsException("InvalidArgument", "Legal Hold must be either of 'ON' or 'OFF'", 400,
-                    Map.of("ArgumentName", "x-amz-object-lock-legal-hold", "ArgumentValue", status));
+            throw S3ArgumentRefusals.invalidArgument("Legal Hold must be either of 'ON' or 'OFF'",
+                    "x-amz-object-lock-legal-hold", status);
         }
     }
 
@@ -111,8 +110,8 @@ final class S3ObjectLockSettings {
             }
             return retainUntil;
         } catch (DateTimeParseException e) {
-            throw new AwsException("InvalidArgument", "The retain until date must be provided in ISO 8601 format", 400,
-                    Map.of("ArgumentName", header, "ArgumentValue", date));
+            throw S3ArgumentRefusals.invalidArgument("The retain until date must be provided in ISO 8601 format",
+                    header, date);
         }
     }
 
@@ -132,8 +131,7 @@ final class S3ObjectLockSettings {
     }
 
     private static AwsException retainUntilNotInTheFuture(String name, String date) {
-        return new AwsException("InvalidArgument", "The retain until date must be in the future!", 400,
-                Map.of("ArgumentName", name, "ArgumentValue", date));
+        return S3ArgumentRefusals.invalidArgument("The retain until date must be in the future!", name, date);
     }
 
     static boolean isRetentionMode(String mode) {

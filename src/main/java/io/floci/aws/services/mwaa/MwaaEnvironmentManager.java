@@ -15,6 +15,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerStatsSamples;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcContainerLeases;
@@ -314,14 +315,27 @@ public class MwaaEnvironmentManager {
 
     /**
      * Gives a new environment its secrets, and removes any container or volume an earlier one of its name left. What
-     * another Floci holds under the names is kept, and fails the start.
+     * another Floci holds under the names is kept, and fails the start, as do the volumes of an environment whose
+     * record a Floci in memory loaded at its start.
      */
     public void prepareNewEnvironment(Environment environment) {
         requireNotShuttingDown(environment);
+        requireNotSeeded(environment);
         newSecrets(environment);
         clearContainerNames(environment);
         for (String volume : allVolumeNames(environment)) {
             lifecycleManager.removeOwnedVolumeStrict(volume);
+        }
+    }
+
+    private void requireNotSeeded(Environment environment) {
+        List<String> seeded = allVolumeNames(environment).stream()
+                .filter(volume -> ContainerStorageHelper.seededByState(config, lifecycleManager, volume)).toList();
+        if (!seeded.isEmpty()) {
+            throw new IllegalStateException("The volumes " + String.join(", ", seeded)
+                    + " have the data of another MWAA environment named " + environment.getName()
+                    + FlociOwnership.usedAgain(lifecycleManager.volumeLabelsStrict(seeded.getFirst()),
+                            "docker volume rm " + String.join(" ", seeded)));
         }
     }
 
@@ -1152,13 +1166,14 @@ public class MwaaEnvironmentManager {
     /**
      * Stops and removes both containers and all three named volumes for the given environment, under either naming
      * scheme: the containers by the IDs it holds, and any left under its names, which a restart may not have taken
-     * over. A container Docker will not remove is logged, and the delete goes on, as it always has.
+     * over. A container Docker will not remove is logged, and the delete goes on, as it always has. A Floci in memory
+     * keeps the volumes of an environment whose record it loaded at its start.
      */
     public void stopEnvironment(Environment environment) {
         stopContainers(environment);
         executionRole.revoke(environment);
         for (String volume : allVolumeNames(environment)) {
-            lifecycleManager.removeOwnedVolume(volume);
+            ContainerStorageHelper.removeOwnedVolumeNotSeeded(config, lifecycleManager, volume);
         }
         LOG.infov("Stopped MWAA containers for environment {0}", environment.getName());
     }

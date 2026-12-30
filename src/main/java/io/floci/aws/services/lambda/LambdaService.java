@@ -1997,21 +1997,21 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     "Deletion of aliases is not currently supported.", 400);
         }
         String name = fn.getFunctionName();
-        List<String> referencing = aliasStore == null ? List.of()
-                : aliasStore.list(region, name).stream()
-                        .filter(alias -> referencesVersion(alias, qualifier))
-                        .map(LambdaAlias::getName)
-                        .toList();
-        if (!referencing.isEmpty()) {
-            throw new AwsException("ResourceConflictException",
-                    "Unable to delete version because the following aliases reference it: "
-                            + referencing, 409);
-        }
-        Optional<LambdaFunction> version = functionStore.get(region, name, qualifier);
-        if (version.isEmpty()) {
-            return false;
-        }
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
+            List<String> referencing = aliasStore == null ? List.of()
+                    : aliasStore.list(region, name).stream()
+                            .filter(alias -> referencesVersion(alias, qualifier))
+                            .map(LambdaAlias::getName)
+                            .toList();
+            if (!referencing.isEmpty()) {
+                throw new AwsException("ResourceConflictException",
+                        "Unable to delete version because the following aliases reference it: "
+                                + referencing, 409);
+            }
+            Optional<LambdaFunction> version = functionStore.get(region, name, qualifier);
+            if (version.isEmpty()) {
+                return false;
+            }
             warmPool.deleteQualifier(fn, qualifier);
             warmPool.drainEnvironment(version.get());
             synchronized (lockForPolicyMutation(fn.getFunctionArn())) {
@@ -4985,8 +4985,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         functionName = fn.getFunctionName();
         LambdaAlias alias = new LambdaAlias();
         // Under the function's write lock, as the other alias writers are: the check that the name is free and the
-        // save are one step, and neither runs while a policy commit of the function is in flight.
+        // save are one step, and neither runs while a policy commit of the function is in flight. The function is
+        // read again there, as it may have been deleted meanwhile.
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
+            fn = getFunction(region, functionName);
             if (aliasStore != null && aliasStore.get(region, functionName, aliasName).isPresent()) {
                 throw new AwsException("ResourceConflictException", "Alias already exists: " + aliasName, 409);
             }
@@ -5091,7 +5093,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     /**
      * Refuses the versions of a weighted alias that Lambda does not let it join: "Both versions must have the same
      * execution role", "the same dead-letter queue configuration, or no dead-letter queue configuration", and "Both
-     * versions must be published. The alias cannot point to $LATEST." An alias without weights points where it likes.
+     * versions must be published. The alias cannot point to $LATEST." The weights name one version, and not the
+     * alias's own. An alias without weights points where it likes.
      */
     private void validateWeightedVersions(String region, LambdaFunction fn, String functionVersion,
                                           Map<String, Double> weights) {
@@ -5103,21 +5106,28 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     "routingConfig.additionalVersionWeights", weights.toString(),
                     SmithyValidationErrors.constraintSet(1, 1024, ADDITIONAL_VERSION.pattern(), null)));
         }
-        if (functionVersion == null || "$LATEST".equals(functionVersion)) {
+        if (weights.size() > 1) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Number of items in AdditionalVersionWeights cannot be greater than 1", 400);
+        }
+        if (functionVersion == null || functionVersion.startsWith("$LATEST")) {
             throw new AwsException("InvalidParameterValueException",
                     "$LATEST is not supported for an alias pointing to more than 1 version", 400);
         }
+        String additional = weights.keySet().iterator().next();
+        if (additional.equals(functionVersion)) {
+            throw new AwsException("InvalidParameterValueException", "Invalid function version " + additional
+                    + ". Function version " + additional + " is already included in routing configuration.", 400);
+        }
         LambdaFunction primary = publishedVersion(region, fn, functionVersion);
-        for (String additional : weights.keySet()) {
-            LambdaFunction weighted = publishedVersion(region, fn, additional);
-            if (!Objects.equals(primary.getRole(), weighted.getRole())) {
-                throw new AwsException("InvalidParameterValueException",
-                        "Specified versions must be associated with the same execution role", 400);
-            }
-            if (!deadLetterTarget(primary).equals(deadLetterTarget(weighted))) {
-                throw new AwsException("InvalidParameterValueException",
-                        "Specified versions must be configured with the same DLQ target", 400);
-            }
+        LambdaFunction weighted = publishedVersion(region, fn, additional);
+        if (!Objects.equals(primary.getRole(), weighted.getRole())) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Specified versions must be associated with the same execution role", 400);
+        }
+        if (!deadLetterTarget(primary).equals(deadLetterTarget(weighted))) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Specified versions must be configured with the same DLQ target", 400);
         }
     }
 

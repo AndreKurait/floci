@@ -70,6 +70,8 @@ import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * CloudFormation provisioning for RDS: the two parameter-group types, {@code DBSubnetGroup},
  * {@code DBInstance} and {@code DBCluster}.
@@ -3359,10 +3361,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", "MasterUserSecret.KmsKeyId cannot change on DB instance "
                     + instance.getDbInstanceIdentifier() + ": Floci does not change it on an existing instance.", 400);
         }
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private static String emptyToNull(String value) {

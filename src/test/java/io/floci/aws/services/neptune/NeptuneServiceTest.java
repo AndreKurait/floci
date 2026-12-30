@@ -18,10 +18,12 @@ import io.floci.aws.services.neptune.proxy.NeptuneProxyManager;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
 import io.floci.aws.testing.NamedVpcs;
+import io.floci.aws.testing.ThreadStates;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
@@ -34,6 +36,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import java.util.logging.LogRecord;
 
@@ -50,6 +53,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -61,6 +65,8 @@ import static org.mockito.Mockito.when;
 
 class NeptuneServiceTest {
 
+    private static final String FIRST_ROLE = "arn:aws:iam::000000000000:role/export";
+
     private NeptuneService service;
     private NeptuneContainerManager containerManager;
     private NeptuneProxyManager proxyManager;
@@ -69,6 +75,7 @@ class NeptuneServiceTest {
     private String currentAccount;
     private String currentRegion;
     private AccountAwareStorageBackend<NeptuneCluster> clusterStorage;
+    private AccountAwareStorageBackend<NeptuneInstance> instanceStorage;
     private RdsService rds;
     private String storageMode = "memory";
     /** Neptune's own storage mode, or null when it names none. */
@@ -117,6 +124,9 @@ class NeptuneServiceTest {
                     if ("neptune-clusters.json".equals(inv.getArgument(1))) {
                         store = spy(store);
                         clusterStorage = (AccountAwareStorageBackend<NeptuneCluster>) store;
+                    } else if ("neptune-instances.json".equals(inv.getArgument(1))) {
+                        store = spy(store);
+                        instanceStorage = (AccountAwareStorageBackend<NeptuneInstance>) store;
                     }
                     return store;
                 });
@@ -727,6 +737,70 @@ class NeptuneServiceTest {
                 Map.of("role", "writer"));
         assertTrue(service.hasResourceWithArn(instance.getDbInstanceArn()));
         assertEquals(Map.of("role", "writer"), service.listTagsForResource(instance.getDbInstanceArn()));
+    }
+
+    private enum Change {
+        MODIFY_CLUSTER((service, cluster) -> service.modifyDbCluster(cluster, "1.4.0.0", null)),
+        ADD_ROLE((service, cluster) -> service.addRoleToDbCluster(cluster, "arn:aws:iam::000000000000:role/load")),
+        REMOVE_ROLE((service, cluster) -> service.removeRoleFromDbCluster(cluster, FIRST_ROLE)),
+        TAG_CLUSTER((service, cluster) -> service.addTagsToResource(
+                service.getDbCluster(cluster).getDbClusterArn(), Map.of("env", "test"))),
+        UNTAG_CLUSTER((service, cluster) -> service.removeTagsFromResource(
+                service.getDbCluster(cluster).getDbClusterArn(), List.of("team"))),
+        MODIFY_INSTANCE((service, cluster) -> service.modifyDbInstance("graph-db", "db.r5.xlarge", null,
+                NeptuneInstanceSettings.unchanged())),
+        TAG_INSTANCE((service, cluster) -> service.addTagsToResource(
+                service.getDbInstance("graph-db").getDbInstanceArn(), Map.of("env", "test"))),
+        UNTAG_INSTANCE((service, cluster) -> service.removeTagsFromResource(
+                service.getDbInstance("graph-db").getDbInstanceArn(), List.of("team")));
+
+        private final BiConsumer<NeptuneService, String> call;
+
+        Change(BiConsumer<NeptuneService, String> call) {
+            this.call = call;
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void aChangeBesideADeleteDoesNotStoreTheResourceAgain(Change change) throws InterruptedException {
+        assertADeleteBesideItStands(change, "graph");
+    }
+
+    @ParameterizedTest
+    @EnumSource(mode = EnumSource.Mode.MATCH_ALL, names = ".*CLUSTER|.*ROLE")
+    void aClusterStoredWithCapitalLettersHasTheSameLockForEveryCall(Change change) throws InterruptedException {
+        assertADeleteBesideItStands(change, "Graph");
+    }
+
+    /** Starts a delete of the resource while {@code change} of it writes, and expects the resource to be gone. */
+    private void assertADeleteBesideItStands(Change change, String cluster) throws InterruptedException {
+        boolean ofInstance = change.name().endsWith("INSTANCE");
+        Map<String, String> tags = Map.of("team", "graph");
+        service.createDbCluster(cluster, "1.3.2.1", false, NeptuneClusterSettings.defaults(), tags);
+        service.addRoleToDbCluster(cluster, FIRST_ROLE);
+        if (ofInstance) {
+            service.createDbInstance("graph-db", cluster, null, null, false, tags);
+        }
+        Thread delete = new Thread(() -> {
+            if (ofInstance) {
+                service.deleteDbInstance("graph-db");
+            } else {
+                service.deleteDbCluster(cluster);
+            }
+        });
+        doAnswer(write -> {
+            if (delete.getState() == Thread.State.NEW) {
+                delete.start();
+                ThreadStates.awaitBlockedOrDone(delete);
+            }
+            return write.callRealMethod();
+        }).when(ofInstance ? instanceStorage : clusterStorage).putForAccount(anyString(), anyString(), any());
+
+        change.call.accept(service, cluster);
+        delete.join();
+
+        assertFalse(ofInstance ? service.hasInstance("graph-db") : service.hasCluster(cluster));
     }
 
     @Test

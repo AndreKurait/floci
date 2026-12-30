@@ -1,6 +1,8 @@
 package io.floci.aws.services.emr;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.model.Image;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
@@ -400,7 +402,26 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown, A
 
     @Override
     public boolean removeImage(String image) {
-        return lifecycleManager.removeImage(image);
+        try {
+            return seededByState(image) || lifecycleManager.removeImage(image);
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not read the labels of Docker image {0}, which stays: {1}", image, e.getMessage());
+            return false;
+        }
+    }
+
+    // Whether a Floci in memory leaves the image: it is of a cluster whose record it loaded at its start, whose nodes a
+    // Floci started on that state directory again runs from it.
+    private boolean seededByState(String image) {
+        if (!"memory".equals(config.storage().mode())) {
+            return false;
+        }
+        try {
+            ContainerConfig made = lifecycleManager.getDockerClient().inspectImageCmd(image).exec().getConfig();
+            return made != null && FlociOwnership.seededByState(config, made.getLabels());
+        } catch (NotFoundException gone) {
+            return false;
+        }
     }
 
     @Override

@@ -484,8 +484,8 @@ class DocDbContainerManagerTest {
         SharedDaemon.assertLeavesAlone(docker, name,
                 () -> manager.removeClusterForReset("000000000000", "us-east-1", cluster));
 
-        // Each went on to the cluster's volume.
-        verify(docker, times(2)).inspectVolumeCmd("floci-aws-docdb-vol-1");
+        // Each went on to the cluster's volume, asking once whether it stays and once at its removal.
+        verify(docker, times(4)).inspectVolumeCmd("floci-aws-docdb-vol-1");
     }
 
     // Catches: a container of this process given up for want of Docker, or a reset that fails for one that is not.

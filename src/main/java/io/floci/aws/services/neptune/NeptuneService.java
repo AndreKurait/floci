@@ -621,8 +621,9 @@ public class NeptuneService implements Resettable, AccountPurgeable {
 
     private Map<String, Object> clusterMonitors(String id, String name) {
         Map<String, Object> monitors = new HashMap<>();
-        for (String each : List.of(id, id.toLowerCase(Locale.ROOT), name)) {
-            monitors.put(each, clusterLock(resourceIdentity(currentAccount(), currentRegion(), each)));
+        for (String each : List.of(id, name)) {
+            // By the letters the lock goes by, so that two renames take their locks in one order.
+            monitors.put(each.toLowerCase(Locale.ROOT), clusterMutationLock(each));
         }
         return monitors;
     }
@@ -1017,8 +1018,10 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         return NeptuneDbType.fromConfig(config.services().neptune().dbType()).orElse(NeptuneDbType.GREMLIN);
     }
 
+    /** The one lock of a cluster, however a request writes the letters of its identifier. */
     private Object clusterLock(String identity) {
-        return locks.computeIfAbsent(NeptuneResourceType.CLUSTER.prefix() + identity, ignored -> new Object());
+        return locks.computeIfAbsent(NeptuneResourceType.CLUSTER.prefix() + identity.toLowerCase(Locale.ROOT),
+                ignored -> new Object());
     }
 
     private Object instanceLock(String identity) {
@@ -1322,11 +1325,6 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         return snapshots.get(key);
     }
 
-    /** The ARN of the cluster snapshot a restore finds by {@code identifier}, its name or its ARN. */
-    public Optional<String> findStoredSnapshotArn(String identifier) {
-        return findSnapshot(identifier).map(NeptuneClusterSnapshot::dbClusterSnapshotArn);
-    }
-
     private List<NeptuneClusterSnapshot> scanSnapshots() {
         String region = currentRegion();
         if (snapshots instanceof AccountAwareStorageBackend<NeptuneClusterSnapshot> aware) {
@@ -1345,15 +1343,18 @@ public class NeptuneService implements Resettable, AccountPurgeable {
     }
 
     private Object clusterMutationLock(String identifier) {
-        return clusterLock(resourceIdentity(currentAccount(), currentRegion(),
-                identifier.toLowerCase(Locale.ROOT)));
+        return clusterLock(resourceIdentity(currentAccount(), currentRegion(), identifier));
     }
 
     public NeptuneCluster addRoleToDbCluster(String id, String roleArn) {
         if (roleArn == null || roleArn.isBlank()) {
             throw new AwsException("InvalidParameterValue", "RoleArn is required.", 400);
         }
-        return whileNoReset(() -> addRole(id, roleArn));
+        return whileNoReset(() -> {
+            synchronized (clusterMutationLock(id)) {
+                return addRole(id, roleArn);
+            }
+        });
     }
 
     private NeptuneCluster addRole(String id, String roleArn) {
@@ -1369,7 +1370,11 @@ public class NeptuneService implements Resettable, AccountPurgeable {
     }
 
     public NeptuneCluster removeRoleFromDbCluster(String id, String roleArn) {
-        return whileNoReset(() -> removeRole(id, roleArn));
+        return whileNoReset(() -> {
+            synchronized (clusterMutationLock(id)) {
+                return removeRole(id, roleArn);
+            }
+        });
     }
 
     private NeptuneCluster removeRole(String id, String roleArn) {
@@ -1509,7 +1514,11 @@ public class NeptuneService implements Resettable, AccountPurgeable {
 
     public NeptuneInstance modifyDbInstance(String id, String dbInstanceClass, Boolean iamEnabled,
                                             NeptuneInstanceSettings settings) {
-        return whileNoReset(() -> changeDbInstance(id, dbInstanceClass, iamEnabled, settings));
+        return whileNoReset(() -> {
+            synchronized (instanceLock(resourceIdentity(currentAccount(), currentRegion(), id))) {
+                return changeDbInstance(id, dbInstanceClass, iamEnabled, settings);
+            }
+        });
     }
 
     private NeptuneInstance changeDbInstance(String id, String dbInstanceClass, Boolean iamEnabled,
@@ -1650,7 +1659,8 @@ public class NeptuneService implements Resettable, AccountPurgeable {
 
     // ── Tags ──────────────────────────────────────────────────────────────────
 
-    private record TagTarget(Map<String, String> tags, Consumer<Map<String, String>> save,
+    /** @param lock what a change of the resource's tags holds, as its delete does */
+    private record TagTarget(Object lock, Map<String, String> tags, Consumer<Map<String, String>> save,
                              Consumer<Map<String, String>> restore) {}
 
     public Map<String, String> listTagsForResource(String resourceName) {
@@ -1739,13 +1749,16 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         });
     }
 
-    private synchronized void updateTags(String resourceName, Consumer<Map<String, String>> change) {
-        TagTarget target = resolveTagTarget(resourceName);
-        Map<String, String> previous = target.tags();
-        Map<String, String> updated = new LinkedHashMap<>(previous);
-        change.accept(updated);
-        // The new tags are set on the resource and stored; a store that refuses the write gets the old ones back.
-        TagCommits.commit(() -> target.save().accept(updated), previous, target.restore());
+    private void updateTags(String resourceName, Consumer<Map<String, String>> change) {
+        synchronized (resolveTagTarget(resourceName).lock()) {
+            // Read again under the lock: a resource deleted in between is not stored again.
+            TagTarget target = resolveTagTarget(resourceName);
+            Map<String, String> previous = target.tags();
+            Map<String, String> updated = new LinkedHashMap<>(previous);
+            change.accept(updated);
+            // The new tags are set on the resource and stored; a store that refuses the write gets the old ones back.
+            TagCommits.commit(() -> target.save().accept(updated), previous, target.restore());
+        }
     }
 
     private TagTarget resolveTagTarget(String resourceName) {
@@ -1768,7 +1781,8 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         return switch (ArnResourcePrefix.forStem(NeptuneResourceType.values(), type)) {
             case CLUSTER_SNAPSHOT -> {
                 NeptuneClusterSnapshot snapshot = getDbClusterSnapshot(resourceName);
-                yield new TagTarget(snapshot.tags(), updated -> putSnapshot(snapshot.withTags(updated)), restored -> { });
+                yield new TagTarget(this, snapshot.tags(), updated -> putSnapshot(snapshot.withTags(updated)),
+                        restored -> { });
             }
             case CLUSTER -> {
                 NeptuneCluster cluster = scanClusters().stream()
@@ -1776,7 +1790,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
                         .findFirst()
                         .orElseThrow(() -> new AwsException("DBClusterNotFoundFault",
                                 "Neptune cluster " + id + " not found.", 404));
-                yield new TagTarget(cluster.getTags(), updated -> {
+                yield new TagTarget(clusterLock(resourceIdentity(cluster)), cluster.getTags(), updated -> {
                     cluster.setTags(updated);
                     putCluster(cluster);
                 }, cluster::setTags);
@@ -1787,7 +1801,9 @@ public class NeptuneService implements Resettable, AccountPurgeable {
                         .findFirst()
                         .orElseThrow(() -> new AwsException("DBInstanceNotFound",
                                 "Neptune instance " + id + " not found.", 404));
-                yield new TagTarget(instance.getTags(), updated -> {
+                String identity = resourceIdentity(arnAccount(resourceName), arnRegion(resourceName),
+                        instance.getDbInstanceIdentifier());
+                yield new TagTarget(instanceLock(identity), instance.getTags(), updated -> {
                     instance.setTags(updated);
                     putInstance(instance);
                 }, instance::setTags);

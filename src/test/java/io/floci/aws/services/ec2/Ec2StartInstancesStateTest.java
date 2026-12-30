@@ -40,7 +40,7 @@ class Ec2StartInstancesStateTest {
 
         Map<String, String> change = service.startInstances(REGION, List.of(running.getInstanceId())).getFirst();
 
-        verify(containerManager, never()).start(any(), any(), any());
+        verify(containerManager, never()).start(any(), any(), any(), any());
         assertEquals("running", running.getState().getName());
         assertEquals("running", change.get("previousState"));
         assertEquals("running", change.get("currentState"));

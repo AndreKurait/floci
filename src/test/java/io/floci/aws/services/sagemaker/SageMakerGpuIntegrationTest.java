@@ -18,8 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Covers the GPU refusal paths, which need no GPU and no container daemon.
  *
- * <p>{@link SageMakerGpuResolver} raises before the runner asks the daemon for anything, and
- * {@code removeIfExists} on the line above it swallows a missing daemon, so every case here
+ * <p>{@link SageMakerGpuResolver} raises before the runner asks the daemon for anything, so every case here
  * reaches its verdict on a plain CI runner. The hardware path is the opposite and lives in
  * {@link SageMakerGpuDockerIntegrationTest}, which skips without a GPU.
  *

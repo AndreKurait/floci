@@ -11,7 +11,7 @@ Use these names for new configuration. Defaults below include bundled `applicati
 | `floci.storage.mode` | `FLOCI_STORAGE_MODE` | `memory` | Storage backend: memory, persistent, hybrid or wal. |
 | `floci.storage.persistent-path` | `FLOCI_STORAGE_PERSISTENT_PATH` | `./data` | Directory for persisted state. |
 | `floci.storage.memory.load-on-start` | `FLOCI_STORAGE_MEMORY_LOAD_ON_START` | `false` | Load existing JSON seed files when memory stores open; memory writes remain in memory. |
-| `floci.storage.prune-volumes-on-delete` | `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE` | `false` | Remove Floci-managed named Docker volumes on resource deletion in persistent modes. Memory mode removes managed volumes regardless of this flag. Operator-owned OpenSearch storage created with `FLOCI_SERVICES_OPENSEARCH_DATA_VOLUME` is always retained. |
+| `floci.storage.prune-volumes-on-delete` | `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE` | `false` | Remove Floci-managed named Docker volumes on resource deletion in persistent modes. Memory mode removes managed volumes regardless of this flag, except those of [seeded resources](#memory-seed-files). Operator-owned OpenSearch storage created with `FLOCI_SERVICES_OPENSEARCH_DATA_VOLUME` is always retained. |
 | `floci.storage.wal.compaction-interval-ms` | `FLOCI_STORAGE_WAL_COMPACTION_INTERVAL_MS` | `30000` | WAL compaction interval in milliseconds. |
 | `floci.storage.hybrid.flush-interval` | `FLOCI_STORAGE_HYBRID_FLUSH_INTERVAL` | `PT5S` | Core fallback interval. AWS stores use per-service intervals instead; see below. |
 | `floci.docker.host-override` | `FLOCI_DOCKER_HOST_OVERRIDE` | `(unset)` | Address sidecar containers use to reach the emulator. |
@@ -25,6 +25,10 @@ Use these names for new configuration. Defaults below include bundled `applicati
 ## Memory seed files
 
 With `storage.mode=memory`, enable `storage.memory.load-on-start` to read an existing `<name>.json` file once when a store opens. Missing files start empty; unreadable or invalid seeds fail store initialization. Memory changes are not written back, and reset preserves the seed for a fresh process or factory to load again. WAL snapshots and journals are not seed inputs.
+
+A database, broker or search domain that comes from a seed file runs on the named Docker volume its record names, so what is written to it while Floci runs in memory is in that volume afterwards. Deleting such a resource, closing its account or a reset ends it for that run and keeps the volume: a Floci started on the state directory again has the record and its data. The storage of an EMR cluster stays the same way, with its kept history and the image its bootstrap actions left, as do the kept histories of EMR Serverless runs and the volumes of an MWAA environment. A volume that names no state directory, as one an earlier version of Floci created, is removed with the resource.
+
+A Redshift cluster and a Redshift Serverless workgroup from a seed file have their data in their container, which is stopped then and kept in the same way. It keeps its name too, so `CreateCluster`, `RestoreFromClusterSnapshot` and `CreateWorkgroup` with the name of such a cluster or workgroup fail with the reason for the rest of the run, unless you remove the container.
 
 Partitioned store directories are not memory seed inputs. Rekognition's indexed faces (`rekognition-faces/`), Security Hub findings (`securityhub-findings/`) and DynamoDB items with `item-layout=per-table` (`dynamodb-items/`) start empty when only those directories exist, even if their collections, tables or other metadata load from separate JSON seeds. In memory mode, these stores use the single-file backend and look for `rekognition-faces.json`, `securityhub-findings.json` or `dynamodb-items.json` instead.
 

@@ -4644,9 +4644,9 @@ public class S3Controller {
                 || !s3Service.bucketExists(bucket)) {
             return;
         }
-        throw new AwsException("InvalidArgument",
+        throw S3ArgumentRefusals.invalidArgument(
                 versionId.isEmpty() ? "Version id cannot be the empty string" : "Invalid version id specified",
-                400, Map.of("ArgumentName", "versionId", "ArgumentValue", versionId));
+                "versionId", versionId);
     }
 
     /** A GET or HEAD that names a delete marker by its version id is refused instead of answered as a missing key. */
@@ -5493,14 +5493,12 @@ public class S3Controller {
         String mode = httpHeaders.getHeaderString("x-amz-object-lock-mode");
         String retainUntil = httpHeaders.getHeaderString("x-amz-object-lock-retain-until-date");
         if ((mode == null) != (retainUntil == null)) {
-            throw new AwsException("InvalidArgument",
-                    "x-amz-object-lock-retain-until-date and x-amz-object-lock-mode must both be supplied", 400,
-                    Map.of("ArgumentName",
-                            mode == null ? "x-amz-object-lock-mode" : "x-amz-object-lock-retain-until-date"));
+            throw S3ArgumentRefusals.invalidArgument(
+                    "x-amz-object-lock-retain-until-date and x-amz-object-lock-mode must both be supplied",
+                    mode == null ? "x-amz-object-lock-mode" : "x-amz-object-lock-retain-until-date", null);
         }
         if (mode != null && !"GOVERNANCE".equals(mode) && !"COMPLIANCE".equals(mode)) {
-            throw new AwsException("InvalidArgument", "Unknown wormMode directive.", 400,
-                    Map.of("ArgumentName", "x-amz-object-lock-mode", "ArgumentValue", mode));
+            throw S3ArgumentRefusals.invalidArgument("Unknown wormMode directive.", "x-amz-object-lock-mode", mode);
         }
         String legalHold = httpHeaders.getHeaderString("x-amz-object-lock-legal-hold");
         S3ObjectLockSettings.requireLegalHoldHeader(legalHold);
@@ -5627,8 +5625,8 @@ public class S3Controller {
     private AwsException torrentRefusal(String bucket, S3QueryParams params) {
         String versionId = params.first("versionId");
         if (versionId != null) {
-            return new AwsException("InvalidArgument", "This operation does not accept a version-id.", 400,
-                    Map.of("ArgumentName", "versionId", "ArgumentValue", versionId));
+            return S3ArgumentRefusals.invalidArgument("This operation does not accept a version-id.",
+                    "versionId", versionId);
         }
         s3Service.headBucket(bucket);
         return new AwsException("MethodNotAllowed", "The specified method is not allowed against this resource.", 405,

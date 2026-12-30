@@ -353,6 +353,22 @@ class RdsCfnFinalSnapshotTest {
     }
 
     @Test
+    void aDatabaseWhoseAutomatedBackupCannotBeKeptFailsTheDeleteWithTheReason() {
+        AwsException refusal = new AwsException("InvalidDBInstanceState", "Failed to save the automated backup", 400);
+        doThrow(refusal).when(rdsService).deleteDbInstance("mydb", REGION, false);
+        doThrow(refusal).when(rdsService).deleteDbCluster("mycluster", REGION, false);
+        StackResource keptInstance = instance("Delete");
+        keptInstance.getAttributes().put("__FlociDbInstanceDeleteAutomatedBackups", "false");
+        StackResource keptCluster = cluster("Delete");
+        keptCluster.getAttributes().put("__FlociDbClusterDeleteAutomatedBackups", "false");
+
+        for (StackResource kept : List.of(keptInstance, keptCluster)) {
+            AwsException failure = assertThrows(AwsException.class, () -> dispatcher.delete(kept, REGION));
+            assertTrue(failure.getMessage().contains("Failed to save the automated backup"), failure.getMessage());
+        }
+    }
+
+    @Test
     void aDeleteIsRefusedBeforeAnythingIsDeletedWhenNobodyMayTakeTheInstanceSnapshot() {
         stubInstanceOnFile();
         StackResource owed = instance("Snapshot");

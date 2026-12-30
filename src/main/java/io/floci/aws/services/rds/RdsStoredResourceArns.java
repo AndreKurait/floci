@@ -2,7 +2,6 @@ package io.floci.aws.services.rds;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.docdb.model.DocDbInstance;
@@ -15,7 +14,6 @@ import jakarta.inject.Inject;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -62,33 +60,12 @@ public class RdsStoredResourceArns implements StoredResourceArns {
 
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        if (!RdsResourceType.DB_SNAPSHOT.stem().equals(type) || names.size() != 1) {
-            return rds.findStoredArn(type, names, region);
-        }
-        String name = names.getFirst();
-        String lowerCase = name.toLowerCase(Locale.ROOT);
-        return lowerCase.equals(name) || AwsArnUtils.looksLikeArn(name) ? snapshot(name, region)
-                // A name in other letters than it is stored in; an older build stored a name with its capitals.
-                : RequestScopes.once(List.of(regionResolver.getAccountId(), type, name, region),
-                        () -> snapshot(name, region).or(() -> snapshot(lowerCase, region)));
-    }
-
-    private Optional<String> snapshot(String name, String region) {
-        return neptune.findStoredSnapshotArn(name)
-                .or(() -> documentDb.findStoredSnapshotArn(name, region))
-                .or(() -> rds.findStoredArn(RdsResourceType.DB_SNAPSHOT.stem(), List.of(name), region));
+        return rds.findStoredArn(type, names, region);
     }
 
     @Override
     public Map<String, String> namedAlike() {
         return NAMED_ALIKE;
-    }
-
-    /** A name that fills a DB snapshot's ARN is a DB snapshot's; {@link #find} looks for a cluster's snapshot too. */
-    @Override
-    public Optional<String> findByVariables(String type, Map<String, String> variables, String region) {
-        return RdsResourceType.DB_SNAPSHOT.stem().equals(type) ? Optional.empty()
-                : StoredResourceArns.super.findByVariables(type, variables, region);
     }
 
     @Override

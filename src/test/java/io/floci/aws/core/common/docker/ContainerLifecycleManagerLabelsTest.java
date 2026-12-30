@@ -4,11 +4,14 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CreateContainerCmd;
 import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.CreateVolumeCmd;
+import com.github.dockerjava.api.command.InspectContainerCmd;
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectVolumeCmd;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
 import com.github.dockerjava.api.command.StartContainerCmd;
 import com.github.dockerjava.api.command.WaitContainerCmd;
 import com.github.dockerjava.api.exception.DockerClientException;
+import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.AuthConfig;
 import com.github.dockerjava.api.model.Capability;
@@ -18,6 +21,7 @@ import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -45,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -446,5 +451,22 @@ class ContainerLifecycleManagerLabelsTest {
     @SuppressWarnings("unchecked")
     private static ArgumentCaptor<Map<String, String>> labelsCaptor() {
         return ArgumentCaptor.forClass((Class<Map<String, String>>) (Class<?>) Map.class);
+    }
+
+    // Catches: a container taken for one without labels, and removed with its data, while Docker does not say.
+    @Test
+    void theLabelsOfAContainerAreReadOrTheReadingFails() {
+        DockerClient docker = SharedDaemon.holding("database", Map.of("io.floci.state", "seeded"));
+        InspectContainerCmd look = docker.inspectContainerCmd("database");
+        ContainerLifecycleManager onDocker = SharedDaemon.lifecycleOn(docker);
+
+        assertEquals(Map.of("io.floci.state", "seeded"), onDocker.containerLabelsStrict("database"));
+        assertEquals(Map.of(), onDocker.containerLabelsStrict("absent"));
+
+        when(docker.inspectContainerCmd("database")).thenThrow(new InternalServerErrorException("busy"));
+        assertThrows(IllegalStateException.class, () -> onDocker.containerLabelsStrict("database"));
+        doReturn(look).when(docker).inspectContainerCmd("database");
+        doReturn(mock(InspectContainerResponse.class)).when(look).exec();
+        assertThrows(IllegalStateException.class, () -> onDocker.containerLabelsStrict("database"));
     }
 }

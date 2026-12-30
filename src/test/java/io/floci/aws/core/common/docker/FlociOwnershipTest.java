@@ -126,6 +126,17 @@ class FlociOwnershipTest {
     }
 
     @Test
+    void onlyARunInMemoryKeepsWhatARecordOfAStateDirectoryNames() {
+        Map<String, String> created = FlociOwnership.labels(StateDirectories.start(first, null, 4566, docker));
+        EmulatorConfig inMemory = StateDirectories.startInMemory(first, 4566, docker);
+
+        assertTrue(FlociOwnership.seededByState(inMemory, created));
+        assertFalse(FlociOwnership.seededByState(inMemory, FlociOwnership.labels(inMemory)));
+        assertFalse(FlociOwnership.seededByState(StateDirectories.start(first, null, 4566, docker), created));
+        assertFalse(FlociOwnership.seededByState(StateDirectories.start(second, null, 4566, docker), created));
+    }
+
+    @Test
     void aLeftoverThatNamesNoStateDirectoryIsLeftToNoOther() {
         Map<String, String> inMemory = FlociOwnership.labels(inMemory(4566));
         EmulatorConfig own = StateDirectories.start(first, null, 4566, docker);

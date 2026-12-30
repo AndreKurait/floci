@@ -61,7 +61,7 @@ class Ec2RuntimeInterfaceAddressIntegrationTest {
             Ec2ContainerManager.exposeReachablePrivateAddress(host, "172.17.0.82", false);
             call.getArgument(2, Runnable.class).run();
             return null;
-        }).when(manager).start(any(), any(), any());
+        }).when(manager).start(any(), any(), any(), any());
         doAnswer(call -> {
             Instance host = call.getArgument(0);
             Ec2ContainerManager.exposeReachablePrivateAddress(host, "172.17.0.82", false);

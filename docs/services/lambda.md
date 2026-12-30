@@ -1022,10 +1022,10 @@ Under enforcement, attaching an AWS-managed layer is decided as `lambda:GetLayer
 the layer grants to any principal, as a public layer's policy does.
 
 `CreateAlias` and `UpdateAlias` join two versions with `AdditionalVersionWeights` only where
-[AWS does](https://docs.aws.amazon.com/lambda/latest/dg/configuring-alias-routing.html): both are published and
-have the same execution role and the same dead-letter queue, or none. Any other pair is refused with
-`InvalidParameterValueException`, and a version that does not exist with `ResourceNotFoundException`. An alias that
-already joins such a pair keeps it until its versions or weights change.
+[AWS does](https://docs.aws.amazon.com/lambda/latest/dg/configuring-alias-routing.html): the weights name one version
+beside the alias's own, and both are published and have the same execution role and the same dead-letter queue, or
+none. Anything else is refused with `InvalidParameterValueException`, and a version that does not exist with
+`ResourceNotFoundException`. An alias stored with other versions or weights keeps them until one of them changes.
 
 Lambda [never reuses a version number](https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html),
 and neither does Floci. A function deleted and created again under the same name goes on with the
@@ -1035,7 +1035,8 @@ one counter per account, Region and function name that has published a version.
 
 **Layers:** `PublishLayerVersion`, `GetLayerVersion`, `GetLayerVersionByArn`, `ListLayerVersions`,
 `ListLayers`, and `DeleteLayerVersion` are implemented, with real local storage under
-`{lambda.codePath}/layers/{name}/{version}`. `ListLayers` and `ListLayerVersions` honour
+`{lambda.codePath}/layers/{account}/{region}/{name}/{version}`, in `memory` mode in a
+[directory of the run](../configuration/storage.md#files-of-a-run-in-memory-mode) there. `ListLayers` and `ListLayerVersions` honour
 `CompatibleRuntime`, `CompatibleArchitecture`, `MaxItems` (1-50, defaulting to 50) and `Marker`,
 and always emit `NextMarker`, null on the last page. Under a filter, `LatestMatchingVersion` is
 the newest version that matches rather than the newest overall, and a layer with no matching

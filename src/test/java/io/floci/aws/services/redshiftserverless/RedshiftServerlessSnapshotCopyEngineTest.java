@@ -54,6 +54,7 @@ class RedshiftServerlessSnapshotCopyEngineTest {
 
     private AccountAwareStorageBackend<RedshiftServerlessSnapshot> snapshots;
     private AccountAwareStorageBackend<Namespace> namespaces;
+    private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private RedshiftServerlessService service;
 
     @BeforeEach
@@ -77,7 +78,6 @@ class RedshiftServerlessSnapshotCopyEngineTest {
         when(regionResolver.getAccountId()).thenReturn(ACCOUNT_ID);
         RedshiftServerlessEndpoints endpoints = mock(RedshiftServerlessEndpoints.class);
         when(endpoints.allocate()).thenReturn(new Endpoint("localhost", 7100));
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(persistentPath.toString());
         service = new RedshiftServerlessService(storageFactory, regionResolver, endpoints,
                 mock(RedshiftServerlessRuntime.class), config);
@@ -139,6 +139,19 @@ class RedshiftServerlessSnapshotCopyEngineTest {
 
         assertFalse(Files.exists(dumpOf(ACCOUNT_ID, SOURCE, "nightly")));
         assertFalse(Files.exists(copiedFile));
+    }
+
+    /** Its records can be another run's, read from the seed files. */
+    @Test
+    void aRunInMemoryCopiesTheDumpAnotherRunKeptIntoItsOwnDirectory() throws IOException {
+        seed(ACCOUNT_ID, SOURCE, "nightly", TAKEN, "-- data");
+        when(config.storage().mode()).thenReturn("memory");
+
+        service.copySnapshots(NOW, List.of(rule(ACCOUNT_ID, null, null)));
+
+        assertEquals("-- data", Files.readString(copiedDump(ACCOUNT_ID, "nightly")));
+        assertFalse(Files.exists(dumpOf(ACCOUNT_ID, DESTINATION, "nightly").getParent()));
+        assertTrue(Files.exists(dumpOf(ACCOUNT_ID, SOURCE, "nightly")));
     }
 
     // Catches: a sweep that runs before the closed account's records are gone writing its data to disk again.

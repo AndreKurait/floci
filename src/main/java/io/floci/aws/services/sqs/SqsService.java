@@ -1026,7 +1026,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                         "ApproximateNumberOfMessagesDelayed");
                 // A queue saved by an earlier build can hold a non-compact policy; compare compact forms.
                 Map<String, String> effective = new LinkedHashMap<>(compactRedrivePolicies(existing.getAttributes()));
-                applyDerivedAttributes(effective);
+                applyDerivedAttributes(effective, existing.isFifo());
                 for (Map.Entry<String, String> entry : attributes.entrySet()) {
                     if (readOnlyAttrs.contains(entry.getKey())) {
                         continue;
@@ -1034,7 +1034,6 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                     String storedValue = effective.get(entry.getKey());
                     String requested = entry.getValue();
                     if (existing.isFifo()) {
-                        storedValue = effectiveFifoSetting(entry.getKey(), storedValue);
                         requested = effectiveFifoSetting(entry.getKey(), requested);
                     }
                     // The effective MaximumMessageSize is canonical ("1024"); canonicalise the
@@ -1359,7 +1358,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         attrs.put("ApproximateNumberOfMessagesNotVisible", String.valueOf(counts.inFlight()));
         attrs.put("ApproximateNumberOfMessagesDelayed", String.valueOf(counts.delayed()));
 
-        applyDerivedAttributes(attrs);
+        applyDerivedAttributes(attrs, queue.isFifo());
 
         if (attributeNames == null || attributeNames.contains("All")) {
             return attrs;
@@ -1394,7 +1393,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
      * Fills in the attributes reported on read but not necessarily stored. Shared by
      * GetQueueAttributes and the CreateQueue conflict check so the two cannot drift.
      */
-    private void applyDerivedAttributes(Map<String, String> attrs) {
+    private void applyDerivedAttributes(Map<String, String> attrs, boolean fifo) {
         // Derived at read time and never stored, so it cannot go stale behind a
         // KmsMasterKeyId that was later cleared. A KMS key always wins; otherwise an
         // explicit SqsManagedSseEnabled stands, and a queue with neither reports the AWS
@@ -1414,9 +1413,9 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         attrs.putIfAbsent("DelaySeconds", "0");
         attrs.putIfAbsent("ReceiveMessageWaitTimeSeconds", "0");
         attrs.putIfAbsent("MessageRetentionPeriod", "345600");
-        if ("true".equalsIgnoreCase(attrs.get("FifoQueue"))) {
-            attrs.putIfAbsent("DeduplicationScope", "queue");
-            attrs.putIfAbsent("FifoThroughputLimit", "perQueue");
+        if (fifo) {
+            attrs.compute("DeduplicationScope", SqsService::effectiveFifoSetting);
+            attrs.compute("FifoThroughputLimit", SqsService::effectiveFifoSetting);
         }
     }
 

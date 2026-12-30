@@ -22,7 +22,7 @@ import static io.floci.aws.services.s3.S3ArgumentRefusals.invalidArgument;
  * answers MalformedXML even when an earlier rule holds an invalid code. Codes and messages are the ones S3 was
  * recorded answering in aws-emulator-evaluation-suite ({@code wire/s3/website-*.json}).
  */
-public final class S3WebsiteConfigurationXml {
+final class S3WebsiteConfigurationXml {
 
     private static final String ROOT = "WebsiteConfiguration";
     private static final int MAX_ROUTING_RULES = 50;
@@ -74,13 +74,6 @@ public final class S3WebsiteConfigurationXml {
             configuration.setRoutingRules(rules.stream().map(S3WebsiteConfigurationXml::parseRule).toList());
         }
         return configuration;
-    }
-
-    /** The rules of a stack, refused as those of the request that sets them. Null, which is no rules, is taken. */
-    public static List<WebsiteRoutingRule> checkedRules(List<WebsiteRoutingRule> rules) {
-        WebsiteConfiguration configuration = new WebsiteConfiguration("index.html", null);
-        configuration.setRoutingRules(rules);
-        return parse(toXml(configuration)).getRoutingRules();
     }
 
     private static List<XmlElement> ruleElements(XmlElement routingRules) {

@@ -51,6 +51,8 @@ import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * Core MemoryDB business logic — clusters, ACLs and users, with parameter and subnet groups in
  * {@link MemoryDbGroupService}.
@@ -322,10 +324,6 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
         to.setSnapshotRetentionLimit(orElse(from.getSnapshotRetentionLimit(), to.getSnapshotRetentionLimit()));
         to.setSnsTopicArn(orElse(from.getSnsTopicArn(), to.getSnsTopicArn()));
         to.setSnsTopicStatus(orElse(from.getSnsTopicStatus(), to.getSnsTopicStatus()));
-    }
-
-    private static String blankToNull(String name) {
-        return name == null || name.isBlank() ? null : name;
     }
 
     private static <V> V orElse(V value, V other) {
@@ -1179,11 +1177,20 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
 
     private Map<String, String> changeTags(String resourceArn, UnaryOperator<Map<String, String>> change) {
         return gate.call(regionResolver.getAccountId(), () -> {
-            synchronized (this) {
-                refuseBuiltIn(resourceArn);
-                return tags(resourceArn, change);
+            synchronized (tagChangeLock(resourceArn)) {
+                synchronized (this) {
+                    refuseBuiltIn(resourceArn);
+                    return tags(resourceArn, change);
+                }
             }
         });
+    }
+
+    /** What a tag change holds before the service's monitor: a cluster's lock, so a deleted one is not stored again. */
+    private Object tagChangeLock(String resourceArn) {
+        String[] resource = ownResource(resourceArn);
+        return "cluster".equals(resource[0])
+                ? clusterLocks.lockFor(regionResolver.getAccountId() + "/" + key(currentRegion(), resource[1])) : this;
     }
 
     /**
