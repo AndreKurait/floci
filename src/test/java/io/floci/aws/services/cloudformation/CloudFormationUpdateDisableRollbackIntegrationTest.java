@@ -121,6 +121,25 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
         }
     }
 
+    /** The second update cannot change the queue, which stays at what the first gave it until the rollback. */
+    @Test
+    void rollbackStackPutsBackAResourceTheSecondFailedUpdateFailedOn() {
+        try {
+            pauseUpdate();
+            update(template(firstQueue, 43201, true, 60), "true").statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
+            assertEquals("60", visibilityTimeout(firstQueue));
+
+            rollbackStack().statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+
+            assertEquals("30", visibilityTimeout(firstQueue));
+        } finally {
+            CfnStackWaits.deleteStack(stackName);
+            deleteLogGroup();
+        }
+    }
+
     @Test
     void rollbackStackKeepsAResourceTheSecondFailedUpdateReturnedToItsStableState() {
         try {
