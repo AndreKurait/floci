@@ -13,8 +13,11 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.util.List;
 import java.util.Optional;
@@ -73,11 +76,22 @@ public class RedshiftServerlessRuntime {
     public Backend start(String accountId, String region, String workgroupName, String masterUsername,
                          String masterPassword, String dbName, Endpoint endpoint, boolean adopt,
                          Supplier<Optional<AdminCredentials>> admin, String workgroupArn) {
+        return start(accountId, region, workgroupName, masterUsername, masterPassword, dbName, endpoint, adopt, admin,
+                workgroupArn, null);
+    }
+
+    /** As above; a new container gets the database that is saved in {@code data} before anybody can connect. */
+    public Backend start(String accountId, String region, String workgroupName, String masterUsername,
+                         String masterPassword, String dbName, Endpoint endpoint, boolean adopt,
+                         Supplier<Optional<AdminCredentials>> admin, String workgroupArn, Path data) {
         String backendId = backendId(region, workgroupName);
         try {
             RedshiftContainerHandle handle = adopt
                     ? containerManager.adoptOrStart(accountId, backendId, masterUsername, masterPassword, dbName, "serverless")
                     : containerManager.start(accountId, backendId, masterUsername, masterPassword, dbName, "serverless");
+            if (data != null && !adopt) {
+                putBackDatabase(accountId, backendId, masterUsername, dbName, data);
+            }
             proxyManager.startProxy(relayKey(accountId, backendId), endpoint.getPort(),
                     handle.getHost(), handle.getPort(), endpoint.getAddress(),
                     masterUsername, masterPassword, dbName,
@@ -86,6 +100,87 @@ public class RedshiftServerlessRuntime {
         } catch (RuntimeException e) {
             rollback(accountId, backendId);
             throw e;
+        }
+    }
+
+    private void putBackDatabase(String accountId, String backendId, String masterUsername, String dbName,
+                                 Path data) {
+        try {
+            containerManager.restoreSnapshot(accountId, backendId, masterUsername, dbName, usersOf(data), false);
+            containerManager.restoreSnapshot(accountId, backendId, masterUsername, dbName, data, true);
+        } catch (AwsException e) {
+            LOG.warnv(e, "Failed to put back the database in {0}, which stays there", data);
+            throw new AwsException("InternalServerException", "Failed to put back the data of the namespace: "
+                    + e.getMessage(), 500);
+        }
+    }
+
+    /** Whether the workgroup's container is there, running or not. Fails while Docker does not say. */
+    public boolean hasContainer(String accountId, String region, String workgroupName) {
+        return containerManager.hasContainer(accountId, backendId(region, workgroupName));
+    }
+
+    /**
+     * Saves the database of a workgroup that is about to be deleted in {@code data}, and its users and COPY jobs beside
+     * it. Where the container is gone, {@code data} stays as an interrupted delete has left it.
+     */
+    public void saveDatabase(String accountId, String region, String workgroupName, String masterUsername,
+                             String dbName, Path data) {
+        String backendId = backendId(region, workgroupName);
+        if (!containerManager.hasContainer(accountId, backendId)) {
+            return;
+        }
+        if (containerManager.getContainer(accountId, backendId).isEmpty()) {
+            throw new IllegalStateException("its container is not running. Restart Floci to start it, or remove the"
+                    + " container to give up its data.");
+        }
+        Path unfinished = unfinishedOf(data);
+        try {
+            createPrivateDirectory(data.getParent());
+            containerManager.takeSnapshot(accountId, backendId, masterUsername, dbName, unfinished, true);
+            // After the database, which could name a user who is not among them otherwise.
+            containerManager.takeUsersAndJobs(accountId, backendId, masterUsername, dbName, usersOf(unfinished));
+            // The database's file says that there is something to put back, so it is the last.
+            Files.move(usersOf(unfinished), usersOf(data), StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE);
+            Files.move(unfinished, data, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } finally {
+            deleteWithUsers(unfinished);
+        }
+    }
+
+    /** Deletes what {@link #saveDatabase} has saved in {@code data}, if anything, or left unfinished there. */
+    static void forgetDatabase(Path data) {
+        deleteWithUsers(data);
+        deleteWithUsers(unfinishedOf(data));
+    }
+
+    private static void deleteWithUsers(Path data) {
+        RedshiftServerlessService.deleteDumpQuietly(data);
+        RedshiftServerlessService.deleteDumpQuietly(usersOf(data));
+    }
+
+    private static Path unfinishedOf(Path data) {
+        return data.resolveSibling(data.getFileName() + ".saving");
+    }
+
+    private static Path usersOf(Path data) {
+        return data.resolveSibling("users-" + data.getFileName());
+    }
+
+    /** Readable to its owner alone, for the files in it have the password hashes of the users. */
+    private static void createPrivateDirectory(Path directory) throws IOException {
+        if (Files.isDirectory(directory)) {
+            return;
+        }
+        Files.createDirectories(directory.getParent());
+        if (directory.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            Files.createDirectory(directory,
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        } else {
+            Files.createDirectory(directory);
         }
     }
 

@@ -85,6 +85,25 @@ class RedshiftServerlessRuntimeTest {
     }
 
     @Test
+    void theSavedDatabaseIsBackBeforeTheProxyLetsAnybodyIn() {
+        when(containers.start(ACCOUNT, BACKEND_ID, "root", "Secret123", "analytics", "serverless"))
+                .thenReturn(handle());
+        Path data = Path.of("/tmp/namespaces/saved.sql");
+
+        runtime.start(ACCOUNT, REGION, "my-wg", "root", "Secret123", "analytics", ENDPOINT, false, Optional::empty,
+                WORKGROUP_ARN, data);
+
+        InOrder order = inOrder(containers, proxies);
+        order.verify(containers).start(ACCOUNT, BACKEND_ID, "root", "Secret123", "analytics", "serverless");
+        order.verify(containers).restoreSnapshot(ACCOUNT, BACKEND_ID, "root", "analytics",
+                Path.of("/tmp/namespaces/users-saved.sql"), false);
+        order.verify(containers).restoreSnapshot(ACCOUNT, BACKEND_ID, "root", "analytics", data, true);
+        order.verify(proxies).startProxy(eq(RELAY_KEY), eq(7100), eq("172.17.0.5"), eq(5432), eq("localhost"),
+                eq("root"), eq("Secret123"), eq("analytics"), any(PasswordValidator.class), eq(List.of()),
+                isNull(), eq(WORKGROUP_ARN));
+    }
+
+    @Test
     void takeSnapshotDumpsTheWorkgroupBackend() {
         Path dump = Path.of("/tmp/dump.sql");
 

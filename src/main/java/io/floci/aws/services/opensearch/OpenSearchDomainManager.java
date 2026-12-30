@@ -172,7 +172,6 @@ public class OpenSearchDomainManager {
         if (domain.getContainerId() != null && !domain.getContainerId().isBlank()) {
             lifecycleManager.removeIfExists(domain.getContainerId());
         }
-        ContainerStorageHelper.removeStaleContainer(config, lifecycleManager, containerName);
 
         // A restart of an existing domain has just removed the old container, so its
         // reservation is stale; hand the port back before allocating a fresh one.
@@ -180,6 +179,7 @@ public class OpenSearchDomainManager {
             portAllocator.release(domain.getHostPort());
             domain.setHostPort(null);
         }
+        ContainerStorageHelper.removeOwnStaleContainer(config, lifecycleManager, containerName, "opensearch");
 
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
@@ -190,7 +190,8 @@ public class OpenSearchDomainManager {
                 // DeleteDomain, and every shutdown for each domain, waited out the whole stop timeout.
                 .withInit()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "opensearch", domain.getDomainName(), arn.accountId(), arn.region()));
+                        "opensearch", domain.getDomainName(), arn.accountId(), arn.region()))
+                .withLabel(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
 
         // Container-name DNS only resolves on a user-defined Docker network, and
         // nothing guarantees the spawned OpenSearch container and floci itself land
@@ -370,7 +371,8 @@ public class OpenSearchDomainManager {
     /**
      * Removes a deleted domain's container, by the ID its record names and under its name in either form, and
      * releases its host port: for a delete the startup restore finishes. Each removal is confirmed with Docker, so
-     * this throws while Docker keeps the container, and the record still names it.
+     * this throws while Docker keeps the container, and the record still names it. A container this Floci did not
+     * create, which can have the name when the domain's start was refused for it, stays.
      */
     public void removeDomainContainers(Domain domain) {
         securityFronts.stop(domain);
@@ -378,10 +380,9 @@ public class OpenSearchDomainManager {
             lifecycleManager.removeIfExistsStrict(domain.getContainerId());
         }
         String containerName = containerName(domain);
-        lifecycleManager.removeIfExistsStrict(containerName);
-        String legacyName = ContainerStorageHelper.legacyDockerName(config, containerName);
-        if (!legacyName.equals(containerName)) {
-            lifecycleManager.removeIfExistsStrict(legacyName);
+        for (String name : List.of(containerName, ContainerStorageHelper.legacyDockerName(config, containerName))) {
+            ContainerStorageHelper.ownContainerId(config, lifecycleManager, name, "opensearch")
+                    .ifPresent(lifecycleManager::removeIfExistsStrict);
         }
         domain.setContainerId(null);
         if (domain.getHostPort() != null) {

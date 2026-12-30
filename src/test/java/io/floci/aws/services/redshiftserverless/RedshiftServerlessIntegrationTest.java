@@ -181,6 +181,26 @@ class RedshiftServerlessIntegrationTest {
                 .body("__type", equalTo("ResourceNotFoundException"));
     }
 
+    /** The reproduction of #12983. */
+    @Test
+    void deleteNamespaceTakesTheFinalSnapshotFirst() {
+        call("CreateNamespace", "{\"namespaceName\":\"final-snap-ns\",\"adminUsername\":\"admin\"}")
+                .statusCode(200);
+
+        call("DeleteNamespace", """
+                {"namespaceName":"final-snap-ns","finalSnapshotName":"final-snap","finalSnapshotRetentionPeriod":7}
+                """)
+                .statusCode(200)
+                .body("namespace.status", equalTo("DELETING"));
+
+        call("GetSnapshot", "{\"snapshotName\":\"final-snap\"}")
+                .statusCode(200)
+                .body("snapshot.namespaceName", equalTo("final-snap-ns"))
+                .body("snapshot.status", equalTo("AVAILABLE"))
+                .body("snapshot.snapshotRetentionPeriod", equalTo(7));
+        call("DeleteSnapshot", "{\"snapshotName\":\"final-snap\"}").statusCode(200);
+    }
+
     @Test
     void duplicateNamespaceNameIsRejected() {
         call("CreateNamespace", "{\"namespaceName\":\"conflict-ns\",\"adminUsername\":\"admin\"}")

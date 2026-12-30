@@ -273,6 +273,8 @@ At startup each environment reports `MAINTENANCE`, or `CREATING` if it was still
 
 In memory mode the environments are gone after a restart, so shutdown removes their volumes too.
 
+Another Floci's containers and volumes are never taken over, mounted or removed. `CreateEnvironment` for an environment whose container or volume names another Floci has ends in `CREATE_FAILED`, so give each Floci that runs MWAA on one Docker daemon a `FLOCI_DOCKER_RESOURCE_NAMESPACE` of its own. The [`io.floci.owner` label](../configuration/docker.md#internal-labels) says whose they are, and what an earlier version left without it is still used.
+
 ## ARN Format
 
 ```

@@ -2449,6 +2449,8 @@ class RedshiftServiceTest {
         verify(clusterBackend, never()).delete("c1");
         verify(clusterBackend, atLeast(1)).put(eq("c1"), argThat(c -> "failed".equals(c.getClusterStatus())));
         verify(clusterBackend, atLeastOnce()).flush();
+        verify(cm).rollbackStartup("111111111111", "c1");
+        verify(cm, never()).stop(anyString(), anyString());
     }
 
     @Test
@@ -3992,6 +3994,10 @@ class RedshiftServiceTest {
 
         assertThrows(AwsException.class, () ->
                 service.restoreFromClusterSnapshot("failed-cluster", "my-snapshot"));
+
+        // The start can have failed for a container that keeps the name, which a stop would remove by it.
+        verify(cm).rollbackStartup("111111111111", "failed-cluster");
+        verify(cm, never()).stop(anyString(), anyString());
     }
 
     @Test
