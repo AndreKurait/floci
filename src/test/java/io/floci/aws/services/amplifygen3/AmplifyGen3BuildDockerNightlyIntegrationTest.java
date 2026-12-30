@@ -36,6 +36,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -420,6 +421,12 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
             given().spec(page).when().get("/auth/ui/sign-in").then().statusCode(200);
             given().spec(page).redirects().follow(false).when().get("/auth/ui/return").then().statusCode(302)
                     .header("Location", startsWith("/auth/ui/sign-in?key="));
+            // Floci's check and the sign-in server take the same one of two addresses.
+            given().header("Host", host).header("Cookie", cookieOf(resumed)).queryParam("key", key)
+                    .queryParam("To", inLink("https://app.example.com/notes"))
+                    .queryParam("to", inLink("https://other.example.com/")).redirects().follow(false).when()
+                    .get("/auth/ui/return").then().statusCode(302)
+                    .header("Location", equalTo("https://app.example.com/notes"));
         }
     }
 
@@ -464,6 +471,10 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
     private static void refused(RequestSpecification admin, String action, String body, String code) {
         given().spec(admin).body(body).when().post("/auth/admin/" + action).then().statusCode(400)
                 .body("code", equalTo(code));
+    }
+
+    private static String inLink(String address) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(address.getBytes(StandardCharsets.UTF_8));
     }
 
     /** The cookie that a client in token mode was given and is to keep, not one that is taken from it. */

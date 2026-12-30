@@ -202,7 +202,7 @@ public class Gen3BackendController {
                 return refused != null ? refused : Gen3SignInPage.page(settings, request, path, url);
             }
         }
-        String rest = data ? uri.substring(REST.length()) : uri;
+        String rest = data ? uri.substring(REST.length()) : page ? Gen3SignInPage.returnUri(request) : uri;
         int limit = data && !signed ? MAX_BODY : MAX_SMALL_BODY;
         try {
             Call call = Call.of(request, rest.startsWith("/") ? rest : "/" + rest, body, TIMEOUT);
