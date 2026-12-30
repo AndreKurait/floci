@@ -7,9 +7,11 @@ import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
+import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.StopContainerCmd;
+import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
@@ -438,8 +440,8 @@ class RedshiftContainerManagerTest {
         verify(lifecycleManager, times(1)).removeIfExistsStrict(anyString(), anyBoolean());
     }
 
-    // Catches: a delete, a reset or the rollback of a refused start that another Floci's container under the cluster's
-    // name fails for good, or anything that removes that container.
+    // Catches: a delete or a reset that another Floci's container under the cluster's name fails for good, or anything
+    // that removes that container, such as the rollback of the refused start.
     @Test
     void anotherFlocisContainerUnderTheClustersNameStaysAndFailsOnlyAStart() {
         String name = "floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster";
@@ -451,7 +453,8 @@ class RedshiftContainerManagerTest {
         SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.stopForReset(ACCOUNT_ID, "test-cluster"));
         SharedDaemon.assertRefusesToStart(docker, name,
                 () -> onSharedDaemon.start(ACCOUNT_ID, "test-cluster", "admin", "pass"));
-        SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.rollbackStartup(ACCOUNT_ID, "test-cluster"));
+        onSharedDaemon.rollbackStartup(ACCOUNT_ID, "test-cluster");
+        verify(docker, never()).removeContainerCmd(anyString());
     }
 
     // Catches: a refused start, or its rollback, that takes the database another state directory keeps; and a delete
@@ -469,14 +472,38 @@ class RedshiftContainerManagerTest {
 
         SharedDaemon.assertRefusesToStart(docker, name,
                 () -> onSharedDaemon.start(ACCOUNT_ID, "test-cluster", "admin", "pass"));
-        SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.rollbackStartup(ACCOUNT_ID, "test-cluster"));
+        onSharedDaemon.rollbackStartup(ACCOUNT_ID, "test-cluster");
+        verify(docker, never()).removeContainerCmd(anyString());
         onSharedDaemon.stop(ACCOUNT_ID, "test-cluster");
         verify(docker).removeContainerCmd(SharedDaemon.HELD_ID);
 
         DockerClient ownLeftover = SharedDaemon.holding(name, left);
-        new RedshiftContainerManager(containerBuilder, SharedDaemon.lifecycleOn(ownLeftover), logStreamer,
-                containerDetector, NOBODY_SIGNED_IN, config).rollbackStartup(ACCOUNT_ID, "test-cluster");
+        when(containerBuilder.newContainer(anyString())).thenThrow(new IllegalStateException("the name is free"));
+        assertEquals("the name is free", assertThrows(IllegalStateException.class,
+                () -> new RedshiftContainerManager(containerBuilder, SharedDaemon.lifecycleOn(ownLeftover), logStreamer,
+                        containerDetector, NOBODY_SIGNED_IN, config)
+                        .start(ACCOUNT_ID, "test-cluster", "admin", "pass")).getMessage());
         verify(ownLeftover).removeContainerCmd(SharedDaemon.HELD_ID);
+    }
+
+    // Catches: a recovery whose look at the cluster's container fails, as while Docker is busy, and whose rollback
+    // finds the container a moment later and removes it with the only copy of the data.
+    @Test
+    void aContainerThatTheRecoveryCouldNotLookAtStays() {
+        String name = "floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster";
+        DockerClient docker = SharedDaemon.holding(name, Map.of(ContainerStorageHelper.SERVICE_LABEL, "redshift",
+                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)));
+        InspectContainerCmd look = docker.inspectContainerCmd(name);
+        when(docker.inspectContainerCmd(name)).thenThrow(new InternalServerErrorException("busy")).thenReturn(look);
+        RedshiftContainerManager onSharedDaemon = new RedshiftContainerManager(containerBuilder,
+                SharedDaemon.lifecycleOn(docker), logStreamer, containerDetector, NOBODY_SIGNED_IN, config);
+
+        assertThrows(IllegalStateException.class,
+                () -> onSharedDaemon.adoptOrStart(ACCOUNT_ID, "test-cluster", "admin", "pass"));
+        onSharedDaemon.rollbackStartup(ACCOUNT_ID, "test-cluster");
+
+        verify(docker, never()).removeContainerCmd(anyString());
+        assertTrue(onSharedDaemon.hasContainer(ACCOUNT_ID, "test-cluster"));
     }
 
     @Test

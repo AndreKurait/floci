@@ -355,14 +355,12 @@ public class RedshiftContainerManager {
     }
 
     /**
-     * Rolls back startup without destroying a container that survived an earlier process, or one whose name has failed
-     * the start.
+     * Rolls back startup without destroying a container that survived an earlier process. With nothing held here, a
+     * container under the name is one that the start has refused or could not look at, and it stays: a start removes
+     * the one it could not finish itself.
      */
     public void rollbackStartup(String accountId, String clusterIdentifier) {
         if (!isHeld(accountId, clusterIdentifier)) {
-            ContainerStorageHelper.staleDataContainerId(config, lifecycleManager,
-                            containerName(accountId, clusterIdentifier))
-                    .ifPresent(id -> lifecycleManager.removeIfExistsStrict(id, true));
             return;
         }
         String key = containerKey(accountId, clusterIdentifier);

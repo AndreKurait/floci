@@ -478,19 +478,8 @@ public final class ContainerStorageHelper {
             EmulatorConfig config,
             ContainerLifecycleManager lifecycleManager,
             String name) {
-        lifecycleManager.removeIfFlociCreatedExistsStrict(name, true, leftByThisState(config));
-    }
-
-    /** As {@link #ownExactNameContainerId}, by the rule of {@link #removeStaleDataContainerStrict}. */
-    public static Optional<String> staleDataContainerId(
-            EmulatorConfig config,
-            ContainerLifecycleManager lifecycleManager,
-            String name) {
-        return lifecycleManager.ownContainerId(name, leftByThisState(config));
-    }
-
-    private static Predicate<Map<String, String>> leftByThisState(EmulatorConfig config) {
-        return createdUnderExactName(config).and(labels -> !FlociOwnership.keptByAnotherState(config, labels));
+        lifecycleManager.removeIfFlociCreatedExistsStrict(name, true,
+                createdUnderExactName(config).and(labels -> !FlociOwnership.keptByAnotherState(config, labels)));
     }
 
     /**
