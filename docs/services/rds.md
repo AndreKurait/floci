@@ -2054,6 +2054,15 @@ A data volume first initialized by an earlier Floci keeps the master user it was
 bootstrap superuser. A snapshot of such an instance restores with the master user as described above. A master
 user named `rdsadmin` stays the bootstrap superuser.
 
+On RDS the master creates and alters event triggers (RDS User Guide,
+[Event triggers for RDS for PostgreSQL](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/PostgreSQL.Concepts.General.FeatureSupport.EventTriggers.html)).
+In Floci PostgreSQL's own rule applies, that only a superuser creates one, so an instance has them only from such a
+snapshot. After the restore, and when the container starts, Floci gives them to `rdsadmin` with a warning in the
+instance's log for each. They go on firing in the sessions of users and not in Floci's own. One that was enabled
+`ALWAYS` is a plain `ENABLE` then, and one enabled for `REPLICA` alone is disabled. The master can no longer alter them,
+but the function stays its own: `CREATE OR REPLACE FUNCTION` changes what they do, and `DROP FUNCTION ... CASCADE`
+removes them.
+
 ## Authentication
 
 The RDS auth proxy checks the master username and password at the proxy layer. Other database users authenticate against the backend engine. For PostgreSQL instances with IAM database authentication enabled, the database role's `rds_iam` membership also determines which authentication method it can use.

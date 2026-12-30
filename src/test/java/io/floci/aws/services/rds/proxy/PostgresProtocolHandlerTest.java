@@ -979,7 +979,8 @@ class PostgresProtocolHandlerTest {
         assertEquals(Set.of("user", "database", "options", "client_encoding"),
                 record.superuserStartup.get().keySet());
         assertEquals("UTF8", record.superuserStartup.get().get("client_encoding"));
-        assertEquals(PostgresSuperuserSession.OPTIONS, record.superuserStartup.get().get("options"),
+        assertEquals(PostgresSuperuserSession.OPTIONS_WITHOUT_TRIGGERS,
+                record.superuserStartup.get().get("options"),
                 "a setting of the database reaches the superuser session");
         assertEquals("approle", record.roleStartup.get().get("user"), "the backend logs in as the role itself");
         assertEquals("lent-secret", record.rolePassword.get());
@@ -1027,7 +1028,8 @@ class PostgresProtocolHandlerTest {
         assertEquals(List.of("user", "database", "application_name", "options"),
                 List.copyOf(record.roleStartup.get().keySet()), "PostgreSQL applies them as the role, as at any login");
         assertEquals("-c role=dbadmin", record.roleStartup.get().get("options"));
-        assertEquals(PostgresSuperuserSession.OPTIONS, record.superuserStartup.get().get("options"),
+        assertEquals(PostgresSuperuserSession.OPTIONS_WITHOUT_TRIGGERS,
+                record.superuserStartup.get().get("options"),
                 "nothing the client chose reaches the superuser session");
         assertFalse(record.superuserStartup.get().containsKey("application_name"));
     }
