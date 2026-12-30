@@ -124,8 +124,17 @@
   "AWS::EC2::KeyPair": [
     "KeyName"
   ],
+  "AWS::ECR::PullThroughCacheRule": [
+    "EcrRepositoryPrefix"
+  ],
+  "AWS::ECR::PullTimeUpdateExclusion": [
+    "PrincipalArn"
+  ],
   "AWS::ECR::Repository": [
     "RepositoryName"
+  ],
+  "AWS::ECR::RepositoryCreationTemplate": [
+    "Prefix"
   ],
   "AWS::ECS::CapacityProvider": [
     "Name"

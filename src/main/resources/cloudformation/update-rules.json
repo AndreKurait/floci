@@ -772,11 +772,39 @@
     "required": ["VpcId"],
     "types": {"AttachmentType": "string", "InternetGatewayId": "string", "VpcId": "string", "VpnGatewayId": "string"}
   },
+  "AWS::ECR::PullThroughCacheRule": {
+    "primaryIdentifier": ["EcrRepositoryPrefix"],
+    "writeOnly": ["CredentialArn", "UpstreamRegistry", "CustomRoleArn", "UpstreamRoleArn"],
+    "types": {"CredentialArn": "string", "CustomRoleArn": "string", "EcrRepositoryPrefix": "string", "UpstreamRegistry": "string", "UpstreamRegistryUrl": "string", "UpstreamRepositoryPrefix": "string", "UpstreamRoleArn": "string"}
+  },
+  "AWS::ECR::PullTimeUpdateExclusion": {
+    "primaryIdentifier": ["PrincipalArn"],
+    "required": ["PrincipalArn"],
+    "types": {"PrincipalArn": "string"}
+  },
+  "AWS::ECR::RegistryScanningConfiguration": {
+    "primaryIdentifier": ["RegistryId"],
+    "readOnly": ["RegistryId"],
+    "required": ["Rules", "ScanType"],
+    "types": {"RegistryId": "string", "Rules": "array", "ScanType": "string"}
+  },
+  "AWS::ECR::ReplicationConfiguration": {
+    "primaryIdentifier": ["RegistryId"],
+    "readOnly": ["RegistryId"],
+    "required": ["ReplicationConfiguration"],
+    "types": {"RegistryId": "string", "ReplicationConfiguration": "object"}
+  },
   "AWS::ECR::Repository": {
     "primaryIdentifier": ["RepositoryName"],
     "readOnly": ["Arn", "RepositoryUri"],
     "writeOnly": ["EmptyOnDelete"],
     "types": {"Arn": "string", "EmptyOnDelete": "boolean", "EncryptionConfiguration": "object", "ImageScanningConfiguration": "object", "ImageTagMutability": "string", "ImageTagMutabilityExclusionFilters": "array", "LifecyclePolicy": "object", "RepositoryName": "string", "RepositoryUri": "string", "Tags": "array"}
+  },
+  "AWS::ECR::RepositoryCreationTemplate": {
+    "primaryIdentifier": ["Prefix"],
+    "readOnly": ["CreatedAt", "UpdatedAt"],
+    "required": ["Prefix", "AppliedFor"],
+    "types": {"AppliedFor": "array", "CreatedAt": "string", "CustomRoleArn": "string", "Description": "string", "EncryptionConfiguration": "object", "ImageTagMutability": "string", "ImageTagMutabilityExclusionFilters": "array", "LifecyclePolicy": "string", "Prefix": "string", "RepositoryPolicy": "string", "ResourceTags": "array", "UpdatedAt": "string"}
   },
   "AWS::ECS::CapacityProvider": {
     "primaryIdentifier": ["Name"],

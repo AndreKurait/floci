@@ -126,7 +126,12 @@ AWS::EC2::SubnetRouteTableAssociation	Ec2NetworkCfnProvisioner
 AWS::EC2::VPC	Ec2VpcCfnProvisioner
 AWS::EC2::VPCEndpoint	Ec2VpcEndpointCfnProvisioner
 AWS::EC2::VPCGatewayAttachment	Ec2VpcGatewayAttachmentCfnProvisioner
+AWS::ECR::PullThroughCacheRule	EcrPrefixCfnProvisioner
+AWS::ECR::PullTimeUpdateExclusion	EcrRegistryCfnProvisioner
+AWS::ECR::RegistryScanningConfiguration	EcrRegistryCfnProvisioner
+AWS::ECR::ReplicationConfiguration	EcrRegistryCfnProvisioner
 AWS::ECR::Repository	EcrCfnProvisioner
+AWS::ECR::RepositoryCreationTemplate	EcrPrefixCfnProvisioner
 AWS::ECS::CapacityProvider	EcsCapacityCfnProvisioner
 AWS::ECS::Cluster	EcsCfnProvisioner
 AWS::ECS::ClusterCapacityProviderAssociations	EcsCapacityCfnProvisioner
