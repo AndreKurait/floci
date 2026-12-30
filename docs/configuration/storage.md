@@ -84,10 +84,11 @@ of them can have the same directory. What a [seeded record](shared-core.md) name
 | --- | --- | --- |
 | Lambda | `FLOCI_SERVICES_LAMBDA_CODE_PATH` | Code of functions and web functions, content of layers |
 | Redshift, Redshift Serverless | `FLOCI_STORAGE_PERSISTENT_PATH` | Dumps of snapshots, saved databases of namespaces |
+| Timestream for InfluxDB | `FLOCI_STORAGE_PERSISTENT_PATH` | Backups |
 
-Dumps and saved databases go when the run stops, or at the next start in `memory` mode if it was killed. The next run uses
-the directory again, but does not clean up all of Lambda's files in it. You can delete `@memory` while no Floci in `memory`
-mode runs. A version of Floci from before this directory neither reads nor deletes it.
+Redshift's dumps and saved databases go when the run stops, or at the next start in `memory` mode if it was killed. The
+next run uses the directory again, but does not clean up all of Lambda's files or InfluxDB's backups in it. You can delete
+`@memory` while no Floci in `memory` mode runs. A version of Floci from before this directory neither reads nor deletes it.
 
 ## Going back to an earlier version
 
