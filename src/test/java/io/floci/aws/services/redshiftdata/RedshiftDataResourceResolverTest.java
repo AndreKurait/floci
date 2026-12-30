@@ -358,6 +358,23 @@ class RedshiftDataResourceResolverTest {
                 () -> resolver.resolve(absent, REGION, null, SIGNER)).getErrorCode());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"ClusterIdentifier", "WorkgroupName"})
+    void aDatabaseWithANullCharacterIsRefusedBeforeAnythingIsLookedUp(String target) {
+        RedshiftService redshift = mock(RedshiftService.class);
+        SecretsManagerService secrets = mock(SecretsManagerService.class);
+        ObjectNode request = mapper.createObjectNode();
+        request.put(target, "wh");
+        request.put("Database", "dev\0user\0admin");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> resolver(redshift, secrets).resolve(request, REGION, null, SIGNER));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("Database cannot contain a null character.", refused.getMessage());
+        verifyNoInteractions(redshift, serverless, secrets, credentials);
+    }
+
     @Test
     void rejectsUnknownCluster() {
         RedshiftService redshift = mock(RedshiftService.class);

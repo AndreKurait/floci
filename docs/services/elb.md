@@ -92,6 +92,12 @@ below. The security groups on both sides decide as usual, and the load balancer'
 instance's own IPv6 address. Network ACLs are not enforced. When Floci cannot set up
 the path, it logs a warning and the instance is treated like the clients below.
 
+The node of an `ipv4` load balancer starts without IPv6, also when Docker's network has it.
+When a running one becomes `dualstack` and is internet-facing, Floci replaces its nodes'
+network processes, which ends their open connections; the private addresses stay. After a
+change back to `ipv4` the nodes run on, and the name no longer has the IPv6 address. Such a
+node keeps its address on Docker's network, which security groups go on to refuse.
+
 A process with raw network rights on an instance in the load balancer's own VPC can
 send single packets with a false IPv6 sender to the node. The answer goes to the real
 owner of that address, so it gets no connection. The source/destination check of AWS
@@ -444,26 +450,15 @@ no blank lines, and its comments start with `#` and hold no `-`.
   (see [ECS](ecs.md)). The setting also holds for [Classic load balancers](elb-classic.md),
   for each instance until that is in service. When ELBv2 is enabled, negative values are rejected during startup,
   before persisted listeners or health checks are restored, including on an empty store.
+- Health probes are real HTTP requests that go through a bounded probe queue, and one target never has overlapping
+  probes. Registering a target starts its cadence; an earlier group timer tick does not advance its health
+  threshold. Probe ownership survives deregistration until the worker exits. `CreateTargetGroup` and
+  `ModifyTargetGroup` check `HealthCheckIntervalSeconds` against the AWS range of 5 to 300 before they change
+  stored settings or active timers.
 - `HealthCheckProtocol` defaults to the target group's own protocol for `HTTP` and `HTTPS`, to `HTTP` for target type `alb`, and to `TCP` for every other protocol, as for Network and Gateway Load Balancers. A target group of an earlier version keeps the check it has: change an `HTTPS` group's `HTTP` check with `ModifyTargetGroup` if its targets speak TLS alone. A health check uses `HTTP`, `HTTPS` or `TCP`. `TCP` is refused for `HTTP` and `HTTPS` target groups and for target type `alb`. `GENEVE`, `TLS`, `UDP`, `TCP_UDP`, `QUIC` and `TCP_QUIC` are refused for every target group. Each refusal is a `ValidationError` naming the protocols the target group takes, such as `Health check protocol 'TCP' must be one of 'HTTP, HTTPS'`, from `CreateTargetGroup` and `ModifyTargetGroup` alike, and changes nothing.
 - A `TCP` check has no `HealthCheckPath` or `Matcher`. Naming either for one, the default `TCP` check included, is refused with `InvalidConfigurationRequest` (`Health check paths are not supported for TCP health checks`, and the same for matchers). Moving a `TCP` check to `HTTP` or `HTTPS` takes both, or `ModifyTargetGroup` answers `ValidationError` `Path and return code are required for layer 7 health checks.`. Moving a check to `TCP` drops its path and matcher.
-
-- For faster local readiness tests, set
-  `floci.services.elbv2.max-health-check-interval-millis`, for example `100`.
-  Zero, the default, preserves each target group's requested interval. A positive
-  value caps the interval between probes without changing the settings returned
-  by the API. Real HTTP probes, their timeouts, healthy and unhealthy thresholds,
-  and the bounded probe queue still apply; one target never has overlapping probes.
-  This deliberately accelerates local health transitions and does not reproduce
-  AWS wall-clock timing. A target that is still `initial` becomes `unhealthy` only
-  after the time its group's own interval and unhealthy threshold ask for.
-  Negative values are rejected during startup. Registration
-  probes start a target's cadence; an earlier group timer tick does not advance its
-  health threshold. Probe ownership survives deregistration until the worker exits.
-- `CreateTargetGroup` and `ModifyTargetGroup` validate `HealthCheckIntervalSeconds`
-  against the AWS range of 5 to 300 before changing stored settings or active timers.
-  An omitted interval preserves the target group's existing value on updates.
-
-- For a target group with `ProtocolVersion: GRPC`, ELBv2 stores and returns `Matcher.GrpcCode`, which defaults to `12`. This is management API support. The request forwarder speaks HTTP/2 to the targets of a target group with `ProtocolVersion: HTTP2` or `GRPC`, over TLS by ALPN and in cleartext by prior knowledge, and HTTP/1.1 to the others. The health checker still speaks HTTP/1.1. A target that resets one request's stream ends only that request's answer. The forwarder keeps one HTTP/2 connection to each target; a request beyond the stream limit that the target announces waits until a stream ends, and does not fail. For an HTTP/2 client, the trailers of the target's answer, `grpc-status` among them, follow its body, whichever protocol the target speaks; an HTTP/1.1 client gets no trailers, as before. A request's `te: trailers` reaches an HTTP2 or GRPC target. An error the load balancer answers itself keeps its plain HTTP status and carries no `grpc-status`: this is Floci's reading, as the AWS pages this work read give no status for it. With `routing.http2.rst_stream_error_forwarding.enabled` set to `true` on the target group, an HTTP/2 client gets an HTTP2 or GRPC target's stream reset with the same code, instead of a 502.
+- For a target group with `ProtocolVersion: GRPC`, ELBv2 stores and returns `Matcher.GrpcCode`, which defaults to `12`, and `HealthCheckPath` defaults to `/AWS.ALB/healthcheck`. A target group of an earlier version keeps the path it has. See [HTTP/2 and gRPC](#http2-and-grpc) for the traffic.
+- A target group with `ProtocolVersion` `HTTP2` or `GRPC` works with HTTPS listeners only. `CreateListener`, `ModifyListener`, `CreateRule` and `ModifyRule` refuse to forward to one from an HTTP listener with `InvalidLoadBalancerAction`: `Listener protocol 'HTTP' is not supported with a target group with the protocol-version 'GRPC'`. Changing an HTTPS listener to HTTP is refused the same way while its default actions or one of its rules forward to such a target group. An HTTP listener or rule that forwards to one from an earlier version keeps doing so, also when a request or a stack's update repeats that action with another change, and answers `464`.
 - Each `CreateListener` automatically creates an immutable default rule (`priority=default`, `isDefault=true`). This rule cannot be deleted; use `ModifyListener` to change its action.
 - `RegexValues` of `PathPatternConfig`, `HostHeaderConfig` and `HttpHeaderConfig` support regex conditions in `CreateRule`, `ModifyRule`, `DescribeRules`, and CloudFormation `ListenerRule`. `RegexValues` directly in the condition does the same and is described in the configuration of its field. Each expression is 1 to 128 characters; a condition accepts either glob `Values` or `RegexValues`. Rules containing regexes allow at most three match evaluations per condition and five across the rule. Expressions match the whole request path without its query string, host name without its port, or header value, and multiple expressions are ORed. Host names and header values are matched without regard to case, paths with it. Matching uses RE2/J with bounded, linear-time execution. Lookarounds, backreferences, atomic groups, possessive quantifiers, recursion, subroutines, and Unicode character classes are rejected. Escaped or quoted literal text remains valid.
 - A rule can have one `host-header-rewrite` and one `url-rewrite` transform (`Transforms` of `CreateRule`, `ModifyRule`
@@ -588,7 +583,7 @@ load balancer's frontends.
 | Declared listener protocol | Local forwarding behavior | Target types and transport |
 |---|---|---|
 | `HTTP` | Parses and forwards HTTP requests; supports WebSocket upgrades. | `instance` resolves an EC2 private address; `ip` uses the registered address. The target-group protocol selects HTTP or HTTPS to the backend. `lambda` invokes the registered function with an ALB event. |
-| `HTTPS` | Terminates TLS with an ACM or IAM certificate, then handles HTTP as above. | Same targets and backend protocol selection as HTTP. |
+| `HTTPS` | Terminates TLS with an ACM or IAM certificate, then handles HTTP as above. Clients can also use [HTTP/2 and gRPC](#http2-and-grpc). | Same targets and backend protocol selection as HTTP. |
 | `TCP` | Relays bytes bidirectionally without HTTP parsing or TLS termination (enabling TLS pass-through to the target). Requires a dedicated local port on Floci's address. | `instance` resolves an EC2 private address; `ip` uses the registered address. Selected round-robin per connection. |
 | `TLS` | An NLB terminates TLS with its listener's ACM or IAM certificate at its [addresses in a VPC](#addresses-in-a-vpc) or, with security groups enforced, on its protected frontends. | Decrypted bytes go to `instance` or `ip` targets in a TCP target group. To a TLS target group the load balancer opens a TLS connection of its own and does not check the target's certificate. A Route 53 alias for the protected frontend returns its own address only after the listener is ready. |
 | `UDP`, `TCP_UDP` | Stored declarations do not create UDP sockets or UDP forwarding. | Datagram targets are unsupported. |
@@ -600,6 +595,40 @@ UDP or NLB target-type compatibility. Unsupported transports are not consistentl
 the management API: clients can instead see failed TLS handshakes or timeouts on the listener
 socket.
 
+### HTTP/2 and gRPC
+
+An HTTPS listener offers HTTP/2 and HTTP/1.1 with ALPN. The `routing.http2.enabled` load balancer attribute (default
+`true`) turns HTTP/2 off when it is `false`. An HTTP listener speaks HTTP/1.x only, as on AWS: it answers a cleartext
+HTTP/2 connection with 505 and does not upgrade to `h2c`.
+
+Load balancers that share a port in Floci can also share an HTTP/2 connection. A request on one for a load balancer with
+`routing.http2.enabled` set to `false` gets a 421, so that the client sends it over another connection. This includes
+connections opened before the attribute changed.
+
+The target group's `ProtocolVersion` picks the protocol its targets get. Each combination follows
+[the AWS table](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-target-groups.html#target-group-protocol-version),
+and one it lists as an error gets a 464 response:
+
+| Client request | `HTTP1` targets | `HTTP2` targets | `GRPC` targets |
+|---|---|---|---|
+| HTTP/1.1 | Forwarded | 464 | 464 |
+| HTTP/2 | Forwarded as HTTP/1.1 | Forwarded | Forwarded when it is a `POST`, else 464 |
+| gRPC | 464 | Forwarded | Forwarded |
+
+- Targets of an `HTTP` target group get HTTP/2 without TLS, from the first byte (prior knowledge). Targets of an `HTTPS`
+  target group must negotiate `h2` with ALPN.
+- Unary, client streaming, server streaming and bidirectional streaming calls work. Response trailers, such as
+  `grpc-status`, reach the client, and a call the client cancels is cancelled at the target.
+- Rules, fixed responses and redirects work as for HTTP/1.1.
+- An HTTP/2 client also gets the trailers of an HTTP/1.1 target's response. An HTTP/1.1 client gets none.
+- When a target resets a stream before its response starts, the client gets a 502. After that, only the client's stream
+  is reset. With the target group's `routing.http2.rst_stream_error_forwarding.enabled` attribute set to `true`, the
+  client's stream is reset with the target's own code in both cases.
+- An error the load balancer answers itself keeps its plain HTTP status and has no `grpc-status`. The AWS pages don't
+  say what it is there.
+- Not implemented: request trailers, and the end of a connection after 10,000 requests.
+  `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE=false` applies to HTTP/1.1 targets only.
+
 ### Health checks
 
 For non-Lambda targets, the checker probes `HealthCheckPort`, or the target's traffic
@@ -607,6 +636,8 @@ port when configured as `traffic-port`. With `HealthCheckProtocol=TCP` it opens 
 connection and passes once the target accepts it; `HealthCheckPath` and the matcher are
 not used. Otherwise it sends an HTTP or HTTPS GET to `HealthCheckPath`, and
 `HealthCheckProtocol` selects TLS independently of the target's application protocol.
+A target group with `ProtocolVersion` `HTTP2` gets that GET over HTTP/2. One with `GRPC` gets a
+gRPC call with an empty message, and `Matcher.GrpcCode` is compared with the `grpc-status` it returns.
 The response-code matcher (HTTP and HTTPS checks) and healthy/unhealthy thresholds
 affect target health.
 Lambda targets are not actively probed. In ELBv2 mock mode, sockets
@@ -878,8 +909,9 @@ Differences from AWS:
   load balancer with addresses in several subnets logs every request under its first node's
   address, in that node's file. Its client field holds the same address as `X-Forwarded-For`, which
   is the relay's when Floci runs natively on a Docker Desktop host.
-- A request Floci cannot parse as HTTP, or whose client disconnects before the response, leaves
-  no entry. AWS logs both, the second with status 460.
+- A request Floci cannot parse as HTTP, or an HTTP/1.1 request whose client disconnects before the
+  response, leaves no entry. AWS logs both, the second with status 460. An HTTP/2 request the client
+  cancels before the response is logged with status 460.
 - The `classification` and `classification_reason` fields and the HTTP/2 `RST_STREAM` error codes are
   always `-`.
 - The bucket's Region is not checked.
@@ -963,8 +995,8 @@ aws elbv2 delete-target-group \
 |---|---|---|
 | `FLOCI_SERVICES_ELBV2_ENABLED` | `true` | Enable or disable the ELBv2 service |
 | `FLOCI_SERVICES_ELBV2_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish `HealthyHostCount` and `UnHealthyHostCount` of the target groups that a load balancer uses, and `ConsumedLCUs` and `ConsumedLBCapacityUnits` of Application Load Balancers, to CloudWatch once a minute. See [CloudWatch metrics](#cloudwatch-metrics). |
-| `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE` | `true` | Reuse backend connections for ordinary HTTP/1.x forwarding. Set to `false` to open a fresh connection per request. It does not apply to a target group with `ProtocolVersion` `HTTP2` or `GRPC`, which keeps its HTTP/2 connection to each target. |
-| `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` | `60` | Default timeout for unused backend HTTP/1.x connections in the pool, in seconds. Non-negative; `0` disables expiry. A target's `Keep-Alive: timeout=...` overrides this value. |
+| `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE` | `true` | Reuse backend HTTP/1.x connections for ordinary HTTP forwarding. Set to `false` to open a fresh connection per request. |
+| `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` | `60` | Default timeout for unused backend HTTP connections in the pool, in seconds. Non-negative; `0` disables expiry. An HTTP/1.x target's `Keep-Alive: timeout=...` overrides this value. |
 | `FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC` | `false` | Give each Application and Network Load Balancer an address in each of its subnets, serving every listener, and resolve its DNS name to them. See [Addresses in a VPC](#addresses-in-a-vpc). |
 | `FLOCI_SERVICES_ELBV2_PRIVATE_NAME_LABELS` | (unset) | Comma-separated labels that, in front of the DNS name of an Application or Network Load Balancer, name its private addresses, for example `private`. AWS has no such names. See [Private names](#private-names). |
 | `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED` | `true` | Deliver the access logs of Application Load Balancers whose `access_logs.s3.*` attributes enable them. See [Access Logs](#access-logs). |
@@ -975,21 +1007,23 @@ aws elbv2 delete-target-group \
 Ordinary HTTP forwarding reuses backend HTTP/1.x connections by default. For local
 targets that cannot reliably serve multiple requests on one connection, set
 `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE=false` before starting Floci. This applies
-to ordinary HTTP/1.x requests to HTTP and HTTPS targets, independently of client-to-listener
-keep-alive. A target group with `ProtocolVersion` `HTTP2` or `GRPC` keeps its HTTP/2
-connection to each target whatever this setting says. WebSocket upgrades keep their
-dedicated connection, and TCP forwarding is unaffected.
+to ordinary requests to HTTP and HTTPS targets of `HTTP1` target groups, independently
+of client-to-listener keep-alive. Targets of `HTTP2` and `GRPC` groups always share
+HTTP/2 connections, WebSocket upgrades keep their dedicated connection, and TCP
+forwarding is unaffected.
 
 To expire unused pooled connections sooner, set
 `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` below the target's idle
 deadline. The default remains 60 seconds, matching the existing Vert.x client
-default. This is the [Vert.x HTTP/1.x keep-alive timeout](https://vertx.io/docs/4.5.35/apidocs/io/vertx/core/http/HttpClientOptions.html#setKeepAliveTimeout-int-),
+default. This is the Vert.x keep-alive timeout, for
+[HTTP/1.x](https://vertx.io/docs/4.5.35/apidocs/io/vertx/core/http/HttpClientOptions.html#setKeepAliveTimeout-int-) and
+[HTTP/2](https://vertx.io/docs/4.5.35/apidocs/io/vertx/core/http/HttpClientOptions.html#setHttp2KeepAliveTimeout-int-) connections,
 not a request timeout or a maximum connection age: it does not interrupt an active
-response. Vert.x honors a target's advertised `Keep-Alive` timeout in preference to
+response. Vert.x honors an HTTP/1.x target's advertised `Keep-Alive` timeout in preference to
 this default. Choose consistent target settings, or disable reuse if a fresh
 connection is required for every request. The pool's periodic cleanup can delay
-physical closure of an unused connection. This setting is unused when reuse is off
-and is separate from the ALB `idle_timeout.timeout_seconds` attribute.
+physical closure of an unused connection. When reuse is off, this setting still expires
+HTTP/2 connections. It is separate from the ALB `idle_timeout.timeout_seconds` attribute.
 
 These are local transport controls, not AWS load-balancer attributes. Disabling
 reuse is a mitigation, not evidence of an AWS compatibility defect. A target that

@@ -1070,6 +1070,7 @@
     "AWS::Kinesis::Stream create": "makes several calls: kinesis:CreateStream, kinesis:IncreaseStreamRetentionPeriod, kinesis:StartStreamEncryption, kinesis:AddTagsToStream",
     "AWS::Kinesis::Stream delete": "makes kinesis:DeleteStream, which names its resource by StreamARN or StreamName",
     "AWS::Kinesis::Stream update": "makes several calls: kinesis:AddTagsToStream, kinesis:RemoveTagsFromStream, kinesis:IncreaseStreamRetentionPeriod, kinesis:DecreaseStreamRetentionPeriod",
+    "provider cloudformation_hooks.rs HookProvider": "names its resource type by no constant",
     "provider queue_policies.rs QueuePolicyProvider": "names its resource type by no constant"
   },
   "unasked": {

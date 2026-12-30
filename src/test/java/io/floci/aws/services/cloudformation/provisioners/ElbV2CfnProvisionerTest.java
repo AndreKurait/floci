@@ -1566,6 +1566,42 @@ class ElbV2CfnProvisionerTest {
         verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap(), any());
     }
 
+    /** A stack that goes back gives a listener and a rule the actions they had, also ones a new request may not ask for. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aStackThatGoesBackTakesTheFormerActionsOfAListenerAndARule(boolean created) {
+        String listenerType = "AWS::ElasticLoadBalancingV2::Listener";
+        String ruleType = "AWS::ElasticLoadBalancingV2::ListenerRule";
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
+        when(elb.createListener(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(true)))
+                .thenReturn(listener(LB_ARN));
+        when(elb.createRule(any(), any(), any(), anyInt(), any(), any(), any(), eq(true)))
+                .thenReturn(rule(LISTENER_ARN));
+        ObjectNode listener = mapper.createObjectNode().put("LoadBalancerArn", LB_ARN);
+        listener.putArray("DefaultActions").addObject().put("Type", "forward").put("TargetGroupArn", TG_ARN);
+        ObjectNode rule = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "1");
+        rule.putArray("Conditions").addObject().put("Field", "path-pattern").putArray("Values").add("/a/*");
+        rule.set("Actions", listener.get("DefaultActions"));
+        ObjectNode otherListener = listener.deepCopy();
+        otherListener.withArray("DefaultActions").addObject().put("Type", "fixed-response");
+        ObjectNode otherRule = rule.deepCopy();
+        otherRule.withArray("Actions").addObject().put("Type", "fixed-response");
+
+        provisioner.provision(withId(resource(listenerType, "Listener"), created ? null : LISTENER_ARN), listener,
+                ProvisionContexts.goingBack(listenerType, created ? null : LISTENER_ARN, otherListener, listener));
+        provisioner.provision(withId(resource(ruleType, "Rule"), created ? null : RULE_ARN), rule,
+                ProvisionContexts.goingBack(ruleType, created ? null : RULE_ARN, otherRule, rule));
+
+        verify(elb, times(created ? 1 : 0)).createListener(eq(REGION), eq(LB_ARN), eq("HTTP"), eq(80), isNull(),
+                anyList(), anyList(), isNull(), isNull(), eq(Map.of()), eq(true));
+        verify(elb, times(created ? 1 : 0)).createRule(eq(REGION), eq(LISTENER_ARN), anyList(), eq(1), anyList(),
+                eq(List.of()), eq(Map.of()), eq(true));
+        verify(elb, times(created ? 0 : 1)).modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(80), isNull(),
+                anyList(), anyList(), isNull(), isNull(), eq(true));
+        verify(elb, times(created ? 0 : 1)).modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any(), eq(true));
+    }
+
     @Test
     void anInPlaceListenerUpdateIsRolledBackToTheListenersEarlierSettings() {
         Listener stored = listener(LB_ARN);

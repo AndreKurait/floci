@@ -454,6 +454,25 @@ class ElbV2DedicatedListenerSocketTest {
     }
 
     @Test
+    void anHttpsListenersOwnSocketNegotiatesHttp2() throws Exception {
+        String certificateArn = "arn:aws:acm:us-east-1:000000000000:certificate/first";
+        Listener a = listener("a", "HTTPS");
+        a.setDefaultCertificate(certificateArn);
+        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(certificateArn)))
+                .thenReturn(material("first", certificate("first.example.test")));
+        publishRuntime(plane, a, REGION, null, List.of(fixedResponse(a, "secure")));
+
+        int port = plane.dedicatedPort(a.getListenerArn(), candidate -> false);
+
+        try (SSLSocket socket = handshake(port, "first.example.test", "h2", "http/1.1")) {
+            assertEquals("h2", socket.getApplicationProtocol());
+        }
+        try (SSLSocket socket = handshake(port, "first.example.test", "http/1.1")) {
+            assertEquals("http/1.1", socket.getApplicationProtocol());
+        }
+    }
+
+    @Test
     void aListenerThatChangesProtocolGetsANewSocketAndTheOldOneCloses() throws Exception {
         Listener a = listener("a", "HTTP");
         publishRuntime(plane, a, REGION, null, List.of(forward(a, targetGroup("tg-a", target("A")))));
@@ -523,39 +542,34 @@ class ElbV2DedicatedListenerSocketTest {
         assertEquals(-1, plane.dedicatedPort(a.getListenerArn(), candidate -> false));
     }
 
-    /** A listener's own HTTPS socket offers HTTP/2 as the shared one does, until its load balancer turns it off. */
+    /** Turning HTTP/2 off or on for a load balancer keeps its listener's own socket: each handshake reads the setting. */
     @Test
-    void anHttpsListenersOwnSocketOffersHttp2UntilItsLoadBalancerTurnsItOff() throws Exception {
+    void anHttpsListenersOwnSocketOffersHttp2OnlyWhileItsLoadBalancerTakesIt() throws Exception {
         Listener a = listener("h2", "HTTPS");
         a.setDefaultCertificate("arn:aws:acm:us-east-1:000000000000:certificate/h2");
         when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(a.getDefaultCertificate())))
                 .thenReturn(material("h2", certificate("h2.example.test")));
         publishRuntime(plane, a, REGION, null, List.of(fixedResponse(a, "secure")));
-
         int port = plane.dedicatedPort(a.getListenerArn(), candidate -> false);
-        assertEquals("h2", applicationProtocol(port, "h2.example.test"));
 
-        plane.elbV2Service.getLoadBalancer(REGION, a.getLoadBalancerArn()).getAttributes()
-                .put("routing.http2.enabled", "false");
-        plane.restartSecureListeners(a.getLoadBalancerArn());
-        int restarted = plane.dedicatedPort(a.getListenerArn(), candidate -> false);
-        assertNotEquals("h2", applicationProtocol(restarted, "h2.example.test"));
+        for (String enabled : List.of("false", "true")) {
+            plane.elbV2Service.getLoadBalancer(REGION, a.getLoadBalancerArn()).getAttributes()
+                    .put("routing.http2.enabled", enabled);
+            try (SSLSocket socket = handshake(port, "h2.example.test", "h2", "http/1.1")) {
+                assertEquals("true".equals(enabled) ? "h2" : "http/1.1", socket.getApplicationProtocol());
+            }
+        }
+        assertEquals(port, plane.dedicatedPort(a.getListenerArn(), candidate -> false));
     }
 
-    /**
-     * A listener that joins a port of Floci's address with HTTP/2 off ends the offer its port's server made for the
-     * listeners it had, so no client of the port is answered in HTTP/2 by it any more.
-     */
+    /** Listeners of two load balancers on one port of Floci's address each get their own load balancer's HTTP/2. */
     @Test
-    void aListenerThatJoinsAPortWithHttp2OffEndsItsServersOffer() throws Exception {
+    void aListenerThatJoinsAPortWithHttp2OffLeavesTheOthersTheirs() throws Exception {
         Listener first = listener("first", "HTTPS");
         first.setDefaultCertificate("arn:aws:acm:us-east-1:000000000000:certificate/first");
         when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(first.getDefaultCertificate())))
                 .thenReturn(material("first", certificate("first-1.elb.localhost.floci.io")));
         publishRuntime(plane, first, REGION, null, List.of(fixedResponse(first, "first")));
-        plane.awaitPort(sharedPort);
-        assertEquals("h2", applicationProtocol(sharedPort, "first-1.elb.localhost.floci.io"));
-
         Listener second = listener("second", "HTTPS");
         second.setDefaultCertificate("arn:aws:acm:us-east-1:000000000000:certificate/second");
         when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(second.getDefaultCertificate())))
@@ -565,7 +579,12 @@ class ElbV2DedicatedListenerSocketTest {
         publishRuntime(plane, second, REGION, sharedPort, List.of(fixedResponse(second, "second")));
         plane.awaitPort(sharedPort);
 
-        assertNotEquals("h2", applicationProtocol(sharedPort, "first-1.elb.localhost.floci.io"));
+        try (SSLSocket socket = handshake(sharedPort, "first-1.elb.localhost.floci.io", "h2", "http/1.1")) {
+            assertEquals("h2", socket.getApplicationProtocol());
+        }
+        try (SSLSocket socket = handshake(sharedPort, "second-1.elb.localhost.floci.io", "h2", "http/1.1")) {
+            assertEquals("http/1.1", socket.getApplicationProtocol());
+        }
     }
 
     /** The HTTP/2 of a listener's own HTTPS socket takes the quotas of an ALB: 60 KB of request headers, 128 streams. */
@@ -1595,32 +1614,28 @@ class ElbV2DedicatedListenerSocketTest {
     }
 
     private static X509Certificate serverCertificate(int port, String serverName) throws Exception {
-        SSLContext context = SSLContext.getInstance("TLS");
-        context.init(null, new TrustManager[] {new TrustingManager()}, null);
-        try (SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket()) {
-            socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 5000);
-            socket.setSoTimeout(5000);
-            SSLParameters parameters = socket.getSSLParameters();
-            parameters.setServerNames(List.of(new SNIHostName(serverName)));
-            socket.setSSLParameters(parameters);
-            socket.startHandshake();
+        try (SSLSocket socket = handshake(port, serverName)) {
             return (X509Certificate) socket.getSession().getPeerCertificates()[0];
         }
     }
 
-    /** The protocol the server on {@code port} picks of a client's offer of HTTP/2 and HTTP/1.1, or null if it picks none. */
-    private static String applicationProtocol(int port, String serverName) throws Exception {
+    /** A TLS connection for {@code serverName} whose client offers {@code protocols} with ALPN. */
+    private static SSLSocket handshake(int port, String serverName, String... protocols) throws Exception {
         SSLContext context = SSLContext.getInstance("TLS");
         context.init(null, new TrustManager[] {new TrustingManager()}, null);
-        try (SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket()) {
+        SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket();
+        try {
             socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 5000);
             socket.setSoTimeout(5000);
             SSLParameters parameters = socket.getSSLParameters();
             parameters.setServerNames(List.of(new SNIHostName(serverName)));
-            parameters.setApplicationProtocols(new String[] {"h2", "http/1.1"});
+            parameters.setApplicationProtocols(protocols);
             socket.setSSLParameters(parameters);
             socket.startHandshake();
-            return socket.getApplicationProtocol();
+            return socket;
+        } catch (IOException e) {
+            socket.close();
+            throw e;
         }
     }
 

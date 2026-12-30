@@ -21,6 +21,7 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.core.net.SocketAddress;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -171,6 +172,7 @@ class ElbV2TlsCohortTest {
             HttpServerRequest request = mock(HttpServerRequest.class);
             SocketAddress localAddress = SocketAddress.inetSocketAddress(server.actualPort(), "127.0.0.1");
             when(request.localAddress()).thenReturn(localAddress);
+            when(request.version()).thenReturn(HttpVersion.HTTP_1_1);
             HttpServerResponse response = mock(HttpServerResponse.class);
             when(request.getHeader("Host")).thenReturn(alias);
             when(request.localAddress()).thenReturn(SocketAddress.inetSocketAddress(left.getPort(), "127.0.0.1"));
@@ -185,6 +187,7 @@ class ElbV2TlsCohortTest {
             HttpServerRequest survivingRequest = mock(HttpServerRequest.class);
             SocketAddress survivingLocalAddress = SocketAddress.inetSocketAddress(server.actualPort(), "127.0.0.1");
             when(survivingRequest.localAddress()).thenReturn(survivingLocalAddress);
+            when(survivingRequest.version()).thenReturn(HttpVersion.HTTP_1_1);
             HttpServerResponse survivingResponse = mock(HttpServerResponse.class);
             when(survivingRequest.getHeader("Host")).thenReturn(alias);
             when(survivingRequest.localAddress()).thenReturn(SocketAddress.inetSocketAddress(left.getPort(), "127.0.0.1"));

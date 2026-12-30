@@ -61,7 +61,7 @@ public class RedshiftTableLoader {
 
     public Connection openConnection(RedshiftTarget target) throws SQLException {
         String jdbcUrl = JdbcConnections.postgresUrl(target.backend().host(), target.backend().port(),
-                target.backend().database(), "preferQueryMode=simple");
+                JdbcConnections.encodeDatabasePath(target.backend().database()), "preferQueryMode=simple");
         Properties properties = new Properties();
         properties.setProperty("user", target.username());
         properties.setProperty("password", target.password());
