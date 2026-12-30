@@ -2992,16 +2992,14 @@ class CognitoServiceTest {
     }
 
     private void storeAttribute(UserPool pool, String username, String name, String value) {
-        CognitoUser user = service.adminGetUser(pool.getId(), username);
-        user.getAttributes().put(name, value);
-        userStore.put(pool.getId() + "::" + user.getUsername(), user);
+        CognitoUserFixtures.changeStoredUser(service, userStore, pool.getId(), username,
+                user -> user.getAttributes().put(name, value));
     }
 
     /** A user stored without an attribute, as one created before the attribute became required would be. */
     private void removeStoredAttribute(UserPool pool, String username, String name) {
-        CognitoUser user = service.adminGetUser(pool.getId(), username);
-        user.getAttributes().remove(name);
-        userStore.put(pool.getId() + "::" + user.getUsername(), user);
+        CognitoUserFixtures.changeStoredUser(service, userStore, pool.getId(), username,
+                user -> user.getAttributes().remove(name));
     }
 
     private JsonNode idTokenIdentities(UserPool pool, String username) throws Exception {
@@ -3857,9 +3855,8 @@ class CognitoServiceTest {
                 Map.of("USERNAME", "bob", "SRP_A", "ABCDEF1234567890"));
         String session = (String) initResult.get("Session");
         // Simulate the user becoming unconfirmed after the SRP session is created.
-        CognitoUser user = service.adminGetUser(pool.getId(), "bob");
-        user.setUserStatus("UNCONFIRMED");
-        userStore.put(pool.getId() + "::" + user.getUsername(), user);
+        CognitoUserFixtures.changeStoredUser(service, userStore, pool.getId(), "bob",
+                user -> user.setUserStatus("UNCONFIRMED"));
 
         AwsException ex = assertThrows(AwsException.class, () ->
                 service.respondToAuthChallenge(client.getClientId(), "PASSWORD_VERIFIER", session,
