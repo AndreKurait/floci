@@ -1565,6 +1565,16 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * judged as that role. What it reads, {@code pg_event_trigger_ddl_commands}, {@code pg_extension} and
      * {@code pg_roles}, any role may read.
      *
+     * <p>PostgreSQL runs an extension's script as the bootstrap superuser, and an event trigger's function with the
+     * rights of whoever changes the schema. So the event triggers whose function belongs to a role that is no superuser
+     * are enabled for replicas alone, which means for nobody, from the start of such a command to its end. No other
+     * session sees that, since it is never committed, and those of one database wait for each other as for the grant.
+     * A setting such as {@code session_replication_role} would not do: a trigger that runs after the grant could take
+     * it back with {@code RESET ALL}. Such a trigger may also run a command of this kind itself, as the script may, and
+     * the end of that one is not the end of the first. So the commands that have begun are counted, in the comment on
+     * {@code floci_extension_privilege_grant}: only a superuser can write it, a failure takes it back, and PostgreSQL
+     * fires no event trigger for it. A session of the superuser itself is left alone.
+     *
      * <p>The functions and triggers are made members of {@code plpgsql}, which initdb installs, so {@code pg_dump}
      * leaves them out and a dump restores where they already are, or on RDS. Run as a superuser in one database;
      * it replaces the functions and adds the triggers where they are missing, and two runs in one database at once
@@ -1582,7 +1592,18 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 DECLARE
                     depth text := current_setting('floci.extension_privilege', true);
                     actor name := COALESCE(NULLIF(current_setting('role'), 'none'), session_user);
+                    running integer := @RUNNING_COMMANDS@;
+                    former name;
                 BEGIN
+                    IF running IS NOT NULL OR (EXISTS (@USER_EVENT_TRIGGERS@ AND t.evtenabled = 'O')
+                            AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = session_user AND rolsuper)) THEN
+                        PERFORM pg_advisory_xact_lock(7380442993616421);
+                        FOR former IN @USER_EVENT_TRIGGERS@ AND t.evtenabled = 'O' LOOP
+                            EXECUTE format('ALTER EVENT TRIGGER %I ENABLE REPLICA', former);
+                        END LOOP;
+                        EXECUTE format('COMMENT ON EVENT TRIGGER floci_extension_privilege_grant IS %L',
+                            COALESCE(running, 0) + 1);
+                    END IF;
                     IF depth ~ '^[1-9][0-9]{0,8}$' THEN
                         PERFORM set_config('floci.extension_privilege', (depth::integer + 1)::text, true);
                     ELSIF NOT has_database_privilege(actor, current_database(), 'CREATE')
@@ -1601,6 +1622,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 DECLARE
                     depth text := current_setting('floci.extension_privilege', true);
                     actor name := COALESCE(NULLIF(current_setting('role'), 'none'), session_user);
+                    running integer := @RUNNING_COMMANDS@;
+                    former name;
                 BEGIN
                     -- The trusted install script creates cron as the bootstrap user. Let RDS administrators
                     -- delegate usage only on the schema that PostgreSQL records as part of this installation.
@@ -1618,6 +1641,14 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                         EXECUTE format('REVOKE CREATE ON DATABASE %I FROM %I', current_database(), actor);
                     ELSIF depth ~ '^[1-9][0-9]{0,8}$' THEN
                         PERFORM set_config('floci.extension_privilege', (depth::integer - 1)::text, true);
+                    END IF;
+                    IF running > 1 THEN
+                        EXECUTE format('COMMENT ON EVENT TRIGGER floci_extension_privilege_grant IS %L', running - 1);
+                    ELSIF running = 1 THEN
+                        COMMENT ON EVENT TRIGGER floci_extension_privilege_grant IS NULL;
+                        FOR former IN @USER_EVENT_TRIGGERS@ AND t.evtenabled = 'R' LOOP
+                            EXECUTE format('ALTER EVENT TRIGGER %I ENABLE', former);
+                        END LOOP;
                     END IF;
                 END
                 $revoke$;
@@ -1675,7 +1706,12 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 $floci$;
                 COMMIT;
                 """;
-        return sql.replace("@UNTRUSTED_EXTENSIONS@", String.join(",", UNTRUSTED_EXTENSIONS));
+        return sql.replace("@UNTRUSTED_EXTENSIONS@", String.join(",", UNTRUSTED_EXTENSIONS))
+                .replace("@USER_EVENT_TRIGGERS@", "SELECT t.evtname FROM pg_event_trigger t"
+                        + " JOIN pg_proc p ON p.oid = t.evtfoid JOIN pg_roles r ON r.oid = p.proowner"
+                        + " WHERE NOT r.rolsuper")
+                .replace("@RUNNING_COMMANDS@", "(SELECT obj_description(oid, 'pg_event_trigger') FROM pg_event_trigger"
+                        + " WHERE evtname = 'floci_extension_privilege_grant')");
     }
 
     /**
@@ -1693,7 +1729,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * superuser own one, because its function runs with the rights of whoever changes the schema. But a master
      * user that was the bootstrap superuser of an earlier backend keeps its own when a restore takes that right. One that
      * is enabled for every session would fire in Floci's own too, so it fires in those of users alone from then on, and
-     * one enabled for the sessions of a replica, which are Floci's alone, is disabled.
+     * one enabled for the sessions of a replica, which are Floci's alone, is disabled. One with the name of a trigger
+     * of {@link #postgresExtensionPrivilegeSql} gives it up, since that one is made only where its name is free.
      */
     static String postgresEventTriggerOwnerSql() {
         return """
@@ -1704,7 +1741,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                     setting text;
                     told text;
                 BEGIN
-                    FOR found IN SELECT t.evtname, t.evtenabled, r.rolname FROM pg_catalog.pg_event_trigger t
+                    FOR found IN SELECT t.oid, t.evtname, t.evtenabled, r.rolname
+                            FROM pg_catalog.pg_event_trigger t
                             JOIN pg_catalog.pg_roles r ON r.oid = t.evtowner WHERE NOT r.rolsuper
                     LOOP
                         EXECUTE pg_catalog.format('ALTER EVENT TRIGGER %I OWNER TO %I', found.evtname, current_user);
@@ -1714,6 +1752,12 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                             EXECUTE pg_catalog.format('ALTER EVENT TRIGGER %I ' || setting, found.evtname);
                             told := CASE setting WHEN 'ENABLE' THEN '; it was enabled ALWAYS and is enabled for the'
                                     || ' sessions of users' ELSE '; it was enabled for REPLICA and is disabled' END;
+                        END IF;
+                        IF found.evtname IN ('floci_extension_guard', 'floci_extension_privilege_grant',
+                                'floci_extension_privilege_revoke') THEN
+                            EXECUTE pg_catalog.format('ALTER EVENT TRIGGER %I RENAME TO %I', found.evtname,
+                                    found.evtname || '_' || found.oid);
+                            told := told || '; it is called "' || found.evtname || '_' || found.oid || '" now';
                         END IF;
                         RAISE WARNING 'event trigger "%" in database "%" belongs to % now, "%" is no superuser%',
                                 found.evtname, pg_catalog.current_database(), current_user, found.rolname, told;

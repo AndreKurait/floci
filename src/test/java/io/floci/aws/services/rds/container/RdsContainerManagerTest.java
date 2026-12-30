@@ -758,6 +758,10 @@ class RdsContainerManagerTest {
         assertTrue(sql.contains("ANY ('{" + String.join(",", RdsContainerManager.UNTRUSTED_EXTENSIONS)
                 + "}'::name[])"));
         assertFalse(sql.contains("@UNTRUSTED_EXTENSIONS@"));
+        assertFalse(sql.contains("@USER_EVENT_TRIGGERS@"));
+        assertFalse(sql.contains("@RUNNING_COMMANDS@"));
+        assertTrue(sql.indexOf("GRANT USAGE ON SCHEMA cron") < sql.indexOf("ALTER EVENT TRIGGER %I ENABLE'"),
+                "the superuser's GRANT comes before the event triggers of users fire again");
     }
 
     /**
