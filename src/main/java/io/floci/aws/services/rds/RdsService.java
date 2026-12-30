@@ -4875,9 +4875,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             case DB_PROXY_ENDPOINT -> names.size() == 1
                     ? readScopedResource(proxyEndpoints, account, effectiveRegion, names.getFirst())
                             .map(DbProxyEndpoint::getDbProxyEndpointArn) : Optional.empty();
+            // The target group RDS holds of the proxy, the one it makes with it, or that one where the request
+            // names it too.
             case DB_PROXY_TARGET_GROUP -> names.size() == 1 || names.size() == 2
                     ? readScopedResource(proxyTargetGroups, account, effectiveRegion, names.getFirst())
-                            .filter(group -> (names.size() == 1 ? "default" : names.get(1)).equals(group.getTargetGroupName()))
+                            .filter(group -> names.size() == 1 || names.get(1).equals(group.getTargetGroupName()))
                             .map(DbProxyTargetGroup::getTargetGroupArn) : Optional.empty();
             case null, default -> Optional.empty();
         };
