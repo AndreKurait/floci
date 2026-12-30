@@ -497,6 +497,42 @@ class VpcNetworkManagerTest {
         assertEquals(List.of(), removedNetworks);
     }
 
+    // Catches: the default VPC, which has one network name for every state directory, taking the network from under an
+    // instance that another one keeps, as it makes the network on its own range or deletes the VPC.
+    @ParameterizedTest
+    @CsvSource({"10.217.0.0/16, true", "10.217.0.0/16, false", "10.9.0.0/16, true", "10.9.0.0/16, false"})
+    void theDefaultVpcsNetworkStaysWithTheStoppedInstanceOfAnotherStateDirectory(String range, boolean anothers) {
+        String name = manager.networkName(ACCOUNT, REGION, "vpc-default");
+        existingNetwork(name, range, bothLabels("vpc-default", "4650"));
+        containersOn(Map.of(name, anothers ? Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32))
+                : Map.of(ContainerStorageHelper.OWNER_LABEL, "4650")));
+        manager.declareVpc(ACCOUNT, REGION, "vpc-default", "10.217.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-default", "subnet-default", "10.217.1.0/24");
+        String address = manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-default").orElseThrow();
+
+        manager.attach(ACCOUNT, REGION, "vpc-default", "subnet-default", "container-1", address);
+        manager.deleteVpcNetwork(ACCOUNT, REGION, "vpc-default");
+
+        assertEquals(anothers, removedNetworks.isEmpty(), removedNetworks::toString);
+        assertEquals(Optional.empty(), DockerNetworkSubnets.PROCESS.ownerOf(address));
+    }
+
+    /** Docker lists a container with these labels on each of the networks, and none on the others. */
+    private void containersOn(Map<String, Map<String, String>> labelsByNetwork) {
+        when(docker.listContainersCmd()).thenAnswer(listing -> {
+            ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
+            when(list.exec()).thenReturn(List.of());
+            labelsByNetwork.forEach((network, labels) ->
+                    when(list.withNetworkFilter(List.of(network))).thenAnswer(asked -> {
+                        Container container = mock(Container.class);
+                        when(container.getLabels()).thenReturn(labels);
+                        when(list.exec()).thenReturn(List.of(container));
+                        return list;
+                    }));
+            return list;
+        });
+    }
+
     // Catches: a start on the same port after which an instance another state directory keeps cannot start any more, as
     // the network it is on is gone; or one that keeps the range of a network nothing is on.
     @ParameterizedTest
@@ -505,23 +541,9 @@ class VpcNetworkManagerTest {
         existingNetwork("with-instance", "10.1.0.0/16", bothLabels("vpc-1", "4650"));
         existingNetwork("without-instance", "10.2.0.0/16", bothLabels("vpc-2", "4650"));
         existingNetwork("with-leftover", "10.3.0.0/16", bothLabels("vpc-3", "4650"));
-        Container instance = mock(Container.class);
-        when(instance.getLabels()).thenReturn(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
-        Container leftover = mock(Container.class);
-        when(leftover.getLabels()).thenReturn(Map.of(ContainerStorageHelper.OWNER_LABEL, "4650"));
-        when(docker.listContainersCmd()).thenAnswer(listing -> {
-            ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
-            when(list.exec()).thenReturn(List.of());
-            when(list.withNetworkFilter(List.of("with-instance"))).thenAnswer(asked -> {
-                when(list.exec()).thenReturn(List.of(instance));
-                return list;
-            });
-            when(list.withNetworkFilter(List.of("with-leftover"))).thenAnswer(asked -> {
-                when(list.exec()).thenReturn(List.of(leftover));
-                return list;
-            });
-            return list;
-        });
+        containersOn(Map.of(
+                "with-instance", Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)),
+                "with-leftover", Map.of(ContainerStorageHelper.OWNER_LABEL, "4650")));
 
         if (reset) {
             manager.resetNetworks();

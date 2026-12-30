@@ -27,6 +27,7 @@ import io.floci.core.docker.FlociLabels;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -101,6 +102,11 @@ class CortexSidecarManagerTest {
     private final AtomicInteger readyProbes = new AtomicInteger();
     private final AtomicInteger unreadyAnswers = new AtomicInteger();
     private HttpServer fakeCortex;
+
+    @BeforeEach
+    void dockerHasNoVolume() {
+        when(lifecycleManager.tryVolumePresent(VOLUME)).thenReturn(Optional.of(false));
+    }
 
     @AfterEach
     void stopFakeCortex() {
@@ -910,6 +916,70 @@ class CortexSidecarManagerTest {
 
         verify(docker, never()).removeContainerCmd(anyString());
         verify(docker, never()).removeVolumeCmd(anyString());
+    }
+
+    /** Every Floci on the port has the volume of this name: the metrics of one on another state directory are in it. */
+    @Test
+    void aResetKeepsTheVolumeOfAnotherStateDirectory() {
+        when(aps.cortexUrl()).thenReturn(Optional.empty());
+        when(apsStorage.mode()).thenReturn(Optional.of("persistent"));
+        dockerHas(Map.of(), Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
+
+        managerOnDocker().stopManagedContainers();
+
+        verify(docker).removeContainerCmd("container-id");
+        verify(docker, never()).removeVolumeCmd(anyString());
+        assertTrue(managerOnDocker().holdsOthersTenants());
+    }
+
+    @Test
+    void aCortexStartedAfterAResetThatFailedKeepsTheVolumeOfAnotherStateDirectory() throws IOException {
+        when(apsStorage.mode()).thenReturn(Optional.of("persistent"));
+        managedContainerStarts();
+        CortexSidecarManager manager = manager();
+        manager.ensureReady();
+        doThrow(new IllegalStateException("stuck")).when(lifecycleManager).stopAndRemoveStrict(eq("cortex-1"), any());
+        assertThrows(IllegalStateException.class, manager::stopManagedContainers);
+        when(lifecycleManager.tryVolumeLabels(VOLUME))
+                .thenReturn(Optional.of(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32))));
+
+        manager.ensureReady();
+
+        verify(lifecycleManager, times(2)).ensureOwnedVolume(eq(VOLUME), anyMap());
+        verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+    }
+
+    /** As the first look at the volume fails, the second one, by the port alone, must not decide. */
+    @Test
+    void aResetFailsWhileDockerDoesNotTellWhoseTheVolumeIs() throws IOException {
+        when(apsStorage.mode()).thenReturn(Optional.of("persistent"));
+        managedContainerStarts();
+        when(lifecycleManager.tryVolumePresent(VOLUME)).thenReturn(Optional.empty(), Optional.of(true));
+        CortexSidecarManager manager = manager();
+
+        assertThrows(IllegalStateException.class, manager::stopManagedContainers);
+        assertThrows(IllegalStateException.class, manager::ensureReady);
+        when(lifecycleManager.tryVolumeLabels(VOLUME))
+                .thenReturn(Optional.of(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32))));
+        manager.ensureReady();
+
+        verify(lifecycleManager, never()).removeOwnedVolumeOutcome(anyString());
+        verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+    }
+
+    @Test
+    void onlyAVolumeOfItsOwnHoldsNoOthersTenants(@TempDir Path host) {
+        when(aps.cortexUrl()).thenReturn(Optional.empty());
+        when(apsStorage.mode()).thenReturn(Optional.of("persistent"));
+
+        when(lifecycleManager.tryVolumeLabels(VOLUME)).thenReturn(Optional.of(Map.of(FlociLabels.OWNER, "4566")));
+        assertFalse(manager().holdsOthersTenants());
+        when(lifecycleManager.tryVolumeLabels(VOLUME)).thenReturn(Optional.empty());
+        assertFalse(manager().holdsOthersTenants(), "no volume");
+        when(lifecycleManager.tryVolumePresent(VOLUME)).thenReturn(Optional.empty());
+        assertTrue(manager().holdsOthersTenants(), "Docker did not tell");
+        when(storage.hostPersistentPath()).thenReturn(host.toString());
+        assertFalse(manager().holdsOthersTenants(), "a directory under the host persistent path");
     }
 
     @Test

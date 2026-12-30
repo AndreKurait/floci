@@ -1734,6 +1734,13 @@ public class VpcNetworkManager implements AccountPurgeable {
                     attachCurrentContainer(vpc, existing);
                     return vpc.networkName;
                 }
+                if (holdsInstanceOfAnotherState(existing.getId())) {
+                    LOG.warnv("Docker network {0} for VPC {1} has the range {2}, not {3}, and a container that another "
+                                    + "state directory keeps, so it is left alone. Instances in this VPC stay on the "
+                                    + "shared bridge. Give this Floci another port or floci.docker.resource-namespace.",
+                            vpc.networkName, vpc.vpcId, actual, vpc.effective);
+                    return null;
+                }
                 // A leftover under this VPC's own name, routing a range this VPC does not plan
                 // from. Adopting it would hand out addresses from vpc.effective on a bridge that
                 // routes something else: the exact quiet lie this class exists to remove.
@@ -1988,7 +1995,7 @@ public class VpcNetworkManager implements AccountPurgeable {
             for (Network network : networksToReset()) {
                 Map<String, String> labels = network.getLabels() == null ? Map.of() : network.getLabels();
                 if (!ALIASES.consistent(network.getName(), labels) || !ownedByThisDeployment(labels)
-                        || holdsInstanceOfAnotherState(network)) {
+                        || holdsInstanceOfAnotherState(network.getId())) {
                     continue;
                 }
                 disconnectAll(network);
@@ -2148,7 +2155,8 @@ public class VpcNetworkManager implements AccountPurgeable {
 
     /**
      * Removes the network {@code name}, which Docker knows by {@code network} too: its id, or the same name. Throws
-     * when Docker refuses, as it does while a container is on it.
+     * when Docker refuses, as it does while a running container is on it. The network of the default VPC has the same
+     * name for every state directory, and stays while another one keeps an instance on it.
      */
     private void removeNetwork(String network, String name, String flociContainerId) {
         if (flociContainerId != null && disconnect(network, flociContainerId) == Disconnect.DISCONNECTED
@@ -2160,6 +2168,10 @@ public class VpcNetworkManager implements AccountPurgeable {
             disconnect(network, router);
         }
         try {
+            if (holdsInstanceOfAnotherState(network)) {
+                DockerNetworkSubnets.PROCESS.unregisterOwned(name);
+                return;
+            }
             dockerClient.removeNetworkCmd(network).exec();
             LOG.infov("Removed Docker network {0}", name);
         } catch (NotFoundException alreadyGone) {
@@ -2287,7 +2299,7 @@ public class VpcNetworkManager implements AccountPurgeable {
                             new VpcNetworkOwner(accountId, region, vpcId), BridgeGatewayRelay.subnetsOfCreated(network));
                     continue;
                 }
-                if (!reap || holdsInstanceOfAnotherState(network)) {
+                if (!reap || holdsInstanceOfAnotherState(network.getId())) {
                     continue;
                 }
                 disconnectAll(network);
@@ -2326,8 +2338,8 @@ public class VpcNetworkManager implements AccountPurgeable {
      * state directory keeps}, such as a stopped instance: Docker does not start a container again whose network is
      * gone. Without one the network goes, as the other Floci makes it again when it needs it, and its range is free.
      */
-    private boolean holdsInstanceOfAnotherState(Network network) {
-        return dockerClient.listContainersCmd().withShowAll(true).withNetworkFilter(List.of(network.getId())).exec()
+    private boolean holdsInstanceOfAnotherState(String network) {
+        return dockerClient.listContainersCmd().withShowAll(true).withNetworkFilter(List.of(network)).exec()
                 .stream().anyMatch(container -> FlociOwnership.keptByAnotherState(config, container.getLabels()));
     }
 
