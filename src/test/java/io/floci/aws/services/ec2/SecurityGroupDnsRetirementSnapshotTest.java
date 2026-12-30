@@ -1,7 +1,6 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import org.junit.jupiter.api.Test;
@@ -17,12 +16,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.awaitility.Awaitility.await;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -39,16 +38,9 @@ class SecurityGroupDnsRetirementSnapshotTest {
                 "10.0.1.10", "172.18.0.3", Set.of("sg"), List.of(), List.of(),
                 false, Set.of()), "helper-observer", Map.of());
         AtomicBoolean helperRemoved = new AtomicBoolean();
-        AtomicBoolean copiedAfterRemoval = new AtomicBoolean();
-        CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
-        when(docker.copyArchiveToContainerCmd("helper-observer")).thenAnswer(invocation -> {
-            if (helperRemoved.get()) {
-                copiedAfterRemoval.set(true);
-            }
-            return copy;
-        });
         doAnswer(invocation -> {
             helperRemoved.set(true);
+            clearInvocations(docker);
             return null;
         }).when(lifecycle).removeIfExistsStrict("helper-observer");
         CompletableFuture<Void> observed = new CompletableFuture<>();
@@ -72,7 +64,8 @@ class SecurityGroupDnsRetirementSnapshotTest {
                 assertTrue(helperRemoved.get(), "The owner must finish removal before the observer resumes");
             }
             observed.get(5, TimeUnit.SECONDS);
-            assertFalse(copiedAfterRemoval.get(), "A stale observation must not install policy into a removed helper");
+            // A stale observation must not install policy into a removed helper.
+            verify(docker, never()).execCreateCmd("helper-observer");
             verify(lifecycle).removeIfExistsStrict("helper-observer");
             assertTrue(manager.vpcForClient("172.18.0.3").isEmpty());
         } finally {
