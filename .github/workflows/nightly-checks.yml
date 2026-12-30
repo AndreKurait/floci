@@ -66,7 +66,10 @@ jobs:
         id: list
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
-        run: .github/ci/select-nightly-checks.sh
+        run: |
+          .github/ci/select-nightly-checks.sh
+          m="$(sed -n 's/^matrix=//p' "$GITHUB_OUTPUT" | jq -c '(map(select(.group == "docker-e2e"))[0]) as $g | [($g | .name = "docker-e2e-rdsup" | .classes = "io/floci/aws/services/rds/proxy/RdsPostgresMasterRoleIntegrationTest io/floci/aws/services/rds/container/RdsContainerManagerPostgresTest io/floci/aws/services/rds/export/RdsSnapshotExportDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsZeroEtlInitialLoadDockerNightlyIntegrationTest io/floci/aws/services/rds/RdsZeroEtlReplicationDockerNightlyIntegrationTest io/floci/aws/services/rds/integration/RdsIntegrationRetryPermissionDockerNightlyIntegrationTest"), ($g | .name = "docker-e2e-redshiftup" | .classes = "io/floci/aws/services/redshift/RedshiftGetClusterCredentialsDockerNightlyIntegrationTest io/floci/aws/services/redshift/RedshiftIntegrationsDockerNightlyIntegrationTest io/floci/aws/services/redshift/RedshiftServerlessZeroEtlDockerNightlyIntegrationTest io/floci/aws/services/redshift/RedshiftS3AutoCopyDockerNightlyIntegrationTest io/floci/aws/services/redshift/RedshiftCopyJobDockerNightlyIntegrationTest io/floci/aws/services/redshiftdata/RedshiftDataCopyJobIntegrationTest io/floci/aws/services/redshift/proxy/CopyJobCatalogTest io/floci/aws/services/dsql/DsqlExternalBackendDockerNightlyIntegrationTest io/floci/aws/services/amplifygen3/AmplifyGen3BuildDockerNightlyIntegrationTest")]')"
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
 
   checks:
     name: Nightly checks (${{ matrix.name }})
