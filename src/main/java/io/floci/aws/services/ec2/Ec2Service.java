@@ -15548,6 +15548,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         tags.delete(key(region, resourceId));
     }
 
+    /** Puts tags a record held itself with the other tags of {@code accountId}; one of the same key there stays. */
+    void adoptTags(String accountId, String region, String resourceId, List<Tag> held) {
+        String storeKey = key(region, resourceId);
+        List<Tag> all = new ArrayList<>(AccountAwareStorageBackend.getInAccount(tags, accountId, storeKey)
+                .orElse(List.of()));
+        held.stream().filter(tag -> all.stream().noneMatch(kept -> kept.getKey().equals(tag.getKey())))
+                .toList().forEach(all::add);
+        AccountAwareStorageBackend.putInAccount(tags, accountId, storeKey, all);
+    }
+
     /** Drops a deleted resource's tags in {@code accountId}, or in the caller's account when that is null. */
     public void removeTags(String accountId, String region, String resourceId) {
         if (tags instanceof AccountAwareStorageBackend<?> tagsByAccount && accountId != null) {
@@ -15762,6 +15772,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         if (resourceId.startsWith("ipam-pool-")) {
             return "ipam-pool";
+        }
+        if (resourceId.startsWith("ipam-scope-")) {
+            return "ipam-scope";
+        }
+        if (resourceId.startsWith("ipam-")) {
+            return "ipam";
         }
         return "unknown";
     }

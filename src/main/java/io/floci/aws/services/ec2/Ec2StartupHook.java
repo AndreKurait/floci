@@ -6,9 +6,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 /**
- * Creates {@link Ec2Service}, which restores the instances read back from disk, and seeds the default Region. A bean of
- * its own rather than the service, so the lifecycle reading its order does not create the service ahead of the storage
- * load.
+ * Creates {@link Ec2Service}, which restores the instances read back from disk, seeds the default Region and moves the
+ * tags that saved IPAMs still hold. A bean of its own rather than the service, so the lifecycle reading its order does
+ * not create the service ahead of the storage load.
  *
  * <p>It runs before the ELBv2 hook, whose health checks resolve instance targets through the service under a deadline
  * that interrupts them: the restore must not run on such a thread, or the deadline cancels it part way.
@@ -17,10 +17,12 @@ import jakarta.inject.Inject;
 public class Ec2StartupHook implements StartupHook {
 
     private final Ec2Service service;
+    private final Ec2IpamService ipams;
 
     @Inject
-    public Ec2StartupHook(Ec2Service service) {
+    public Ec2StartupHook(Ec2Service service, Ec2IpamService ipams) {
         this.service = service;
+        this.ipams = ipams;
     }
 
     @Override
@@ -36,5 +38,6 @@ public class Ec2StartupHook implements StartupHook {
     @Override
     public void onStartup() {
         service.seedDefaultRegionIfEnabled();
+        ipams.moveTagsToTheTagStore();
     }
 }

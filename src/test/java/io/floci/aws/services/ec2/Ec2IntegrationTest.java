@@ -6473,6 +6473,7 @@ class Ec2IntegrationTest {
         given()
             .formParam("Action", "DeleteIpamPool")
             .formParam("IpamPoolId", poolId)
+            .formParam("Cascade", "true")
             .header("Authorization", AUTH_HEADER)
         .when().post("/")
         .then().statusCode(200);
@@ -6546,6 +6547,7 @@ class Ec2IntegrationTest {
         given()
             .formParam("Action", "DeleteIpamPool")
             .formParam("IpamPoolId", poolId)
+            .formParam("Cascade", "true")
             .header("Authorization", AUTH_HEADER)
         .when().post("/")
         .then().statusCode(200);

@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -25,7 +26,16 @@ public class IpamPool {
     private Integer allocationMinNetmaskLength;
     private Integer allocationMaxNetmaskLength;
     private Integer allocationDefaultNetmaskLength;
+    /** The tags a resource needs to get space of the pool. */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<Tag> allocationResourceTags = new ArrayList<>();
     private List<IpamPoolCidr> provisionedCidrs = new ArrayList<>();
+    /** The CIDRs the pool asked for and did not get, which it still lists. */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<IpamPoolCidr> failedCidrs = new ArrayList<>();
+    /** The CIDRs that were taken out of the pool, which it still lists. */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<IpamPoolCidr> deprovisionedCidrs = new ArrayList<>();
     private List<IpamPoolAllocation> allocations = new ArrayList<>();
     /** Idempotency token of the CreateIpamPool call that created this pool. */
     private String clientToken;
@@ -83,8 +93,21 @@ public class IpamPool {
         this.allocationDefaultNetmaskLength = allocationDefaultNetmaskLength;
     }
 
+    public List<Tag> getAllocationResourceTags() { return allocationResourceTags; }
+    public void setAllocationResourceTags(List<Tag> allocationResourceTags) {
+        this.allocationResourceTags = allocationResourceTags;
+    }
+
+    public List<IpamPoolCidr> getFailedCidrs() { return failedCidrs; }
+    public void setFailedCidrs(List<IpamPoolCidr> failedCidrs) { this.failedCidrs = failedCidrs; }
+
     public List<IpamPoolCidr> getProvisionedCidrs() { return provisionedCidrs; }
     public void setProvisionedCidrs(List<IpamPoolCidr> provisionedCidrs) { this.provisionedCidrs = provisionedCidrs; }
+
+    public List<IpamPoolCidr> getDeprovisionedCidrs() { return deprovisionedCidrs; }
+    public void setDeprovisionedCidrs(List<IpamPoolCidr> deprovisionedCidrs) {
+        this.deprovisionedCidrs = deprovisionedCidrs;
+    }
 
     public List<IpamPoolAllocation> getAllocations() { return allocations; }
     public void setAllocations(List<IpamPoolAllocation> allocations) { this.allocations = allocations; }

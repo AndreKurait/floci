@@ -32,6 +32,7 @@ import java.util.TreeSet;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.ec2.Ec2Ids.randomHex;
 
@@ -70,7 +71,7 @@ public class Ec2IpamService {
     // org-wide settings, e.g. the delegated admin account
     private final StorageBackend<String, String> settings;
     private final StorageBackend<String, AsnAssociation> asnAssociations;
-    // Pool and allocation tags live in EC2's tag store, so CreateTags, DeleteTags and DescribeTags see them.
+    // The tags live in EC2's tag store, so CreateTags, DeleteTags, DescribeTags and policy conditions see them.
     private final Ec2Service ec2;
     private final Instance<RequestContext> requestContextInstance;
 
@@ -109,6 +110,22 @@ public class Ec2IpamService {
         this.asnAssociations = asnAssociations;
         this.ec2 = ec2;
         this.requestContextInstance = requestContextInstance;
+    }
+
+    /**
+     * An IPAM saved before its tags lived in EC2's tag store still holds them. Moved at the start, as a policy's
+     * condition reads the store before a request reaches this service.
+     */
+    void moveTagsToTheTagStore() {
+        for (AccountAwareStorageBackend.AccountEntry<Ipam> entry : AccountAwareStorageBackend.entriesInEveryAccount(
+                ipams, config.defaultAccountId(), key -> true)) {
+            Ipam ipam = entry.value();
+            if (ipam.getTags() != null && !ipam.getTags().isEmpty()) {
+                ec2.adoptTags(entry.accountId(), ipam.getRegion(), ipam.getIpamId(), ipam.getTags());
+                ipam.setTags(new ArrayList<>());
+                AccountAwareStorageBackend.putInAccount(ipams, entry.accountId(), entry.key(), ipam);
+            }
+        }
     }
 
     /**
@@ -269,6 +286,8 @@ public class Ec2IpamService {
         if (replay.isPresent()) {
             return replay.get();
         }
+        List<Tag> newTags = tags != null ? tags : List.of();
+        Ec2Service.validateNewResourceTags(newTags);
         Ipam ipam = new Ipam();
         ipam.setIpamId("ipam-" + randomHex(17));
         ipam.setIpamArn(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "ec2", ownerId, "ipam/" + ipam.getIpamId()).toString());
@@ -280,13 +299,15 @@ public class Ec2IpamService {
         ipam.setMeteredAccount(meteredAccount != null ? meteredAccount : "ipam-owner");
         ipam.setTier(tier != null ? tier : "free");
         ipam.setClientToken(clientToken != null && !clientToken.isBlank() ? clientToken : null);
-        ipam.setTags(tags != null ? new ArrayList<>(tags) : new ArrayList<>());
         ipam.setOperatingRegions(operatingRegions != null ? new ArrayList<>(operatingRegions) : new ArrayList<>());
         ipam.getScopes().add(defaultScope(ipam, ownerId, "private"));
         ipam.getScopes().add(defaultScope(ipam, ownerId, "public"));
         ipam.setPrivateDefaultScopeId(ipam.getScopes().get(0).getIpamScopeId());
         ipam.setPublicDefaultScopeId(ipam.getScopes().get(1).getIpamScopeId());
         ipams.put(key(region, ipam.getIpamId()), ipam);
+        if (!newTags.isEmpty()) {
+            ec2.createTags(region, List.of(ipam.getIpamId()), newTags);
+        }
         LOG.infov("Created IPAM {0} in {1}", ipam.getIpamId(), region);
         return ipam;
     }
@@ -408,16 +429,28 @@ public class Ec2IpamService {
         return association;
     }
 
-    public Ipam deleteIpam(String region, String ipamId) {
+    /**
+     * Deletes an IPAM, with {@code cascade} together with its pools. Without, one that still has a pool is refused in
+     * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/wire/ec2/ipam-trajwire-teardown-order-mistakes.json">
+     * AWS's words</a>. By the page of
+     * <a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteIpam.html">DeleteIpam</a> a pool in the
+     * public scope keeps the IPAM with {@code cascade} too.
+     */
+    public synchronized Ipam deleteIpam(String region, String ipamId, boolean cascade) {
         OwnedIpam ownedIpam = requireOwnedIpamForMutation(region, ipamId);
         Ipam ipam = ownedIpam.ipam();
-        deleteIpamEntry(ownedIpam);
-        // Lenient cascade (AWS requires --cascade): drop the IPAM's pools too.
-        for (IpamPool pool : pools.scan(k -> true)) {
-            if (ipamId.equals(pool.getIpamId())) {
-                pools.delete(key(pool.getRegion(), pool.getIpamPoolId()));
-                deletePoolTags(ownedIpam.accountId(), pool);
+        List<IpamPool> held = allPools().stream().filter(pool -> ipamId.equals(pool.getIpamId())).toList();
+        for (IpamPool pool : held) {
+            if (!cascade || !pool.getIpamScopeId().equals(ipam.getPrivateDefaultScopeId())) {
+                throw inUse(pool.getIpamScopeId(), "The scope is either default scope or there are one or more pools"
+                        + " attached to the scope.");
             }
+        }
+        deleteIpamEntry(ownedIpam);
+        ec2.removeTags(ownedIpam.accountId(), ipam.getRegion(), ipamId);
+        for (IpamPool pool : held) {
+            deletePool(new OwnedPool(ownedIpam.accountId(), pool));
+            deletePoolTags(ownedIpam.accountId(), pool);
         }
         ipam.setState("delete-complete");
         return ipam;
@@ -466,6 +499,13 @@ public class Ec2IpamService {
 
     // ─── Pools + provisioned CIDRs ──────────────────────────────────────────
 
+    /** The rules a request gives a pool for its allocations, each null or empty where it names none. */
+    public record AllocationRules(Boolean autoImport, Integer minNetmaskLength, Integer maxNetmaskLength,
+                                  Integer defaultNetmaskLength, List<Tag> resourceTags) {
+
+        static final AllocationRules NONE = new AllocationRules(null, null, null, null, List.of());
+    }
+
     public IpamPool createIpamPool(String region, String ipamScopeId, String locale,
                                    String sourceIpamPoolId, String addressFamily, String description) {
         return createIpamPool(region, ipamScopeId, locale, sourceIpamPoolId, addressFamily,
@@ -481,14 +521,22 @@ public class Ec2IpamService {
                 description, ownerId, null, List.of());
     }
 
+    public IpamPool createIpamPool(String region, String ipamScopeId, String locale,
+                                   String sourceIpamPoolId, String addressFamily, String description,
+                                   String requestedOwnerId, String clientToken, List<Tag> tags) {
+        return createIpamPool(region, ipamScopeId, locale, sourceIpamPoolId, addressFamily,
+                description, requestedOwnerId, AllocationRules.NONE, clientToken, tags);
+    }
+
     /**
      * Creates a pool, honouring {@code ClientToken}: a replay returns the pool the first call
      * created rather than minting a second one. Parameter differences on a replay are ignored,
      * as {@link #createIpam} already does.
      */
-    public IpamPool createIpamPool(String region, String ipamScopeId, String locale,
+    public synchronized IpamPool createIpamPool(String region, String ipamScopeId, String locale,
                                    String sourceIpamPoolId, String addressFamily, String description,
-                                   String requestedOwnerId, String clientToken, List<Tag> tags) {
+                                   String requestedOwnerId, AllocationRules rules, String clientToken,
+                                   List<Tag> tags) {
         // Same null-means-caller resolution as createIpam.
         String ownerId = requestedOwnerId != null ? requestedOwnerId : callerAccountId();
         if (ipamScopeId == null || ipamScopeId.isBlank()) {
@@ -519,6 +567,7 @@ public class Ec2IpamService {
         pool.setSourceIpamPoolId(sourceIpamPoolId);
         pool.setAddressFamily(addressFamily != null ? addressFamily : "ipv4");
         pool.setDescription(description);
+        apply(rules, false, pool);
         pool.setState("create-complete");
         pool.setClientToken(clientToken != null && !clientToken.isBlank() ? clientToken : null);
         pools.put(key(region, pool.getIpamPoolId()), pool);
@@ -530,31 +579,47 @@ public class Ec2IpamService {
         return pool;
     }
 
-    public IpamPool modifyIpamPool(String region, String ipamPoolId, String description,
-                                   Boolean autoImport, Integer allocationMinNetmaskLength,
-                                   Integer allocationMaxNetmaskLength, Integer allocationDefaultNetmaskLength,
-                                   boolean clearAllocationDefaultNetmaskLength) {
+    /** The tags of {@code rules} are added to the pool's, those of {@code removedResourceTags} taken from them. */
+    public synchronized IpamPool modifyIpamPool(String region, String ipamPoolId, String description,
+                                                AllocationRules rules, boolean clearDefaultNetmaskLength,
+                                                List<Tag> removedResourceTags) {
         OwnedPool ownedPool = requireOwnedPoolForMutation(region, ipamPoolId);
         IpamPool pool = ownedPool.pool();
+        apply(rules, clearDefaultNetmaskLength, pool);
+        pool.getAllocationResourceTags().removeIf(tag -> hasKeyOf(removedResourceTags, tag)
+                && !hasKeyOf(rules.resourceTags(), tag));
         if (description != null) {
             pool.setDescription(description);
         }
-        if (autoImport != null) {
-            pool.setAutoImport(autoImport);
-        }
-        if (allocationMinNetmaskLength != null) {
-            pool.setAllocationMinNetmaskLength(allocationMinNetmaskLength);
-        }
-        if (allocationMaxNetmaskLength != null) {
-            pool.setAllocationMaxNetmaskLength(allocationMaxNetmaskLength);
-        }
-        if (clearAllocationDefaultNetmaskLength) {
-            pool.setAllocationDefaultNetmaskLength(null);
-        } else if (allocationDefaultNetmaskLength != null) {
-            pool.setAllocationDefaultNetmaskLength(allocationDefaultNetmaskLength);
-        }
         savePool(ownedPool);
         return pool;
+    }
+
+    private static void apply(AllocationRules rules, boolean clearDefaultNetmaskLength, IpamPool pool) {
+        Integer min = rules.minNetmaskLength() != null ? rules.minNetmaskLength()
+                : pool.getAllocationMinNetmaskLength();
+        Integer length = clearDefaultNetmaskLength ? null
+                : rules.defaultNetmaskLength() != null ? rules.defaultNetmaskLength()
+                : pool.getAllocationDefaultNetmaskLength();
+        if (min != null && length != null && length < min) {
+            throw new AwsException("InvalidParameterValue",
+                    "The default netmask length cannot be smaller than the min.", 400);
+        }
+        pool.setAllocationMinNetmaskLength(min);
+        pool.setAllocationDefaultNetmaskLength(length);
+        if (rules.maxNetmaskLength() != null) {
+            pool.setAllocationMaxNetmaskLength(rules.maxNetmaskLength());
+        }
+        if (rules.autoImport() != null) {
+            pool.setAutoImport(rules.autoImport());
+        }
+        List<Tag> resourceTags = pool.getAllocationResourceTags();
+        resourceTags.removeIf(tag -> hasKeyOf(rules.resourceTags(), tag));
+        resourceTags.addAll(rules.resourceTags());
+    }
+
+    private static boolean hasKeyOf(List<Tag> tags, Tag tag) {
+        return tags.stream().anyMatch(other -> other.getKey().equals(tag.getKey()));
     }
 
     /** Resolves the IPAM owning a scope. {@code IpamScopeId} is a required member of
@@ -571,6 +636,8 @@ public class Ec2IpamService {
             "allocation-min-netmask-length", "auto-import", "aws-service", "description", "ipam-arn",
             "ipam-pool-id", "ipam-region", "ipam-scope-arn", "ipam-scope-id", "ipam-scope-type",
             "locale", "pool-depth", "publicly-advertisable", "source-ipam-pool-id", "state", "tag-key");
+
+    private static final Set<String> POOL_CIDR_FILTERS = Set.of("cidr", "ipam-pool-cidr-id", "state");
 
     public List<IpamPool> describeIpamPools(String region, List<String> ipamPoolIds,
                                             List<Map.Entry<String, List<String>>> filters) {
@@ -662,13 +729,47 @@ public class Ec2IpamService {
         return depth;
     }
 
-    public IpamPool deleteIpamPool(String region, String ipamPoolId) {
+    /**
+     * Deletes a pool, with {@code cascade} together with its CIDRs, its allocations and the pools it is the source of.
+     * Without, one that still has any of them is refused in
+     * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/wire/ec2/ipam-trajwire-teardown-order-mistakes.json">
+     * AWS's words</a>. By the page of
+     * <a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteIpamPool.html">DeleteIpamPool</a>
+     * {@code cascade} is for a pool in the private scope; for one in the public scope it counts as not given.
+     */
+    public synchronized IpamPool deleteIpamPool(String region, String ipamPoolId, boolean cascade) {
         OwnedPool ownedPool = requireOwnedPoolForMutation(region, ipamPoolId);
+        IpamPool pool = ownedPool.pool();
+        boolean isPublic = scopeOfPool(pool).filter(scope -> "public".equals(scope.scope().getScopeType())).isPresent();
+        if (!cascade || isPublic) {
+            if (!sourcedFrom(pool).isEmpty()) {
+                throw inUse(ipamPoolId, "There are one or more pools that use the pool as a source.");
+            }
+            if (!pool.getProvisionedCidrs().isEmpty() || !pool.getAllocations().isEmpty()) {
+                throw inUse(ipamPoolId, "There are one or more pool cidrs provisioned in the pool.");
+            }
+        }
+        return deleteWithSourcedPools(ownedPool);
+    }
+
+    private IpamPool deleteWithSourcedPools(OwnedPool ownedPool) {
         IpamPool pool = ownedPool.pool();
         deletePool(ownedPool);
         deletePoolTags(ownedPool.accountId(), pool);
+        for (IpamPool sourced : sourcedFrom(pool)) {
+            deleteWithSourcedPools(new OwnedPool(ownedPool.accountId(), sourced));
+        }
         pool.setState("delete-complete");
         return pool;
+    }
+
+    private List<IpamPool> sourcedFrom(IpamPool pool) {
+        return allPools().stream().filter(other -> pool.getIpamPoolId().equals(other.getSourceIpamPoolId())).toList();
+    }
+
+    private static AwsException inUse(String id, String reason) {
+        return new AwsException("DependencyViolation",
+                "The specified action is not valid for " + id + ". " + reason, 400);
     }
 
     /** A pool's tags go with it, and so do those of the allocations it still held. */
@@ -690,46 +791,116 @@ public class Ec2IpamService {
     }
 
     public IpamPoolCidr provisionIpamPoolCidr(String region, String ipamPoolId, String cidr) {
-        return provisionIpamPoolCidr(region, ipamPoolId, cidr, null);
+        return provisionIpamPoolCidr(region, ipamPoolId, cidr, null, null);
     }
 
     /**
      * Provisions a CIDR onto a pool, honouring {@code ClientToken}: a replay returns the CIDR the
-     * first call provisioned instead of adding a duplicate entry.
+     * first call provisioned instead of adding a duplicate entry. A pool with a source pool can ask for a
+     * {@code netmaskLength} instead and gets the first free block. What the source pool has not free is no error
+     * of the request: the CIDR is {@code failed-provision} then, and gives the pool no space.
      */
-    public IpamPoolCidr provisionIpamPoolCidr(String region, String ipamPoolId, String cidr,
-                                              String clientToken) {
+    public synchronized IpamPoolCidr provisionIpamPoolCidr(String region, String ipamPoolId, String cidr,
+                                                           Integer netmaskLength, String clientToken) {
         OwnedPool ownedPool = requireOwnedPoolForMutation(region, ipamPoolId);
         IpamPool pool = ownedPool.pool();
-        Optional<IpamPoolCidr> replay = Ec2ClientTokens.replay(clientToken, () -> pool.getProvisionedCidrs().stream(),
+        Optional<IpamPoolCidr> replay = Ec2ClientTokens.replay(clientToken,
+                () -> Stream.concat(pool.getProvisionedCidrs().stream(), pool.getFailedCidrs().stream()),
                 IpamPoolCidr::getClientToken);
         if (replay.isPresent()) {
             return replay.get();
         }
-        if (cidr == null || cidr.isBlank()) {
-            throw new AwsException("MissingParameter", "Cidr is required.", 400);
+        boolean byLength = cidr == null || cidr.isBlank();
+        if (byLength && netmaskLength == null) {
+            throw new AwsException("InvalidParameterCombination",
+                    "The request must contain either a CIDR or Netmask Length.", 400);
         }
-        if (pool.getSourceIpamPoolId() != null) {
-            IpamPool source = requirePool(region, pool.getSourceIpamPoolId());
-            boolean inSource = source.getProvisionedCidrs().stream()
-                    .anyMatch(provisioned -> Ipv4Cidrs.contains(provisioned.getCidr(), cidr));
-            if (!inSource) {
-                throw new AwsException("InvalidParameterValue",
-                        "CIDR " + cidr + " is not within the provisioned CIDRs of source pool "
-                                + pool.getSourceIpamPoolId() + ".", 400);
-            }
-        } else {
-            Ipv4Cidrs.contains(cidr, cidr); // validate syntax for top-level pools
+        if (byLength && pool.getSourceIpamPoolId() == null) {
+            throw new AwsException("InvalidParameterValue", "The request cannot contain Netmask Length for "
+                    + ipamPoolId + ". A top-level pool without amazon PublicIpSource must use an explicit CIDR.", 400);
         }
-        IpamPoolCidr poolCidr = new IpamPoolCidr(cidr, "provisioned");
+        if (!byLength) {
+            Ipv4Cidrs.contains(cidr, cidr); // validate syntax
+        }
+        IpamPoolCidr poolCidr = new IpamPoolCidr(byLength ? null : cidr, "provisioned");
+        poolCidr.setIpamPoolCidrId("ipam-pool-cidr-" + randomHex(17));
         poolCidr.setClientToken(clientToken != null && !clientToken.isBlank() ? clientToken : null);
-        pool.getProvisionedCidrs().add(poolCidr);
+        String block = pool.getSourceIpamPoolId() == null ? cidr
+                : freeBlockOf(requirePool(region, pool.getSourceIpamPoolId()), poolCidr.getCidr(), netmaskLength);
+        if (block != null) {
+            poolCidr.setCidr(block);
+            pool.getProvisionedCidrs().add(poolCidr);
+            pool.getFailedCidrs().removeIf(former -> block.equals(former.getCidr()));
+            pool.getDeprovisionedCidrs().removeIf(former -> block.equals(former.getCidr()));
+        } else {
+            poolCidr.setState("failed-provision");
+            poolCidr.setNetmaskLength(byLength ? netmaskLength : null);
+            poolCidr.setFailureReason(byLength
+                    ? "A CIDR with this netmask length is not available in the parent pool."
+                    : "The CIDR is not available in the parent pool.");
+            pool.getFailedCidrs().add(poolCidr);
+        }
         savePool(ownedPool);
         return poolCidr;
     }
 
-    public List<IpamPoolCidr> getIpamPoolCidrs(String region, String ipamPoolId) {
-        return requirePool(region, ipamPoolId).getProvisionedCidrs();
+    /**
+     * Takes a CIDR out of a pool, which gives its space back to the source pool. "You can't deprovision the CIDR if
+     * there are allocations in the pool"
+     * (<a href="https://docs.aws.amazon.com/vpc/latest/ipam/depro-pool-cidr-ipam.html">guide</a>): the request is taken
+     * then too, and the CIDR stays in the pool as {@code failed-deprovision}, as
+     * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/ec2/check_ipam_deprovision_cidr_under_live_vpc_accepted_then_rejected_as_failed_deprovision.py">
+     * recorded</a>.
+     */
+    public synchronized IpamPoolCidr deprovisionIpamPoolCidr(String region, String ipamPoolId, String cidr) {
+        OwnedPool ownedPool = requireOwnedPoolForMutation(region, ipamPoolId);
+        IpamPool pool = ownedPool.pool();
+        if (cidr == null || cidr.isBlank()) {
+            throw new AwsException("MissingParameter", "Cidr is required.", 400);
+        }
+        IpamPoolCidr poolCidr = pool.getProvisionedCidrs().stream()
+                .filter(provisioned -> cidr.equals(provisioned.getCidr())).findFirst()
+                .orElseThrow(() -> new AwsException("IncorrectState",
+                        "The specified action is not valid.The pool CIDR " + cidr + " does not exist.", 400));
+        if (occupiedSpace(pool).isEmpty()) {
+            poolCidr.setState("deprovisioned");
+            poolCidr.setFailureReason(null);
+            pool.getProvisionedCidrs().remove(poolCidr);
+            pool.getDeprovisionedCidrs().add(poolCidr);
+        } else {
+            poolCidr.setState("failed-deprovision");
+            poolCidr.setFailureReason("The pool has allocations.");
+        }
+        savePool(ownedPool);
+        return poolCidr;
+    }
+
+    /** {@code cidr}, or else the first block of {@code netmaskLength}; null where the source has it not free. */
+    private String freeBlockOf(IpamPool source, String cidr, Integer netmaskLength) {
+        List<String> space = source.getProvisionedCidrs().stream().map(IpamPoolCidr::getCidr).toList();
+        List<String> occupied = occupiedSpace(source);
+        if (cidr == null) {
+            return Ipv4Cidrs.firstFreeBlock(space, occupied, netmaskLength);
+        }
+        boolean free = space.stream().anyMatch(block -> Ipv4Cidrs.contains(block, cidr))
+                && occupied.stream().noneMatch(block -> Ipv4Cidrs.overlaps(block, cidr));
+        return free ? cidr : null;
+    }
+
+    /** The CIDRs of a pool that the filters match, those that give it no space last. */
+    public List<IpamPoolCidr> getIpamPoolCidrs(String region, String ipamPoolId,
+                                               List<Map.Entry<String, List<String>>> filters) {
+        Ec2Service.requireSupportedFilters(filters.stream().map(Map.Entry::getKey).toList(), POOL_CIDR_FILTERS);
+        IpamPool pool = requirePool(region, ipamPoolId);
+        return Stream.of(pool.getProvisionedCidrs(), pool.getFailedCidrs(), pool.getDeprovisionedCidrs())
+                .flatMap(List::stream)
+                .filter(cidr -> filters.stream().allMatch(filter -> Ec2Service.matchesFilterValue(filter.getValue(),
+                        switch (filter.getKey()) {
+                            case "cidr" -> cidr.getCidr();
+                            case "ipam-pool-cidr-id" -> cidr.getIpamPoolCidrId();
+                            default -> cidr.getState();
+                        })))
+                .toList();
     }
 
     // ─── Allocations ────────────────────────────────────────────────────────
@@ -745,7 +916,7 @@ public class Ec2IpamService {
      * {@code get-ipam-subnet-cidr} custom resource retries this call, and without the replay
      * check each retry would burn another distinct CIDR out of the pool.
      */
-    public IpamPoolAllocation allocateIpamPoolCidr(String region, String ipamPoolId,
+    public synchronized IpamPoolAllocation allocateIpamPoolCidr(String region, String ipamPoolId,
                                                    Integer netmaskLength, String cidr,
                                                    String description, String clientToken, List<Tag> tags) {
         OwnedPool ownedPool = requireOwnedPool(region, ipamPoolId);
@@ -772,15 +943,17 @@ public class Ec2IpamService {
                         "CIDR " + cidr + " overlaps an existing allocation in pool " + ipamPoolId + ".", 400);
             }
             chosen = cidr;
-        } else if (netmaskLength != null) {
-            chosen = Ipv4Cidrs.firstFreeBlock(provisioned, occupied, netmaskLength);
+        } else {
+            Integer length = netmaskLength != null ? netmaskLength : pool.getAllocationDefaultNetmaskLength();
+            if (length == null) {
+                throw new AwsException("MissingParameter",
+                        "Either NetmaskLength or Cidr is required.", 400);
+            }
+            chosen = Ipv4Cidrs.firstFreeBlock(provisioned, occupied, length);
             if (chosen == null) {
                 throw new AwsException("InsufficientCidrBlocks",
-                        "Pool " + ipamPoolId + " has no free /" + netmaskLength + " block.", 400);
+                        "Pool " + ipamPoolId + " has no free /" + length + " block.", 400);
             }
-        } else {
-            throw new AwsException("MissingParameter",
-                    "Either NetmaskLength or Cidr is required.", 400);
         }
 
         IpamPoolAllocation allocation = new IpamPoolAllocation();
@@ -799,7 +972,7 @@ public class Ec2IpamService {
         return allocation;
     }
 
-    public boolean releaseIpamPoolAllocation(String region, String ipamPoolId,
+    public synchronized boolean releaseIpamPoolAllocation(String region, String ipamPoolId,
                                              String ipamPoolAllocationId, String cidr) {
         OwnedPool ownedPool = requireOwnedPool(region, ipamPoolId);
         IpamPool pool = ownedPool.pool();

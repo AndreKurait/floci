@@ -71,6 +71,7 @@ class Ec2NetworkAclPrefixListIpamDryRunIntegrationTest {
             "CancelCapacityReservation|CapacityReservationId=" + RESERVATION,
             "CancelCapacityReservation|CapacityReservationId=cr-xyz",
             "ProvisionIpamPoolCidr|IpamPoolId=" + POOL + "&Cidr=10.0.0.0/16",
+            "DeprovisionIpamPoolCidr|IpamPoolId=" + POOL + "&Cidr=10.0.0.0/16",
             "AllocateIpamPoolCidr|IpamPoolId=" + POOL + "&NetmaskLength=24",
             "AllocateIpamPoolCidr|IpamPoolId=ipam-pool-xyz&NetmaskLength=24",
             "ReleaseIpamPoolAllocation|IpamPoolId=" + POOL + "&Cidr=10.0.0.0/24"
