@@ -621,8 +621,9 @@ public class NeptuneService implements Resettable, AccountPurgeable {
 
     private Map<String, Object> clusterMonitors(String id, String name) {
         Map<String, Object> monitors = new HashMap<>();
-        for (String each : List.of(id, id.toLowerCase(Locale.ROOT), name)) {
-            monitors.put(each, clusterLock(resourceIdentity(currentAccount(), currentRegion(), each)));
+        for (String each : List.of(id, name)) {
+            // By the letters the lock goes by, so that two renames take their locks in one order.
+            monitors.put(each.toLowerCase(Locale.ROOT), clusterMutationLock(each));
         }
         return monitors;
     }
@@ -1017,8 +1018,10 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         return NeptuneDbType.fromConfig(config.services().neptune().dbType()).orElse(NeptuneDbType.GREMLIN);
     }
 
+    /** The one lock of a cluster, however a request writes the letters of its identifier. */
     private Object clusterLock(String identity) {
-        return locks.computeIfAbsent(NeptuneResourceType.CLUSTER.prefix() + identity, ignored -> new Object());
+        return locks.computeIfAbsent(NeptuneResourceType.CLUSTER.prefix() + identity.toLowerCase(Locale.ROOT),
+                ignored -> new Object());
     }
 
     private Object instanceLock(String identity) {
@@ -1340,15 +1343,18 @@ public class NeptuneService implements Resettable, AccountPurgeable {
     }
 
     private Object clusterMutationLock(String identifier) {
-        return clusterLock(resourceIdentity(currentAccount(), currentRegion(),
-                identifier.toLowerCase(Locale.ROOT)));
+        return clusterLock(resourceIdentity(currentAccount(), currentRegion(), identifier));
     }
 
     public NeptuneCluster addRoleToDbCluster(String id, String roleArn) {
         if (roleArn == null || roleArn.isBlank()) {
             throw new AwsException("InvalidParameterValue", "RoleArn is required.", 400);
         }
-        return whileNoReset(() -> addRole(id, roleArn));
+        return whileNoReset(() -> {
+            synchronized (clusterMutationLock(id)) {
+                return addRole(id, roleArn);
+            }
+        });
     }
 
     private NeptuneCluster addRole(String id, String roleArn) {
@@ -1364,7 +1370,11 @@ public class NeptuneService implements Resettable, AccountPurgeable {
     }
 
     public NeptuneCluster removeRoleFromDbCluster(String id, String roleArn) {
-        return whileNoReset(() -> removeRole(id, roleArn));
+        return whileNoReset(() -> {
+            synchronized (clusterMutationLock(id)) {
+                return removeRole(id, roleArn);
+            }
+        });
     }
 
     private NeptuneCluster removeRole(String id, String roleArn) {
@@ -1504,7 +1514,11 @@ public class NeptuneService implements Resettable, AccountPurgeable {
 
     public NeptuneInstance modifyDbInstance(String id, String dbInstanceClass, Boolean iamEnabled,
                                             NeptuneInstanceSettings settings) {
-        return whileNoReset(() -> changeDbInstance(id, dbInstanceClass, iamEnabled, settings));
+        return whileNoReset(() -> {
+            synchronized (instanceLock(resourceIdentity(currentAccount(), currentRegion(), id))) {
+                return changeDbInstance(id, dbInstanceClass, iamEnabled, settings);
+            }
+        });
     }
 
     private NeptuneInstance changeDbInstance(String id, String dbInstanceClass, Boolean iamEnabled,
