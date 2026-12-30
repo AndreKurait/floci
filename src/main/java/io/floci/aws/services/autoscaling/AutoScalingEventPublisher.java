@@ -179,8 +179,9 @@ public class AutoScalingEventPublisher {
 
     /**
      * Captures ownership before membership or the group is deleted. EC2 invokes this callback
-     * only after the request succeeded and native teardown established that the container is gone;
-     * {@code onceEnded}, unless it is null, is told of each such instance once its event is queued.
+     * only for an instance the request ends, also when it then fails, and once native teardown
+     * established that the container is gone; {@code onceEnded}, unless it is null, is told of each
+     * such instance once its event is queued.
      */
     Termination termination(AutoScalingGroup group, List<String> instanceIds,
                             BiConsumer<Instance, ScalingActivity> onceEnded) {
