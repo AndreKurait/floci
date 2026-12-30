@@ -446,6 +446,13 @@ keeps its failed resources. Both properties are create-only on the resource, as 
 `CodeSha256` are, so a change to one of them replaces the version when the function has changed since
 it was published, and fails the update when it has not.
 
+### Invocation and log type
+
+`Invoke` and `InvokeWithResponseStream` refuse an `X-Amz-Invocation-Type` other than `Event`, `RequestResponse`
+or `DryRun`, and an `X-Amz-Log-Type` other than `None` or `Tail`, with `ValidationException`. The values are
+case-sensitive. `Invoke` checks them before the size of the payload, together with the `Qualifier`, and lists
+every one that breaks its rule in one answer.
+
 ### Invoke payload
 
 `Invoke` and `InvokeWithResponseStream` refuse a payload that is not JSON with
@@ -1013,6 +1020,12 @@ agent does with the function's credentials:
 
 Under enforcement, attaching an AWS-managed layer is decided as `lambda:GetLayerVersion` on its layer version, which
 the layer grants to any principal, as a public layer's policy does.
+
+`CreateAlias` and `UpdateAlias` join two versions with `AdditionalVersionWeights` only where
+[AWS does](https://docs.aws.amazon.com/lambda/latest/dg/configuring-alias-routing.html): both are published and
+have the same execution role and the same dead-letter queue, or none. Any other pair is refused with
+`InvalidParameterValueException`, and a version that does not exist with `ResourceNotFoundException`. An alias that
+already joins such a pair keeps it until its versions or weights change.
 
 Lambda [never reuses a version number](https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html),
 and neither does Floci. A function deleted and created again under the same name goes on with the

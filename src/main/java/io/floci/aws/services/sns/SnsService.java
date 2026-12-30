@@ -3394,7 +3394,12 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
      * ordinary key named {@code $or} and is matched as one.
      */
     private static boolean isOrOperator(String key, JsonNode value) {
-        if (!"$or".equals(key) || value == null || !value.isArray() || value.size() < 2) {
+        return holdsOrClauses(key, value) && value.size() > 1;
+    }
+
+    /** Whether {@code value} is what {@link #isOrOperator} asks for, however few objects it holds. */
+    static boolean holdsOrClauses(String key, JsonNode value) {
+        if (!"$or".equals(key) || value == null || !value.isArray() || value.isEmpty()) {
             return false;
         }
         for (JsonNode clause : value) {
@@ -3409,6 +3414,11 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             }
         }
         return true;
+    }
+
+    /** The match types of event-ruler, which also has {@code exactly}; SNS's guide does not name that one. */
+    static boolean isMatchType(String name) {
+        return "exactly".equals(name) || !"$or".equals(name) && RESERVED_POLICY_KEYWORDS.contains(name);
     }
 
     /**

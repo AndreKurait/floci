@@ -63,6 +63,7 @@ class VpcRoutingRetirementTest {
 
     @Test
     void failedInterfaceLookupInvalidatesRetainedPolicyAfterGuard() throws Exception {
+        manager.others = repeat -> { }; // the test looks at what the failed pass leaves
         Object endpoint = installEndpoint("eni");
         Field applied = endpoint.getClass().getDeclaredField("applied");
         applied.setAccessible(true);
@@ -85,6 +86,7 @@ class VpcRoutingRetirementTest {
 
     @Test
     void queuedReconciliationCannotRecreateWorkersDuringTeardown() throws Exception {
+        manager.others = repeat -> { }; // the test looks at what the failed pass leaves
         installEndpoint();
         IllegalStateException topologyRead = new IllegalStateException("Reconciliation reached native topology");
         when(ec2.describeRouteTables(REGION, List.of(), Map.of())).thenThrow(topologyRead);

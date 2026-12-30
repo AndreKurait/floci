@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs;
 
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -11,6 +12,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.cloudwatch.logs.model.AccountPolicy;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
+import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -244,9 +246,33 @@ public class CloudWatchLogsCrossAccountService {
         return new AwsException("ResourceNotFoundException", "The specified destination does not exist.", 400);
     }
 
+    /**
+     * A new access policy grants to accounts, by their IDs or root ARNs, or to everybody under a condition, as to an
+     * organization. One stored before stays as it is.
+     */
+    public void requireAccountGrants(String accessPolicy) {
+        JsonNode policy = parseJson(accessPolicy, "accessPolicy", DESTINATION_POLICY_MAX_BYTES, true);
+        for (JsonNode statement : PolicyDocument.statementsOf(policy)) {
+            JsonNode principal = statement.path("Principal");
+            if ("Allow".equals(statement.path("Effect").stringValue(null)) && PolicyDocument.namesEveryone(principal)
+                    && statement.path("Condition").isEmpty()) {
+                throw invalid("Error occurred while parsing accessPolicy. Please check if the accessPolicy has been "
+                        + "constructed correctly using IAM grammar.");
+            }
+            JsonNode named = principal.isObject() ? principal.path("AWS") : principal;
+            for (JsonNode value : named.isArray() ? named : List.of(named)) {
+                String name = value.stringValue(null);
+                if (AwsArnUtils.isArn(name) && !AwsArnShapes.isAccountRoot(name)) {
+                    throw invalid("Principal section of policy contains ARN instead of account ID: " + name);
+                }
+            }
+        }
+    }
+
     public synchronized void putDestinationPolicy(String destinationName, String accessPolicy, String region) {
         validateDestinationName(destinationName);
         requireJsonObject(accessPolicy, "accessPolicy", DESTINATION_POLICY_MAX_BYTES);
+        requireAccountGrants(accessPolicy);
         String key = destinationKey(region, destinationName);
         LogDestination destination = destinations.get(key).map(CloudWatchLogsCrossAccountService::copyDestination)
                 .orElseThrow(() -> invalid("The specified destination does not exist."));

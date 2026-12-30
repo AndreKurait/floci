@@ -47,11 +47,20 @@ final class CopyEtlLoader {
                               S3Service s3, IamService iam, RedshiftRoleCaller caller,
                               char status, IntConsumer onStatusChange, Consumer<CopyLoadError> errorSink,
                               RedshiftParquetWriter parquetWriter) throws IOException {
+        return runSimple(client, socket, spec, s3, iam, caller, status, onStatusChange, errorSink, parquetWriter, null);
+    }
+
+    static boolean runSimple(Socket client, Socket socket, CopyStatementParser.S3Statement spec,
+                              S3Service s3, IamService iam, RedshiftRoleCaller caller,
+                              char status, IntConsumer onStatusChange, Consumer<CopyLoadError> errorSink,
+                              RedshiftParquetWriter parquetWriter, CopyJobRunner.JobOwners jobOwners)
+            throws IOException {
         CopyBackendSession backend = new CopyBackendSession(socket, response -> {
             client.getOutputStream().write(response.toPacketBytes());
             client.getOutputStream().flush();
         });
         backend.loadErrorSink(errorSink);
+        backend.jobOwners(jobOwners);
         long accepted = 0;
         S3TransferException failure = null;
         try {

@@ -154,6 +154,38 @@ class StsSessionPoliciesTest {
                 Arguments.of(ALLOW.replace("Allow", "Allow\u00e9"), "Invalid effect: Allow\u00e9"));
     }
 
+    /**
+     * An inline session policy's resources are not completed: AWS's evaluation suite records the refusal for
+     * AssumeRoleWithWebIdentity and GetFederationToken, and IAM's guide gives it for the three operations.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\"Resource\":\"arn:aws:ssm:*\" | arn:aws:ssm:*",
+            "\"NotResource\":\"arn:aws:sqs\" | arn:aws:sqs",
+            "\"Resource\":[\"*\",\"arn:aws:sqs:us-east-1:111122223333\",\"orders\"] | "
+                    + "arn:aws:sqs:us-east-1:111122223333, orders"})
+    void anInlinePolicyWithAnIncompleteArnIsRefused(String resource, String invalid) {
+        String document = "{\"Statement\":{\"Effect\":\"Deny\",\"Action\":\"*\"," + resource + "}}";
+        params.putSingle("Policy", document);
+
+        assertRefused("The following resources are invalid. They must be either '*' or an arn pattern: " + invalid,
+                this::resolve);
+        assertRefused("The following resources are invalid : " + invalid,
+                () -> StsSessionPolicies.checkFederatedInline(document));
+        when(iam.sessionPolicyDocument(ROLE, ARN)).thenReturn(Optional.of(document));
+        params.remove("Policy");
+        params.putSingle("PolicyArns.member.1.arn", ARN);
+        assertEquals(List.of(ARN), resolve().managedArns());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws:s3:::bucket/*", "arn:aws:iam::*:user/${aws:username}", "arn:*:*:*:*:*"})
+    void aWholeArnIsAResourceOfAnInlinePolicy(String resource) {
+        params.putSingle("Policy", ALLOW.replace("\"*\"", "\"" + resource + "\""));
+
+        assertDoesNotThrow(this::resolve);
+    }
+
     /** GetFederationToken answers a policy that ends too early with a sentence of its own, and the others alike. */
     @Test
     void aFederatedUsersPolicyThatEndsEarlyHasASentenceOfItsOwn() {

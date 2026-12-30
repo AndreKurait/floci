@@ -2,6 +2,7 @@ package io.floci.aws.services.ecs.container;
 
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
+import io.floci.aws.services.ecs.model.LaunchType;
 import org.jboss.logging.Logger;
 
 import java.math.BigDecimal;
@@ -13,7 +14,9 @@ import java.util.Set;
  * A container definition's {@code ulimits}, applied to the container it launches as ECS documents
  * them: each entry is a {@code --ulimit name=soft:hard}, which overrides the daemon's default for
  * that resource, {@code -1} meaning unlimited. Limits the definition does not name keep the
- * daemon's defaults.
+ * daemon's defaults, but for {@code nofile} on Fargate, where "the default {@code nofile} soft limit is 65535
+ * and hard limit is 65535"
+ * (https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html).
  *
  * <p>RegisterTaskDefinition keeps {@code ulimits} among the definition's unparsed members, which
  * is where they are read from. An entry Docker would refuse, with a name the Ulimit reference does
@@ -31,12 +34,17 @@ public final class EcsUlimits {
 
     private static final long UNLIMITED = -1L;
 
+    private static final String OPEN_FILES = "nofile";
+
+    private static final long FARGATE_OPEN_FILES = 65_535L;
+
     private EcsUlimits() {
     }
 
-    public static void apply(ContainerBuilder.Builder spec, ContainerDefinition def) {
+    public static void apply(ContainerBuilder.Builder spec, ContainerDefinition def, LaunchType launchType) {
         Object ulimits = def.getUnparsed() == null ? null : def.getUnparsed().get("ulimits");
         List<Map<?, ?>> entries = EcsLinuxParameters.entries(ulimits);
+        boolean limitsOpenFiles = false;
         for (int i = 0; i < entries.size(); i++) {
             Map<?, ?> ulimit = entries.get(i);
             Long soft = limit(ulimit.get("softLimit"));
@@ -52,7 +60,11 @@ public final class EcsUlimits {
                         i, name, def.getName());
             } else {
                 spec.withUlimit(name, soft, hard);
+                limitsOpenFiles |= OPEN_FILES.equals(name);
             }
+        }
+        if (launchType == LaunchType.FARGATE && !limitsOpenFiles) {
+            spec.withUlimit(OPEN_FILES, FARGATE_OPEN_FILES, FARGATE_OPEN_FILES);
         }
     }
 

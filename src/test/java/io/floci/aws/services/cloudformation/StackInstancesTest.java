@@ -4,6 +4,7 @@ import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackOperation;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.Tag;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -83,6 +84,23 @@ class StackInstancesTest {
         assertFalse(holds());
         instance.setLaunchTime(null);
         assertFalse(holds());
+    }
+
+    @Test
+    void aStartDuringTheOperationMakesNoInstanceItsOwn() {
+        resource("Box", "AWS::EC2::Instance", null);
+        stack.getOperations().add(StackOperation.begin("UPDATE_STACK", START.plusSeconds(60)));
+        InstanceNetworkInterface primary = new InstanceNetworkInterface();
+        primary.setAttachTime("2026-01-01T00:00:00.000Z");
+        InstanceNetworkInterface later = new InstanceNetworkInterface();
+        later.setAttachTime("2026-01-01T00:01:30.000Z");
+        instance.setNetworkInterfaces(List.of(later, primary));
+
+        instance.setLaunchTime(START.plusSeconds(120));
+        assertFalse(holds());
+
+        primary.setAttachTime("2026-01-01T00:01:10.000Z");
+        assertTrue(holds(), "one the operation launched and started again");
     }
 
     @ParameterizedTest
