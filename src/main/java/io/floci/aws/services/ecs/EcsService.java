@@ -1993,13 +1993,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return STATUS_ACTIVE.equals(status) == hasActiveRevision;
     }
 
-    /**
-     * Deregisters one revision. An ARN has to carry its revision, as AWS requires: one without it names no
-     * revision here, rather than the family's latest one.
-     */
+    /** Marks a revision {@code INACTIVE}. The reference has to name it: a family alone does not mean its latest. */
     public TaskDefinition deregisterTaskDefinition(String taskDefinitionRef, String region) {
-        if (AwsArnUtils.looksLikeArn(taskDefinitionRef) && !namesARevision(taskDefinitionRef)) {
-            throw new AwsException("ClientException", "Unable to describe task definition: " + taskDefinitionRef, 400);
+        if (!namesARevision(taskDefinitionRef)) {
+            throw new AwsException("InvalidParameterException", "Revision is missing", 400);
         }
         TaskDefinition td = resolveTaskDefinitionOrThrow(taskDefinitionRef, region);
         td.setStatus(STATUS_INACTIVE);

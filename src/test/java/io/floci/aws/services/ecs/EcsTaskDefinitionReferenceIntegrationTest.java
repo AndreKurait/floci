@@ -14,11 +14,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * A task definition reference with no revision, a family alone or an ARN without its revision, names the latest
- * {@code ACTIVE} revision of the family.
+ * {@code ACTIVE} revision of the family. DeregisterTaskDefinition takes none: "You must specify a revision".
  */
 @QuarkusTest
 class EcsTaskDefinitionReferenceIntegrationTest {
@@ -66,6 +67,18 @@ class EcsTaskDefinitionReferenceIntegrationTest {
             assertEquals("ACTIVE", described.statusAsString(), reference);
         }
         assertEquals("INACTIVE", client.describeTaskDefinition(request -> request.taskDefinition(revisions.get(1)))
+                .taskDefinition().statusAsString());
+    }
+
+    /** Answered as AWS's evaluation suite records it in wire/ecs/task-definition-list-sort-and-status-partition.json. */
+    @Test
+    void deregisterRefusesAReferenceWithoutARevision() {
+        for (String reference : List.of(family, revisionless(revisions.getFirst()))) {
+            assertAwsError("InvalidParameterException", 400, "Revision is missing",
+                    () -> client.deregisterTaskDefinition(request -> request.taskDefinition(reference)));
+        }
+
+        assertEquals("ACTIVE", client.describeTaskDefinition(request -> request.taskDefinition(revisions.getFirst()))
                 .taskDefinition().statusAsString());
     }
 
