@@ -5,7 +5,10 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 
 /** Exact code, message and status of the not-found, already-exists and invalid-state refusals. */
@@ -177,5 +180,34 @@ class EventBridgeErrorMessagesIntegrationTest {
         refused("ListRuleNamesByTarget", "{\"TargetArn\":\"arn:aws:sqs:us-east-1:000000000000:q\","
                 + "\"EventBusName\":\"emsg-lrnbt-bus\"}", "ResourceNotFoundException",
                 "Event bus emsg-lrnbt-bus does not exist.");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"Input\":\"{}\",\"InputPath\":\"$.detail\"",
+            "\"Input\":\"{}\",\"InputTransformer\":{\"InputTemplate\":\"{}\"}",
+            "\"InputPath\":\"$.detail\",\"InputTransformer\":{\"InputTemplate\":\"{}\"}"})
+    void aTargetWithMoreThanOneInputIsRefusedAndNoTargetStored(String inputs) {
+        ok("PutRule", "{\"Name\":\"emsg-inputs\",\"EventPattern\":\"{\\\"source\\\":[\\\"emsg\\\"]}\"}");
+
+        refused("PutTargets", "{\"Rule\":\"emsg-inputs\",\"Targets\":["
+                + "{\"Id\":\"good\",\"Arn\":\"arn:aws:sqs:us-east-1:000000000000:q\"},"
+                + "{\"Id\":\"T0\",\"Arn\":\"arn:aws:sqs:us-east-1:000000000000:q\"," + inputs + "}]}",
+                "ValidationException",
+                "Only one of Input, InputPath, or InputTransformer must be provided for target T0.");
+
+        call("ListTargetsByRule", "{\"Rule\":\"emsg-inputs\"}").statusCode(200).body("Targets", empty());
+    }
+
+    @Test
+    void aTargetWhoseInputIsNotJsonIsRefusedAndNoTargetStored() {
+        ok("PutRule", "{\"Name\":\"emsg-text\",\"EventPattern\":\"{\\\"source\\\":[\\\"emsg\\\"]}\"}");
+
+        refused("PutTargets", "{\"Rule\":\"emsg-text\",\"Targets\":["
+                + "{\"Id\":\"T0\",\"Arn\":\"arn:aws:sqs:us-east-1:000000000000:q\",\"Input\":\"order placed\"}]}",
+                "ValidationException", "JSON syntax error in input for target T0: "
+                        + "[Source: (String)\"order placed\"; line: 1, column: 1]");
+
+        call("ListTargetsByRule", "{\"Rule\":\"emsg-text\"}").statusCode(200).body("Targets", empty());
     }
 }

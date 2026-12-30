@@ -1,6 +1,7 @@
 package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.core.common.AwsException;
+import tools.jackson.core.TokenStreamLocation;
 
 /**
  * The client errors EventBridge words one way for every operation that runs into the same
@@ -97,6 +98,15 @@ final class EventBridgeErrors {
     static AwsException replaySourceArchiveNotFound(String archive) {
         return validation("Parameter EventSourceArn is not valid. Reason: Archive " + archive
                 + " does not exist.");
+    }
+
+    static AwsException moreThanOneInput(String targetId) {
+        return validation("Only one of Input, InputPath, or InputTransformer must be provided for target " + targetId
+                + ".");
+    }
+
+    static AwsException inputNotJson(String targetId, TokenStreamLocation place) {
+        return validation("JSON syntax error in input for target " + targetId + ": " + place);
     }
 
     private static AwsException managed(String message) {

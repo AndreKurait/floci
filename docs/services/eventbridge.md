@@ -180,6 +180,15 @@ identify an SQS queue with a region. Both require a published AWS partition and 
 12-digit account ID. Queue names are limited to 80 characters, including a FIFO
 suffix when present. These checks do not verify resource existence or permissions.
 
+`PutTargets` also refuses these with a `ValidationException`, and stores no target of the request:
+
+- an `Arn` of more than 1,600 characters, an `Input` of more than 8,192, an `InputPath` of more than 256 and a
+  `MessageGroupId` of more than 100
+- an `InputTransformer` with more than 100 paths, a name other than 1 to 256 letters, digits, `_` and `-`, a path of
+  more than 256 characters, or a template that is missing, empty or longer than 8,192 characters
+- a target with more than one of `Input`, `InputPath` and `InputTransformer`
+- an `Input` that is not JSON: text needs its quotes, `"order placed"`
+
 ## Default Event Bus
 
 EventBridge includes a default event bus (`default`) that accepts events from AWS services. Custom buses are for your own application events.
