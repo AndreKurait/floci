@@ -1067,7 +1067,7 @@ class S3AccessPointIntegrationTest {
 
     private static ValidatableResponse postThrough(String target, String policyBucket) {
         String policy = "{\"expiration\":\"" + Instant.now().plusSeconds(600) + "\",\"conditions\":[{\"bucket\":\""
-                + policyBucket + "\"}]}";
+                + policyBucket + "\"},{\"key\":\"posted.txt\"}]}";
         return given()
                 .multiPart("key", "posted.txt")
                 .multiPart("policy", Base64.getEncoder().encodeToString(policy.getBytes(StandardCharsets.UTF_8)))
