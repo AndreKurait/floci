@@ -51,7 +51,7 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
     }
 
     @Override
-    public Map<String, Set<String>> listAttributes() {
+    public Map<String, Set<String>> commaListAttributes() {
         return Map.of(INTERFACE, Set.of("SecondaryPrivateIpAddresses"));
     }
 

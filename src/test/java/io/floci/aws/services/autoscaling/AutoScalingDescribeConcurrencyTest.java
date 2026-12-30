@@ -67,7 +67,8 @@ class AutoScalingDescribeConcurrencyTest {
         AtomicReference<Response> response = new AtomicReference<>();
         AtomicReference<Throwable> failure = new AtomicReference<>();
         AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
-                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class));
+                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
+                mock(PredictiveScalingForecasts.class));
         MultivaluedHashMap<String, String> parameters = new MultivaluedHashMap<>();
         parameters.add("AutoScalingGroupNames.member.1", "concurrent-description");
         Thread reader = Thread.ofPlatform().name("asg-description-reader").unstarted(() -> {

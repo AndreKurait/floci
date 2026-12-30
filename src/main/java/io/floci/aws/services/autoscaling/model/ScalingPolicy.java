@@ -2,19 +2,36 @@ package io.floci.aws.services.autoscaling.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class ScalingPolicy {
 
+    private static final String QUERIES = "MetricDataQueries";
+    /** An earlier Floci kept a Period for a predictive metric too, which the API has none of. */
+    private static final ObjectReader SAVED_CONFIGURATION = JacksonConfig.jsonMapper()
+            .readerFor(PredictiveScalingConfiguration.class)
+            .without(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+
     private String policyName;
     private String policyArn;
     private String autoScalingGroupName;
-    private String policyType;          // SimpleScaling | StepScaling | TargetTrackingScaling
+    private String policyType;          // SimpleScaling | StepScaling | TargetTrackingScaling | PredictiveScaling
     private String adjustmentType;      // ChangeInCapacity | ExactCapacity | PercentChangeInCapacity
     // Left out when null, as an earlier Floci reads them as numbers.
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -29,6 +46,8 @@ public class ScalingPolicy {
     private Integer estimatedInstanceWarmup;
     private TargetTrackingConfiguration targetTrackingConfiguration;
     private PredictiveScalingConfiguration predictiveScalingConfiguration;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Instant predictiveSince;
     private String region;
 
     public ScalingPolicy() {}
@@ -78,6 +97,46 @@ public class ScalingPolicy {
         this.predictiveScalingConfiguration = v;
     }
 
+    /** Reads the configuration under the member names of the API, or as an earlier Floci saved it under its own. */
+    @JsonSetter("predictiveScalingConfiguration")
+    private void readPredictiveScalingConfiguration(JsonNode saved) {
+        this.predictiveScalingConfiguration = saved == null || saved.isNull() ? null
+                : SAVED_CONFIGURATION.readValue(asInTheApi(saved));
+    }
+
+    /**
+     * An earlier Floci saved each member with a small first letter, an empty list for one left out, and the queries of
+     * a customized metric in a list of their own, {@code customizedLoadMetricDataQueries}.
+     */
+    private static JsonNode asInTheApi(JsonNode saved) {
+        if (saved.isArray()) {
+            ArrayNode list = JsonNodeFactory.instance.arrayNode();
+            saved.forEach(item -> list.add(asInTheApi(item)));
+            return list;
+        }
+        if (!saved.isObject()) {
+            return saved;
+        }
+        ObjectNode named = JsonNodeFactory.instance.objectNode();
+        saved.properties().forEach(member -> {
+            String name = member.getKey().substring(0, 1).toUpperCase(Locale.ROOT) + member.getKey().substring(1);
+            JsonNode value = asInTheApi(member.getValue());
+            if (value.isArray() && value.isEmpty()) {
+                return;
+            }
+            if (name.startsWith("Customized") && name.endsWith(QUERIES)) {
+                named.putObject(name.replace(QUERIES, "MetricSpecification")).set(QUERIES, value);
+            } else {
+                named.set(name, value);
+            }
+        });
+        return named;
+    }
+
+    /** When the policy became a predictive one, null when an earlier Floci saved it. No forecast is of an hour before. */
+    public Instant getPredictiveSince() { return predictiveSince; }
+    public void setPredictiveSince(Instant v) { this.predictiveSince = v; }
+
     public String getRegion() { return region; }
     public void setRegion(String v) { this.region = v; }
 
@@ -93,93 +152,6 @@ public class ScalingPolicy {
                         String metricAggregationType, Boolean enabled) {
 
         public static final Steps NONE = new Steps(List.of(), null, null, null);
-    }
-
-    /**
-     * The PredictiveScaling policy's settings. They are stored and described as given: Floci runs no
-     * forecast, so Mode and the buffers only have to read back.
-     */
-    @RegisterForReflection
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class PredictiveScalingConfiguration {
-        private List<PredictiveScalingMetricSpecification> metricSpecifications = new ArrayList<>();
-        private String mode;
-        private Integer schedulingBufferTime;
-        private String maxCapacityBreachBehavior;
-        private Integer maxCapacityBuffer;
-
-        public PredictiveScalingConfiguration() {}
-
-        public List<PredictiveScalingMetricSpecification> getMetricSpecifications() { return metricSpecifications; }
-        public void setMetricSpecifications(List<PredictiveScalingMetricSpecification> v) {
-            this.metricSpecifications = v;
-        }
-        public String getMode() { return mode; }
-        public void setMode(String v) { this.mode = v; }
-        public Integer getSchedulingBufferTime() { return schedulingBufferTime; }
-        public void setSchedulingBufferTime(Integer v) { this.schedulingBufferTime = v; }
-        public String getMaxCapacityBreachBehavior() { return maxCapacityBreachBehavior; }
-        public void setMaxCapacityBreachBehavior(String v) { this.maxCapacityBreachBehavior = v; }
-        public Integer getMaxCapacityBuffer() { return maxCapacityBuffer; }
-        public void setMaxCapacityBuffer(Integer v) { this.maxCapacityBuffer = v; }
-    }
-
-    /**
-     * One entry of PredictiveScalingConfiguration.MetricSpecifications: a target value with either the
-     * predefined metric pair, or the scaling and load metrics named separately, each predefined or as
-     * a list of metric data queries.
-     */
-    @RegisterForReflection
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class PredictiveScalingMetricSpecification {
-        private Double targetValue;
-        private PredefinedMetricSpecification predefinedMetricPairSpecification;
-        private PredefinedMetricSpecification predefinedScalingMetricSpecification;
-        private PredefinedMetricSpecification predefinedLoadMetricSpecification;
-        private List<TargetTrackingMetricDataQuery> customizedScalingMetricDataQueries = new ArrayList<>();
-        private List<TargetTrackingMetricDataQuery> customizedLoadMetricDataQueries = new ArrayList<>();
-        private List<TargetTrackingMetricDataQuery> customizedCapacityMetricDataQueries = new ArrayList<>();
-
-        public PredictiveScalingMetricSpecification() {}
-
-        public Double getTargetValue() { return targetValue; }
-        public void setTargetValue(Double v) { this.targetValue = v; }
-        public PredefinedMetricSpecification getPredefinedMetricPairSpecification() {
-            return predefinedMetricPairSpecification;
-        }
-        public void setPredefinedMetricPairSpecification(PredefinedMetricSpecification v) {
-            this.predefinedMetricPairSpecification = v;
-        }
-        public PredefinedMetricSpecification getPredefinedScalingMetricSpecification() {
-            return predefinedScalingMetricSpecification;
-        }
-        public void setPredefinedScalingMetricSpecification(PredefinedMetricSpecification v) {
-            this.predefinedScalingMetricSpecification = v;
-        }
-        public PredefinedMetricSpecification getPredefinedLoadMetricSpecification() {
-            return predefinedLoadMetricSpecification;
-        }
-        public void setPredefinedLoadMetricSpecification(PredefinedMetricSpecification v) {
-            this.predefinedLoadMetricSpecification = v;
-        }
-        public List<TargetTrackingMetricDataQuery> getCustomizedScalingMetricDataQueries() {
-            return customizedScalingMetricDataQueries;
-        }
-        public void setCustomizedScalingMetricDataQueries(List<TargetTrackingMetricDataQuery> v) {
-            this.customizedScalingMetricDataQueries = v;
-        }
-        public List<TargetTrackingMetricDataQuery> getCustomizedLoadMetricDataQueries() {
-            return customizedLoadMetricDataQueries;
-        }
-        public void setCustomizedLoadMetricDataQueries(List<TargetTrackingMetricDataQuery> v) {
-            this.customizedLoadMetricDataQueries = v;
-        }
-        public List<TargetTrackingMetricDataQuery> getCustomizedCapacityMetricDataQueries() {
-            return customizedCapacityMetricDataQueries;
-        }
-        public void setCustomizedCapacityMetricDataQueries(List<TargetTrackingMetricDataQuery> v) {
-            this.customizedCapacityMetricDataQueries = v;
-        }
     }
 
     @RegisterForReflection

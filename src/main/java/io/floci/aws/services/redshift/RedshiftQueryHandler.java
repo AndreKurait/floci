@@ -253,7 +253,7 @@ public class RedshiftQueryHandler {
             RestoredSnapshot named = resolveSnapshot(snapshotIdentifier, snapshotClusterIdentifier,
                     params.getFirst("SnapshotArn"), authorizationHeader);
             if (named.owner() != null) {
-                throw new AwsException("ClusterSnapshotNotFound", "Snapshot " + named.name() + " not found", 404);
+                throw new AwsException("ClusterSnapshotNotFound", "Snapshot " + named.name() + " not found.", 404);
             }
             String accountId = requireParam(params, "AccountWithRestoreAccess");
             Snapshot snapshot = authorize
