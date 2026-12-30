@@ -82,7 +82,7 @@ final class SqsQueueAttributes {
      * Refuses the values AWS refuses for a FIFO queue's throughput, for the encryption with a key of SQS's own and for
      * the time a data key is used.
      *
-     * @param stored what the queue has, empty for one that is created
+     * @param stored what the queue has, empty for one that is created, null where the caller compares the two itself
      */
     static void checkValues(Map<String, String> attributes, Map<String, String> stored) {
         if (attributes == null) {
@@ -91,7 +91,8 @@ final class SqsQueueAttributes {
         checkOneOf(attributes, DEDUPLICATION_SCOPE, Set.of(MESSAGE_GROUP, "queue"), " Reason: not a supported value.");
         checkOneOf(attributes, FIFO_THROUGHPUT_LIMIT, Set.of("perQueue", PER_MESSAGE_GROUP_ID),
                 " Reason: not a supported value.");
-        if ((attributes.containsKey(DEDUPLICATION_SCOPE) || attributes.containsKey(FIFO_THROUGHPUT_LIMIT))
+        if (stored != null
+                && (attributes.containsKey(DEDUPLICATION_SCOPE) || attributes.containsKey(FIFO_THROUGHPUT_LIMIT))
                 && PER_MESSAGE_GROUP_ID.equals(after(attributes, stored, FIFO_THROUGHPUT_LIMIT))
                 && !MESSAGE_GROUP.equals(after(attributes, stored, DEDUPLICATION_SCOPE))) {
             throw invalid(FIFO_THROUGHPUT_LIMIT, " Reason: To set FifoThroughputLimit to perMessageGroupId, the "
