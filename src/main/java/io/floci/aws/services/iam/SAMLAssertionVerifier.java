@@ -32,7 +32,6 @@ import java.util.stream.Stream;
 final class SAMLAssertionVerifier {
     private static final String SAML = "urn:oasis:names:tc:SAML:2.0:assertion";
     private static final String DS = "http://www.w3.org/2000/09/xmldsig#";
-    private static final String AUDIENCE = "urn:amazon:webservices";
     private static final Pattern TEMPLATE_PLACEHOLDER = Pattern.compile("\\{(region|id)}");
     /** The shape of IAM's {@code SAMLProviderUUID} ({@code privateKeyIdType} in the IAM model). */
     private static final String SAML_PROVIDER_ID = "[A-Z0-9]{22,64}";
@@ -154,8 +153,7 @@ final class SAMLAssertionVerifier {
             if (notOnOrAfter == null || !now.isBefore(notOnOrAfter)) {
                 throw invalid("assertion expiry");
             }
-            Element restriction = child(conditions, SAML, "AudienceRestriction");
-            if (restriction == null || !hasText(restriction, SAML, "Audience", AUDIENCE)) {
+            if (!restrictedToAws(provider, conditions)) {
                 throw invalid("audience");
             }
 
@@ -358,15 +356,6 @@ final class SAMLAssertionVerifier {
         return e == null ? null : e.getTextContent().trim();
     }
 
-    private static boolean hasText(Node parent, String namespace, String local, String expected) {
-        for (Element element : children(parent, namespace, local)) {
-            if (expected.equals(element.getTextContent().trim())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private static Instant instant(String text) {
         if (text == null || text.isBlank()) {
             return null;
@@ -401,6 +390,31 @@ final class SAMLAssertionVerifier {
         String awsMessage() {
             return awsMessage;
         }
+    }
+
+    /**
+     * Whether {@code conditions} restrict the assertion to AWS. SAML 2.0 core (2.5.1.4) reads the audiences of one
+     * restriction as alternatives and evaluates each restriction "independently", so every one has to name AWS.
+     */
+    private static boolean restrictedToAws(SAMLProvider provider, Element conditions) {
+        List<Element> restrictions = children(conditions, SAML, "AudienceRestriction");
+        return !restrictions.isEmpty() && restrictions.stream().allMatch(restriction ->
+                children(restriction, SAML, "Audience").stream()
+                        .anyMatch(audience -> acceptsAudience(provider, audience.getTextContent().trim())));
+    }
+
+    /**
+     * Whether {@code audience} is AWS in the provider's partition: the entity ID of the metadata AWS publishes there,
+     * or the sign-in URL without a Region, which AWS's evaluation suite names as the audience. A Region's sign-in URL
+     * is a recipient alone, as neither names it. Where a partition publishes no metadata (the ISO ones) the commercial
+     * entity ID is kept, as {@link #acceptsRecipient} keeps the commercial URL.
+     */
+    // Package-private for unit testing.
+    static boolean acceptsAudience(SAMLProvider provider, String audience) {
+        String partition = AwsArnUtils.parse(provider.getArn()).partition();
+        return AwsRegionFacts.samlEntityId(partition).or(() -> AwsRegionFacts.samlEntityId("aws"))
+                .map(audience::equals).orElse(false)
+                || AwsRegionFacts.samlSignOnUrl(partition).map(audience::equals).orElse(false);
     }
 
     /**

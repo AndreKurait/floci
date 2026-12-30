@@ -168,8 +168,55 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     @Test
     void wrongAudienceIsRejected() {
         String role = createRole(true);
-        assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), "wrong-audience", ISSUER, true), PROVIDER)
-                .statusCode(400).body(containsString("InvalidIdentityToken"));
+        for (String audience : List.of("wrong-audience", "https://us-east-1.signin.aws.amazon.com/saml",
+                "urn:amazon:webservices:govcloud")) {
+            assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), audience, ISSUER, true), PROVIDER)
+                    .statusCode(400).body("ErrorResponse.Error.Code", equalTo("InvalidIdentityToken"));
+        }
+    }
+
+    /** AWS's evaluation suite sets the assertion's audience to the sign-in URL, and AWS takes it. */
+    @Test
+    void theSignInUrlIsAnAudienceOfAws() {
+        String role = createRole(true);
+        assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), COMMERCIAL_RECIPIENT, ISSUER, true),
+                PROVIDER).statusCode(200);
+    }
+
+    /**
+     * SAML 2.0 core, 2.5.1.4: "within a given &lt;AudienceRestriction&gt;, the &lt;Audience&gt;s form a disjunction (an
+     * "OR") while multiple &lt;AudienceRestriction&gt;s form a conjunction (an "AND")".
+     */
+    @Test
+    void oneAudienceOfEveryRestrictionIsAws() {
+        String role = createRole(true);
+        assume(role, assertionRestrictedTo(role, List.of(List.of("https://other.example.test", AUDIENCE))), PROVIDER)
+                .statusCode(200);
+        assume(role, assertionRestrictedTo(role, List.of(List.of(AUDIENCE), List.of(COMMERCIAL_RECIPIENT))), PROVIDER)
+                .statusCode(200);
+        for (List<List<String>> restrictions : List.of(List.<List<String>>of(), List.of(List.<String>of()),
+                List.of(List.of(AUDIENCE), List.of("https://other.example.test")))) {
+            assume(role, assertionRestrictedTo(role, restrictions), PROVIDER)
+                    .statusCode(400).body("ErrorResponse.Error.Code", equalTo("InvalidIdentityToken"));
+        }
+    }
+
+    /** A valid signed assertion for {@code role} with one AudienceRestriction for each list, of the audiences it holds. */
+    private static String assertionRestrictedTo(String role, List<List<String>> restrictions) {
+        return assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true, false,
+                factory -> List.of(enveloped(factory)), document -> {
+                    Element conditions = (Element) document.getElementsByTagNameNS(SAML_NS, "Conditions").item(0);
+                    conditions.removeChild(conditions.getFirstChild());
+                    for (List<String> audiences : restrictions) {
+                        Element restriction = document.createElementNS(SAML_NS, "saml:AudienceRestriction");
+                        for (String audience : audiences) {
+                            Element element = document.createElementNS(SAML_NS, "saml:Audience");
+                            element.setTextContent(audience);
+                            restriction.appendChild(element);
+                        }
+                        conditions.appendChild(restriction);
+                    }
+                });
     }
 
     /**
@@ -1158,7 +1205,7 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     private static String assertion(String role, String provider, Instant expiry, String audience,
                                     String issuer, boolean sign, boolean unrelatedConfirmation,
                                     Function<XMLSignatureFactory, List<Transform>> transforms) {
-        return assertion(role, provider, expiry, audience, issuer, sign, unrelatedConfirmation, transforms, null);
+        return assertion(role, provider, expiry, audience, issuer, sign, unrelatedConfirmation, transforms, (String) null);
     }
 
     /** A valid signed assertion for {@code role} that names its session {@code roleSessionName}. */
@@ -1211,6 +1258,14 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                 roleSessionName, principalTags, transitiveTagKeys, otherAttributes, COMMERCIAL_RECIPIENT);
     }
 
+    static String assertion(String role, String provider, Instant expiry, String audience,
+                            String issuer, boolean sign, boolean unrelatedConfirmation,
+                            Function<XMLSignatureFactory, List<Transform>> transforms,
+                            Consumer<Document> customize) {
+        return assertion(role, provider, expiry, audience, issuer, sign, unrelatedConfirmation, transforms,
+                null, Map.of(), List.of(), Map.of(), COMMERCIAL_RECIPIENT, customize);
+    }
+
     /** A valid signed assertion for {@code role} whose bearer confirmation names {@code recipient}. */
     private static String assertionAddressedTo(String role, String provider, String recipient) {
         return assertion(role, provider, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true, false,
@@ -1223,6 +1278,16 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                             String roleSessionName, Map<String, List<String>> principalTags,
                             List<String> transitiveTagKeys, Map<String, List<String>> otherAttributes,
                             String recipient) {
+        return assertion(role, provider, expiry, audience, issuer, sign, unrelatedConfirmation, transforms,
+                roleSessionName, principalTags, transitiveTagKeys, otherAttributes, recipient, document -> { });
+    }
+
+    private static String assertion(String role, String provider, Instant expiry, String audience,
+                                    String issuer, boolean sign, boolean unrelatedConfirmation,
+                                    Function<XMLSignatureFactory, List<Transform>> transforms,
+                                    String roleSessionName, Map<String, List<String>> principalTags,
+                                    List<String> transitiveTagKeys, Map<String, List<String>> otherAttributes,
+                                    String recipient, Consumer<Document> customize) {
         String sessionNameAttribute = roleSessionName == null ? ""
                 : "<saml:Attribute Name=\"https://aws.amazon.com/SAML/Attributes/RoleSessionName\"><saml:AttributeValue>"
                         + roleSessionName + "</saml:AttributeValue></saml:Attribute>";
@@ -1262,6 +1327,7 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                 + tagAttributes + "</saml:AttributeStatement></saml:Assertion>";
         try {
             Document document = XmlParser.parseDocument(xml);
+            customize.accept(document);
             if (!sign) {
                 return encoded(document);
             }

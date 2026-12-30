@@ -72,6 +72,10 @@ class StsTest {
             "aws-us-gov", "https://signin.amazonaws-us-gov.com/saml",
             "aws-iso", "https://signin.c2shome.ic.gov/saml",
             "aws-iso-b", "https://signin.sc2shome.sgov.gov/saml");
+    private static final Map<String, String> SAML_ENTITY_IDS = Map.of(
+            "aws", "urn:amazon:webservices",
+            "aws-cn", "urn:amazon:webservices:cn-north-1",
+            "aws-us-gov", "urn:amazon:webservices:govcloud");
     private static final String OPEN_TRUST_POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"*\"},\"Action\":\"sts:AssumeRole\"}]}";
 
     @BeforeAll
@@ -453,7 +457,8 @@ class StsTest {
                 + "<saml:SubjectConfirmationData Recipient=\"" + samlSignOnUrl() + "\" NotOnOrAfter=\""
                 + expiry + "\"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore=\""
                 + Instant.now().minusSeconds(30) + "\" NotOnOrAfter=\"" + expiry
-                + "\"><saml:AudienceRestriction><saml:Audience>urn:amazon:webservices</saml:Audience></saml:AudienceRestriction></saml:Conditions>"
+                + "\"><saml:AudienceRestriction><saml:Audience>" + samlEntityId()
+                + "</saml:Audience></saml:AudienceRestriction></saml:Conditions>"
                 + "<saml:AttributeStatement><saml:Attribute Name=\"https://aws.amazon.com/SAML/Attributes/Role\"><saml:AttributeValue>"
                 + roleArn + "," + principalArn + "</saml:AttributeValue></saml:Attribute></saml:AttributeStatement></saml:Assertion>";
         try {
@@ -485,5 +490,9 @@ class StsTest {
             return "https://" + TestFixtures.region().id() + ".signin.amazonaws-eusc.eu/saml";
         }
         return SAML_SIGN_ON_URLS.getOrDefault(TestFixtures.partition(), SAML_SIGN_ON_URLS.get("aws"));
+    }
+
+    private static String samlEntityId() {
+        return SAML_ENTITY_IDS.getOrDefault(TestFixtures.partition(), SAML_ENTITY_IDS.get("aws"));
     }
 }
