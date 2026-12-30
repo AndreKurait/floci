@@ -13,6 +13,7 @@ import io.floci.aws.services.s3.model.NotificationConfiguration;
 import io.floci.aws.services.s3.model.QueueNotification;
 import io.floci.aws.services.s3.model.TopicNotification;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
+import io.floci.aws.services.s3.model.WebsiteRoutingRule;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -29,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -38,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
@@ -191,19 +194,73 @@ class S3CfnProvisionerTest {
     }
 
     @Test
-    void websiteRoutingRulesAreStoredAsTheTemplateGivesThem() {
+    void websiteRoutingRulesAreSetWithTheirConditions() {
         provisionBucket("""
                 {"BucketName":"site","WebsiteConfiguration":{"IndexDocument":"index.html",
-                 "RoutingRules":[{"Condition":{"KeyPrefixEquals":"docs/"},
-                  "RedirectRule":{"HostName":"example.com","ReplaceKeyPrefixWith":"documents/"}}]}}
+                 "RoutingRules":[{
+                  "RoutingRuleCondition":{"KeyPrefixEquals":"docs/","HttpErrorCodeReturnedEquals":"404"},
+                  "RedirectRule":{"HostName":"example.com","Protocol":"https","ReplaceKeyPrefixWith":"",
+                   "HttpRedirectCode":"302"}},
+                  {"RedirectRule":{"ReplaceKeyWith":"moved.html"}}]}}
                 """);
 
         ArgumentCaptor<WebsiteConfiguration> website = ArgumentCaptor.forClass(WebsiteConfiguration.class);
         verify(s3).putBucketWebsite(eq("site"), website.capture());
-        String rules = website.getValue().getRoutingRulesXml();
-        assertEquals("docs/", XmlParser.extractFirst(rules, "KeyPrefixEquals", null));
-        assertEquals("example.com", XmlParser.extractFirst(rules, "HostName", null));
-        assertEquals("documents/", XmlParser.extractFirst(rules, "ReplaceKeyPrefixWith", null));
+        assertEquals(List.of(
+                new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("docs/", 404),
+                        new WebsiteRoutingRule.Redirect("https", "example.com", "", null, 302)),
+                new WebsiteRoutingRule(null,
+                        new WebsiteRoutingRule.Redirect(null, null, null, "moved.html", null))),
+                website.getValue().getRoutingRules());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"RoutingRuleCondition":{"KeyPrefixEquals":"a"}} | InvalidRequest | Model validation failed \
+            (#/WebsiteConfiguration/RoutingRules/0: required key [RedirectRule] not found)
+            {"Condition":{"KeyPrefixEquals":"a"},"RedirectRule":{"HostName":"b"}} | InvalidRequest | Model \
+            validation failed (#/WebsiteConfiguration/RoutingRules/0: extraneous key [Condition] is not permitted)
+            {"RedirectRule":{"HttpRedirectCode":"30x"}} | MalformedXML | The XML you provided was not well-formed or \
+            did not validate against our published schema
+            """)
+    void aRoutingRuleTheSchemaDoesNotAllowIsRefused(String rule, String code, String message) {
+        assertRefused(code, message, () -> provisionBucket("""
+                {"BucketName":"site","WebsiteConfiguration":{"IndexDocument":"index.html","RoutingRules":[%s]}}
+                """.formatted(rule)));
+
+        verify(s3, never()).putBucketWebsite(anyString(), any());
+    }
+
+    /** An earlier version took them for a stack and redirected nothing by them, so the website is as it was served. */
+    @Test
+    void aStackThatGoesBackToRoutingRulesS3DoesNotTakeGetsItsWebsiteWithoutThem() {
+        doThrow(new AwsException("InvalidRequest", "The rules are refused.", 400))
+                .when(s3).putBucketWebsite(eq("b"), argThat(website -> website.getRoutingRules() != null));
+        for (String rule : List.of("{\"Condition\":{},\"RedirectRule\":{\"HostName\":\"b\"}}",
+                "{\"RedirectRule\":{\"HttpRedirectCode\":\"200\"}}")) {
+            JsonNode former = props("""
+                    {"BucketName":"b","WebsiteConfiguration":{"IndexDocument":"index.html","ErrorDocument":"e.html",
+                     "RoutingRules":[%s]}}
+                    """.formatted(rule));
+            StackResource r = resource("Bucket", "AWS::S3::Bucket");
+            r.setPhysicalId("b");
+            clearInvocations(s3);
+
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> provisioner.provision(r, former, websiteUpdate(former, false)));
+            assertEquals("InvalidRequest", refused.getErrorCode());
+            provisioner.provision(r, former, websiteUpdate(former, true));
+
+            verify(s3).putBucketWebsite(eq("b"), argThat(website -> website.getRoutingRules() == null
+                    && "index.html".equals(website.getIndexDocument()) && "e.html".equals(website.getErrorDocument())));
+        }
+    }
+
+    private ProvisionContext websiteUpdate(JsonNode properties, boolean goesBack) {
+        JsonNode prior = props("{\"BucketName\":\"b\"}");
+        return new ProvisionContext(ctx.engine(), REGION, "000000000000", "my-stack", "b", event -> { }, prior,
+                new PropertyChanges(PropertyChanges.between("AWS::S3::Bucket", true, prior, properties).byName(),
+                        false, goesBack));
     }
 
     @Test

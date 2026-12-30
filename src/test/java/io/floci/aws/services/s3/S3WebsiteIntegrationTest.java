@@ -613,7 +613,9 @@ class S3WebsiteIntegrationTest {
             .put("/" + REDIRECT_ALL_BUCKET)
         .then()
             .statusCode(400)
-            .body(containsString("MalformedXML"));
+            .body("Error.Code", equalTo("InvalidArgument"))
+            .body("Error.Message", equalTo("RedirectAllRequestsTo cannot be provided in conjunction with other "
+                    + "Routing Rules."));
     }
 
     @Test
