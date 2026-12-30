@@ -215,7 +215,7 @@ public class EcsJsonHandler {
 
     private Response handleCreateCluster(JsonNode req, String region) {
         CreateClusterRequest request = new CreateClusterRequest();
-        request.setClusterName(req.hasNonNull("clusterName") ? JsonNodes.asText(req.path("clusterName")) : null);
+        request.setClusterName(req.has("clusterName") ? JsonNodes.asText(req.path("clusterName")) : null);
         request.setTags(parseTagMap(req.path("tags")));
         request.setSettings(parseClusterSettings(req.path("settings")));
         request.setConfiguration(parseRawObject(req.path("configuration")));
@@ -375,7 +375,7 @@ public class EcsJsonHandler {
     }
 
     private Response handleListTaskDefinitions(JsonNode req, String region) {
-        String familyPrefix = req.hasNonNull("familyPrefix") ? JsonNodes.asText(req.path("familyPrefix")) : null;
+        String familyPrefix = req.has("familyPrefix") ? JsonNodes.asText(req.path("familyPrefix")) : null;
         String status = parseChoice(req, "status", TASK_DEFINITION_STATUSES);
         String sort = parseChoice(req, "sort", SORT_ORDERS);
         Integer maxResults = req.hasNonNull("maxResults") ? JsonNodes.asInt(req.path("maxResults"), 0) : null;
@@ -395,7 +395,7 @@ public class EcsJsonHandler {
     }
 
     private Response handleListTaskDefinitionFamilies(JsonNode req, String region) {
-        String familyPrefix = req.hasNonNull("familyPrefix") ? JsonNodes.asText(req.path("familyPrefix")) : null;
+        String familyPrefix = req.has("familyPrefix") ? JsonNodes.asText(req.path("familyPrefix")) : null;
         String status = parseChoice(req, "status", FAMILY_STATUSES);
         Integer maxResults = req.hasNonNull("maxResults") ? JsonNodes.asInt(req.path("maxResults"), 0) : null;
         String nextToken = req.hasNonNull("nextToken") ? JsonNodes.asText(req.path("nextToken")) : null;
@@ -531,7 +531,7 @@ public class EcsJsonHandler {
     private Response handleStopTask(JsonNode req, String region) {
         String cluster = JsonNodes.asText(req.path("cluster"), null);
         String task = JsonNodes.asText(req.path("task"));
-        String reason = req.hasNonNull("reason") ? JsonNodes.asText(req.path("reason")) : null;
+        String reason = req.has("reason") ? JsonNodes.asText(req.path("reason")) : null;
 
         EcsTask stopped = service.stopTask(cluster, task, reason, region);
 
@@ -562,9 +562,9 @@ public class EcsJsonHandler {
         request.setContainerInstance(req.hasNonNull("containerInstance")
                 ? JsonNodes.asText(req.path("containerInstance")) : null);
         request.setDesiredStatus(parseChoice(req, "desiredStatus", DESIRED_STATUSES));
-        request.setFamily(req.hasNonNull("family") ? JsonNodes.asText(req.path("family")) : null);
+        request.setFamily(req.has("family") ? JsonNodes.asText(req.path("family")) : null);
         request.setLaunchType(parseLaunchType(req));
-        request.setServiceName(req.hasNonNull("serviceName") ? JsonNodes.asText(req.path("serviceName")) : null);
+        request.setServiceName(req.has("serviceName") ? JsonNodes.asText(req.path("serviceName")) : null);
         request.setStartedBy(req.hasNonNull("startedBy") ? JsonNodes.asText(req.path("startedBy")) : null);
         request.setMaxResults(req.hasNonNull("maxResults") ? JsonNodes.asInt(req.path("maxResults"), 0) : null);
         request.setNextToken(req.hasNonNull("nextToken") ? JsonNodes.asText(req.path("nextToken")) : null);
@@ -585,7 +585,7 @@ public class EcsJsonHandler {
         String cluster = JsonNodes.asText(req.path("cluster"), null);
         List<String> taskRefs = jsonArrayToList(req.path("tasks"));
         boolean protectionEnabled = JsonNodes.asBoolean(req.path("protectionEnabled"), false);
-        Integer expiresInMinutes = req.hasNonNull("expiresInMinutes") ? JsonNodes.asInt(req.path("expiresInMinutes"), 0) : null;
+        Integer expiresInMinutes = req.has("expiresInMinutes") ? JsonNodes.asInt(req.path("expiresInMinutes"), 0) : null;
 
         return taskProtection(service.updateTaskProtection(cluster, taskRefs, protectionEnabled, expiresInMinutes,
                 region));
@@ -690,8 +690,8 @@ public class EcsJsonHandler {
         UpdateServiceRequest request = new UpdateServiceRequest();
         request.setCluster(JsonNodes.asText(req.path("cluster"), null));
         request.setService(JsonNodes.asText(req.path("service")));
-        request.setTaskDefinition(req.hasNonNull("taskDefinition") ? JsonNodes.asText(req.path("taskDefinition")) : null);
-        request.setDesiredCount(req.hasNonNull("desiredCount") ? JsonNodes.asInt(req.path("desiredCount"), 0) : null);
+        request.setTaskDefinition(req.has("taskDefinition") ? JsonNodes.asText(req.path("taskDefinition")) : null);
+        request.setDesiredCount(req.has("desiredCount") ? JsonNodes.asInt(req.path("desiredCount"), 0) : null);
         request.setNetworkConfiguration(parseNetworkConfiguration(req.path("networkConfiguration")));
         request.setAvailabilityZoneRebalancing(parseChoice(req, "availabilityZoneRebalancing", AZ_REBALANCING));
         request.setForceNewDeployment(JsonNodes.asBoolean(req.path("forceNewDeployment"), false));
@@ -707,10 +707,10 @@ public class EcsJsonHandler {
         request.setHealthCheckGracePeriodSeconds(req.hasNonNull("healthCheckGracePeriodSeconds")
                 ? JsonNodes.asInt(req.path("healthCheckGracePeriodSeconds"), 0) : null);
         request.setDeploymentConfiguration(parseRawObject(req.path("deploymentConfiguration")));
-        if (req.hasNonNull("loadBalancers")) {
+        if (req.has("loadBalancers")) {
             request.setLoadBalancers(parseLoadBalancers(req.path("loadBalancers")));
         }
-        if (req.hasNonNull("serviceRegistries")) {
+        if (req.has("serviceRegistries")) {
             request.setServiceRegistries(parseRawObjectList(req.path("serviceRegistries")));
         }
         request.setUnparsed(EcsJsonPassthrough.capture(req, objectMapper, SERVICE_CONSUMED));
@@ -1144,7 +1144,7 @@ public class EcsJsonHandler {
             request.setScaleUnit(req.path("scale").hasNonNull("unit")
                     ? JsonNodes.asText(req.path("scale").path("unit")) : null);
         }
-        request.setExternalId(req.hasNonNull("externalId") ? JsonNodes.asText(req.path("externalId")) : null);
+        request.setExternalId(req.has("externalId") ? JsonNodes.asText(req.path("externalId")) : null);
         request.setNetworkConfiguration(parseNetworkConfiguration(req.path("networkConfiguration")));
         request.setLoadBalancers(parseLoadBalancers(req.path("loadBalancers")));
         request.setServiceRegistries(req.has("serviceRegistries")
@@ -1803,9 +1803,9 @@ public class EcsJsonHandler {
         for (JsonNode item : node) {
             result.add(new Attribute(
                     JsonNodes.asText(item.path("name")),
-                    item.hasNonNull("value") ? JsonNodes.asText(item.path("value")) : null,
-                    item.hasNonNull("targetType") ? JsonNodes.asText(item.path("targetType")) : null,
-                    item.hasNonNull("targetId") ? JsonNodes.asText(item.path("targetId")) : null
+                    item.has("value") ? JsonNodes.asText(item.path("value")) : null,
+                    item.has("targetType") ? JsonNodes.asText(item.path("targetType")) : null,
+                    item.has("targetId") ? JsonNodes.asText(item.path("targetId")) : null
             ));
         }
         return result;

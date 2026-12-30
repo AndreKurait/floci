@@ -18,6 +18,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -85,6 +86,45 @@ class MapIterationSchedulerTest {
             assertEquals(IntStream.range(0, itemCount).boxed().toList(),
                     execution.get(5, TimeUnit.SECONDS));
             assertEquals(maxConcurrency, maxObserved.get());
+        }
+    }
+
+    @Test
+    void aChangedLimitAppliesWhileTheIterationsRun() throws Exception {
+        AtomicInteger limit = new AtomicInteger(1);
+        AtomicReference<Runnable> changed = new AtomicReference<>();
+        MapIterationScheduler.Concurrency concurrency = new MapIterationScheduler.Concurrency() {
+            @Override
+            public int limit() {
+                return limit.get();
+            }
+
+            @Override
+            public void onChange(Runnable action) {
+                changed.set(action);
+            }
+        };
+        CountDownLatch firstStarted = new CountDownLatch(1);
+        CountDownLatch threeStarted = new CountDownLatch(3);
+        CountDownLatch release = new CountDownLatch(1);
+
+        try (ExecutorService driver = Executors.newSingleThreadExecutor()) {
+            Future<List<Integer>> execution = driver.submit(() -> MapIterationScheduler.execute(
+                    4, concurrency, index -> () -> {
+                        firstStarted.countDown();
+                        threeStarted.countDown();
+                        release.await();
+                        return index;
+                    }, Long.MAX_VALUE, index -> { }));
+            assertTrue(firstStarted.await(2, TimeUnit.SECONDS), "the first iteration did not start");
+            assertEquals(2, threeStarted.getCount(), "only one iteration may run at the first limit");
+
+            limit.set(3);
+            changed.get().run();
+            assertTrue(threeStarted.await(2, TimeUnit.SECONDS), "the raised limit waited for an iteration to end");
+
+            release.countDown();
+            assertEquals(List.of(0, 1, 2, 3), execution.get(5, TimeUnit.SECONDS));
         }
     }
 
@@ -253,7 +293,7 @@ class MapIterationSchedulerTest {
         try {
             CompletableFuture<TimeoutException> run = AslExecutorFixture.start(() ->
                     assertThrows(TimeoutException.class, () -> MapIterationScheduler.execute(
-                            itemCount, maxConcurrency, index -> () -> {
+                            itemCount, () -> maxConcurrency, index -> () -> {
                                 started.countDown();
                                 try {
                                     neverRelease.await();
@@ -295,7 +335,7 @@ class MapIterationSchedulerTest {
         List<Integer> cutWhenInterrupted = new CopyOnWriteArrayList<>();
 
         try (ExecutorService driver = Executors.newSingleThreadExecutor()) {
-            driver.submit(() -> MapIterationScheduler.execute(2, 2, index -> () -> {
+            driver.submit(() -> MapIterationScheduler.execute(2, () -> 2, index -> () -> {
                 started.countDown();
                 try {
                     neverRelease.await();
@@ -320,6 +360,41 @@ class MapIterationSchedulerTest {
     }
 
     @Test
+    void cutsTheIterationsInFlightBeforeCancellingThemWhenTheLimitEndsTheRun() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(1);
+        List<Integer> cut = new CopyOnWriteArrayList<>();
+        AtomicInteger asked = new AtomicInteger();
+
+        IllegalStateException ended = assertThrows(IllegalStateException.class, () -> MapIterationScheduler.execute(
+                2, () -> {
+                    if (asked.incrementAndGet() > 1) {
+                        throw new IllegalStateException("no more");
+                    }
+                    return 2;
+                }, index -> () -> {
+                    if (index == 0) {
+                        started.await();
+                        return index;
+                    }
+                    started.countDown();
+                    try {
+                        new CountDownLatch(1).await();
+                        return index;
+                    } catch (InterruptedException e) {
+                        if (cut.contains(index)) {
+                            interrupted.countDown();
+                        }
+                        throw e;
+                    }
+                }, Long.MAX_VALUE, cut::add));
+
+        assertEquals("no more", ended.getMessage());
+        assertEquals(List.of(1), cut);
+        assertTrue(interrupted.await(10, TimeUnit.SECONDS), "it was cut before it was cancelled");
+    }
+
+    @Test
     void namesEachInFlightIterationBeforeCancellingItOnFailure() throws Exception {
         CountDownLatch othersStarted = new CountDownLatch(2);
         CountDownLatch neverRelease = new CountDownLatch(1);
@@ -329,7 +404,7 @@ class MapIterationSchedulerTest {
 
         try (ExecutorService driver = Executors.newSingleThreadExecutor()) {
             Future<List<Integer>> execution = driver.submit(() -> MapIterationScheduler.execute(
-                    3, 3, index -> () -> {
+                    3, () -> 3, index -> () -> {
                         if (index == 1) {
                             if (!othersStarted.await(2, TimeUnit.SECONDS)) {
                                 fail("the other iterations did not start");

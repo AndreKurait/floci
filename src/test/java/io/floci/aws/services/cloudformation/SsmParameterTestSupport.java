@@ -30,13 +30,6 @@ final class SsmParameterTestSupport {
                 .when().post("/").then().statusCode(200);
     }
 
-    static void deleteParameter(String name) {
-        given().contentType("application/x-amz-json-1.1").header("Authorization", SSM_AUTH)
-                .header("X-Amz-Target", "AmazonSSM.DeleteParameter")
-                .body("{\"Name\":\"" + name + "\"}")
-                .when().post("/").then().statusCode(200);
-    }
-
     static String parameterValue(String name) {
         return given()
                 .contentType("application/x-amz-json-1.1")

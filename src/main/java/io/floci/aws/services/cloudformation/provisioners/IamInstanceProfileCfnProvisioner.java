@@ -35,11 +35,11 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
 
     private static final String TYPE = "AWS::IAM::InstanceProfile";
 
-    private final CfnIam iam;
+    private final CfnIam iamService;
 
     @Inject
-    public IamInstanceProfileCfnProvisioner(CfnIam iam) {
-        this.iam = iam;
+    public IamInstanceProfileCfnProvisioner(CfnIam iamService) {
+        this.iamService = iamService;
     }
 
     @Override
@@ -49,7 +49,7 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
 
     @Override
     public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
-        return properties.identifying(id -> iam.getInstanceProfile(id.getFirst()) != null);
+        return properties.identifying(id -> iamService.getInstanceProfile(id.getFirst()) != null);
     }
 
     @Override
@@ -79,7 +79,7 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
         InstanceProfile profile;
         boolean created = false;
         try {
-            profile = iam.createInstanceProfile(ctx.isUpdate() && !change.replaces(), name, path);
+            profile = iamService.createInstanceProfile(ctx.isUpdate() && !change.replaces(), name, path);
             created = true;
         } catch (AwsException e) {
             // Only re-provisioning the same profile on update is tolerated; any other failure,
@@ -87,12 +87,12 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
             if (!ctx.isUpdate() || change.replaces() || !"EntityAlreadyExists".equals(e.getErrorCode())) {
                 throw e;
             }
-            profile = iam.getInstanceProfile(name);
+            profile = iamService.getInstanceProfile(name);
         }
         r.getAttributes().put("Arn", profile.getArn());
         List<String> held = List.copyOf(profile.getRoleNames());
         CfnRollback.guarded(r, ctx, created, () -> delete(TYPE, name, ctx.region()),
-                () -> reconcileRoles(name, iam.getInstanceProfile(name).getRoleNames(), held), () -> {
+                () -> reconcileRoles(name, iamService.getInstanceProfile(name).getRoleNames(), held), () -> {
                     reconcileRoles(name, held, roles);
                     ReplacementCleanup.record(r, ctx, attributesBefore, change.replaces());
                 });
@@ -101,7 +101,7 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
     /** Looks up a profile after a role detach reports {@code NoSuchEntity}. */
     private InstanceProfile findProfile(String name) {
         try {
-            return iam.getInstanceProfile(name);
+            return iamService.getInstanceProfile(name);
         } catch (AwsException e) {
             if ("NoSuchEntity".equals(e.getErrorCode())) {
                 return null;
@@ -118,7 +118,7 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
     private void reconcileRoles(String name, List<String> current, List<String> desired) {
         for (String roleName : desired) {
             if (!current.contains(roleName)) {
-                iam.requireRoleForInstanceProfile(name, roleName);
+                iamService.requireRoleForInstanceProfile(name, roleName);
             }
         }
         for (String roleName : new ArrayList<>(current)) {
@@ -128,7 +128,7 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
         }
         for (String roleName : desired) {
             if (!current.contains(roleName)) {
-                iam.addRoleToInstanceProfile(name, roleName);
+                iamService.addRoleToInstanceProfile(name, roleName);
             }
         }
     }
@@ -142,7 +142,7 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
      */
     private void detachPairing(String name, String roleName) {
         try {
-            iam.removeRoleFromInstanceProfile(name, roleName);
+            iamService.removeRoleFromInstanceProfile(name, roleName);
         } catch (AwsException e) {
             if (!"NoSuchEntity".equals(e.getErrorCode()) || findProfile(name) == null) {
                 throw e;
@@ -180,11 +180,11 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
         // Detach roles first: deleteInstanceProfile rejects a profile that still holds one with
         // DeleteConflict, which must otherwise propagate. The already-gone case is tolerated.
         CfnDeletes.safeDelete("IAM instance profile", physicalId, () -> {
-            InstanceProfile profile = iam.getInstanceProfile(physicalId);
+            InstanceProfile profile = iamService.getInstanceProfile(physicalId);
             for (String roleName : new ArrayList<>(profile.getRoleNames())) {
                 detachPairing(physicalId, roleName);
             }
-            iam.deleteInstanceProfile(physicalId);
+            iamService.deleteInstanceProfile(physicalId);
         }, "NoSuchEntity");
     }
 }

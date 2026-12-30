@@ -99,7 +99,7 @@ class StepFunctionsExecutionEndTest {
         WatchedExecution child = execution(arn("execution:machine/label:child"), arn("stateMachine:machine/label"));
         child.setMapRunArn(mapRunArn);
         child.history = () -> sfn.eventTypes(child.getExecutionArn());
-        sfn.service().openMapRun(mapRunArn);
+        sfn.service().openMapRunChildren(mapRunArn);
         sfn.service().startMapRunChild(mapRunArn, child, machine, false);
 
         sfn.stopExecution(child.getExecutionArn(), "Manual", "probe");

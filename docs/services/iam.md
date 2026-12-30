@@ -4318,8 +4318,8 @@ guide requires: "To pass a role (and its permissions) to an AWS service, a user 
 permissions to pass the role to the service." It is checked with `iam:PassedToService` naming the
 service the role goes to, the value AWS's Service Reference gives for the operation, so a grant to
 pass a role to EC2 does not let the same role be passed to Lambda. A role of another account than the
-caller's is refused whatever the caller's policies grant, as the same guide has it: "You can only use the PassRole
-permission to pass an IAM role to a service that shares the same AWS account". The operations checked, and the
+caller's is refused whatever the caller's policies grant, as the same guide has it: "You can use the PassRole
+permission only to pass an IAM role to a service in the same AWS account". The operations checked, and the
 role each passes:
 - **API Gateway:** direct REST `PutIntegration`, `UpdateIntegration`, `CreateAuthorizer` and
   `UpdateAuthorizer`, and V2 `CreateIntegration`, `UpdateIntegration`, `CreateAuthorizer` and
@@ -4696,8 +4696,8 @@ when the caller may not pass the role.
   the SAML master backend role field, any user that belongs to the admins group receives full
   permissions"). So is a SageMaker Canvas `CrossAccountModelRegisterRoleArn`, "The Amazon Resource
   Name (ARN) of the SageMaker model registry account", which is another account than Canvas's, while
-  the IAM user guide says "You can only use the PassRole permission to pass an IAM role to a service
-  that shares the same AWS account".
+  the IAM user guide says "You can use the PassRole permission only to pass an IAM role to a service
+  in the same AWS account".
 - Members the rule does not see are added from the same sources: a Cognito user pool's SMS caller
   roles, a Glue connection's `ROLE_ARN` property ("The role to be used for running queries"), the
   role that defines a Glue view, `TableInput.ViewDefinition.Definer` (Lake Formation's view
@@ -4791,9 +4791,9 @@ when the caller may not pass the role.
   the `RoleARN` of each realtime log endpoint), FIS, GuardDuty and Macie are; one it does not route
   yet is not read.
 
-A role of another account is not passed whatever the caller's grant says, as the IAM user guide has "You can only use
-the PassRole permission to pass an IAM role to a service that shares the same AWS account". Some services refuse such
-a role themselves, before IAM decides, and Floci gives their answer on every request, with IAM enforcement on or off:
+A role of another account is not passed whatever the caller's grant says, as the IAM user guide has "You can use the
+PassRole permission only to pass an IAM role to a service in the same AWS account". Some services refuse such a
+role themselves, before IAM decides, and Floci gives their answer on every request, with IAM enforcement on or off:
 AWS's evaluation suite records "Cross-account pass role is not allowed." from EKS, SNS's delivery feedback roles,
 Cognito Identity, DLM, Transfer Family and others, some refusing a value that is no ARN too. The table of them,
 `src/main/resources/aws/cross-account-pass-role.json`, is fetched from those recordings by

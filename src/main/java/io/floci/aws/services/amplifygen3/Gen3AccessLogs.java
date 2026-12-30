@@ -67,24 +67,24 @@ public class Gen3AccessLogs implements Resettable, AccountPurgeable, ShutdownHoo
     private final AmplifyGen3Service gen3;
     private final CloudWatchLogsService logs;
     private final S3Service s3Service;
-    private final ServiceCallAuthorizer serviceCalls;
+    private final ServiceCallAuthorizer authorizer;
     private final IntSupplier percent;
     private final LogDeliveryBuffer<BucketLog, BucketLine> buffer;
 
     @Inject
     public Gen3AccessLogs(AmplifyGen3Service gen3, CloudWatchLogsService logs, S3Service s3Service,
-                          ServiceCallAuthorizer serviceCalls, EmulatorConfig config, Clock clock) {
-        this(gen3, logs, s3Service, serviceCalls, () -> ThreadLocalRandom.current().nextInt(100), clock,
+                          ServiceCallAuthorizer authorizer, EmulatorConfig config, Clock clock) {
+        this(gen3, logs, s3Service, authorizer, () -> ThreadLocalRandom.current().nextInt(100), clock,
                 config.services().amplifygen3().enabled());
     }
 
     /** @param percent draws a number from 0 to 99, which decides whether a visit is in the sample */
     Gen3AccessLogs(AmplifyGen3Service gen3, CloudWatchLogsService logs, S3Service s3Service,
-                   ServiceCallAuthorizer serviceCalls, IntSupplier percent, Clock clock, boolean enabled) {
+                   ServiceCallAuthorizer authorizer, IntSupplier percent, Clock clock, boolean enabled) {
         this.gen3 = gen3;
         this.logs = logs;
         this.s3Service = s3Service;
-        this.serviceCalls = Objects.requireNonNull(serviceCalls);
+        this.authorizer = Objects.requireNonNull(authorizer);
         this.percent = percent;
         this.buffer = new LogDeliveryBuffer<>("amplifygen3-access-logs", enabled, DELIVERY_SECONDS, clock,
                 LogDeliveryBuffer.MAX_PENDING_RECORDS, log -> "access log lines of the Amplify Gen 3 environment "
@@ -171,7 +171,7 @@ public class Gen3AccessLogs implements Resettable, AccountPurgeable, ShutdownHoo
         String sourceArn = AwsArnUtils.Arn.of("logs", log.region(), log.accountId(),
                 CloudWatchLogsResourceType.DELIVERY_SOURCE.prefix() + "*").toString();
         String object = S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key);
-        Decision decision = serviceCalls.authorize(DELIVERY_SERVICE, "s3:PutObject", object, sourceArn,
+        Decision decision = authorizer.authorize(DELIVERY_SERVICE, "s3:PutObject", object, sourceArn,
                 log.accountId(), Map.of("s3:x-amz-acl", List.of(OWNER_ACL)));
         // A bucket that does not exist lets nobody in either: S3 says so below.
         if (decision != Decision.ALLOW && s3Service.findBucketRegion(bucket).isPresent()) {

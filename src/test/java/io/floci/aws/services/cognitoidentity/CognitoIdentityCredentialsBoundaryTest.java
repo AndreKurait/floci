@@ -190,7 +190,7 @@ class CognitoIdentityCredentialsBoundaryTest {
         for (String foreignPool : List.of(POOL, "us-east-1:bbbbbbbb-1234-1234-1234-123456789012")) {
             String owner = POOL.equals(foreignPool) ? FOREIGN : ACCOUNT;
             CognitoIdentity substituted = new CognitoIdentity(IDENTITY, foreignPool, owner, "us-east-1",
-                    Instant.now(), Instant.now(), false, true, List.of(), List.of());
+                    Instant.now(), Instant.now(), false, true, List.of(), List.of(), null);
             IdentityPool resolved = pool();
             resolved.setIdentityPoolId(foreignPool);
             resolved.setAccountId(owner);
@@ -227,7 +227,7 @@ class CognitoIdentityCredentialsBoundaryTest {
 
     private CognitoIdentity identity() {
         return new CognitoIdentity(IDENTITY, POOL, ACCOUNT, "us-east-1", Instant.now(), Instant.now(), false, true,
-                List.of(), List.of());
+                List.of(), List.of(), null);
     }
 
     /** A trust policy allowing the pool's identities the role, but not where {@code condition} holds. */

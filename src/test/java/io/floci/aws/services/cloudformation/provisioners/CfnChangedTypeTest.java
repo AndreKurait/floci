@@ -14,6 +14,7 @@ import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackInstance;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
+import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamUser;
@@ -170,6 +171,31 @@ class CfnChangedTypeTest {
         assertEquals(Set.of("team"), users());
     }
 
+    /** Only the stack of the first Region has the group. The tolerance decides whether the second one gets the user. */
+    @ParameterizedTest
+    @CsvSource({"0, FAILED, CANCELLED, 0", "1, SUCCEEDED, SUCCEEDED, 1"})
+    void theNextInstanceIsUpdatedWhereTheFailureIsTolerated(int tolerated, String ended, String second, int users) {
+        StackSetService stackSets = new StackSetService(service, new InMemoryStorageFactory(ACCOUNT), null,
+                new RegionResolver(REGION, ACCOUNT), AllowingAuthorizers.allowStackRoles(), Clock.systemUTC());
+        ObjectNode former = template(resources("Member", group("team").put("Condition", "First")));
+        former.withObject("/Conditions/First").putArray("Fn::Equals").add(REGION).addObject().put("Ref", "AWS::Region");
+        stackSets.createStackSet(STACK, former.toString(), Map.of(), List.of("CAPABILITY_NAMED_IAM"), Map.of(), null);
+        stackSets.createStackInstances(STACK, List.of(ACCOUNT), List.of(REGION, "us-west-2"));
+        StackSetOperationPreferences preferences = new StackSetOperationPreferences();
+        preferences.setRegionOrder(List.of(REGION, "us-west-2"));
+        preferences.setFailureToleranceCount(tolerated);
+
+        StackSetOperation operation = stackSets.updateStackSet(STACK,
+                template(resources("Member", user("ann"))).toString(), null, null, null, null, null, null, null, null,
+                null, null, preferences, untagged -> { });
+
+        assertEquals(ended, operation.getStatus());
+        assertEquals(REFUSED, stackSets.describeStackInstance(STACK, ACCOUNT, REGION).getStatusReason());
+        assertEquals(second, stackSets.describeStackInstance(STACK, ACCOUNT, "us-west-2").getDetailedStatus());
+        assertEquals(users, users().stream().filter("ann"::equals).count());
+        assertEquals(Set.of("team"), groups());
+    }
+
     /** A change set can have been made before the check was, or before the stack had the resource. */
     @ParameterizedTest
     @CsvSource({"false, UPDATE_ROLLBACK_COMPLETE", "true, UPDATE_FAILED"})
@@ -280,16 +306,7 @@ class CfnChangedTypeTest {
             "change, ann", "change, team"})
     void aResourceThatAnEarlierRollbackSkippedIsNeverDeleted(String how, String physicalId) throws Exception {
         run("CREATE", resources("Member", group("team")));
-        iam.createGroup("ann", "/");
-        iam.createUser("ann", "/");
-        StackResource member = resource("Member");
-        member.setResourceType("AWS::IAM::User");
-        member.setPhysicalId(physicalId);
-        member.setStatus("UPDATE_COMPLETE");
-        member.setStatusReason("Resource skipped during UpdateRollback");
-        if ("ann".equals(physicalId)) {
-            member.getAttributes().put(CfnRollback.REPLACEMENT_CLEANUP_ATTR, DISPLACED);
-        }
+        skipped(physicalId);
 
         ObjectNode updated = resources("Other", group("other"));
         switch (how) {
@@ -314,9 +331,94 @@ class CfnChangedTypeTest {
         service.deleteStack(STACK, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
         assertEquals(Set.of("ann", "team"), groups());
         assertEquals(Set.of("ann", "team"), users());
-        assertTrue(stack.eventsSnapshot().stream()
-                .anyMatch(event -> "DELETE_SKIPPED".equals(event.getResourceStatus())
-                        && "Member".equals(event.getLogicalResourceId())));
+        assertTrue(hasEvent(stack, "Member", "DELETE_SKIPPED"));
+    }
+
+    /** The preview of the update cannot tell that the ARN it reads moves. */
+    @ParameterizedTest
+    @CsvSource({"true, UPDATE_COMPLETE", "false, UPDATE_ROLLBACK_COMPLETE"})
+    void aSkippedResourceThatReadsWhatTheUpdateMovesIsMadeAnew(boolean succeeds, String ended) throws Exception {
+        run("CREATE", clockAndReaders("/a/"));
+        skipped("ann");
+        iam.deleteGroup("team");
+
+        ObjectNode updated = clockAndReaders("/b/");
+        ObjectNode later = group(succeeds ? "later" : "not a name");
+        later.put("DependsOn", "Reader");
+        updated.set("Later", later);
+        run("UPDATE", updated);
+
+        Stack stack = stack();
+        assertEquals(ended, status());
+        assertTrue(hasEvent(stack, "Member", "DELETE_SKIPPED"));
+        assertTrue(hasEvent(stack, "Reader", "UPDATE_COMPLETE"));
+        assertEquals(succeeds, groups().contains("team"));
+        service.deleteStack(STACK, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
+        assertEquals(Set.of("ann"), groups());
+        assertEquals(Set.of("ann", "team"), users());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aSkippedResourceOfAStackThatIsLeftFailedIsNeverDeleted(boolean updates) throws Exception {
+        run("CREATE", resources("Member", group("team")));
+        skipped("ann");
+        ObjectNode failing = resources("Member", group("team"));
+        failing.set("Later", group("not a name"));
+        paused(failing);
+        assertEquals("UPDATE_FAILED", status());
+
+        Stack stack = stack();
+        if (updates) {
+            paused(resources("Member", group("renamed")));
+            assertEquals("UPDATE_COMPLETE", status());
+            assertEquals("renamed", resource("Member").getPhysicalId());
+        }
+        service.deleteStack(STACK, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
+        assertEquals(Set.of("ann", "team"), groups());
+        assertEquals(Set.of("ann", "team"), users());
+        assertTrue(hasEvent(stack, "Member", "DELETE_SKIPPED"));
+    }
+
+    private void paused(ObjectNode resources) throws Exception {
+        String name = "paused-" + System.nanoTime();
+        request(name, false, template(resources));
+        execute(name, true);
+    }
+
+    private ObjectNode clockAndReaders(String path) {
+        ObjectNode clock = group("clock");
+        ((ObjectNode) clock.path("Properties")).put("Path", path);
+        ObjectNode resources = resources("Clock", clock);
+        resources.set("Member", groupUnder("team", "{\"Fn::GetAtt\": [\"Clock\", \"Arn\"]}"));
+        resources.set("Reader", groupUnder("reader", "{\"Ref\": \"Member\"}"));
+        return resources;
+    }
+
+    private ObjectNode groupUnder(String name, String value) {
+        ObjectNode group = group(name);
+        ((ObjectNode) group.path("Properties")).set("Path",
+                mapper.readTree("{\"Fn::Join\": [\"\", [\"/\", " + value + ", \"/\"]]}"));
+        return group;
+    }
+
+    /** As an earlier image left a resource whose type the update had changed, when its rollback skipped it. */
+    private void skipped(String physicalId) {
+        iam.createGroup("ann", "/");
+        iam.createUser("ann", "/");
+        StackResource member = resource("Member");
+        member.setResourceType("AWS::IAM::User");
+        member.setPhysicalId(physicalId);
+        member.setStatus("UPDATE_COMPLETE");
+        member.setStatusReason("Resource skipped during UpdateRollback");
+        if ("ann".equals(physicalId)) {
+            member.getAttributes().put(CfnRollback.REPLACEMENT_CLEANUP_ATTR, DISPLACED);
+        }
+    }
+
+    private static boolean hasEvent(Stack stack, String logicalId, String status) {
+        return stack.eventsSnapshot().stream().anyMatch(event -> logicalId.equals(event.getLogicalResourceId())
+                && status.equals(event.getResourceStatus()));
     }
 
     private void leaveFailedWithTheUser(String name) throws Exception {

@@ -132,7 +132,7 @@ class CognitoIdentityCredentialsIamIntegrationTest {
                 "arn:aws:cognito-identity:us-east-1:" + account.id() + ":identitypool/" + pool));
         GetOpenIdTokenForDeveloperIdentityResponse developer = developer(manager, pool, "alice");
         assertEquals(developer.identityId(), manager.lookupDeveloperIdentity(r -> r.identityPoolId(pool)
-                .developerUserIdentifier("alice")).identityId());
+                .developerUserIdentifier("alice").maxResults(1)).identityId());
         assertThrows(CognitoIdentityException.class, () -> developer(manager, otherPool, "alice"));
         assertEquals(List.of(),
                 identities.listIdentities(r -> r.identityPoolId(otherPool).maxResults(60)).identities());

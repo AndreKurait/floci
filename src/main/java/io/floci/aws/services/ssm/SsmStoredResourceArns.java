@@ -80,11 +80,10 @@ public class SsmStoredResourceArns implements StoredResourceArns {
                 : ssm.findDefault(type, region);
     }
 
-    /** As {@link SsmService#through}, and the caller's default patch baseline for an {@code OperatingSystem}. */
+    /** The caller's default patch baseline for an {@code OperatingSystem}. */
     @Override
     public List<String> through(String member, String value, String region) {
-        return "OperatingSystem".equals(member) ? patchBaselines.defaultArn(value, region).stream().toList()
-                : ssm.through(member, value, region);
+        return "OperatingSystem".equals(member) ? patchBaselines.defaultArn(value, region).stream().toList() : List.of();
     }
 
     @Override

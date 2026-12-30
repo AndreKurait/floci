@@ -5781,7 +5781,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (zipBytes.length > ZipExtractor.DIRECT_UPLOAD_MAX_COMPRESSED_BYTES) {
             throw tooLargeUpload();
         }
-        deployPackage(fn, DeploymentPackage.of(zipBytes), region);
+        extractZipCodePackage(fn, DeploymentPackage.of(zipBytes), region);
     }
 
     // The bytes Base64 text decodes to: three for every four characters, its padding, which may be left out, aside.
@@ -5802,7 +5802,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 413);
     }
 
-    private void deployPackage(LambdaFunction fn, DeploymentPackage zip, String region) {
+    private void extractZipCodePackage(LambdaFunction fn, DeploymentPackage zip, String region) {
         // Closed before the function's lock is taken: other functions may wait for this package with theirs held.
         try (zip) {
             SharedPackages.Destination destination = destination(fn, region);
@@ -5909,7 +5909,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     private void extractZipCodeFromS3(LambdaFunction fn, String s3Bucket, String s3Key, String s3ObjectVersion,
                                       String region, LambdaPackageAccess.Reads reads) {
-        deployPackage(fn, readCode(reads, s3Bucket, s3Key, s3ObjectVersion, region,
+        extractZipCodePackage(fn, readCode(reads, s3Bucket, s3Key, s3ObjectVersion, region,
                 object -> open(fn, object, region, null)), region);
         // The reactive sync follows each upload to the key, which leaves the version a function names as it is. It reads
         // the bucket in the account whose caller was checked for it.
@@ -7230,7 +7230,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 if (zip == null) {
                     LOG.infov("Reactive S3 Sync: function {0} has this code already", fn.getFunctionName());
                 } else {
-                    deployPackage(fn, zip, region);
+                    extractZipCodePackage(fn, zip, region);
                     fn.setLastModified(Instant.now().toEpochMilli());
                     fn.revise();
                     functionStore.saveForAccount(ownerAccount(fn), region, fn);

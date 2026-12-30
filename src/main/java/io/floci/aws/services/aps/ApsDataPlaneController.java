@@ -83,7 +83,7 @@ public class ApsDataPlaneController {
     private final ApsPrometheusApis apis;
     private final Supplier<String> rawQuery;
     /** Whether IAM enforcement is on, so a workspace another account shares can be served (ApsService#servedWorkspace). */
-    private final BooleanSupplier iamEnforced;
+    private final BooleanSupplier iamEnforcement;
 
     @Inject
     public ApsDataPlaneController(ApsService service, RegionResolver regionResolver, CortexSidecarClient cortex,
@@ -96,18 +96,18 @@ public class ApsDataPlaneController {
 
     /**
      * Reads the current request's query string, as the client sent it or null for none, from {@code rawQuery}, and
-     * whether IAM enforcement is on from {@code iamEnforced}.
+     * whether IAM enforcement is on from {@code iamEnforcement}.
      */
     ApsDataPlaneController(ApsService service, RegionResolver regionResolver, CortexSidecarClient cortex,
                            ApsWorkspaceKeys keys, ApsPrometheusApis apis, Supplier<String> rawQuery,
-                           BooleanSupplier iamEnforced) {
+                           BooleanSupplier iamEnforcement) {
         this.service = service;
         this.regionResolver = regionResolver;
         this.cortex = cortex;
         this.keys = keys;
         this.apis = apis;
         this.rawQuery = rawQuery;
-        this.iamEnforced = iamEnforced;
+        this.iamEnforcement = iamEnforcement;
     }
 
     @GET
@@ -153,7 +153,7 @@ public class ApsDataPlaneController {
         String region = regionResolver.getRegion();
         // Another account's workspace only with IAM enforcement on, where the request was decided on that account's
         // ARN and its policy shared the API; the tenant below is then that account's.
-        PrometheusWorkspace workspace = service.servedWorkspace(region, workspaceId, iamEnforced.getAsBoolean());
+        PrometheusWorkspace workspace = service.servedWorkspace(region, workspaceId, iamEnforcement.getAsBoolean());
         String routed = uriInfo.getPath().startsWith("/") ? uriInfo.getPath() : "/" + uriInfo.getPath();
         // The path the route filter moved, as the client sent it: /workspaces/<id>/...
         String path = routed.substring(ApsDataPlaneRouteFilter.INTERNAL_PREFIX.length());

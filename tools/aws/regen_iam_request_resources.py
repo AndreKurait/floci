@@ -8183,7 +8183,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
             resources = with_formats(resources, operation, types, of_operation("formats"), models)
         if namespace_of(operation) == "ssm" and source is not None:
             resources = session_permissions(resources, operation, source, types, formats, models, prefixes)
-            resources = node_id_members(resources, operation, source, types, models, targets, prefixes)
+        resources = with_node_ids(resources, operation, types, prefixes, models, targets)
         resources = with_one_of(operation, upstream["action"], resources, types, formats, models)
         resources = with_listed(resources, operation, types, formats)
     resources = with_logs_delivery_source(resources, operation, types, formats, members)
@@ -9700,8 +9700,9 @@ def _held_shapes(models: dict[str, dict], member: str) -> set[str]:
 
 def session_permissions(resources: list[dict], operation: str, source: dict, types: list[str],
                         formats: dict[str, str], models: dict[str, dict], prefixes: dict[str, str]) -> list[dict]:
-    """Join the EC2 CLI and policy examples to the scalar API member the two sample requests share. `prefixes` are the
-    id prefixes of the namespace's types (`patterned_id_prefixes`)."""
+    """Join the EC2 CLI and policy examples to the scalar API member the two sample requests share. The member names
+    the node by its id, whose prefix says its type (`prefixes`, `patterned_id_prefixes`): the guide tells a managed
+    node's apart from an EC2 instance's by it, and the reference lets the action act on each type given one."""
     requests = source.get("sessionRequests", {})
     if requests.keys() != fetch_ssm_session_permissions.API_PAGES.keys():
         raise ValueError("SSM Session Manager evidence is missing an API sample request")
@@ -9709,11 +9710,11 @@ def session_permissions(resources: list[dict], operation: str, source: dict, typ
     if name not in requests:
         return resources
 
-    # The reader handles EC2 and hybrid managed-node IDs, which the guide distinguishes; the ECS command has a
-    # composite target, which no rule reads.
-    said = source.get("managedNodePrefixes", "")
-    if not re.search(r'distinguished from Amazon EC2 instances with the prefix "[a-z]+-"\. '
-                     r'Amazon EC2 instance IDs use the prefix "i-"\.', said) \
+    # The reader handles EC2 IDs. The guide distinguishes hybrid IDs and the ECS command has a composite target.
+    distinguished = re.search(r'distinguished from Amazon EC2 instances with the prefix "(?P<node>[a-z]+-)"\. '
+                              r'Amazon EC2 instance IDs use the prefix "(?P<instance>[a-z]+-)"\.',
+                              source.get("managedNodePrefixes", ""))
+    if distinguished is None \
             or not re.search(r"--target ecs:<[^>]+>_<[^>]+>_<[^>]+>", source.get("ecsCommand", "")):
         raise ValueError(f"{operation}: the SSM guide no longer distinguishes EC2, hybrid and ECS targets")
     cli = re.fullmatch(r"aws ssm ([a-z-]+)\s+--([a-z-]+) (i-[A-Za-z0-9]+)",
@@ -9744,82 +9745,95 @@ def session_permissions(resources: list[dict], operation: str, source: dict, typ
                  if re.fullmatch(r"arn:[^:]+:ec2:[^:]+:[0-9]{12}:instance/[^:/]+", arn)]
     if len(instances) != 1 or instances[0] not in types:
         raise ValueError(f"{operation}: the SSM policy example has no single EC2 type allowed by the reference")
-    # The guide names hybrid-activated managed nodes by their own prefix, which the actions on it give the
-    # `managed-instance` type: a Target naming one is that type, where the reference lets the action act on it.
-    hybrid = re.search(r'distinguished from Amazon EC2 instances with the prefix "([a-z]+-)"\.', said)
-    managed = sorted(kind for kind, prefix in prefixes.items()
-                     if hybrid and prefix == hybrid[1] and kind in types and kind not in instances)
-    target_rule = {"types": [*instances, *managed], "through": target}
+    nodes = {kind: prefix for kind, prefix in prefixes.items() if kind in types}
+    if nodes.get(instances[0]) != distinguished["instance"] \
+            or sorted(nodes.values()) != sorted({distinguished["instance"], distinguished["node"]}):
+        raise ValueError(f"{operation}: the id prefixes of the types the reference gives are not the guide's")
+    target_rule = node_rule(target, nodes)
     if name != start:
         return [*resources, target_rule]
     return [*with_session_default(resources, operation, source, types, formats, models, requests[name], arns),
             target_rule]
 
 
-# The request members of an SSM operation that name the nodes it acts on: an `InstanceId`, a list of them, and the
-# values of a `Targets` entry whose key the model's examples give for node IDs. A `Targets` entry keyed by a tag
-# (`tag:<key>`, `tag-key`) or a resource group names no node until the command or association runs, so no rule reads it.
-# CreateAssociationBatch's `Entries[].InstanceId` is left as read today (an EC2 instance only) until Floci serves it.
+# The shape a node's id has. The values of a `Targets` entry have one of their own, which takes any text.
 NODE_ID_SHAPE = "InstanceId"
 
 
-def node_id_members(resources: list[dict], operation: str, source: dict, types: list[str],
-                    models: dict[str, dict], targets: dict | None, prefixes: dict[str, str]) -> list[dict]:
-    """The resources, and each member naming a node of an SSM operation the reference lets act on both an EC2
-    instance and a managed node, read through its ID as either type by its prefix: the guide distinguishes hybrid
-    managed nodes by their own prefix, which the actions on it give the `managed-instance` type (`prefixes`,
-    `patterned_id_prefixes`), and the model's `InstanceId` shape accepts both. Nothing is added where the sources
-    disagree, and a member another rule reads (`targets`) is left to it."""
-    kinds = ("instance", "managed-instance")
-    if not all(kind in types for kind in kinds):
-        return resources
-    hybrid = re.search(r'distinguished from Amazon EC2 instances with the prefix "([a-z]+-)"\. '
-                       r'Amazon EC2 instance IDs use the prefix "(i-)"\.', source.get("managedNodePrefixes", ""))
-    if hybrid is None or [prefixes.get(kind) for kind in kinds] != [hybrid[2], hybrid[1]]:
-        return resources
+def with_node_ids(resources: list[dict], operation: str, types: list[str], prefixes: dict[str, str],
+                  models: dict[str, dict], targets: dict | None = None) -> list[dict]:
+    """The resources, each member naming one resource by an id whose shape takes the ids of several types the action
+    acts on read by that id: `CreateAssociation`'s `InstanceId`, an EC2 instance's or a managed node's, and each
+    `CreateAssociationBatch` entry's, which a row of one of the types fills. The value's prefix says which (`prefixes`,
+    `patterned_id_prefixes`), so the row gives each type's: the reader renders the ARN of the type whose prefix the
+    value begins with, by its format. A list of such ids is read the same way, unless it is the operation's `targets`,
+    and so are the values of a `Targets` entry whose key the model's examples give for node ids. One keyed by a tag
+    (`tag:<key>`, `tag-key`) or a resource group names no node until the command or association runs."""
     name = operation.split(":", 1)[1]
-    read = {resource.get("through") for resource in resources} | {
-        path for resource in resources for path in resource.get("fill", {}).values()}
-    if targets is not None:
-        read.add(targets["member"])
-    added = []
-    for model in models.values():
-        spec = model["operations"].get(name, {})
-        if "input" not in spec:
-            continue
-        shapes = model["shapes"]
-        id_shape = shapes.get(NODE_ID_SHAPE, {})
-        if id_shape.get("type") != "string" \
-                or set(ID_PREFIX_RE.findall(id_shape.get("pattern", ""))) != {prefixes[kind] for kind in kinds}:
-            continue
-        for member, ref in shapes[spec["input"]["shape"]].get("members", {}).items():
-            shape = shapes.get(ref["shape"], {})
-            path = None
-            if ref["shape"] == NODE_ID_SHAPE:
-                path = member
-            elif shape.get("type") == "list" and shape.get("member", {}).get("shape") == NODE_ID_SHAPE:
-                path = member + "[]"
-            else:
-                key = node_ids_target_key(shapes, shape)
-                if key is not None:
-                    added.append({"types": list(kinds), "through": f"{member}[].Values[]",
-                                  "when": {f"{member}[].Key": [key, key.lower()]}})  # Run Command's guide writes it small
-            if path is not None and path not in read:
-                added.append({"types": list(kinds), "through": path})
-    unique = [resource for index, resource in enumerate(added) if resource not in added[:index]]
-    return resources + [resource for resource in unique if resource.get("through") not in read]
+
+    def node(path: str, shape: str | None) -> dict | None:
+        anchored = anchored_prefixes(models, shape) if shape else set()
+        kinds = {kind: prefix for kind, prefix in prefixes.items() if prefix in anchored}
+        if len(kinds) < 2 or not set(kinds) <= set(types):
+            return None
+        return node_rule(path, kinds)
+
+    read = []
+    for resource in resources:
+        filled = list(resource.get("fill", {}).values())
+        found = node(filled[0], _shape_name_at(models, name, filled[0])) \
+            if set(resource) <= {"type", "fill", "apis"} and len(filled) == 1 else None
+        if found is not None and resource["type"] in found["types"]:
+            read.append({**found, **({"apis": resource["apis"]} if "apis" in resource else {})})
+        else:
+            read.append(resource)
+    paths = {resource.get("through") for resource in read} | ({targets["member"]} if targets else set())
+    for member, shape in _request_shapes(models, name).items():
+        listed, key = f"{member}[]", node_ids_target_key(models, shape)
+        rows = [node(member, shape), node(listed, _shape_name_at(models, name, listed))]
+        if key is not None and (values := node(f"{listed}.Values[]", NODE_ID_SHAPE)) is not None:
+            # Run Command's guide writes the key small.
+            rows.append({**values, "when": {f"{listed}.Key": [key, key.lower()]}})
+        read += [row for row in rows if row is not None and row["through"] not in paths]
+    return read
 
 
-def node_ids_target_key(shapes: dict, shape: dict) -> str | None:
-    """The key a list of `Key`/`Values` targets names node IDs by, as the target's documentation gives it
+def node_ids_target_key(models: dict[str, dict], shape: str) -> str | None:
+    """The key a list of `Key`/`Values` targets names node ids by, as the target's documentation gives it
     (`Key=InstanceIds,Values=instance-id-1,instance-id-2`); None for a list of other structures or no such example."""
-    target = shapes.get(shape.get("member", {}).get("shape", ""), {}) if shape.get("type") == "list" else {}
-    members = target.get("members", {})
-    values = shapes.get(members.get("Values", {}).get("shape", ""), {})
-    if target.get("type") != "structure" or set(members) != {"Key", "Values"} or values.get("type") != "list":
-        return None
-    keys = set(re.findall(r"Key=([A-Za-z]+),Values=instance-id-1", json.dumps(target)))
+    keys: set[str] = set()
+    for model in models.values():
+        shapes = model["shapes"]
+        target = shapes.get(shapes.get(shape, {}).get("member", {}).get("shape"), {})
+        members = target.get("members", {})
+        if target.get("type") == "structure" and set(members) == {"Key", "Values"} \
+                and shapes.get(members["Values"].get("shape"), {}).get("type") == "list":
+            keys.update(re.findall(r"Key=([A-Za-z]+),Values=instance-id-1", json.dumps(target)))
     return keys.pop() if len(keys) == 1 else None
+
+
+def node_rule(through: str, kinds: dict[str, str]) -> dict:
+    """The row of a member naming a resource of one of several types by an id the types' prefixes tell apart (`kinds`,
+    each type's prefix): the reader renders the ARN of the type whose prefix the member's value begins with."""
+    return {"types": sorted(kinds), "through": through, "prefixes": dict(sorted(kinds.items()))}
+
+
+def _shape_name_at(models: dict[str, dict], operation: str, path: str) -> str | None:
+    """The name of the botocore shape a member path of the operation's request holds (`Entries[].InstanceId`, each
+    `Entries` element's; a path ending in `[]`, its list's element), by the first of the request's clients holding it,
+    as `_walked` walks it; None for one holding none."""
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if not spec or "input" not in spec:
+            continue
+        walked = _walked(model, model["shapes"][spec["input"]["shape"]], path)
+        if walked:
+            _, member, held = walked[-1]
+            if not path.endswith("[]"):
+                return member["shape"]
+            if held["type"] == "list":
+                return held["member"]["shape"]
+    return None
 
 
 def with_session_default(resources: list[dict], operation: str, source: dict, types: list[str],
@@ -15020,8 +15034,10 @@ ADDRESS_HEADER_RE = re.compile(r"\bpermits you to specify a particular \"(?P<hea
                                r"the header of the raw email\.")
 # The vendored sources naming a resource by the value of a condition key a request carries (`identity`), each in the
 # botocore model of its own SDK client (`MODEL`): the AWS emulator checks an SES v1 send on
-# `identity_arn(region, &send.from_address)`, the identity of its `ses:FromAddress`, and a measurement on AWS refuses a
-# v2 SendEmail naming no identity ARN on the identity of its `FromEmailAddress`, which that key is read from.
+# `identity_arn(region, &send.from_address)`, the identity of its `ses:FromAddress`, and the SES developer guide has a
+# policy on the email-sending actions restrict "the identities that a user is allowed to send from" by naming them,
+# the identity of a v2 SendEmail's `FromEmailAddress`, which that key is read from, where a measurement on AWS refuses
+# each v2 SendEmail naming no identity ARN on an identity.
 KEY_RESOURCE_SOURCES = (fetch_ses_sending_conditions, fetch_ses_address_conditions)
 
 
@@ -16101,7 +16117,8 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
     if not isinstance(resource, dict) or not ({"types", "arn"} <= set(resource) <= {"types", "arn", "made", "endpoint",
                                                                                     "inItsAccount"}
                                               or {"types", "through"} <= set(resource) <= {"types", "through", "when",
-                                                                                            "endpoint", "described"}
+                                                                                            "endpoint", "described",
+                                                                                            "prefixes"}
                                               or {"type", "fill"} <= set(resource) <= {"type", "fill", "when", "unless", "arnOf", "account", "accountOnly",
                                                                                        "fixed", "made", "find", "endpoint",
                                                                                        "default", "whenDefault", "unlessDefault",
@@ -16110,6 +16127,11 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
                                                                                        "inItsAccount", "unqualified", "route",
                                                                                        "oneOf", "elseAny", "region"}):
         return [f"{operation} names {resource!r}, which is neither an ARN member nor a type's variables"]
+    if "prefixes" in resource and (not isinstance(resource["prefixes"], dict)
+                                   or set(resource["prefixes"]) != set(resource["types"]) or "described" in resource
+                                   or not all(isinstance(prefix, str) and prefix
+                                              for prefix in resource["prefixes"].values())):
+        return [f"{operation} names {resource!r} by an id, with no prefix for each of its types"]
     if "inItsAccount" in resource and (resource["inItsAccount"] is not True
                                        or not (resource.get("arn") or resource.get("fill"))):
         return [f"{operation} names {resource!r} in its account, not true beside an ARN member or filled variables"]
