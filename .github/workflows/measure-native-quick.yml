@@ -1,0 +1,91 @@
+name: Measure the quick native build
+# The quick native build of compatibility.yml, with and without one commit: nothing is published.
+
+on:
+  push:
+    branches:
+      - 'candidate/native-quick*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Quick native build (arm64, ${{ matrix.form }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - form: dev
+            patch: ''
+          - form: dev without the string limit
+            patch: .github/ci/without-string-limit.patch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Take the string limit out
+        if: ${{ matrix.patch != '' }}
+        run: git apply "${{ matrix.patch }}"
+
+      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
+        with:
+          java-version: '25'
+          distribution: 'mandrel'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          restore-keys: maven-all-${{ runner.os }}-
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Bootstrap Maven distribution
+        run: bash .github/ci/bootstrap-maven.sh
+
+      - name: Test and install the isolated AppConfig clock fixture
+        env:
+          MAVEN_RETRY_BUDGET_SECONDS: '300'
+        run: python3 .github/ci/maven_compile.py -f compatibility-tests/clock/pom.xml clean install -B -ntp
+
+      - name: Grow swap for the native build
+        run: bash .github/ci/native-build-swap.sh
+
+      - name: Build native executable
+        env:
+          ARGS: '-Ob,-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=30,-H:-UnlockExperimentalVMOptions'
+          MAVEN_RETRY_BUDGET_SECONDS: '300'
+        run: |
+          # One line every 20 s: free memory, swap in use, pages swapped in and out, the builder, the last GC.
+          while true; do
+            pid=$(pgrep -f 'svm.hosted.NativeImageGeneratorRunner|native-image-source-jar' | tail -n 1 || true)
+            echo "MEM $(date -u +%T)" \
+              "$(awk '/^MemAvailable:|^SwapFree:/ {printf "%s%d ", $1, $2 / 1024}' /proc/meminfo)" \
+              "$(awk '/^pswpin|^pswpout/ {printf "%s:%d ", $1, $2 / 256}' /proc/vmstat)" \
+              "$(awk '/^VmRSS:|^VmSwap:/ {printf "%s%d ", $1, $2 / 1024}' "/proc/${pid:-0}/status" 2>/dev/null)" \
+              "$(tail -n 1 /tmp/native-gc.log 2>/dev/null)"
+            sleep 20
+          done &
+          sampler=$!
+          status=0
+          python3 .github/ci/maven_compile.py clean package -Pcompat-clock -Dnative -Dmaven.test.skip=true -B \
+            -Dquarkus.native.native-image-xmx=13g \
+            -Dquarkus.native.additional-build-args-append="${ARGS},-J-Xlog:gc:/tmp/native-gc.log" || status=$?
+          kill "$sampler"
+          exit "$status"
+
+      - name: Show the collections
+        if: ${{ !cancelled() }}
+        run: cat /tmp/native-gc.log
+
+      - name: Record native build memory
+        if: ${{ !cancelled() }}
+        run: python3 .github/ci/native-build-report.py "arm64, quick build, ${{ matrix.form }}"

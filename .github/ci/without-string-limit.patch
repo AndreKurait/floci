@@ -1,0 +1,462 @@
+diff --git a/src/main/java/io/floci/aws/core/common/ForwardedEncryptionContextFilter.java b/src/main/java/io/floci/aws/core/common/ForwardedEncryptionContextFilter.java
+index f12562d4f95..7db1d9ff6a2 100644
+--- a/src/main/java/io/floci/aws/core/common/ForwardedEncryptionContextFilter.java
++++ b/src/main/java/io/floci/aws/core/common/ForwardedEncryptionContextFilter.java
+@@ -69,7 +69,7 @@ public class ForwardedEncryptionContextFilter implements ContainerRequestFilter,
+         try {
+             if (contexts.reads(operation)) {
+                 request.setGivenEncryptionContext(contexts.read(operation, RequestBodyReader.document(ctx,
+-                        RequestBodyReader.buffer(ctx))));
++                        RequestBodyReader.buffer(ctx), JacksonConfig.jsonMapper())));
+             } else if (contexts.deletes(operation)) {
+                 ctx.setProperty(DELETED, arns.buildResources(operation.substring(0, operation.indexOf(':')), operation,
+                         ctx, regions.getRegion(), regions.getAccountId(), regions.getPartition()));
+diff --git a/src/main/java/io/floci/aws/core/common/JacksonConfig.java b/src/main/java/io/floci/aws/core/common/JacksonConfig.java
+index ea42d2c628d..4d9c11a4fdb 100644
+--- a/src/main/java/io/floci/aws/core/common/JacksonConfig.java
++++ b/src/main/java/io/floci/aws/core/common/JacksonConfig.java
+@@ -1,15 +1,11 @@
+ package io.floci.aws.core.common;
+ 
+ import io.floci.core.json.CoreJackson;
+-import io.quarkus.jackson.JsonFactoryBuilderCustomizer;
+ import io.quarkus.jackson.JsonMapperBuilderCustomizer;
+-import io.quarkus.runtime.ImageMode;
+ import jakarta.inject.Singleton;
+-import org.eclipse.microprofile.config.ConfigProvider;
+ import tools.jackson.core.StreamReadConstraints;
+ import tools.jackson.core.StreamWriteConstraints;
+ import tools.jackson.core.json.JsonFactory;
+-import tools.jackson.core.json.JsonFactoryBuilder;
+ import tools.jackson.databind.AnnotationIntrospector;
+ import tools.jackson.databind.BeanDescription;
+ import tools.jackson.databind.MapperFeature;
+@@ -32,9 +28,6 @@ import tools.jackson.dataformat.cbor.CBORWriteFeature;
+ import tools.jackson.dataformat.yaml.YAMLFactory;
+ import tools.jackson.dataformat.yaml.YAMLMapper;
+ 
+-import java.util.function.BooleanSupplier;
+-import java.util.function.IntSupplier;
+-
+ /**
+  * Every Jackson mapper Floci uses, and the customizers for the one Quarkus manages.
+  *
+@@ -49,17 +42,6 @@ public final class JacksonConfig {
+     // Jackson 2's longest string; Jackson 3 raised the default to 100 MB.
+     private static final int JACKSON2_MAX_STRING_LENGTH = 20_000_000;
+ 
+-    /**
+-     * Jackson 2 defaults without a string limit, for a check that reads a request's body before its operation does:
+-     * it reads every body the operation can, whatever {@code floci.jackson.max-string-length} is. The size of a
+-     * request bounds it. The setting is not read here, since a static mapper is built while the native image is.
+-     */
+-    public static final JsonMapper LARGE_PAYLOAD_MAPPER = jackson2(JsonMapper.builder(
+-            JsonFactory.builderWithJackson2Defaults()
+-                    .streamReadConstraints(jackson2ReadConstraints().maxStringLength(Integer.MAX_VALUE).build())
+-                    .streamWriteConstraints(jackson2WriteConstraints())
+-                    .build())).build();
+-
+     private JacksonConfig() {
+     }
+ 
+@@ -90,6 +72,19 @@ public final class JacksonConfig {
+         return isoDateMapperBuilder().build();
+     }
+ 
++    /**
++     * Jackson 2 defaults without a string limit, for a check that reads a request's body before its operation does:
++     * it reads every body the operation can, whatever {@code floci.jackson.max-string-length} is. The size of a
++     * request bounds it. The setting is not read here, since a static mapper is built while the native image is.
++     */
++    public static JsonMapper.Builder largePayloadMapperBuilder() {
++        JsonFactory factory = JsonFactory.builderWithJackson2Defaults()
++                .streamReadConstraints(largePayloadConstraints())
++                .streamWriteConstraints(jackson2WriteConstraints())
++                .build();
++        return jackson2(JsonMapper.builder(factory));
++    }
++
+     /** A CBOR mapper builder with Jackson 2 defaults, the format's own included. */
+     public static CBORMapper.Builder cborMapperBuilder() {
+         CBORFactory factory = CBORFactory.builder()
+@@ -127,7 +122,7 @@ public final class JacksonConfig {
+ 
+     /**
+      * The Quarkus-managed mapper: the Jackson 2 defaults Quarkus has no {@code quarkus.jackson.*} setting for, beyond
+-     * floci-core's customizers (which run first, and set the nesting limits). The ones Quarkus does have are set in
++     * floci-core's customizers (which run first, and set the stream limits). The ones Quarkus does have are set in
+      * {@code application.yml}, because Quarkus applies its own configuration to them.
+      */
+     @Singleton
+@@ -152,78 +147,6 @@ public final class JacksonConfig {
+         }
+     }
+ 
+-    /**
+-     * The Quarkus-managed mapper's string limit. floci-core's customizer, which runs first, reads it while the mapper
+-     * is made, and for a native image that is while the image is built.
+-     */
+-    @Singleton
+-    public static class FactoryCustomizer implements JsonFactoryBuilderCustomizer {
+-
+-        @Override
+-        public void customize(JsonFactoryBuilder builder) {
+-            builder.streamReadConstraints(new RunningReadConstraints(FactoryCustomizer::maxStringLength,
+-                    () -> ImageMode.current() != ImageMode.NATIVE_BUILD));
+-        }
+-
+-        // Looked up for Floci's class loader: any thread may be the first to check a string.
+-        private static int maxStringLength() {
+-            return ConfigProvider.getConfig(JacksonConfig.class.getClassLoader())
+-                    .getOptionalValue("floci.jackson.max-string-length", Integer.class)
+-                    .orElse(CoreJackson.DEFAULT_MAX_STRING_LENGTH);
+-        }
+-    }
+-
+-    /**
+-     * Jackson 2's limits, with the string limit the running program is configured with: read when a string is first
+-     * checked against it, and kept from then on, unless the native image is still being built.
+-     */
+-    static final class RunningReadConstraints extends StreamReadConstraints {
+-
+-        private static final long serialVersionUID = 1L;
+-
+-        private final transient IntSupplier maxStringLength;
+-        private final transient BooleanSupplier running;
+-        private transient volatile StreamReadConstraints configured;
+-
+-        RunningReadConstraints(IntSupplier maxStringLength, BooleanSupplier running) {
+-            super(CoreJackson.JACKSON2_MAX_NESTING_DEPTH, DEFAULT_MAX_DOC_LEN, DEFAULT_MAX_TOKEN_COUNT,
+-                    DEFAULT_MAX_NUM_LEN, JACKSON2_MAX_STRING_LENGTH, DEFAULT_MAX_NAME_LEN);
+-            this.maxStringLength = maxStringLength;
+-            this.running = running;
+-        }
+-
+-        private StreamReadConstraints configured() {
+-            StreamReadConstraints limits = configured;
+-            if (limits == null) {
+-                limits = super.rebuild().maxStringLength(maxStringLength.getAsInt()).build();
+-                if (running.getAsBoolean()) {
+-                    configured = limits;
+-                }
+-            }
+-            return limits;
+-        }
+-
+-        @Override
+-        public Builder rebuild() {
+-            return configured().rebuild();
+-        }
+-
+-        @Override
+-        public int getMaxStringLength() {
+-            return configured().getMaxStringLength();
+-        }
+-
+-        @Override
+-        public void validateStringLength(int length) {
+-            configured().validateStringLength(length);
+-        }
+-
+-        @Override
+-        public void validateStringLengthLong(long length) {
+-            configured().validateStringLengthLong(length);
+-        }
+-    }
+-
+     /**
+      * {@code configureForJackson2()} and the Jackson 2 defaults it leaves at Jackson 3's: property names from
+      * accessors, views include unannotated properties, {@code void} getters are not properties, and ordering a
+@@ -330,4 +253,8 @@ public final class JacksonConfig {
+     private static StreamWriteConstraints jackson2WriteConstraints() {
+         return StreamWriteConstraints.builder().maxNestingDepth(CoreJackson.JACKSON2_MAX_NESTING_DEPTH).build();
+     }
++
++    private static StreamReadConstraints largePayloadConstraints() {
++        return jackson2ReadConstraints().maxStringLength(Integer.MAX_VALUE).build();
++    }
+ }
+diff --git a/src/main/java/io/floci/aws/core/common/PassedRoles.java b/src/main/java/io/floci/aws/core/common/PassedRoles.java
+index 6215780da0b..bcdface9876 100644
+--- a/src/main/java/io/floci/aws/core/common/PassedRoles.java
++++ b/src/main/java/io/floci/aws/core/common/PassedRoles.java
+@@ -157,11 +157,13 @@ import java.util.regex.Pattern;
+ final class PassedRoles {
+ 
+     private static final Logger LOG = Logger.getLogger(PassedRoles.class);
++    /** Reads every body the handlers' mapper reads. */
++    private static final ObjectMapper MAPPER = JacksonConfig.largePayloadMapperBuilder().build();
+     /**
+      * Reads a whole text as one JSON value, refusing what follows it, so YAML opening with a quoted key ({@code
+      * "assumeRole": ...}) is not taken for the JSON string that key is.
+      */
+-    private static final ObjectReader WHOLE_JSON = JacksonConfig.LARGE_PAYLOAD_MAPPER.readerFor(JsonNode.class)
++    private static final ObjectReader WHOLE_JSON = MAPPER.readerFor(JsonNode.class)
+             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+     /** The body a request sends, kept by {@link #sentJsonBody}. */
+     private static final String SENT_JSON_BODY = "floci.sentJsonBody";
+@@ -1189,7 +1191,7 @@ final class PassedRoles {
+             return null;
+         }
+         try {
+-            return JacksonConfig.LARGE_PAYLOAD_MAPPER.readTree(member);
++            return MAPPER.readTree(member);
+         } catch (JacksonException e) {
+             // A document that is not JSON has no member to name a role in.
+             LOG.debugv(e, "Embedded document is not JSON, so it passes no role");
+@@ -1362,7 +1364,7 @@ final class PassedRoles {
+         if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
+             return null;
+         }
+-        JsonNode node = RequestBodyReader.document(ctx, IamConditionContextResolver.bufferEntity(ctx));
++        JsonNode node = RequestBodyReader.document(ctx, IamConditionContextResolver.bufferEntity(ctx), MAPPER);
+         if (node != null) {
+             ctx.setProperty(IamConditionContextResolver.BUFFERED_JSON_BODY, node);
+         }
+@@ -1381,7 +1383,7 @@ final class PassedRoles {
+         if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
+             return null;
+         }
+-        JsonNode node = RequestBodyReader.requiredDocument(ctx, IamConditionContextResolver.sentEntity(ctx));
++        JsonNode node = RequestBodyReader.requiredDocument(ctx, IamConditionContextResolver.sentEntity(ctx), MAPPER);
+         if (node != null) {
+             ctx.setProperty(SENT_JSON_BODY, node);
+         }
+diff --git a/src/main/java/io/floci/aws/services/apigatewayv2/ApiGatewayV2OpenApiImporter.java b/src/main/java/io/floci/aws/services/apigatewayv2/ApiGatewayV2OpenApiImporter.java
+index e2682d2c2a3..398c8464797 100644
+--- a/src/main/java/io/floci/aws/services/apigatewayv2/ApiGatewayV2OpenApiImporter.java
++++ b/src/main/java/io/floci/aws/services/apigatewayv2/ApiGatewayV2OpenApiImporter.java
+@@ -58,6 +58,8 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup, ImportCond
+ 
+     private static final Logger LOG = Logger.getLogger(ApiGatewayV2OpenApiImporter.class);
+     private static final ObjectMapper MAP_VALUE_WRITER = JacksonConfig.jsonMapper();
++    /** Reads the envelope of a definition, for the route and for the check of the roles it names. */
++    private static final ObjectMapper ENVELOPE_READER = JacksonConfig.largePayloadMapperBuilder().build();
+ 
+     private static final String EXT_INTEGRATION = "x-amazon-apigateway-integration";
+     private static final String EXT_AUTHORIZER = "x-amazon-apigateway-authorizer";
+@@ -77,7 +79,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup, ImportCond
+      */
+     public static String restDefinition(String payload) {
+         try {
+-            JsonNode root = JacksonConfig.LARGE_PAYLOAD_MAPPER.readTree(payload);
++            JsonNode root = ENVELOPE_READER.readTree(payload);
+             if (root != null && root.isObject() && root.hasNonNull("body") && root.get("body").isString()) {
+                 return JsonNodes.asText(root.get("body"));
+             }
+@@ -103,7 +105,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup, ImportCond
+         Set<String> definitions = new LinkedHashSet<>();
+         definitions.add(restDefinition(body));
+         try {
+-            JsonNode root = JacksonConfig.LARGE_PAYLOAD_MAPPER.readTree(body);
++            JsonNode root = ENVELOPE_READER.readTree(body);
+             if (root != null && root.path("Body").isString()) {
+                 definitions.add(JsonNodes.asText(root.get("Body")));
+             }
+diff --git a/src/main/java/io/floci/aws/services/ecr/EcrResourcePolicyProvider.java b/src/main/java/io/floci/aws/services/ecr/EcrResourcePolicyProvider.java
+index 97696786636..95dadc95dd2 100644
+--- a/src/main/java/io/floci/aws/services/ecr/EcrResourcePolicyProvider.java
++++ b/src/main/java/io/floci/aws/services/ecr/EcrResourcePolicyProvider.java
+@@ -60,7 +60,7 @@ public class EcrResourcePolicyProvider implements ResourcePolicyProvider {
+             return List.of();
+         }
+         String selected = JsonNodes.asText(
+-                RequestBodyReader.objectDocument(request).path("registryId"), null);
++                RequestBodyReader.objectDocument(request, objectMapper).path("registryId"), null);
+         String owner = ecr.registryIdFor(selected);
+         if (!AccountResolver.isAccountId(owner)) {
+             if (selected != null && !selected.isBlank()) {
+diff --git a/src/main/java/io/floci/aws/services/iam/RequestBodyReader.java b/src/main/java/io/floci/aws/services/iam/RequestBodyReader.java
+index 980e4c7b391..95dffd9c5fc 100644
+--- a/src/main/java/io/floci/aws/services/iam/RequestBodyReader.java
++++ b/src/main/java/io/floci/aws/services/iam/RequestBodyReader.java
+@@ -34,7 +34,6 @@ import java.util.function.Supplier;
+ public final class RequestBodyReader {
+ 
+     private static final Logger LOG = Logger.getLogger(RequestBodyReader.class);
+-    private static final ObjectMapper JSON_MAPPER = JacksonConfig.LARGE_PAYLOAD_MAPPER;
+     private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
+     /** The first bytes of a CBOR list, map or tagged item: major types 4 to 6 (RFC 8949, section 3.1). */
+     private static final int CBOR_FIRST_LIST = 0x80;
+@@ -87,10 +86,10 @@ public final class RequestBodyReader {
+     }
+ 
+     /** The buffered JSON or CBOR input object, refusing unreadable input instead of choosing a default owner. */
+-    public static JsonNode objectDocument(ContainerRequestContext ctx) {
+-        JsonNode document = parsed(ctx, buffer(ctx));
++    public static JsonNode objectDocument(ContainerRequestContext ctx, ObjectMapper objectMapper) {
++        JsonNode document = parsed(ctx, buffer(ctx), objectMapper);
+         if (document == null || document.isMissingNode()) {
+-            return JSON_MAPPER.createObjectNode();
++            return objectMapper.createObjectNode();
+         }
+         if (!document.isObject()) {
+             throw new AwsException("SerializationException", "Request body must be an object", 400);
+@@ -105,11 +104,11 @@ public final class RequestBodyReader {
+      * where the operation reads its members from one, or may on a route no model describes, since a request is never
+      * decided on fewer members than it may be served with; in {@link #decide}, once the request is decided.
+      */
+-    public static JsonNode document(ContainerRequestContext ctx, byte[] body) {
++    public static JsonNode document(ContainerRequestContext ctx, byte[] body, ObjectMapper json) {
+         try {
+-            return parsed(ctx, body);
++            return parsed(ctx, body, json);
+         } catch (AwsException e) {
+-            if (takesDocument(ctx, body)) {
++            if (takesDocument(ctx, body, json)) {
+                 return refused(ctx, e);
+             }
+             LOG.debugv(e, "Request body is no document, and its operation reads none");
+@@ -118,9 +117,9 @@ public final class RequestBodyReader {
+     }
+ 
+     /** As {@link #document}, refusing any body that is no document. */
+-    public static JsonNode requiredDocument(ContainerRequestContext ctx, byte[] body) {
++    public static JsonNode requiredDocument(ContainerRequestContext ctx, byte[] body, ObjectMapper json) {
+         try {
+-            return parsed(ctx, body);
++            return parsed(ctx, body, json);
+         } catch (AwsException e) {
+             return refused(ctx, e);
+         }
+@@ -154,12 +153,12 @@ public final class RequestBodyReader {
+         return null;
+     }
+ 
+-    private static JsonNode parsed(ContainerRequestContext ctx, byte[] body) {
++    private static JsonNode parsed(ContainerRequestContext ctx, byte[] body, ObjectMapper json) {
+         if (body == null || body.length == 0) {
+             return null;
+         }
+         try {
+-            return readTree(decompressed(ctx, body));
++            return readTree(decompressed(ctx, body), json);
+         } catch (IOException | JacksonException e) {
+             LOG.debugv(e, "Request body is no JSON or CBOR document");
+             throw new AwsException("SerializationException", "Unable to parse request body", 400);
+@@ -173,7 +172,7 @@ public final class RequestBodyReader {
+      * {@code body}, which is no document, is refused there when a handler may still read one from it
+      * ({@link #holdsAnObject}).
+      */
+-    private static boolean takesDocument(ContainerRequestContext ctx, byte[] body) {
++    private static boolean takesDocument(ContainerRequestContext ctx, byte[] body, ObjectMapper json) {
+         WireProtocol protocol = ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
+                 ? claim.protocol() : null;
+         if (protocol != null && protocol != WireProtocol.REST) {
+@@ -184,7 +183,7 @@ public final class RequestBodyReader {
+             return false;
+         }
+         IamActionRegistry.RouteMembers route = IamActionRegistry.routeMembers(operation, ctx);
+-        return route.model() == null ? holdsAnObject(ctx, body) : !route.documented() && !route.rawBody();
++        return route.model() == null ? holdsAnObject(ctx, body, json) : !route.documented() && !route.rawBody();
+     }
+ 
+     /**
+@@ -192,11 +191,11 @@ public final class RequestBodyReader {
+      * bytes, and one holding invalid UTF-8 from its text, where that is replaced. So may a handler from a body past the
+      * limits it is read in here. A form or a Protobuf message is no JSON either way.
+      */
+-    private static boolean holdsAnObject(ContainerRequestContext ctx, byte[] body) {
++    private static boolean holdsAnObject(ContainerRequestContext ctx, byte[] body, ObjectMapper json) {
+         try {
+             byte[] sent = decompressed(ctx, body);
+-            return isObject(() -> JSON_MAPPER.readTree(sent))
+-                    || isObject(() -> JSON_MAPPER.readTree(new String(sent, StandardCharsets.UTF_8)));
++            return isObject(() -> json.readTree(sent))
++                    || isObject(() -> json.readTree(new String(sent, StandardCharsets.UTF_8)));
+         } catch (AwsException e) {
+             LOG.debugv(e, "Request body does not decompress, or to more than is read of one");
+             return true;
+@@ -230,13 +229,13 @@ public final class RequestBodyReader {
+      * its type gives, and its invalid bytes are replaced by some operations and refused by others, so a body with any
+      * holds no document.
+      */
+-    static JsonNode readTree(byte[] body) throws IOException {
++    static JsonNode readTree(byte[] body, ObjectMapper json) throws IOException {
+         int first = body.length == 0 ? 0 : body[0] & 0xFF;
+         if (first >= CBOR_FIRST_LIST && first <= CBOR_LAST_TAG) {
+             return CBOR_MAPPER.readTree(body);
+         }
+         requireUtf8(body);
+-        return JSON_MAPPER.readTree(body);
++        return json.readTree(body);
+     }
+ 
+     private static void requireUtf8(byte[] body) throws CharacterCodingException {
+diff --git a/src/main/java/io/floci/aws/services/iam/ResourceArnBuilder.java b/src/main/java/io/floci/aws/services/iam/ResourceArnBuilder.java
+index 55af7faf18b..2c7eba09b9e 100644
+--- a/src/main/java/io/floci/aws/services/iam/ResourceArnBuilder.java
++++ b/src/main/java/io/floci/aws/services/iam/ResourceArnBuilder.java
+@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
+ import io.floci.aws.core.common.AwsRegions;
+ import io.floci.aws.core.common.IamConditionContextResolver;
+ import io.floci.aws.core.common.IamResourceType;
++import io.floci.aws.core.common.JacksonConfig;
+ import io.floci.aws.core.common.JsonNodes;
+ import io.floci.aws.core.common.PassedRoleLookups;
+ import io.floci.aws.core.common.RequestChecks;
+@@ -36,6 +37,7 @@ import jakarta.inject.Inject;
+ import jakarta.ws.rs.container.ContainerRequestContext;
+ import jakarta.ws.rs.core.MultivaluedMap;
+ import tools.jackson.databind.JsonNode;
++import tools.jackson.databind.ObjectMapper;
+ import tools.jackson.databind.node.ObjectNode;
+ 
+ import java.io.ByteArrayInputStream;
+@@ -71,7 +73,7 @@ public class ResourceArnBuilder {
+     /** The segment a tagging route names before the ARN it tags, which it captures whole, slashes included. */
+     private static final String API_GATEWAY_TAGS_SEGMENT = ApiGatewayResourceType.TAGS.segment();
+ 
+-
++    private final ObjectMapper objectMapper;
+     /**
+      * Looked up lazily through a provider, to read the ARN a resource the request-resources table names by a name its
+      * service follows with a minted id, or by members its minted ARN does not hold, is stored under: this builder is
+@@ -86,26 +88,31 @@ public class ResourceArnBuilder {
+     private final Instance<RequestPathLabels> requestPathLabels;
+ 
+     @Inject
+-    public ResourceArnBuilder(Instance<EksService> eksService, Instance<KmsService> kmsService,
+-                              Instance<StoredResourceArns> storedResourceArns,
++    public ResourceArnBuilder(ObjectMapper objectMapper, Instance<EksService> eksService,
++                              Instance<KmsService> kmsService, Instance<StoredResourceArns> storedResourceArns,
+                               Instance<RequestPathLabels> requestPathLabels) {
++        this.objectMapper = objectMapper;
+         this.eksService = eksService;
+         this.kmsService = kmsService;
+         this.storedResourceArns = new StoredResourceArnsByNamespace(storedResourceArns);
+         this.requestPathLabels = requestPathLabels;
+     }
+ 
+-    public ResourceArnBuilder(Instance<StoredResourceArns> storedResourceArns,
++    public ResourceArnBuilder(ObjectMapper objectMapper, Instance<StoredResourceArns> storedResourceArns,
+                               Instance<RequestPathLabels> requestPathLabels) {
+-        this(null, null, storedResourceArns, requestPathLabels);
++        this(objectMapper, null, null, storedResourceArns, requestPathLabels);
+     }
+ 
+-    public ResourceArnBuilder(Instance<StoredResourceArns> storedResourceArns) {
+-        this(storedResourceArns, null);
++    public ResourceArnBuilder(ObjectMapper objectMapper, Instance<StoredResourceArns> storedResourceArns) {
++        this(objectMapper, storedResourceArns, null);
+     }
+ 
+     public ResourceArnBuilder() {
+-        this(null);
++        this(JacksonConfig.jsonMapper());
++    }
++
++    public ResourceArnBuilder(ObjectMapper objectMapper) {
++        this(objectMapper, null);
+     }
+ 
+     public String build(String credentialScope, ContainerRequestContext ctx,
+@@ -911,7 +918,7 @@ public class ResourceArnBuilder {
+             return null;
+         }
+         ctx.setEntityStream(new ByteArrayInputStream(body));
+-        JsonNode node = RequestBodyReader.document(ctx, body);
++        JsonNode node = RequestBodyReader.document(ctx, body, objectMapper);
+         if (node != null) {
+             ctx.setProperty("floci.bufferedJsonBody", node);
+         }
