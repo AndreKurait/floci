@@ -81,6 +81,26 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
     }
 
     @Test
+    void anAuthorizerIsDeletedInTheUpdateThatTakesItFromItsRoute() {
+        String stackName = "authorizer-removed-stack";
+        stackAction("CreateStack", stackName, template(ROUTE_SETTINGS, ""));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+        String apiId = stack(cloudFormationService, stackName).getResources().get("HttpApi").getPhysicalId();
+        assertEquals(1, apiGatewayV2Service.getAuthorizers(REGION, apiId).size());
+
+        stackAction("UpdateStack", stackName, """
+                {"Resources":{
+                  "HttpApi":{"Type":"AWS::ApiGatewayV2::Api","Properties":{
+                    "Name":"route-authorizer-drop-api","ProtocolType":"HTTP"}},
+                  "Route":{"Type":"AWS::ApiGatewayV2::Route","Properties":{
+                    "ApiId":{"Ref":"HttpApi"},"RouteKey":"GET /items"}}}}
+                """);
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+
+        assertEquals(List.of(), apiGatewayV2Service.getAuthorizers(REGION, apiId));
+    }
+
+    @Test
     void routeSettingsMadeNoValueByAConditionReadBackAsOnACreateWithoutThem() {
         String stackName = "route-novalue-stack";
         stackAction("CreateStack", stackName, template(ROUTE_SETTINGS, ""));

@@ -427,7 +427,18 @@ describe('API Gateway v2', () => {
       expect(res.DeploymentId).toBe(deploymentId);
     });
 
+    it('should keep a deployment that a stage points to', async () => {
+      await expect(gw.send(new DeleteDeploymentCommand({ ApiId: apiId, DeploymentId: deploymentId })))
+        .rejects.toMatchObject({
+          name: 'BadRequestException',
+          message: 'Active stages pointing to this deployment must be moved or deleted',
+        });
+      const res = await gw.send(new GetDeploymentCommand({ ApiId: apiId, DeploymentId: deploymentId }));
+      expect(res.DeploymentId).toBe(deploymentId);
+    });
+
     it('should delete the deployment', async () => {
+      await gw.send(new DeleteStageCommand({ ApiId: apiId, StageName: 'dev' }));
       await gw.send(new DeleteDeploymentCommand({ ApiId: apiId, DeploymentId: deploymentId }));
       await expect(gw.send(new GetDeploymentCommand({ ApiId: apiId, DeploymentId: deploymentId }))).rejects.toThrow();
     });

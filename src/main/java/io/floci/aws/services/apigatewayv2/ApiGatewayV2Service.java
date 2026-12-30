@@ -38,6 +38,7 @@ import tools.jackson.databind.JsonNode;
 import java.time.Clock;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -450,8 +451,16 @@ public class ApiGatewayV2Service {
         return authorizerStore.scan(k -> k.startsWith(prefix));
     }
 
-    public void deleteAuthorizer(String region, String apiId, String authorizerId) {
-        getAuthorizer(region, apiId, authorizerId);
+    /** An authorizer that a route names stays, as on AWS. */
+    public synchronized void deleteAuthorizer(String region, String apiId, String authorizerId) {
+        Authorizer authorizer = getAuthorizer(region, apiId, authorizerId);
+        getRoutes(region, apiId).stream()
+                .filter(route -> authorizerId.equals(route.getAuthorizerId()))
+                .map(route -> String.valueOf(route.getRouteKey())).min(Comparator.naturalOrder())
+                .ifPresent(routeKey -> {
+                    throw new AwsException("ConflictException", "Cannot delete authorizer '" + authorizer.getName()
+                            + "', is referenced in route: " + routeKey, 409);
+                });
         authorizerStore.delete(authorizerKey(region, apiId, authorizerId));
     }
 
@@ -557,7 +566,7 @@ public class ApiGatewayV2Service {
 
     // ──────────────────────────── Route CRUD ────────────────────────────
 
-    public Route createRoute(String region, String apiId, Map<String, Object> request) {
+    public synchronized Route createRoute(String region, String apiId, Map<String, Object> request) {
         getApi(region, apiId);
         String requestedRouteKey = (String) request.get("routeKey");
         ensureRouteKeyAvailable(region, apiId, requestedRouteKey, null);
@@ -586,7 +595,7 @@ public class ApiGatewayV2Service {
         return routeStore.scan(k -> k.startsWith(prefix));
     }
 
-    public void deleteRoute(String region, String apiId, String routeId) {
+    public synchronized void deleteRoute(String region, String apiId, String routeId) {
         getRoute(region, apiId, routeId);
         routeStore.delete(routeKey(region, apiId, routeId));
     }
@@ -601,8 +610,8 @@ public class ApiGatewayV2Service {
      * Only conflicts explicitly identified as part of the failed replacement may be removed;
      * independently managed routes must never be deleted as a rollback side effect.
      */
-    public void restoreRoute(String region, String apiId, Route route,
-                             Collection<String> replaceableRouteIds) {
+    public synchronized void restoreRoute(String region, String apiId, Route route,
+                                          Collection<String> replaceableRouteIds) {
         getApi(region, apiId);
         // A failed cleanup can leave a replacement route behind. Remove that conflicting
         // route only when the caller proves it belongs to that failed replacement.
@@ -631,7 +640,7 @@ public class ApiGatewayV2Service {
         routeStore.put(routeKey(region, apiId, restored.getRouteId()), restored);
     }
 
-    public Route updateRoute(String region, String apiId, String routeId, Map<String, Object> request) {
+    public synchronized Route updateRoute(String region, String apiId, String routeId, Map<String, Object> request) {
         Route route = getRoute(region, apiId, routeId);
         Map<String, Route.ParameterConstraints> parameters = toRouteParameters(request.get("requestParameters"));
 
@@ -669,7 +678,8 @@ public class ApiGatewayV2Service {
     }
 
     /** Removes one request parameter of a route, which UpdateRoute only adds to or changes. */
-    public void deleteRouteRequestParameter(String region, String apiId, String routeId, String parameterKey) {
+    public synchronized void deleteRouteRequestParameter(String region, String apiId, String routeId,
+                                                         String parameterKey) {
         requireApi(region, apiId);
         Route route = getRoute(region, apiId, routeId);
         route.setRequestParameters(without(route.getRequestParameters(), parameterKey,
@@ -714,8 +724,8 @@ public class ApiGatewayV2Service {
      * Sets the authorizer id and the target exactly as given, null included. UpdateRoute keeps a
      * field the request leaves out, so it cannot remove one that CloudFormation dropped.
      */
-    public Route replaceRouteLinks(String region, String apiId, String routeId, String authorizerId,
-                                   String target) {
+    public synchronized Route replaceRouteLinks(String region, String apiId, String routeId, String authorizerId,
+                                                String target) {
         Route route = getRoute(region, apiId, routeId);
         route.setAuthorizerId(authorizerId);
         route.setTarget(target);
@@ -926,8 +936,16 @@ public class ApiGatewayV2Service {
         return integrationStore.scan(k -> k.startsWith(prefix));
     }
 
-    public void deleteIntegration(String region, String apiId, String integrationId) {
+    /** An integration that a route targets stays, as on AWS: without it the route would answer no request. */
+    public synchronized void deleteIntegration(String region, String apiId, String integrationId) {
         getIntegration(region, apiId, integrationId);
+        List<String> routeIds = getRoutes(region, apiId).stream()
+                .filter(route -> ("integrations/" + integrationId).equals(route.getTarget()))
+                .map(Route::getRouteId).sorted().toList();
+        if (!routeIds.isEmpty()) {
+            throw new AwsException("ConflictException", "Cannot delete Integration because it is referenced by the "
+                    + "following Routes with Ids: " + routeIds, 409);
+        }
         integrationStore.delete(integrationKey(region, apiId, integrationId));
     }
 
@@ -1302,7 +1320,7 @@ public class ApiGatewayV2Service {
 
     // ──────────────────────────── Stage CRUD ────────────────────────────
 
-    public Stage createStage(String region, String apiId, Map<String, Object> request) {
+    public synchronized Stage createStage(String region, String apiId, Map<String, Object> request) {
         getApi(region, apiId);
         Stage stage = new Stage();
         stage.setStageName((String) request.getOrDefault("stageName", "$default"));
@@ -1395,8 +1413,8 @@ public class ApiGatewayV2Service {
         }
     }
 
-    public Stage updateStage(String region, String apiId, String stageName,
-                             Map<String, Object> request) {
+    public synchronized Stage updateStage(String region, String apiId, String stageName,
+                                          Map<String, Object> request) {
         Stage stage = getStage(region, apiId, stageName);
 
         if (request.containsKey("deploymentId") && request.get("deploymentId") != null) {
@@ -1430,7 +1448,7 @@ public class ApiGatewayV2Service {
 
     // ──────────────────────────── Deployment CRUD ────────────────────────────
 
-    public Deployment createDeployment(String region, String apiId, Map<String, Object> request) {
+    public synchronized Deployment createDeployment(String region, String apiId, Map<String, Object> request) {
         getApi(region, apiId);
 
         // Validate stage exists before creating deployment to avoid orphans
@@ -1470,8 +1488,13 @@ public class ApiGatewayV2Service {
         return deploymentStore.scan(k -> k.startsWith(prefix));
     }
 
-    public void deleteDeployment(String region, String apiId, String deploymentId) {
+    /** A deployment that a stage serves stays, as on AWS. */
+    public synchronized void deleteDeployment(String region, String apiId, String deploymentId) {
         getDeployment(region, apiId, deploymentId);
+        if (getStages(region, apiId).stream().anyMatch(stage -> deploymentId.equals(stage.getDeploymentId()))) {
+            throw new AwsException("BadRequestException",
+                    "Active stages pointing to this deployment must be moved or deleted", 400);
+        }
         deploymentStore.delete(deploymentKey(region, apiId, deploymentId));
     }
 
