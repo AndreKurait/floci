@@ -20,6 +20,7 @@ import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SideBySideStops;
+import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -32,6 +33,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -149,7 +151,7 @@ class SageMakerEndpointManagerTest {
         verify(specBuilder).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-1", "subnet-2"),
                 List.of("sg-1"));
         String name = SageMakerEndpointManager.containerName(config, "000000000000", "us-east-1", "labelled");
-        verify(lifecycleManager).removeIfExists(name);
+        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq(name), eq(true), any());
         verify(specBuilder).withName(name);
         manager.stopManagedContainers();
     }
@@ -274,12 +276,35 @@ class SageMakerEndpointManagerTest {
         endpoint.endpointName = "leftover";
         endpoint.region = "us-east-1";
         endpoint.accountId = "111111111111";
+        String name = SageMakerEndpointManager.containerName(config, "111111111111", "us-east-1", "leftover");
+        when(lifecycleManager.ownContainerId(eq(name), any())).thenReturn(Optional.of("left-id"))
+                .thenThrow(new IllegalStateException("Docker does not answer"));
 
         manager.stopEndpoint(endpoint);
+        manager.stopEndpoint(endpoint);
 
-        verify(lifecycleManager).removeIfExists(
-                SageMakerEndpointManager.containerName(config, "111111111111", "us-east-1", "leftover"));
+        verify(lifecycleManager).removeIfExists("left-id");
         verify(lifecycleManager, never()).stopAndRemove(any(), any());
+    }
+
+    // Catches: an endpoint whose start or stop removes the container that another Floci runs under its name.
+    @Test
+    void anotherFlocisContainerUnderTheEndpointsNameStaysAndFailsTheStart() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        EndpointResource endpoint = fixture.endpoint(ACCOUNT);
+        String name = SageMakerEndpointManager.containerName(fixture.config, ACCOUNT, "us-east-1", "purged");
+        DockerClient docker = SharedDaemon.holdingAnotherFlocis(name, "sagemaker");
+        SharedDaemon.asks(fixture.lifecycle, docker);
+
+        fixture.start(endpoint);
+        SharedDaemon.assertLeavesAlone(docker, name, () -> fixture.manager.stopEndpoint(endpoint));
+
+        assertEquals("Failed", endpoint.endpointStatus);
+        assertTrue(endpoint.failureReason.contains(name + ": name held by a container Floci did not create"),
+                endpoint.failureReason);
+        verify(fixture.lifecycle, never()).create(any());
+        verify(fixture.lifecycle, never()).removeIfExists(any());
+        fixture.manager.stopManagedContainers();
     }
 
     @Test
