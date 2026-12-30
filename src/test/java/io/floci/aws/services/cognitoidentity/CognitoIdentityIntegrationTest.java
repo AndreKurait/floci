@@ -34,6 +34,7 @@ import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -1037,5 +1038,31 @@ class CognitoIdentityIntegrationTest {
         .when()
             .post("/")
         .then();
+    }
+
+    @Test
+    @Order(25)
+    void anUnsignedRequestIsForTheRegionOfItsId() {
+        String poolId = action("CreateIdentityPool")
+                .header("Authorization", EU_WEST_1_AUTHORIZATION)
+                .body("{\"IdentityPoolName\": \"unsigned\", \"AllowUnauthenticatedIdentities\": true}")
+                .when().post("/").then().statusCode(200).extract().path("IdentityPoolId");
+        String pool = "{\"IdentityPoolId\": \"" + poolId + "\"}";
+        try {
+            String identityId = action("GetId").body(pool)
+                    .when().post("/").then().statusCode(200).body("IdentityId", startsWith("eu-west-1:"))
+                    .extract().path("IdentityId");
+            action("UnlinkIdentity").body("{\"IdentityId\": \"" + identityId
+                            + "\", \"Logins\": {\"graph.facebook.com\": \"token\"}, "
+                            + "\"LoginsToRemove\": [\"graph.facebook.com\"]}")
+                    .when().post("/").then().statusCode(400)
+                    .body("message", equalTo("Cannot unlink unauthenticated user."));
+            action("GetId").header("Authorization", EU_WEST_1_AUTHORIZATION.replace("eu-west-1", "us-east-1"))
+                    .body(pool).when().post("/").then().statusCode(400)
+                    .body("__type", equalTo("ResourceNotFoundException"));
+        } finally {
+            action("DeleteIdentityPool").header("Authorization", EU_WEST_1_AUTHORIZATION).body(pool)
+                    .when().post("/").then().statusCode(200);
+        }
     }
 }

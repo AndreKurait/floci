@@ -1425,4 +1425,9 @@ public class CognitoIdentityService implements StoredResourceArns {
     private String storageKey(IdentityPool pool) {
         return storageKey(AwsArnUtils.parse(pool.getArn()).region(), pool.getIdentityPoolId());
     }
+
+    /** Whether {@code id} has the form of an identity's or an identity pool's ID, which begins with its Region. */
+    static boolean isIdentityId(String id) {
+        return id != null && IDENTITY_ID.matcher(id).matches();
+    }
 }

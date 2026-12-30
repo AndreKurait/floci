@@ -40,6 +40,16 @@ public class CognitoIdentityJsonHandler {
         this.objectMapper = objectMapper;
     }
 
+    /**
+     * @param isPublic whether the request is unsigned and its operation needs no signature, so that only the ID of the
+     *                 identity or the identity pool says which Region it is for
+     */
+    public Response handle(String action, JsonNode request, String region, boolean isPublic) throws Exception {
+        String id = isPublic ? text(request, request.has("IdentityId") ? "IdentityId" : "IdentityPoolId") : null;
+        return handle(action, request, CognitoIdentityService.isIdentityId(id) ? id.substring(0, id.indexOf(':'))
+                : region);
+    }
+
     public Response handle(String action, JsonNode request, String region) throws Exception {
         return switch (action) {
             case "CreateIdentityPool" -> Response.ok(
