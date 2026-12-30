@@ -477,6 +477,16 @@ public class CloudFormationTemplateEngine {
         }
     }
 
+    /** As {@link #resolveKnownNode}, with a dynamic reference left as its text. */
+    JsonNode resolveKnownNodeWithoutDynamicReferences(JsonNode node) {
+        dynamicReferencesSuspended++;
+        try {
+            return resolveKnownNode(node);
+        } finally {
+            dynamicReferencesSuspended--;
+        }
+    }
+
     /**
      * The template node with every {@code AWS::NoValue} that stands for a member, a list item or an
      * {@code Fn::If} branch left out, and every {@code Fn::If} outside another function replaced by

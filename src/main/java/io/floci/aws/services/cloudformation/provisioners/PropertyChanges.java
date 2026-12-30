@@ -9,6 +9,8 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 /**
  * What an update did to each top-level property of one resource: added, changed, dropped or
@@ -25,9 +27,10 @@ import java.util.Set;
  *
  * <p>UNCHANGED means unchanged in the template. A property whose {@code Ref} or
  * {@code Fn::GetAtt} reads a resource this update replaces still reads UNCHANGED, so UNCHANGED
- * alone is no reason to skip a write.
+ * alone is no reason to skip a write. {@link #leaves} is: {@code left} holds the names whose resolved
+ * value the engine has compared too, and is empty where it has not.
  */
-public record PropertyChanges(Map<String, PropertyChange> byName, boolean requiresReplacement) {
+public record PropertyChanges(Map<String, PropertyChange> byName, boolean requiresReplacement, Set<String> left) {
 
     public enum Kind { ADDED, CHANGED, DROPPED, UNCHANGED }
 
@@ -42,6 +45,12 @@ public record PropertyChanges(Map<String, PropertyChange> byName, boolean requir
         byName = byName == null
                 ? Map.of()
                 : Collections.unmodifiableMap(new LinkedHashMap<>(byName));
+        left = Set.copyOf(left);
+    }
+
+    /** Changes the engine has not compared the resolved values of. */
+    public PropertyChanges(Map<String, PropertyChange> byName, boolean requiresReplacement) {
+        this(byName, requiresReplacement, Set.of());
     }
 
     /** Changes that do not replace the resource. */
@@ -143,6 +152,27 @@ public record PropertyChanges(Map<String, PropertyChange> byName, boolean requir
         changes.replaceAll((name, change) -> change.kind() == Kind.UNCHANGED && !change.createOnly()
                 ? new PropertyChange(name, Kind.CHANGED, change.prior(), change.current(), false) : change);
         return new PropertyChanges(changes, requiresReplacement);
+    }
+
+    /** The same, knowing which unchanged properties resolve to what the stack last wrote: those {@code same} takes. */
+    public PropertyChanges withLeft(Predicate<PropertyChange> same) {
+        Set<String> names = new LinkedHashSet<>();
+        for (PropertyChange found : byName.values()) {
+            if (found.kind() == Kind.UNCHANGED && same.test(found)) {
+                names.add(found.name());
+            }
+        }
+        return new PropertyChanges(byName, requiresReplacement, names);
+    }
+
+    /**
+     * Whether this in-place update leaves every one of {@code names} as the stack last wrote it, one in neither
+     * template included. A provisioner that skips such a property keeps a value set outside the stack, as the update
+     * handlers of CloudFormation do that compare the previous and the new model. False where that is not known.
+     */
+    public boolean leaves(String... names) {
+        return !requiresReplacement
+                && Stream.of(names).allMatch(name -> !byName.containsKey(name) || left.contains(name));
     }
 
     /** The kind of {@code name}, or null when it is in neither template. */

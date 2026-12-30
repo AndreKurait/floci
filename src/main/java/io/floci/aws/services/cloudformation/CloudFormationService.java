@@ -3698,6 +3698,9 @@ public class CloudFormationService implements ResourceProvider {
                         if (changedWhilePaused && baseline == stable) {
                             changes = changes.rewritingUnchanged();
                         }
+                        if (updating) {
+                            changes = CfnResolvedChanges.withLeft(changes, logicalId, type, baseline.engine(), engine);
+                        }
                         if (dispatcher.provisions(type)) {
                             Optional<String> refusedPass = passRoleRefusal(type,
                                     !updating || replaces ? Handler.CREATE : Handler.UPDATE, provisionProps);
@@ -5127,7 +5130,7 @@ public class CloudFormationService implements ResourceProvider {
         return resource -> dispatcher.rollsBackByPreviousProperties(resource) ? message : unsupportedRollbackReason(resource);
     }
 
-    private static boolean containsExternalLookup(JsonNode node) {
+    static boolean containsExternalLookup(JsonNode node) {
         return CloudFormationTemplateEngine.containsGetStackOutput(node) || !node.findValues("Fn::ImportValue").isEmpty();
     }
 

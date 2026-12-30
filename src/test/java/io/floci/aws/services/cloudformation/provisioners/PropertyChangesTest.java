@@ -412,4 +412,30 @@ class PropertyChangesTest {
         assertEquals(Set.of("DelaySeconds"), changes.dropped());
         assertFalse(changes.requiresReplacement());
     }
+
+    @Test
+    void leavesNamesAnUnchangedPropertyOnlyOnceItsResolvedValueWasCompared() {
+        PropertyChanges changes = PropertyChanges.between("AWS::SQS::Queue", true,
+                json("{\"Kept\": 1, \"Moved\": 1, \"Edited\": 1, \"Dropped\": 1}"),
+                json("{\"Kept\": 1, \"Moved\": 1, \"Edited\": 2, \"Added\": 1}"));
+        assertFalse(changes.leaves("Kept"), "nothing has compared the resolved value");
+
+        PropertyChanges compared = changes.withLeft(change -> !change.name().equals("Moved"));
+
+        assertTrue(compared.leaves("Kept"));
+        assertTrue(compared.leaves("Kept", "NeverDeclared"));
+        for (String written : List.of("Moved", "Edited", "Dropped", "Added")) {
+            assertFalse(compared.leaves(written), written);
+            assertFalse(compared.leaves("Kept", written), written);
+        }
+        assertEquals(changes.byName(), compared.byName(), "the kinds stay");
+    }
+
+    @Test
+    void anUpdateThatReplacesTheResourceLeavesNothing() {
+        PropertyChanges changes = PropertyChanges.between("AWS::SQS::Queue", true, json("{\"DelaySeconds\": 1}"),
+                json("{\"DelaySeconds\": 1}"), null, null, true).withLeft(change -> true);
+
+        assertFalse(changes.leaves("DelaySeconds"));
+    }
 }

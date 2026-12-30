@@ -179,14 +179,14 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         }
         String keyId = key.getKeyId();
         String region = ctx.region();
-        // A property the template drops goes back to its create default; one it never declared keeps
-        // the value set outside the stack (null: leave as is).
+        // A property the template drops goes back to its create default; one it never declared, or that this
+        // update leaves as the stack last wrote it, keeps the value set outside the stack (null: leave as is).
         Set<String> dropped = changes.dropped();
-        String description = ctx.resolveOptional(props, "Description");
+        String description = changes.leaves("Description") ? null : ctx.resolveOptional(props, "Description");
         if (description == null && dropped.contains("Description")) {
             description = "";
         }
-        Boolean enabled = ctx.resolveOptionalBoolean(props, "Enabled");
+        Boolean enabled = changes.leaves("Enabled") ? null : ctx.resolveOptionalBoolean(props, "Enabled");
         if (enabled == null && dropped.contains("Enabled")) {
             // A key waiting for its key material keeps its state.
             enabled = PENDING_IMPORT.equals(key.getKeyState()) ? key.isEnabled() : Boolean.TRUE;
@@ -199,6 +199,11 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         if (rotationPeriod == null && dropped.contains("RotationPeriodInDays")) {
             rotationPeriod = KmsService.DEFAULT_ROTATION_PERIOD_DAYS;
         }
+        // One call sets both, so they are left together: a new period turns the rotation on that the template asks for.
+        if (changes.leaves("EnableKeyRotation", "RotationPeriodInDays")) {
+            rotation = null;
+            rotationPeriod = null;
+        }
         Map<String, String> desiredTags = ReservedTags.stripReservedTags(
                 parseCfnTags(props != null ? props.get("Tags") : null, ctx));
         // Only the keys the previous template or this one sets are the stack's to change or drop.
@@ -206,7 +211,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         Set<String> managedTagKeys = new TreeSet<>(priorTagKeys);
         managedTagKeys.addAll(desiredTags.keySet());
         // Resolved before the snapshot: a template that cannot be read changes nothing.
-        String policy = keyPolicy(props, ctx);
+        String policy = changes.leaves("KeyPolicy") ? null : keyPolicy(props, ctx);
         String pendingWindow = pendingWindow(props, ctx);
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("keyId", keyId);

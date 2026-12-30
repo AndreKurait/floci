@@ -21,6 +21,7 @@ import java.util.stream.Stream;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
@@ -225,6 +226,49 @@ class CloudFormationKmsKeyPropertiesIntegrationTest {
         assertEquals(120, rotationPeriod(account, keyId));
     }
 
+    @Test
+    void updateKeepsWhatWasSetOutsideTheStackForPropertiesTheTemplateDidNotChange() {
+        String account = TestAccounts.randomId();
+        String stack = "kms-cfn-left-outside-" + account;
+        String auth = EnforcementFixtures.auth(account, "cloudformation");
+        String declared = "\"Enabled\": true,\n\"EnableKeyRotation\": true,\n\"KeyPolicy\": " + POLICY_ONE + ",\n";
+        CfnRequests.deploy("CreateStack", stack, template("v1", declared + tags("one")), auth, "CREATE_COMPLETE");
+        String keyId = CfnRequests.physicalId(stack, KEY_RESOURCE, auth);
+        String key = "{\"KeyId\":\"%s\"".formatted(keyId);
+        kms(account, "UpdateKeyDescription", key + ",\"Description\":\"edited outside\"}");
+        kms(account, "DisableKeyRotation", key + "}");
+        kms(account, "DisableKey", key + "}");
+        kms(account, "PutKeyPolicy", key + ",\"PolicyName\":\"default\",\"Policy\":\""
+                + POLICY_TWO.replace("\"", "\\\"") + "\"}");
+
+        CfnRequests.deploy("UpdateStack", stack, template("v1", declared + tags("two")), auth, "UPDATE_COMPLETE");
+
+        JsonPath described = kms(account, "DescribeKey", key + "}");
+        assertAll(
+                () -> assertEquals("edited outside", described.getString("KeyMetadata.Description")),
+                () -> assertEquals("Disabled", described.getString("KeyMetadata.KeyState")),
+                () -> assertFalse(kms(account, "GetKeyRotationStatus", key + "}").getBoolean("KeyRotationEnabled")),
+                () -> assertTrue(kms(account, "GetKeyPolicy", key + "}").getString("Policy").contains("PolicyTwo")),
+                () -> assertEquals(List.of("two"), kms(account, "ListResourceTags", key + "}")
+                        .getList("Tags.TagValue")));
+    }
+
+    @Test
+    void updateWritesAKeyPolicyThatNamesAReplacedQueueAlthoughItsTemplateTextIsTheSame() {
+        String account = TestAccounts.randomId();
+        String stack = "kms-cfn-moved-" + account;
+        String auth = EnforcementFixtures.auth(account, "cloudformation");
+        CfnRequests.deploy("CreateStack", stack, queueKeyTemplate("kms-moved-first"), auth, "CREATE_COMPLETE");
+        String keyId = CfnRequests.physicalId(stack, KEY_RESOURCE, auth);
+        assertTrue(kms(account, "GetKeyPolicy", "{\"KeyId\":\"%s\"}".formatted(keyId)).getString("Policy")
+                .contains(":kms-moved-first"));
+
+        CfnRequests.deploy("UpdateStack", stack, queueKeyTemplate("kms-moved-second"), auth, "UPDATE_COMPLETE");
+
+        String policy = kms(account, "GetKeyPolicy", "{\"KeyId\":\"%s\"}".formatted(keyId)).getString("Policy");
+        assertTrue(policy.contains(":kms-moved-second"), "the key policy was " + policy);
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {89, 2561})
     void aRotationPeriodOutsideTheRangeFailsBeforeAKeyIsCreated(int period) {
@@ -247,6 +291,43 @@ class CloudFormationKmsKeyPropertiesIntegrationTest {
         assertEquals(10, deletionWindowAfter(template(pendingWindow(7)), template(pendingWindow(10))));
         assertEquals(30, deletionWindowAfter(template(pendingWindow(7)), template("")));
         assertEquals(7, deletionWindowAfter(template(pendingWindow(7)), failing(template(pendingWindow(10)))));
+    }
+
+    @Test
+    void updateWritesAKeyPolicyThatReadsAParameterStoreValueThatMovedAlthoughItsTemplateTextIsTheSame() {
+        String account = TestAccounts.randomId();
+        String stack = "kms-cfn-ssm-moved-" + account;
+        String auth = EnforcementFixtures.auth(account, "cloudformation");
+        String sid = "\"Type\": \"AWS::SSM::Parameter::Value<String>\", \"Default\": \"" + sidParameter(account) + "\"";
+        String key = createKeyWithSidOne(account, stack, sid);
+        putParameterStoreValue(account, "SidTwo");
+
+        CfnRequests.deploy("UpdateStack", stack, parameterStoreKeyTemplate(sid, "two"), auth, "UPDATE_COMPLETE");
+
+        String policy = kms(account, "GetKeyPolicy", key).getString("Policy");
+        assertTrue(policy.contains("SidTwo"), "the key policy was " + policy);
+    }
+
+    /** The update that failed did not reach the key, so the one that goes on compares it with the first deployment. */
+    @Test
+    void aResumedUpdateWritesAKeyPolicyThatReadsADynamicReferenceInAParameter() {
+        String account = TestAccounts.randomId();
+        String stack = "kms-cfn-resumed-" + account;
+        String auth = EnforcementFixtures.auth(account, "cloudformation");
+        String sid = "\"Type\": \"String\", \"Default\": \"{{resolve:ssm:" + sidParameter(account) + "}}\"";
+        String key = createKeyWithSidOne(account, stack, sid);
+        String update = parameterStoreKeyTemplate(sid, "two");
+        String paused = failing(update).replace("\"Key\": {\n", "\"Key\": {\"DependsOn\": \"BadSecret\",\n");
+        updateWithoutRollback(stack, paused, auth, "UPDATE_FAILED");
+        assertEquals(List.of("one"), kms(account, "ListResourceTags", key).getList("Tags.TagValue"));
+        putParameterStoreValue(account, "SidTwo");
+
+        updateWithoutRollback(stack, update, auth, "UPDATE_COMPLETE");
+
+        String policy = kms(account, "GetKeyPolicy", key).getString("Policy");
+        assertAll(
+                () -> assertTrue(policy.contains("SidTwo"), "the key policy was " + policy),
+                () -> assertEquals(List.of("two"), kms(account, "ListResourceTags", key).getList("Tags.TagValue")));
     }
 
     /** Creates a stack, updates it with each of {@code updates}, deletes it, and returns the key's waiting days. */
@@ -293,6 +374,82 @@ class CloudFormationKmsKeyPropertiesIntegrationTest {
                 .formatted(sid) + "\"Principal\": {\"AWS\": \"*\"}, \"Action\": \"kms:*\", \"Resource\": \"*\"}]}";
     }
 
+    private static void updateWithoutRollback(String stack, String template, String auth, String expectedStatus) {
+        CfnRequests.cfn("UpdateStack", stack)
+            .header("Authorization", auth)
+            .formParam("TemplateBody", template)
+            .formParam("DisableRollback", "true")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+        CfnStackWaits.awaitStatus(stack, expectedStatus, auth);
+    }
+
+    /** A key whose policy reads the template parameter {@code sid}; only the tag differs between updates. */
+    private static String parameterStoreKeyTemplate(String sid, String tag) {
+        return """
+            {
+              "Parameters": {
+                "Sid": {%s}
+              },
+              "Resources": {
+                "Key": {
+                  "Type": "AWS::KMS::Key",
+                  "Properties": {
+                    "KeyPolicy": {"Version": "2012-10-17", "Statement": [{"Sid": {"Ref": "Sid"},
+                      "Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:*", "Resource": "*"}]},
+                    %s
+                  }
+                }
+              }
+            }
+            """.formatted(sid, tags(tag));
+    }
+
+    /** Creates the stack while Parameter Store holds {@code SidOne}, and returns the body that names its key. */
+    private static String createKeyWithSidOne(String account, String stack, String sid) {
+        String auth = EnforcementFixtures.auth(account, "cloudformation");
+        putParameterStoreValue(account, "SidOne");
+        CfnRequests.deploy("CreateStack", stack, parameterStoreKeyTemplate(sid, "one"), auth, "CREATE_COMPLETE");
+        String key = "{\"KeyId\":\"%s\"}".formatted(CfnRequests.physicalId(stack, KEY_RESOURCE, auth));
+        assertTrue(kms(account, "GetKeyPolicy", key).getString("Policy").contains("SidOne"));
+        return key;
+    }
+
+    private static String sidParameter(String account) {
+        return "/kms-cfn/" + account + "/sid";
+    }
+
+    private static void putParameterStoreValue(String account, String value) {
+        call(account, "ssm", "AmazonSSM.PutParameter",
+                "{\"Name\": \"%s\", \"Value\": \"%s\", \"Type\": \"String\", \"Overwrite\": true}"
+                        .formatted(sidParameter(account), value));
+    }
+
+    /** A key whose policy names a queue by its ARN; a new queue name replaces the queue, and the text stays. */
+    private static String queueKeyTemplate(String queueName) {
+        return """
+            {
+              "Resources": {
+                "Queue": {
+                  "Type": "AWS::SQS::Queue",
+                  "Properties": {"QueueName": "%s"}
+                },
+                "Key": {
+                  "Type": "AWS::KMS::Key",
+                  "Properties": {
+                    "KeyPolicy": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+                      "Principal": {"Service": "sqs.amazonaws.com"}, "Action": ["kms:Decrypt", "kms:GenerateDataKey*"],
+                      "Resource": "*",
+                      "Condition": {"ArnEquals": {"aws:SourceArn": {"Fn::GetAtt": ["Queue", "Arn"]}}}}]}
+                  }
+                }
+              }
+            }
+            """.formatted(queueName);
+    }
+
     private static String tags(String value) {
         return "\"Tags\": [{\"Key\": \"env\", \"Value\": \"%s\"}]".formatted(value);
     }
@@ -328,9 +485,13 @@ class CloudFormationKmsKeyPropertiesIntegrationTest {
     }
 
     private static JsonPath kms(String account, String action, String body) {
+        return call(account, "kms", "TrentService." + action, body);
+    }
+
+    private static JsonPath call(String account, String service, String target, String body) {
         return given()
-                .header("Authorization", EnforcementFixtures.auth(account, "kms"))
-                .header("X-Amz-Target", "TrentService." + action)
+                .header("Authorization", EnforcementFixtures.auth(account, service))
+                .header("X-Amz-Target", target)
                 .contentType("application/x-amz-json-1.1")
                 .body(body)
             .when()
