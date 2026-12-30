@@ -29713,6 +29713,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         };
     }
 
+    private boolean matchesAttachment(NetworkInterface ni, Function<NetworkInterfaceAttachment, String> property,
+                                      List<String> values) {
+        NetworkInterfaceAttachment attachment = ni.getAttachment();
+        if (attachment == null) {
+            return false;
+        }
+        String value = property.apply(attachment);
+        return value != null && matchesValue(values, value);
+    }
+
     private boolean matchesFilters(Object resource, List<Map.Entry<String, List<String>>> filters, String region) {
         if (filters == null || filters.isEmpty()) {
             return true;
@@ -30187,10 +30197,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "requester-managed" -> matchesValue(values, String.valueOf(ni.isRequesterManaged()));
                 case "ipv6-addresses.ipv6-address" -> ni.getIpv6Addresses().stream()
                         .anyMatch(address -> matchesValue(values, address));
+                case "attachment.attachment-id" ->
+                        matchesAttachment(ni, NetworkInterfaceAttachment::getAttachmentId, values);
+                case "attachment.attach-time" ->
+                        matchesAttachment(ni, NetworkInterfaceAttachment::getAttachTime, values);
+                case "attachment.delete-on-termination" ->
+                        matchesAttachment(ni, attachment -> String.valueOf(attachment.isDeleteOnTermination()), values);
+                case "attachment.device-index" ->
+                        matchesAttachment(ni, attachment -> String.valueOf(attachment.getDeviceIndex()), values);
                 case "attachment.instance-id" -> ni.getAttachment() != null
                         && matchesValue(values, ni.getAttachment().getInstanceId());
-                case "attachment.instance-owner-id" -> ni.getAttachment() != null
-                        && matchesValue(values, ni.getAttachment().getInstanceOwnerId());
+                case "attachment.instance-owner-id" ->
+                        matchesAttachment(ni, NetworkInterfaceAttachment::getInstanceOwnerId, values);
+                case "attachment.status" ->
+                        matchesAttachment(ni, held -> attachmentStatus(held.getAttachmentId()), values);
                 case "association.ip-owner-id" -> ni.getPrivateIpAddresses().stream()
                         .anyMatch(ip -> ip.isPrimary() && ip.getAssociation() != null
                                 && ip.getAssociation().getIpOwnerId() != null
@@ -30209,16 +30229,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     matchesAssociation(ni, false, NetworkInterfaceAssociation::getIpOwnerId, values);
                 case "addresses.association.public-ip" ->
                     matchesAssociation(ni, false, NetworkInterfaceAssociation::getPublicIp, values);
-                case "attachment.attachment-id" ->
-                    matchesAttachment(ni, NetworkInterfaceAttachment::getAttachmentId, values);
-                case "attachment.attach-time" ->
-                    matchesAttachment(ni, NetworkInterfaceAttachment::getAttachTime, values);
-                case "attachment.delete-on-termination" ->
-                    matchesAttachment(ni, attachment -> String.valueOf(attachment.isDeleteOnTermination()), values);
-                case "attachment.device-index" ->
-                    matchesAttachment(ni, attachment -> String.valueOf(attachment.getDeviceIndex()), values);
-                case "attachment.status" ->
-                    matchesAttachment(ni, held -> attachmentStatus(held.getAttachmentId()), values);
                 case "private-ip-address", "addresses.private-ip-address" ->
                     matchesValue(values, ni.getPrivateIpAddress()) ||
                     ni.getPrivateIpAddresses().stream()
@@ -31978,16 +31988,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "operator.managed", "operator.principal", "owner-id", "private-dns-name", "private-ip-address",
             "requester-id", "requester-managed", "source-dest-check", "status", "subnet-id", "tag-key",
             "tag-value", "vpc-id");
-
-    private boolean matchesAttachment(NetworkInterface ni, Function<NetworkInterfaceAttachment, String> property,
-                                      List<String> values) {
-        NetworkInterfaceAttachment attachment = ni.getAttachment();
-        if (attachment == null) {
-            return false;
-        }
-        String value = property.apply(attachment);
-        return value != null && matchesValue(values, value);
-    }
 
     /**
      * Whether an Elastic IP association of {@code ni} has {@code property} as one of {@code values}: the primary
