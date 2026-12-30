@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3.S3Service;
@@ -17,6 +18,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -32,13 +36,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.TagFixtures.numberedTags;
 import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -86,7 +93,7 @@ class S3TablesServiceTest {
                 Mockito.any(), Mockito.any())).thenReturn(new S3Service.ListVersionsResult(List.of(), List.of(), false, null, null));
         icebergMetadata = Mockito.mock(IcebergTableMetadataWriter.class);
         service = new S3TablesService(storageFactory, new RegionResolver(REGION, ACCOUNT_ID), s3Service,
-                icebergMetadata);
+                icebergMetadata, Mockito.mock(S3TablesKeys.class));
     }
 
     /**
@@ -106,6 +113,112 @@ class S3TablesServiceTest {
         assertEquals(Map.of(), service.storedTags(bucket.getArn().replace(":" + ACCOUNT_ID + ":", ":111122223333:")));
         assertEquals(Map.of(), service.storedTags(bucket.getArn().replace(REGION, "eu-west-1")));
         assertEquals(Map.of(), service.storedTags("arn:aws:s3:::" + BUCKET));
+    }
+
+    /** The table an object is the data of, by the name it has now, and none for a bucket that only looks like one. */
+    @Test
+    void tableOfWarehouseFindsTheTableWhoseDataABucketHolds() {
+        TableBucket bucket = service.createTableBucket(BUCKET, null, null, Map.of(), REGION);
+        service.createNamespace(bucket.getArn(), List.of("analytics"), REGION);
+        S3Table table = service.createTable(bucket.getArn(), "analytics", "events", "ICEBERG", null, null, null,
+                Map.of(), REGION);
+        String warehouse = table.getWarehouseLocation().substring("s3://".length());
+
+        assertEquals(Optional.of(new StoredResourceArns.DataHolder(table.getArn(),
+                Map.of("s3tables:namespace", "analytics", "s3tables:tableName", "events"), null)),
+                service.tableOfWarehouse(warehouse));
+        assertEquals(Optional.empty(), service.tableOfWarehouse("mine--table-s3"));
+        assertEquals(Optional.empty(), service.tableOfWarehouse(BUCKET));
+
+        S3TablesStoredResourceArns arns = new S3TablesStoredResourceArns(service);
+        assertEquals(service.tableOfWarehouse(warehouse),
+                arns.dataHolder("arn:aws:s3:::" + warehouse + "/data/part-0"));
+        assertEquals(Optional.empty(), arns.dataHolder("arn:aws:s3:::" + warehouse));
+        assertEquals(Optional.empty(), arns.dataHolder(table.getArn()));
+
+        service.renameTable(bucket.getArn(), "analytics", "events", null, "clicks", null, REGION);
+        assertEquals("clicks", service.tableOfWarehouse(warehouse).orElseThrow().keys().get("s3tables:tableName"));
+        service.deleteTable(bucket.getArn(), "analytics", "clicks", REGION);
+        assertEquals(Optional.empty(), service.tableOfWarehouse(warehouse));
+    }
+
+    /** A table's files have the key of the table, or of its bucket when it was made, by whatever name it has now. */
+    @Test
+    void tableOfWarehouseHasTheKeyOfTheTable() {
+        String key = "arn:aws:kms:" + REGION + ":" + ACCOUNT_ID + ":key/";
+        StorageBackend<String, TableBucket> backend = new InMemoryStorage<>();
+        S3TablesService stored = persistentService(backend);
+        String arn = stored.createTableBucket(BUCKET, managed(key + "default"), null, Map.of(), REGION).getArn();
+        stored.createNamespace(arn, List.of("analytics"), REGION);
+        String inherited = warehouse(stored, arn, "inherited", null);
+        String own = warehouse(stored, arn, "own", managed(key + "own"));
+        String plain = warehouse(stored, arn, "plain", Map.of("sseAlgorithm", "AES256"));
+
+        stored.putTableBucketEncryption(arn, managed(key + "later"), REGION);
+        stored.renameTable(arn, "analytics", "inherited", null, "renamed", null, REGION);
+        for (S3TablesService service : List.of(stored, persistentService(backend))) {
+            assertEquals(key + "default", service.tableOfWarehouse(inherited).orElseThrow().kmsKey());
+            assertEquals(key + "own", service.tableOfWarehouse(own).orElseThrow().kmsKey());
+            assertNull(service.tableOfWarehouse(plain).orElseThrow().kmsKey());
+        }
+    }
+
+    private static Map<String, String> managed(String key) {
+        return Map.of("sseAlgorithm", "aws:kms", "kmsKeyArn", key);
+    }
+
+    private static String warehouse(S3TablesService service, String bucket, String name, Object encryption) {
+        return service.createTable(bucket, "analytics", name, "ICEBERG", null, encryption, null, Map.of(), REGION)
+                .getWarehouseLocation().substring("s3://".length());
+    }
+
+    /** A bucket is known as a table's before S3 has it, and no longer where S3 does not make it. */
+    @Test
+    void aWarehouseIsItsTablesFromBeforeItIsThere() {
+        String arn = createBucketWithNamespace("analytics");
+        List<Optional<StoredResourceArns.DataHolder>> found = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        Mockito.when(s3Service.createBucket(Mockito.anyString(), Mockito.anyString())).thenAnswer(call -> {
+            names.add(call.getArgument(0));
+            found.add(service.tableOfWarehouse(call.getArgument(0)));
+            throw new IllegalStateException("no bucket");
+        });
+
+        assertThrows(IllegalStateException.class, () -> createTable(arn, "analytics", "events"));
+        assertTrue(found.getFirst().isPresent());
+        assertEquals(Optional.empty(), service.tableOfWarehouse(names.getFirst()));
+    }
+
+    /** The table of a warehouse is found while another request holds the service, as a DeleteTable does. */
+    @Test
+    void theTableOfAWarehouseIsFoundWhileTheServiceIsHeld() {
+        String warehouse = createTable(createBucketWithNamespace("analytics"), "analytics", "events")
+                .getWarehouseLocation().substring("s3://".length());
+        synchronized (service) {
+            assertTrue(CompletableFuture.supplyAsync(() -> service.tableOfWarehouse(warehouse))
+                    .orTimeout(10, TimeUnit.SECONDS).join().isPresent());
+        }
+    }
+
+    /** The warehouses of stored tables are known after a restart, and none after a reset or their account's purge. */
+    @Test
+    void theWarehousesOfStoredTablesAreKnownAfterARestart() {
+        StorageBackend<String, TableBucket> backend = new InMemoryStorage<>();
+        S3TablesService first = persistentService(backend);
+        String arn = first.createTableBucket(BUCKET, null, null, Map.of(), REGION).getArn();
+        first.createNamespace(arn, List.of("analytics"), REGION);
+        String warehouse = first.createTable(arn, "analytics", "events", "ICEBERG", null, null, null, Map.of(), REGION)
+                .getWarehouseLocation().substring("s3://".length());
+
+        S3TablesService restarted = persistentService(backend);
+        assertEquals(first.tableOfWarehouse(warehouse), restarted.tableOfWarehouse(warehouse));
+        assertTrue(restarted.tableOfWarehouse(warehouse).isPresent());
+        restarted.purgeAccount("111122223333");
+        assertTrue(restarted.tableOfWarehouse(warehouse).isPresent());
+        restarted.purgeAccount(ACCOUNT_ID);
+        assertEquals(Optional.empty(), restarted.tableOfWarehouse(warehouse));
+        first.clear();
+        assertEquals(Optional.empty(), first.tableOfWarehouse(warehouse));
     }
 
     /**
@@ -140,7 +253,7 @@ class S3TablesServiceTest {
             }
         };
         S3TablesService legacy = new S3TablesService(legacyFactory, new RegionResolver(REGION, ACCOUNT_ID), s3Service,
-                icebergMetadata);
+                icebergMetadata, Mockito.mock(S3TablesKeys.class));
         String arn = "arn:aws:s3tables:" + REGION + ":" + ACCOUNT_ID + ":bucket/" + BUCKET;
         raw.put(REGION + "::" + BUCKET, new TableBucket(BUCKET, arn, "2026-01-01T00:00:00Z", ACCOUNT_ID, null, null,
                 Map.of("team", "data")));
@@ -261,6 +374,79 @@ class S3TablesServiceTest {
         PaginatedResult<S3Table> page = service.listTables(arn, null, null, null, null, REGION);
 
         assertEquals(List.of("first/tab", "second/tab-x", "first/tab0"), qualifiedNames(page.items()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tableBuckets", "namespaces"})
+    void aPagedListResumesWithTheTokenItIssued(String list) {
+        String arn = seedPagedList(list);
+
+        NamePage first = listNames(list, arn, null, 2, null);
+        assertEquals(List.of("alpha1", "alpha2"), first.names());
+        assertNotNull(first.nextToken());
+
+        NamePage second = listNames(list, arn, null, 2, first.nextToken());
+        assertEquals(List.of("beta1", "beta2"), second.names());
+        assertNull(second.nextToken());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tableBuckets", "namespaces"})
+    void aPagedListWithoutAMaximumReturnsEveryEntry(String list) {
+        String arn = seedPagedList(list);
+
+        NamePage page = listNames(list, arn, null, null, null);
+
+        assertEquals(List.of("alpha1", "alpha2", "beta1", "beta2"), page.names());
+        assertNull(page.nextToken());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"tableBuckets,maxBuckets", "namespaces,maxNamespaces"})
+    void aPagedListRefusesAMaximumOutsideOneToAThousand(String list, String maximum) {
+        String arn = seedPagedList(list);
+
+        for (Integer value : List.of(0, 1001)) {
+            assertRefused("BadRequestException", maximum + " must be between 1 and 1000.",
+                    () -> listNames(list, arn, null, value, null));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tableBuckets", "namespaces"})
+    void aPagedListRefusesATokenItDidNotIssue(String list) {
+        String arn = seedPagedList(list);
+
+        assertRefused("BadRequestException", "Invalid continuationToken.",
+                () -> listNames(list, arn, null, 1, "not-a-token"));
+        assertEquals(4, listNames(list, arn, null, null, null).names().size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tableBuckets", "namespaces"})
+    void aPagedListTokenCarriesThePrefixThePageWasCutFrom(String list) {
+        String arn = seedPagedList(list);
+
+        NamePage first = listNames(list, arn, "alpha", 1, null);
+        assertEquals(List.of("alpha1"), first.names());
+        assertNotNull(first.nextToken());
+
+        assertRefused("BadRequestException", "Invalid continuationToken.",
+                () -> listNames(list, arn, null, 1, first.nextToken()));
+        assertEquals(List.of("alpha2"), listNames(list, arn, "alpha", 1, first.nextToken()).names());
+    }
+
+    @Test
+    void aListNamespacesTokenCarriesTheBucketThePageWasCutFrom() {
+        String first = seedPagedList("namespaces");
+        String second = service.createTableBucket("second-bucket", null, null, Map.of(), REGION).getArn();
+        service.createNamespace(second, List.of("alpha1"), REGION);
+        service.createNamespace(second, List.of("alpha2"), REGION);
+
+        NamePage page = listNames("namespaces", first, null, 1, null);
+
+        assertRefused("BadRequestException", "Invalid continuationToken.",
+                () -> listNames("namespaces", second, null, 1, page.nextToken()));
     }
 
     @Test
@@ -559,7 +745,8 @@ class S3TablesServiceTest {
                 () -> service.putTableBucketEncryption(arn, null, REGION));
         assertBadRequest("sseAlgorithm must be AES256 or aws:kms.",
                 () -> service.putTableBucketEncryption(arn, Map.of("sseAlgorithm", "bogus"), REGION));
-        assertBadRequest("kmsKeyArn is required when sseAlgorithm is aws:kms.",
+        assertBadRequest("The specified KMS key ARN is invalid. Only key ARN format "
+                        + "'arn:<partition>:kms:<region>:<account-id>:key/<key-id>' is supported.",
                 () -> service.putTableBucketEncryption(arn, Map.of("sseAlgorithm", "aws:kms"), REGION));
         assertEquals(Map.of("sseAlgorithm", "AES256"), service.getTableBucketEncryption(arn, REGION));
     }
@@ -753,7 +940,8 @@ class S3TablesServiceTest {
                 return (AccountAwareStorageBackend<V>) persisted(backend);
             }
         };
-        return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT_ID), s3Service, icebergMetadata);
+        return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT_ID), s3Service,
+                icebergMetadata, Mockito.mock(S3TablesKeys.class));
     }
 
     private TableBucket createBucket() {
@@ -764,6 +952,36 @@ class S3TablesServiceTest {
         TableBucket bucket = createBucket();
         service.createNamespace(bucket.getArn(), List.of(namespace), REGION);
         return bucket.getArn();
+    }
+
+    /** The names one page of ListTableBuckets or ListNamespaces holds, and the token that resumes after it. */
+    private record NamePage(List<String> names, String nextToken) {
+    }
+
+    /**
+     * Four entries of the list under test: four table buckets, or four namespaces of one bucket whose ARN is
+     * returned. Both kinds of name are valid for either, and they sort as {@code alpha1, alpha2, beta1, beta2}.
+     */
+    private String seedPagedList(String list) {
+        List<String> names = List.of("beta2", "alpha1", "beta1", "alpha2");
+        if ("tableBuckets".equals(list)) {
+            names.forEach(name -> service.createTableBucket(name, null, null, Map.of(), REGION));
+            return null;
+        }
+        String arn = createBucket().getArn();
+        names.forEach(name -> service.createNamespace(arn, List.of(name), REGION));
+        return arn;
+    }
+
+    private NamePage listNames(String list, String bucketArn, String prefix, Integer maximum, String token) {
+        if ("tableBuckets".equals(list)) {
+            return names(service.listTableBuckets(prefix, maximum, token, REGION), TableBucket::getName);
+        }
+        return names(service.listNamespaces(bucketArn, prefix, maximum, token, REGION), Namespace::getName);
+    }
+
+    private static <T> NamePage names(PaginatedResult<T> page, Function<T, String> name) {
+        return new NamePage(page.items().stream().map(name).toList(), page.nextToken());
     }
 
     private List<String> tableNames(List<S3Table> tables) {

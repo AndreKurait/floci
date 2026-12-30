@@ -29,6 +29,10 @@ the older route vendored as its alternative, checked as the same action. Reading
 regeneration carries them over from the vendored file, `--fetch-legacy` reads them again, and `--verify` checks the
 vendored ones against the release.
 
+An operation whose request body botocore models as a payload of its own, a blob, a string or an event stream (Lambda's
+Invoke, the IoT data plane's Publish), is marked `rawBody`: its body is whatever its caller sends. Every other
+operation's is a document of the operation's members, so one that is no document is refused.
+
 The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0,
 https://github.com/boto/botocore), located as `regen_query_services.py` locates them: the latest API version
 of each, and every older one botocore ships (`olderVersions`), whose routes an SDK built on it still sends
@@ -65,6 +69,11 @@ requests with, aps, the amp model's. An API whose page the reference links to no
 documents of it where the reference's link lands on no page (`MEASURED_ROUTED`), and one nothing authorizes fails the
 generation, so no route of the endpoint is left unchecked.
 
+An endpoint whose routes carry no label, each naming its resource in headers or query parameters the page gives
+(`members`), locates each by the header's name with each `-` as `_` and by the query parameter's, on the routes that take
+it: the HTTP ingestion endpoints of Amazon CloudWatch Logs, whose `logs` client is a JSON one, so they are read under the
+credential scope of the botocore client of that name (`signing_models`).
+
 Run from anywhere in the repo:
     python3 tools/aws/regen_rest_routes.py                       # rewrite the vendored file in place
     python3 tools/aws/regen_rest_routes.py --check               # exit 1 when the vendored file is stale
@@ -90,12 +99,13 @@ import fetch_bedrock_managed_agents_routes
 import fetch_bedrock_responses_routes
 import fetch_glue_catalog_arns
 import fetch_glue_iceberg_rest_translations
+import fetch_logs_http_endpoints
 import fetch_s3tables_iceberg_rest_members
 import fetch_s3tables_iceberg_rest_translations
-import vendored_sources
-from vendored_sources import fetch_url, member_lines
+import http_fetch
 from regen_partitions import resolve_botocore_data, strip_source
 from regen_query_services import VERSION_MARK, client_of, latest_model_dir, load_model, versioned_models
+from vendored_sources import member_lines
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/rest-routes.json"
@@ -232,11 +242,13 @@ DOCUMENTED: dict[str, dict] = {
 # Service Authorization Reference names "bedrock:VerbAnthropicNoun", and its tag rows with the shared tagging actions
 # the user guide's security page gives their routes; and the Prometheus-compatible APIs Amazon Managed Service for
 # Prometheus serves on a workspace's aps-workspaces endpoint, each of whose user guide pages the reference links to its
-# action.
+# action; and the HTTP ingestion endpoints of Amazon CloudWatch Logs, which the user guide's page says need
+# "logs:PutLogEvents".
 ROUTED: dict[str, Path] = {
     "aps-prometheus": fetch_aps_prometheus_routes.OUTPUT,
     "bedrock-anthropic": fetch_bedrock_managed_agents_routes.OUTPUT,
     "bedrock-runtime-openai": fetch_bedrock_responses_routes.OUTPUT,
+    "logs-http": fetch_logs_http_endpoints.OUTPUT,
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -628,7 +640,11 @@ def documented_route(page_route: str, defined_path: str) -> tuple[str, str, list
 
 
 def fetch_bytes(url: str) -> bytes:
-    return vendored_sources.fetch_bytes(url, agent="floci-aws-data-generator")
+    return http_fetch.get(url, headers={"User-Agent": "floci-aws-data-generator"}, timeout=60)
+
+
+def fetch_url(url: str) -> str:
+    return fetch_bytes(url).decode("utf-8")
 
 
 def build_documented(spec: dict, fetch=fetch_url, inputs=None) -> dict:
@@ -1122,8 +1138,10 @@ def routed_located(source: dict, routes: list[dict]) -> list[dict[str, str]]:
     """Where each of an action's routes (`routed_routes`) locates its members: each label of its path by the label's
     name, or, of a tag row's several routes (`routed_apart`), by the segment before it and its name (`agents_id` for
     `/agents/{id}/tags`), so that a member each route gives alone tells them apart; and the header the page says names
-    the request's project, if it says one does, by the header's name with each `-` as `_`. A label of a tag row's
-    routes no literal segment goes before, or one two of them locate alike, fails the generation."""
+    the request's project, if it says one does, by the header's name with each `-` as `_`; and, where the page gives the
+    header and the query parameter that name each resource (`members`), the header likewise and the parameter, on a route
+    taking it (`query`), by its own name. A label of a tag row's routes no literal segment goes before, or one two of
+    them locate alike, fails the generation."""
     header = source.get("project", {}).get("header")
     apart = routed_apart(source, routes)
     found = []
@@ -1139,6 +1157,10 @@ def routed_located(source: dict, routes: list[dict]) -> list[dict[str, str]]:
                 located[f"{segments[at - 1]}_{label}" if apart else label] = "{" + label + "}"
         if header:
             located[header.replace("-", "_")] = "^" + header
+        for member in source.get("members", []):
+            located[member["header"].replace("-", "_")] = "^" + member["header"]
+            if route["query"]:
+                located[member["query"]] = "?" + member["query"]
         found.append(dict(sorted(located.items())))
     labelled = [member for located in found for member, where in located.items() if where.startswith("{")]
     if apart and len(labelled) != len(set(labelled)):
@@ -1188,6 +1210,22 @@ def build_routed(source: dict, models: dict[str, dict], where: Path) -> dict:
                        "routes": (where.relative_to(REPO_ROOT) if where.is_relative_to(REPO_ROOT) else where).as_posix()},
         "operations": dict(sorted(operations.items())),
     }
+
+
+def signing_models(data: Path, models: dict[str, dict], sources: dict[str, dict]) -> dict[str, dict]:
+    """`models`, those of a REST protocol, with the botocore client named after the endpoint prefix of each endpoint
+    `ROUTED` reads (`sources`) that none of them serves and whose page gives no signing name, where that client's model
+    serves the prefix: `logs`, a JSON client, for CloudWatch Logs' HTTP ingestion endpoints."""
+    served = {model["metadata"].get("endpointPrefix") for model in models.values()}
+    found = dict(models)
+    for source in sources.values():
+        prefix = source["endpoint"]["endpointPrefix"]
+        if prefix in served or "signingName" in source["endpoint"] or not (data / prefix).is_dir():
+            continue
+        model = load_model(latest_model_dir(data, prefix))
+        if model["metadata"].get("endpointPrefix") == prefix:
+            found[prefix] = model
+    return found
 
 
 def routed_sources() -> dict[str, dict]:
@@ -1389,12 +1427,25 @@ def model_routes(name: str, model: dict, signed: dict[str, str], held: dict | No
             # span them or the route matches no tag request at all.
             request_uri = re.sub(r"\{([^}]*[Aa]rn[^}]*)}", r"{\1+}", request_uri)
         route = {"method": http["method"], "requestUri": request_uri}
+        if raw_body(model, operation):
+            route["rawBody"] = True
         if held and operation in held["routes"]:
             route["alternatives"] = [legacy_alternative(each, http["method"]) for each in held["routes"][operation]]
         if operation in shared:
             route.setdefault("alternatives", []).append(bare_tags_route(http["method"]))
         operations[operation] = route
     return operations
+
+
+def raw_body(model: dict, operation: str) -> bool:
+    """Whether the operation's request body is the value of one member, a blob, a string or an event stream, rather
+    than a document of its members: its input names that member its `payload`, as botocore models it."""
+    shapes = model.get("shapes", {})
+    shape = shapes.get(model["operations"][operation].get("input", {}).get("shape", ""), {})
+    if "payload" not in shape:
+        return False
+    payload = shapes[shape["members"][shape["payload"]]["shape"]]
+    return payload["type"] in ("blob", "string") or bool(payload.get("eventstream"))
 
 
 def denial_status(name: str, model: dict, entry: dict) -> None:
@@ -1458,7 +1509,9 @@ def required_members(model: dict, operation: str) -> dict[str, list[str]]:
 def with_conditions(routes: dict[str, dict], models: dict[str, dict]) -> None:
     """Each operation of a route that names several within its scope given what botocore models its request as
     carrying: the query parameters and headers of the members its input requires (`requires`), and whether botocore
-    marks it `deprecated`. One operation in several models of a scope, on one route, is one operation."""
+    marks it `deprecated`. One operation in several models of a scope, on one route, is one operation. An operation
+    alone on its route is given what it requires where that tells the operations of the same path without its query
+    apart: S3's GetPart (`?part`) requires the `uploadId` that makes a request without `part` ListParts."""
     named: dict[tuple, list[tuple[str, str, dict]]] = {}
     for name, model in routes.items():
         for version, operations in versions_of(model):
@@ -1477,6 +1530,13 @@ def with_conditions(routes: dict[str, dict], models: dict[str, dict]) -> None:
                 route["requires"] = requires
             if models[name]["operations"][operation].get("deprecated"):
                 route["deprecated"] = True
+    for key, operations in named.items():
+        telling = {parameter for _, _, route in named.get(key[:-1] + ((),), []) for parameter in
+                   route.get("requires", {}).get("query", [])}
+        for name, operation, route in operations:
+            requires = required_members(models[name], operation) if name in models else {}
+            if key[-1] and telling.intersection(requires.get("query", [])):
+                route["requires"] = requires
 
 
 def signed_elsewhere(models: dict[str, dict], rulesets: dict[str, dict], partitions: dict | None) -> dict[str, dict]:
@@ -1712,7 +1772,9 @@ def main(argv: list[str] | None = None) -> int:
                    verify_legacy(vendored, models))
     documented = {name: build_documented(spec, inputs=operation_inputs(models, data))
                   for name, spec in DOCUMENTED.items()} if args.fetch_documented else carried_documented(current)
-    documented |= {name: build_routed(source, models, ROUTED[name]) for name, source in routed_sources().items()}
+    routed = routed_sources()
+    signing = signing_models(data, models, routed)
+    documented |= {name: build_routed(source, signing, ROUTED[name]) for name, source in routed.items()}
     legacy = {name: build_legacy(name, release, models[name]) for name, release in LEGACY.items()} \
         if args.fetch_legacy else carried_legacy(current, models)
     rulesets, partitions = load_rulesets(data)
@@ -1732,4 +1794,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

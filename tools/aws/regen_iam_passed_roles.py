@@ -121,11 +121,12 @@ import fetch_eks_roles
 import fetch_emr_roles
 import fetch_member_roles
 import fetch_observabilityadmin_roles
+import http_fetch
 from regen_iam_authorized_actions import fetch_references
 from regen_partitions import resolve_botocore_data
 from regen_query_services import client_of, load_model, versioned_models
 from regen_rest_routes import scopes as rest_scopes
-from served_namespaces import reference_namespaces
+from served_namespaces import UNLISTED_SERVED, reference_namespaces
 from vendored_sources import member_lines
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -136,7 +137,7 @@ SERVICE_SUFFIX = ".amazonaws.com"
 # Namespaces whose operations list iam:PassRole but are not read here yet, each with why.
 # `PassedRoleNamespacesIntegrationTest` fails for a namespace Floci serves that the file neither reads nor names here,
 # one added since the file was generated.
-NOT_COVERED: dict[str, str] = {}
+NOT_COVERED: dict[str, str] = dict(UNLISTED_SERVED)
 
 # The IAM namespaces whose operations this file reads: every one the Service Reference lists (`reference_namespaces`),
 # whether Floci serves it or not, so the roles a service's requests pass are there when Floci adds the service, but
@@ -275,8 +276,17 @@ NOT_READ: dict[str, str] = {
 # its user guide has a StackSet request pass its default administration role "Even when you don't specify the
 # AdministrationRoleARN parameter", its API reference has service-managed StackSets make their roles themselves and an
 # update not modify the permission model, and has the execution role one "that CloudFormation uses for StackSet
-# operations in your target accounts"; `vendored_default` reads them. Each file is written by its own script from the
-# pages, unchanged, and nothing about an operation is stated here.
+# operations in your target accounts"; `vendored_default` reads them. And granted for S3: the pages of a bucket's
+# metadata annotation table say the caller must pass its role ("If you are specifying or changing the IAM role, you
+# must also have iam:PassRole permission for the role", "iam:PassRole - required if you include an
+# AnnotationTableConfiguration with an IAM role") and carry a trust policy for "metadata.s3.amazonaws.com", which the
+# reference does not list for those operations; `checked_operations` reads them. And granted for Elastic Beanstalk,
+# none of whose operations the reference lists with a passed role: its API reference describes the role it "assumes in
+# order to apply lifecycle settings" and names the two calls giving it, its guide's page of that role carries the trust
+# policy for "elasticbeanstalk.amazonaws.com", and the IAM user guide says a service checks iam:PassRole for a role
+# ARN passed as a parameter; `checked_operations` reads them too, with the two calls giving an environment's operations
+# role ("To specify an operations role, you must have the iam:PassRole permission for the role"). Each file is written
+# by its own script from the pages, unchanged, and nothing about an operation is stated here.
 ROLE_SOURCES: dict[str, Path] = {
     "apigateway": REPO_ROOT / "tools/aws/sources/apigateway-roles.json",
     "backup": REPO_ROOT / "tools/aws/sources/backup-roles.json",
@@ -352,15 +362,24 @@ def passed_role_operations(documents: list[dict]) -> dict[str, dict]:
                     if not isinstance(service, str) or not service.endswith(SERVICE_SUFFIX):
                         raise ValueError(f"{namespace}:{name}: {service!r} is not a service principal")
                     services.add(service[:-len(SERVICE_SUFFIX)])
-            clients = sorted({sdk["Name"] for sdk in operation.get("SDK") or []
-                              if isinstance(sdk, dict) and sdk.get("Package") == "Boto3"
-                              and isinstance(sdk.get("Name"), str)})
             key = f"{namespace}:{name}"
             entry = found.setdefault(key, {"passedTo": set(), "clients": set()})
             entry["passedTo"] |= services
-            entry["clients"] |= set(clients)
+            entry["clients"] |= sdk_clients(operation)
     return {key: {"passedTo": sorted(value["passedTo"]), "clients": sorted(value["clients"])}
             for key, value in sorted(found.items())}
+
+
+def sdk_clients(operation: dict) -> set[str]:
+    """The SDK clients the reference lists the operation for."""
+    return {sdk["Name"] for sdk in operation.get("SDK") or []
+            if isinstance(sdk, dict) and sdk.get("Package") == "Boto3" and isinstance(sdk.get("Name"), str)}
+
+
+def listed_clients(documents: list[dict]) -> dict[str, list[str]]:
+    """The SDK clients of every operation of the reference, one passing no role included."""
+    return {f"{document['Name']}:{operation['Name']}": sorted(sdk_clients(operation))
+            for document in documents for operation in document.get("Operations", [])}
 
 
 def under_route_scopes(upstream: dict[str, dict], scopes: dict[str, str]) -> dict[str, dict]:
@@ -559,12 +578,19 @@ INTO_RE = re.compile(r"\[(?P<list>[A-Za-z0-9_]*)\]|\{(?P<key>[A-Za-z0-9_]*)\}")
 def _walk(model: dict, operation: str, path: str) -> tuple[str, str, dict] | None:
     """The structure shape holding the member `path` ends at, that member's name, and the shape it holds past the
     path's last step; None for a path the operation's request does not have, a `{KEY}` step naming a key the map's
-    key enum does not list."""
+    key enum does not list. A path whose first step is none of the request's own members is one of its payload
+    member's, as `role_members` reads a body by the members below its payload."""
     spec = model["operations"].get(operation)
     if spec is None or "input" not in spec or not readable(model):
         return None
     owner = spec["input"]["shape"]
     shape = model["shapes"][owner]
+    first = PATH_STEP_RE.match(path.split(".")[0])
+    payload = shape.get("members", {}).get(shape.get("payload"))
+    if payload is not None and first is not None and not any(
+            serialized_name(name, member, model) == first["name"] for name, member in shape["members"].items()):
+        owner = payload["shape"]
+        shape = model["shapes"][owner]
     walked = None
     for step in path.split("."):
         match = PATH_STEP_RE.match(step)
@@ -702,28 +728,37 @@ def launch_template_members(namespace: str, model: dict, operation: str) -> dict
     return found
 
 
-def checked_operations(upstream: dict[str, dict]) -> dict[str, dict]:
+def checked_operations(upstream: dict[str, dict], listed: dict[str, list[str]] | None = None) -> dict[str, dict]:
     """The reference's operations, with those a namespace's vendored role source names as checking iam:PassRole for
-    what a kind of member names (`checks`), and the services the roles of those members go to (`passedToService`): Auto
-    Scaling's guide's "When a user calls the CreateAutoScalingGroup , UpdateAutoScalingGroup , or StartInstanceRefresh
-    APIs, Amazon EC2 Auto Scaling checks their permissions against the version of the launch template", whose instance
-    profile's roles go to ec2, where the reference passes UpdateAutoScalingGroup's roles to autoscaling alone and does
-    not list StartInstanceRefresh. An operation the reference does not list is listed for the SDK clients of the
-    namespace's others."""
+    what a kind of member names (`checks`), and the services the roles of those members go to (`passedToService`, or
+    the ones the trust policy of the member's role names, `trustedBy`, or for an operation whose own page says its
+    caller must pass the role, the services the trust policy on that page names): Auto Scaling's guide's "When a user calls the CreateAutoScalingGroup , UpdateAutoScalingGroup
+    , or StartInstanceRefresh APIs, Amazon EC2 Auto Scaling checks their permissions against the version of the launch
+    template", whose instance profile's roles go to ec2, where the reference passes UpdateAutoScalingGroup's roles to
+    autoscaling alone and does not list StartInstanceRefresh. An operation the reference does not list is listed for
+    the SDK clients of the namespace's others, or in a namespace with none, for those the reference gives the
+    operation itself (`listed`), as Elastic Beanstalk's calls giving the role of an application's lifecycle settings
+    are."""
     found = {operation: {"passedTo": list(entry["passedTo"]), "clients": list(entry["clients"])}
              for operation, entry in upstream.items()}
     for namespace in sorted(ROLE_SOURCES):
         document = _role_document(namespace)
         for check in document.get("checks", ()):
-            services = {service.removesuffix(SERVICE_SUFFIX) for member in document.get("members", ())
-                        if member.get(check["reads"]) for service in member.get("passedToService", ())}
+            named = check.get("trustedBy") or [service for member in document.get("members", ())
+                                                if member.get(check["reads"])
+                                                for service in member.get("passedToService",
+                                                                          member.get("trustedBy", ()))]
+            services = {service.removesuffix(SERVICE_SUFFIX) for service in named}
             if not services:
                 raise ValueError(f"{namespace}'s vendored role source names operations checking iam:PassRole for "
                                  f"what its {check['reads']} members name, but gives those members no service")
             clients = sorted({client for operation, entry in found.items() if namespace_of(operation) == namespace
                               for client in entry["clients"]})
             for name in check["operations"]:
-                entry = found.setdefault(f"{namespace}:{name}", {"passedTo": [], "clients": clients})
+                own = clients or (listed or {}).get(f"{namespace}:{name}", [])
+                if not own:
+                    raise ValueError(f"{namespace}:{name}: the reference gives no SDK client whose requests to read")
+                entry = found.setdefault(f"{namespace}:{name}", {"passedTo": [], "clients": own})
                 entry["passedTo"] = sorted(set(entry["passedTo"]) | services)
     return dict(sorted(found.items()))
 
@@ -1521,7 +1556,8 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
 
 
 def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> dict:
-    upstream = checked_operations(under_route_scopes(passed_role_operations(documents), rest_scopes(data)))
+    upstream = checked_operations(under_route_scopes(passed_role_operations(documents), rest_scopes(data)),
+                                  listed_clients(documents))
     covered = {operation: value for operation, value in upstream.items()
                if namespace_of(operation) in NAMESPACES}
     _check_overrides(covered)
@@ -1906,7 +1942,8 @@ def main(argv: list[str] | None = None) -> int:
             return 3
         try:
             documents, provenance = fetch_references(args.source_dir)
-            upstream = checked_operations(under_route_scopes(passed_role_operations(documents), rest_scopes(data)))
+            upstream = checked_operations(under_route_scopes(passed_role_operations(documents), rest_scopes(data)),
+                                          listed_clients(documents))
         except (OSError, ValueError) as e:
             print(f"error: could not read the Service Reference ({e})", file=sys.stderr)
             return 2
@@ -1950,4 +1987,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(http_fetch.run_main(main))

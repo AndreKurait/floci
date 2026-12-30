@@ -56,7 +56,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url, member_lines
+import http_fetch
+from vendored_sources import member_lines
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/elasticache-otel-metrics.json"
@@ -67,6 +68,7 @@ NODE_TYPE_COLUMN = "Instance type"
 BASELINE_COLUMN = "Baseline bandwidth (Gbps)"
 NODE_TYPE_RE = re.compile(r"^cache\.[a-z0-9-]+\.[a-z0-9]+$")
 GBPS_RE = re.compile(r"^\d+(?:\.\d+)?$")
+FETCH_TIMEOUT_SECONDS = 60
 
 SCOPE_SECTION = "otel-metrics-reference.common-attributes.instrumentation-scope-attributes"
 METRICS_SECTION = "otel-metrics-reference.metrics"
@@ -335,6 +337,10 @@ def render(document: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=FETCH_TIMEOUT_SECONDS).decode("utf-8")
+
+
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="offline: the vendored file is well formed")
@@ -376,4 +382,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

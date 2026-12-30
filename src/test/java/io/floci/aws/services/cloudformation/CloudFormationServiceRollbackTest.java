@@ -21,19 +21,23 @@ import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.cloudformation.provisioners.WafV2CfnProvisioner;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.AlarmEvaluation;
+import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
-import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageJson;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -50,6 +54,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import static io.floci.aws.services.cloudformation.CloudFormationCloudWatchAlarmIntegrationTest.ROLLBACK_TEMPLATE;
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -84,6 +89,66 @@ import static org.mockito.Mockito.when;
 class CloudFormationServiceRollbackTest {
 
     @Test
+    void parentUpdateWithoutTokenClearsDirectChildOperationTokens() throws Exception {
+        assertParentUpdateClearsDirectChildTokens(null);
+    }
+
+    @Test
+    void parentUpdateWithTokenDoesNotReuseDirectChildOperationTokens() throws Exception {
+        assertParentUpdateClearsDirectChildTokens("parent-update-token");
+    }
+
+    private void assertParentUpdateClearsDirectChildTokens(String parentToken) throws Exception {
+        when(provisioner.completeUpdate(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
+        AtomicReference<String> childInS3 = new AtomicReference<>(treeChildTemplate());
+        AtomicReference<String> grandchildInS3 = new AtomicReference<>(previousGrandchildTemplate());
+        serveTreeTemplates(childInS3, grandchildInS3);
+        createNestedTree(treeParentTemplate());
+        List<String> childNames = List.of("rollback-tree-Child", "rollback-tree-Child-Grandchild");
+        List<String> directTemplates = List.of(treeChildTemplate(), previousGrandchildTemplate());
+        List<List<StackEvent>> histories = new ArrayList<>();
+        for (int index = 0; index < childNames.size(); index++) {
+            String childName = childNames.get(index);
+            String directTemplate = '{' + "\"Description\":\"direct update\"," + directTemplates.get(index).substring(1);
+            service.createChangeSet(childName, "direct", "UPDATE", directTemplate, null,
+                    Map.of(), List.of(), null, REGION, ACCOUNT);
+            service.executeChangeSetWithToken(childName, "direct", REGION, "direct-token-" + index)
+                    .get(30, TimeUnit.SECONDS);
+            Stack child = service.describeStacks(childName, REGION, ACCOUNT).getFirst();
+            assertEquals("UPDATE_COMPLETE", child.getStatus());
+            assertEquals("direct-token-" + index, child.getClientRequestToken());
+            assertTrue(child.eventsSnapshot().stream()
+                    .anyMatch(event -> ("direct-token-" + childNames.indexOf(childName))
+                            .equals(event.getClientRequestToken())));
+            histories.add(child.eventsSnapshot());
+        }
+        grandchildInS3.set(previousGrandchildTemplate().replace("previous", "changed"));
+        service.createChangeSet("rollback-tree", "parent-update", "UPDATE", treeParentTemplate(), null,
+                Map.of(), List.of(), null, REGION, ACCOUNT);
+        service.executeChangeSetWithToken("rollback-tree", "parent-update", REGION, parentToken)
+                .get(30, TimeUnit.SECONDS);
+        Stack parent = service.describeStacks("rollback-tree", REGION, ACCOUNT).getFirst();
+        assertEquals("UPDATE_COMPLETE", parent.getStatus());
+        assertEquals(parentToken, parent.getClientRequestToken());
+        for (int index = 0; index < childNames.size(); index++) {
+            Stack child = service.describeStacks(childNames.get(index), REGION, ACCOUNT).getFirst();
+            List<StackEvent> history = histories.get(index);
+            List<StackEvent> newEvents = child.eventsSnapshot().stream()
+                    .filter(event -> !history.contains(event)).toList();
+            assertEquals("UPDATE_COMPLETE", child.getStatus());
+            assertFalse(newEvents.isEmpty());
+            for (StackEvent event : newEvents) {
+                assertNull(event.getClientRequestToken(), event.getResourceStatus());
+            }
+            assertTrue(child.eventsSnapshot().containsAll(history));
+            String directToken = "direct-token-" + index;
+            assertTrue(history.stream().anyMatch(event -> directToken.equals(event.getClientRequestToken())));
+        }
+        assertEquals("changed", service.describeStacks(childNames.getLast(), REGION, ACCOUNT)
+                .getFirst().getOutputs().get("Revision"));
+    }
+
+    @Test
     void unchangedParent_schedulesNestedWorkWhenOnlyGrandchildTemplateChanges() throws Exception {
         assertGrandchildUpdate(true);
     }
@@ -94,7 +159,7 @@ class CloudFormationServiceRollbackTest {
     }
 
     private void assertGrandchildUpdate(boolean checkPreview) throws Exception {
-        when(provisioner.completeUpdate(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeUpdate(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
         AtomicReference<String> childInS3 = new AtomicReference<>(treeChildTemplate());
         AtomicReference<String> grandchildInS3 = new AtomicReference<>(previousGrandchildTemplate());
         serveTreeTemplates(childInS3, grandchildInS3);
@@ -116,9 +181,8 @@ class CloudFormationServiceRollbackTest {
     }
 
     /**
-     * A failing update that only moved the inherited tags re-provisioned the child with the very
-     * template and parameter values it already ran, so the deployment saved before that call still
-     * matches and the rollback restores the child's prior tags and the grandchild's inherited ones.
+     * A failing update that only moved the inherited tags ran the child's template again, so its
+     * rollback restores the child's prior tags and the grandchild's inherited ones.
      */
     @Test
     void parentRollback_restoresInheritedTagsOfATagOnlyUpdate() throws Exception {
@@ -131,7 +195,7 @@ class CloudFormationServiceRollbackTest {
     }
 
     private void assertTagOnlyRollback(boolean explicitGrandchildTag) throws Exception {
-        when(provisioner.completeUpdate(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeUpdate(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
         String childTemplate = explicitGrandchildTag ? treeChildTemplate().replace(
                 "\"TemplateURL\":\"http://localhost/templates/grandchild.json\"",
                 "\"TemplateURL\":\"http://localhost/templates/grandchild.json\","
@@ -160,16 +224,10 @@ class CloudFormationServiceRollbackTest {
         assertEquals("previous", grandchild.getOutputs().get("Revision"));
     }
 
-    /**
-     * The parent's TemplateURL and the root tags never moved; the child template in S3 did. What
-     * the child runs no longer matches what was saved before the update, so the rollback reports
-     * the nested stack as not rolled back rather than claiming the prior deployment is live with
-     * only its tags put back. Restoring a moved deployment is a rollback deferred to its own
-     * change.
-     */
+    /** The parent's TemplateURL and the root tags never moved; the child template in S3 did. */
     @Test
-    void parentRollback_failsHonestlyWhenTheChildTemplateChanged() throws Exception {
-        when(provisioner.completeUpdate(any())).thenReturn(UpdateCleanupResult.notApplicable());
+    void parentRollback_restoresAChildWhoseTemplateChanged() throws Exception {
+        when(provisioner.completeUpdate(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
         AtomicReference<String> childInS3 = new AtomicReference<>(treeChildTemplate());
         AtomicReference<String> grandchildInS3 = new AtomicReference<>(previousGrandchildTemplate());
         serveTreeTemplates(childInS3, grandchildInS3);
@@ -183,15 +241,15 @@ class CloudFormationServiceRollbackTest {
                 Map.of(), List.of(), Map.of("team", "old"), REGION, ACCOUNT);
         service.executeChangeSet("rollback-tree", "update", REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
 
-        assertEquals("UPDATE_ROLLBACK_FAILED", parent.getStatus());
-        assertTrue(parent.getStatusReason().contains("failed to roll back: [Child]"), parent.getStatusReason());
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", parent.getStatus());
         Stack child = service.describeStacks("rollback-tree-Child", REGION, ACCOUNT).getFirst();
-        assertTrue(child.getTemplateBody().contains("changed child"), child.getTemplateBody());
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", child.getStatus());
+        assertEquals(treeChildTemplate(), child.getTemplateBody());
     }
 
     @Test
-    void parentRollback_failsHonestlyWhenTheGrandchildTemplateChanged() throws Exception {
-        when(provisioner.completeUpdate(any())).thenReturn(UpdateCleanupResult.notApplicable());
+    void parentRollback_restoresAGrandchildWhoseTemplateChanged() throws Exception {
+        when(provisioner.completeUpdate(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
         AtomicReference<String> childInS3 = new AtomicReference<>(treeChildTemplate());
         AtomicReference<String> grandchildInS3 = new AtomicReference<>(previousGrandchildTemplate());
         serveTreeTemplates(childInS3, grandchildInS3);
@@ -203,15 +261,16 @@ class CloudFormationServiceRollbackTest {
                 Map.of(), List.of(), Map.of("team", "new"), REGION, ACCOUNT);
         service.executeChangeSet("rollback-tree", "update", REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
 
-        assertEquals("UPDATE_ROLLBACK_FAILED", parent.getStatus());
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", parent.getStatus());
         Stack grandchild = service.describeStacks("rollback-tree-Child-Grandchild", REGION, ACCOUNT).getFirst();
-        assertEquals("changed", grandchild.getOutputs().get("Revision"));
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", grandchild.getStatus());
+        assertEquals("previous", grandchild.getOutputs().get("Revision"));
     }
 
     /** Likewise for the parameter values handed to the child, with the child template unchanged. */
     @Test
-    void parentRollback_failsHonestlyWhenTheChildParametersChanged() throws Exception {
-        when(provisioner.completeUpdate(any())).thenReturn(UpdateCleanupResult.notApplicable());
+    void parentRollback_restoresAChildWhoseParametersChanged() throws Exception {
+        when(provisioner.completeUpdate(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
         AtomicReference<String> childInS3 = new AtomicReference<>(treeChildTemplate());
         AtomicReference<String> grandchildInS3 = new AtomicReference<>(previousGrandchildTemplate());
         serveTreeTemplates(childInS3, grandchildInS3);
@@ -226,10 +285,9 @@ class CloudFormationServiceRollbackTest {
                 Map.of(), List.of(), Map.of("team", "old"), REGION, ACCOUNT);
         service.executeChangeSet("rollback-tree", "update", REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
 
-        assertEquals("UPDATE_ROLLBACK_FAILED", parent.getStatus());
-        assertTrue(parent.getStatusReason().contains("failed to roll back: [Child]"), parent.getStatusReason());
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", parent.getStatus());
         Stack child = service.describeStacks("rollback-tree-Child", REGION, ACCOUNT).getFirst();
-        assertEquals("changed", child.parametersSnapshot().get("Revision"));
+        assertEquals("previous", child.parametersSnapshot().get("Revision"));
     }
 
     private void serveTreeTemplates(AtomicReference<String> childInS3, AtomicReference<String> grandchildInS3) {
@@ -257,7 +315,9 @@ class CloudFormationServiceRollbackTest {
 
     private static String previousGrandchildTemplate() {
         return """
-                {"Resources":{},"Outputs":{"Revision":{"Value":"previous"}}}
+                {"Conditions":{"Never":{"Fn::Equals":["a","b"]}},
+                 "Resources":{"Handle":{"Type":"AWS::CloudFormation::WaitConditionHandle","Condition":"Never"}},
+                 "Outputs":{"Revision":{"Value":"previous"}}}
                 """;
     }
 
@@ -281,8 +341,6 @@ class CloudFormationServiceRollbackTest {
         stack.setRegion(REGION);
         stack.setTemplateBody("{\"Resources\":{}}");
         StackResource nested = resource("Child", "missing-child", "AWS::CloudFormation::Stack", "UPDATE_COMPLETE");
-        nested.getAttributes().put(CfnRollback.NESTED_STACK_UPDATE_SNAPSHOT_ATTR,
-                "{\"templateBody\":\"{}\",\"parameters\":{},\"tags\":{}}");
         stack.getResources().put("Child", nested);
         StackResource failed = resource("Failed", null, "AWS::S3::Bucket", "CREATE_FAILED");
         stack.getResources().put("Failed", failed);
@@ -297,7 +355,6 @@ class CloudFormationServiceRollbackTest {
         assertEquals("UPDATE_FAILED", nested.getStatus());
         assertTrue(nested.getStatusReason().contains("Rollback is not implemented"));
         assertEquals(List.of("Child"), stack.getUpdateRollbackResourceIds());
-        assertTrue(nested.getAttributes().containsKey(CfnRollback.NESTED_STACK_UPDATE_SNAPSHOT_ATTR));
     }
 
     @Test
@@ -366,11 +423,21 @@ class CloudFormationServiceRollbackTest {
 
     private CfnResourceDispatcher provisioner;
     private CloudFormationService service;
+    private final List<CloudFormationService> ownedServices = new ArrayList<>();
     private S3Service templateStore;
+
+    @AfterEach
+    void closeServices() {
+        if (service != null) {
+            service.stop();
+        }
+        ownedServices.forEach(CloudFormationService::stop);
+    }
 
     @BeforeEach
     void setUp() {
         provisioner = mock(CfnResourceDispatcher.class);
+        when(provisioner.referenceValue(anyString(), anyString())).thenAnswer(invocation -> invocation.getArgument(1));
         // What the registry and the real provisioners say of a type: an unregistered Custom:: type
         // goes to the generic custom-resource handler, Custom::DynamoDBReplica has its own, and the
         // provisioners of the types whose ids relate to a parent's say how.
@@ -380,7 +447,7 @@ class CloudFormationServiceRollbackTest {
                         real(S3CfnProvisioner.class), real(SecretTargetAttachmentCfnProvisioner.class),
                         real(LambdaAddressingCfnProvisioner.class), real(EcsCapacityCfnProvisioner.class),
                         real(WafV2CfnProvisioner.class), real(CodePipelineCfnProvisioner.class))),
-                null, null);
+                null, null, CfnResourceAccesses.unchecked());
         when(provisioner.isCustomResourceType(any()))
                 .thenAnswer(invocation -> routing.isCustomResourceType(invocation.getArgument(0)));
         when(provisioner.takesParentPhysicalId(any()))
@@ -393,6 +460,29 @@ class CloudFormationServiceRollbackTest {
     }
 
     @Test
+    void disabledCreateRollbackRetainsResourcesAndPublishesTheFailureBeforeItsStatus() {
+        StatusRecordingStack stack = new StatusRecordingStack();
+        stack.setStackName("retained-create-failure");
+        stack.setStackId("stack-id");
+        stack.setRegion(REGION);
+        stack.setDisableRollback(true);
+        StackResource created = resource("Queue", "queue-url", "AWS::SQS::Queue", "CREATE_COMPLETE");
+        StackResource failed = resource("Failure", null, "AWS::Test::Failure", "CREATE_FAILED");
+        failed.setStatusReason("simulated create failure");
+        stack.getResources().put(created.getLogicalId(), created);
+        stack.getResources().put(failed.getLogicalId(), failed);
+
+        service.rollbackFailedExecution(stack, REGION, true, failed, null, Set.of());
+
+        assertEquals(List.of("CREATE_FAILED"), stack.statuses());
+        assertEquals(List.of("CREATE_FAILED"), stackEventStatuses(stack));
+        stack.assertEachStatusFollowsItsEvent();
+        assertEquals("The following resource(s) failed to create: [Failure].", stack.getStatusReason());
+        assertEquals("CREATE_COMPLETE", created.getStatus());
+        verify(provisioner, never()).delete(any(StackResource.class), eq(REGION));
+    }
+
+    @Test
     void createStack_rollsBackQueuePolicyWritesWhenASecondWriteFails() throws Exception {
         String queueA = "https://sqs.us-east-1.amazonaws.com/000000000000/queue-a";
         String queueB = "https://sqs.us-east-1.amazonaws.com/000000000000/queue-b";
@@ -400,6 +490,8 @@ class CloudFormationServiceRollbackTest {
         SqsService sqs = mock(SqsService.class);
         doThrow(new AwsException("InternalFailure", "injected failure", 500))
                 .when(sqs).setQueueAttributes(queueB, Map.of("Policy", policy), REGION);
+        // Queue A holds the policy the resource wrote to it, which is what lets the rollback clear it.
+        when(sqs.getQueueAttributes(queueA, List.of("Policy"), REGION)).thenReturn(Map.of("Policy", policy));
         CfnResourceDispatcher dispatcher = CfnProvisionerFixture.builder()
                 .provisioners(new SqsCfnProvisioner(sqs))
                 .build();
@@ -458,6 +550,33 @@ class CloudFormationServiceRollbackTest {
         assertEquals("DELETE_COMPLETE", created.getStatus());
         assertNull(created.getStatusReason());
         verify(provisioner).delete(created, REGION);
+    }
+
+    /** Deleting it again could take away what somebody has made under the name since. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFailedResourceThatIsDeletedAlreadyIsOnlyReported(boolean create) {
+        Stack stack = new Stack();
+        stack.setStackName("rollback-deleted-resource");
+        stack.setStackId("stack-id");
+        stack.setRegion(REGION);
+        StackResource failed = resource("Vault", "vault", "AWS::Backup::BackupVault", "CREATE_FAILED");
+        failed.setStatusReason("simulated create failure");
+        failed.getAttributes().put(CfnRollback.ROLLBACK_DELETED_ATTR, "true");
+        stack.getResources().put(failed.getLogicalId(), failed);
+        StackUpdateSnapshot previousState = create ? null : new StackUpdateSnapshot(
+                "previous-template", "previous-original", Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
+                Map.of(), Map.of());
+
+        service.rollbackFailedExecution(stack, REGION, create, failed, previousState,
+                create ? Set.of() : new LinkedHashSet<>(List.of("Vault")), null);
+
+        assertEquals(create ? "ROLLBACK_COMPLETE" : "UPDATE_ROLLBACK_COMPLETE", stack.getStatus());
+        assertEquals(List.of("DELETE_IN_PROGRESS", "DELETE_COMPLETE"), stack.getEvents().stream()
+                .filter(event -> "Vault".equals(event.getLogicalResourceId()))
+                .map(StackEvent::getResourceStatus).toList());
+        verify(provisioner, never()).delete(any(), anyString());
+        verify(provisioner, never()).deleteRefusal(any(), anyString());
     }
 
     /**
@@ -674,13 +793,13 @@ class CloudFormationServiceRollbackTest {
         for (StackResource resource : new StackResource[] {role, logGroup, alreadyDeleted, adopted, owned}) {
             stack.getResources().put(resource.getLogicalId(), resource);
         }
-        when(provisioner.completeDeleteCleanup(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
 
         service.deleteStackResources(stack, REGION, ACCOUNT);
 
         assertEquals("DELETE_COMPLETE", stack.getStatus());
-        verify(provisioner).completeDeleteCleanup(role);
-        verify(provisioner, never()).completeUpdate(any());
+        verify(provisioner).completeDeleteCleanup(eq(role), any());
+        verify(provisioner, never()).completeUpdate(any(), any());
         verify(provisioner).delete(role, REGION);
         verify(provisioner).delete(logGroup, REGION);
         verify(provisioner).delete(owned, REGION);
@@ -702,7 +821,7 @@ class CloudFormationServiceRollbackTest {
 
         StackResource bucket = resource("Bucket", "leak-probe-bucket", "AWS::S3::Bucket", "UPDATE_FAILED");
         stack.getResources().put(bucket.getLogicalId(), bucket);
-        when(provisioner.completeDeleteCleanup(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
         doThrow(new AwsException("BucketNotEmpty", "The bucket you tried to delete is not empty", 409))
                 .when(provisioner).delete(eq(bucket), eq(REGION));
 
@@ -739,7 +858,7 @@ class CloudFormationServiceRollbackTest {
         Stack stack = liveStack("retried-delete");
         StackResource queue = resource("Queue", "queue-url", "AWS::SQS::Queue", "CREATE_COMPLETE");
         stack.getResources().put(queue.getLogicalId(), queue);
-        when(provisioner.completeDeleteCleanup(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
         CountDownLatch deleting = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         doAnswer(invocation -> {
@@ -917,7 +1036,7 @@ class CloudFormationServiceRollbackTest {
         for (StackResource resource : new StackResource[] {listener, firstQueue, secondQueue, targetGroup}) {
             stack.getResources().put(resource.getLogicalId(), resource);
         }
-        when(provisioner.completeDeleteCleanup(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
 
         service.deleteStackResources(stack, REGION, ACCOUNT);
 
@@ -952,7 +1071,7 @@ class CloudFormationServiceRollbackTest {
         for (StackResource resource : List.of(reader, listener, targetGroup)) {
             stack.getResources().put(resource.getLogicalId(), resource);
         }
-        when(provisioner.completeDeleteCleanup(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
 
         service.deleteStackResources(stack, REGION, ACCOUNT);
 
@@ -990,7 +1109,7 @@ class CloudFormationServiceRollbackTest {
         for (StackResource resource : new StackResource[] {listener, firstQueue, secondQueue, targetGroup}) {
             stack.getResources().put(resource.getLogicalId(), resource);
         }
-        when(provisioner.completeDeleteCleanup(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
 
         service.deleteStackResources(stack, REGION, ACCOUNT);
 
@@ -1024,7 +1143,7 @@ class CloudFormationServiceRollbackTest {
         for (StackResource resource : new StackResource[] {consumer, partner, firstQueue, secondQueue}) {
             stack.getResources().put(resource.getLogicalId(), resource);
         }
-        when(provisioner.completeDeleteCleanup(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
 
         service.deleteStackResources(stack, REGION, ACCOUNT);
 
@@ -1060,7 +1179,7 @@ class CloudFormationServiceRollbackTest {
         StackResource secondQueue = resource("SecondQueue", "second-url", "AWS::SQS::Queue", "CREATE_COMPLETE");
         stack.getResources().put(firstQueue.getLogicalId(), firstQueue);
         stack.getResources().put(secondQueue.getLogicalId(), secondQueue);
-        when(provisioner.completeDeleteCleanup(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
 
         AtomicReference<Throwable> failure = new AtomicReference<>();
         Thread deleter = new Thread(null, () -> {
@@ -1125,6 +1244,7 @@ class CloudFormationServiceRollbackTest {
             return null;
         }).when(cleanupDispatcher).delete(resource, REGION);
         CloudFormationService deleteService = CloudFormationServiceFixture.create(cleanupDispatcher);
+        ownedServices.add(deleteService);
 
         assertThrows(IllegalStateException.class, () -> deleteService.deleteStackResources(stack, REGION, ACCOUNT));
         assertEquals("DELETE_FAILED", stack.getStatus());
@@ -1187,7 +1307,7 @@ class CloudFormationServiceRollbackTest {
         assertEquals("CREATE_COMPLETE",
                 restored.getUpdateRollbackSnapshot().resources().get("LogGroup").getStatus());
 
-        when(provisioner.rollbackUpdate(any(StackResource.class), any())).thenReturn(true);
+        when(provisioner.rollbackUpdate(any(StackResource.class), any(), any())).thenReturn(true);
         restored.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
         service.resumeUpdateRollback(restored, List.of(), false, REGION);
 
@@ -1204,10 +1324,11 @@ class CloudFormationServiceRollbackTest {
      * Legacy rollback can keep the current template and retry failed resources. A snapshot
      * synthesized from the failed update cannot supply previous properties to replay.
      */
-    @ParameterizedTest(name = "alarm failed = {0}, synthesized snapshot = {1}")
-    @CsvSource({"false, false", "true, false", "true, true"})
+    @ParameterizedTest(name = "alarm failed = {0}, synthesized snapshot = {1}, legacy JSON = {2}")
+    @CsvSource({"false, false, false", "true, false, false", "true, true, false", "true, true, true"})
     void resumeUpdateRollback_withoutAPreviousDeployment_keepsTheTemplate(boolean alarmFailed,
-                                                                          boolean synthesizedSnapshot) throws Exception {
+                                                                          boolean synthesizedSnapshot,
+                                                                          boolean legacyJson) throws Exception {
         Stack stack = new Stack();
         stack.setStackName("legacy-update-rollback-failed");
         stack.setStackId("stack-id");
@@ -1235,11 +1356,17 @@ class CloudFormationServiceRollbackTest {
                     previous.getOriginalTemplateBody(), previous.parametersSnapshot(), previous.resolvedParametersSnapshot(),
                     previous.outputsSnapshot(), previous.exportsSnapshot(), previous.outputExportNamesSnapshot(),
                     previous.resourcesSnapshot(), previous.tagsSnapshot()));
+            if (legacyJson) {
+                ObjectNode json = JacksonConfig.jsonMapper().valueToTree(stack.getUpdateRollbackSnapshot());
+                json.remove("storedByFailedUpdate");
+                stack.setUpdateRollbackSnapshot(JacksonConfig.jsonMapper().treeToValue(json, StackUpdateSnapshot.class));
+                assertNull(stack.getUpdateRollbackSnapshot().storedByFailedUpdate());
+            }
             stack.setUpdateRollbackResourceIds(List.of("Alarm", "LogGroup"));
         }
         CloudWatchMetricsService metrics = mock(CloudWatchMetricsService.class);
         CfnResourceDispatcher dispatcher = spy(CfnProvisionerFixture.builder().cloudWatchMetrics(metrics).build());
-        doReturn(true).when(dispatcher).rollbackUpdate(eq(logGroup), any());
+        doReturn(true).when(dispatcher).rollbackUpdate(eq(logGroup), any(), any());
 
         stack.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
         CloudFormationServiceFixture.create(dispatcher).resumeUpdateRollback(stack, List.of(), false, REGION);
@@ -1255,8 +1382,117 @@ class CloudFormationServiceRollbackTest {
         assertEquals(template, stack.getTemplateBody());
         assertEquals("UPDATE_COMPLETE", logGroup.getStatus());
         assertEquals("UPDATE_COMPLETE", stable.getStatus());
-        verify(dispatcher).rollbackUpdate(eq(logGroup), any());
-        verify(dispatcher, never()).rollbackUpdate(eq(stable), any());
+        verify(dispatcher).rollbackUpdate(eq(logGroup), any(), any());
+        verify(dispatcher, never()).rollbackUpdate(eq(stable), any(), any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, false, false", "false, false, true", "true, false, false", "true, false, true",
+            "false, true, false", "false, true, true"})
+    void resumeUpdateRollback_replaysIdentifiableLegacyPropertiesButRejectsExplicitSyntheticSnapshots(
+            boolean parameterOnly, boolean tagsOnly, boolean explicitlySynthetic) throws Exception {
+        Stack stack = new Stack();
+        stack.setStackName("legacy-previous-properties");
+        stack.setStackId("stack-id");
+        stack.setRegion(REGION);
+        stack.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
+        String parameterTemplate = ROLLBACK_TEMPLATE.formatted("legacy-alarm", 10, "", "")
+                .replace("\"Threshold\": 10", "\"Threshold\": {\"Ref\": \"Threshold\"}")
+                .replace("\"Resources\":", "\"Parameters\": {\"Threshold\": {\"Type\": \"Number\"}}, \"Resources\":");
+        stack.setTemplateBody(parameterOnly ? parameterTemplate
+                : ROLLBACK_TEMPLATE.formatted("legacy-alarm", tagsOnly ? 10 : 20, "", ""));
+        stack.replaceTags(tagsOnly ? Map.of("Environment", "after") : Map.of());
+        stack.setParameters(parameterOnly ? Map.of("Threshold", "20") : Map.of());
+        stack.setResolvedParameters(stack.parametersSnapshot());
+        StackResource alarm = resource("Alarm", "legacy-alarm", "AWS::CloudWatch::Alarm", "UPDATE_FAILED");
+        stack.getResources().put("Alarm", alarm);
+        StackUpdateSnapshot snapshot = new StackUpdateSnapshot(
+                parameterOnly ? parameterTemplate : ROLLBACK_TEMPLATE.formatted("legacy-alarm", 10, "", ""), null,
+                parameterOnly ? Map.of("Threshold", "10") : Map.of(),
+                parameterOnly ? Map.of("Threshold", "10") : Map.of(), Map.of(), Map.of(), Map.of(),
+                Map.of("Alarm", resource("Alarm", "legacy-alarm", "AWS::CloudWatch::Alarm", "UPDATE_COMPLETE")),
+                tagsOnly ? Map.of("Environment", "before") : null);
+        ObjectNode json = JacksonConfig.jsonMapper().valueToTree(snapshot);
+        if (!explicitlySynthetic) {
+            json.remove("storedByFailedUpdate");
+        }
+        snapshot = JacksonConfig.jsonMapper().treeToValue(json, StackUpdateSnapshot.class);
+        assertEquals(explicitlySynthetic ? Boolean.FALSE : null, snapshot.storedByFailedUpdate());
+        stack.setUpdateRollbackSnapshot(snapshot);
+        stack.setUpdateRollbackResourceIds(List.of("Alarm"));
+        CloudWatchMetricsService metrics = mock(CloudWatchMetricsService.class);
+        CfnResourceDispatcher dispatcher = CfnProvisionerFixture.builder().cloudWatchMetrics(metrics).build();
+
+        CloudFormationServiceFixture.create(dispatcher).resumeUpdateRollback(stack, List.of(), false, REGION);
+
+        if (explicitlySynthetic) {
+            verify(metrics, never()).putMetricAlarm(any(), anyString(), any(AlarmEvaluation.class));
+            assertEquals("UPDATE_ROLLBACK_FAILED", stack.getStatus());
+            // Stack metadata restores independently of the resource property replay outcome.
+            assertEquals(tagsOnly ? Map.of("Environment", "before") : Map.of(), stack.tagsSnapshot());
+        } else {
+            ArgumentCaptor<MetricAlarm> restored = ArgumentCaptor.forClass(MetricAlarm.class);
+            verify(metrics).putMetricAlarm(restored.capture(), anyString(), any(AlarmEvaluation.class));
+            assertEquals(10.0, restored.getValue().getThreshold());
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", stack.getStatus());
+            assertEquals(tagsOnly ? Map.of("Environment", "before") : Map.of(), stack.tagsSnapshot());
+            assertNull(stack.getUpdateRollbackSnapshot());
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void resumeUpdateRollback_retriesAcceptedLegacySnapshotAfterMetadataRestoration(boolean parameterOnly) throws Exception {
+        Stack stack = new Stack();
+        stack.setStackName("legacy-retry-properties");
+        stack.setStackId("stack-id");
+        stack.setRegion(REGION);
+        stack.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
+        String template = ROLLBACK_TEMPLATE.formatted("legacy-alarm", 10, "", "");
+        if (parameterOnly) {
+            template = template.replace("\"Threshold\": 10", "\"Threshold\": {\"Ref\": \"Threshold\"}")
+                    .replace("\"Resources\":", "\"Parameters\": {\"Threshold\": {\"Type\": \"Number\"}}, \"Resources\":");
+        }
+        stack.setTemplateBody(template);
+        stack.setParameters(parameterOnly ? Map.of("Threshold", "20") : Map.of());
+        stack.setResolvedParameters(stack.parametersSnapshot());
+        stack.replaceTags(parameterOnly ? Map.of() : Map.of("Environment", "after"));
+        StackResource alarm = resource("Alarm", "legacy-alarm", "AWS::CloudWatch::Alarm", "UPDATE_FAILED");
+        stack.getResources().put("Alarm", alarm);
+        StackUpdateSnapshot snapshot = new StackUpdateSnapshot(template, null,
+                parameterOnly ? Map.of("Threshold", "10") : Map.of(),
+                parameterOnly ? Map.of("Threshold", "10") : Map.of(), Map.of(), Map.of(), Map.of(),
+                Map.of("Alarm", resource("Alarm", "legacy-alarm", "AWS::CloudWatch::Alarm", "UPDATE_COMPLETE")),
+                parameterOnly ? Map.of() : Map.of("Environment", "before"), null);
+        stack.setUpdateRollbackSnapshot(snapshot);
+        stack.setUpdateRollbackResourceIds(List.of("Alarm"));
+        CloudWatchMetricsService metrics = mock(CloudWatchMetricsService.class);
+        doThrow(new IllegalStateException("temporary alarm restoration failure")).doNothing()
+                .when(metrics).putMetricAlarm(any(), anyString(), any(AlarmEvaluation.class));
+        CloudFormationService retryService = CloudFormationServiceFixture.create(
+                CfnProvisionerFixture.builder().cloudWatchMetrics(metrics).build());
+        ownedServices.add(retryService);
+
+        retryService.resumeUpdateRollback(stack, List.of(), false, REGION);
+
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack.getStatus());
+        assertEquals("UPDATE_FAILED", alarm.getStatus());
+        assertEquals(List.of("Alarm"), stack.getUpdateRollbackResourceIds());
+        assertEquals(snapshot.parameters(), stack.parametersSnapshot());
+        assertEquals(snapshot.resolvedParameters(), stack.resolvedParametersSnapshot());
+        assertEquals(snapshot.tags(), stack.tagsSnapshot());
+        stack.setUpdateRollbackSnapshot(JacksonConfig.jsonMapper().readValue(
+                JacksonConfig.jsonMapper().writeValueAsString(stack.getUpdateRollbackSnapshot()), StackUpdateSnapshot.class));
+        stack.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
+
+        retryService.resumeUpdateRollback(stack, List.of(), false, REGION);
+
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack.getStatus());
+        ArgumentCaptor<MetricAlarm> restored = ArgumentCaptor.forClass(MetricAlarm.class);
+        verify(metrics, times(2)).putMetricAlarm(restored.capture(), anyString(), any(AlarmEvaluation.class));
+        assertTrue(restored.getAllValues().stream().allMatch(value -> value.getThreshold() == 10.0));
+        assertNull(stack.getUpdateRollbackSnapshot());
+        assertNull(stack.getUpdateRollbackResourceIds());
     }
 
     @Test
@@ -1288,42 +1524,11 @@ class CloudFormationServiceRollbackTest {
     }
 
     /**
-     * A subscription that a failed update changed in an earlier version has no record of what it had before. The
-     * retry has to report it again: the filter policy that only the failed update added is still set.
+     * A skip naming a resource of a nested stack that is gone fails the rollback again, touching no resource and
+     * keeping what a later retry needs.
      */
     @Test
-    void resumeUpdateRollback_ofASubscriptionWithoutASnapshot_failsAgain() {
-        String template = """
-                {"Resources": {"Subscription": {"Type": "AWS::SNS::Subscription", "Properties": {
-                  "TopicArn": "topic", "Protocol": "sqs", "Endpoint": "queue"%s}}}}""";
-        Stack stack = new Stack();
-        stack.setStackName("retry-subscription");
-        stack.setStackId("stack-id");
-        stack.setRegion(REGION);
-        stack.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
-        stack.setTemplateBody(template.formatted(", \"FilterPolicy\": {\"color\": [\"red\"]}"));
-        StackResource subscription = resource("Subscription", "arn", "AWS::SNS::Subscription", "UPDATE_FAILED");
-        stack.getResources().put(subscription.getLogicalId(), subscription);
-        stack.setUpdateRollbackSnapshot(new StackUpdateSnapshot(template.formatted(""), null,
-                Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of("Subscription",
-                        resource("Subscription", "arn", "AWS::SNS::Subscription", "CREATE_COMPLETE")))
-                .storedByTheFailedUpdate());
-        stack.setUpdateRollbackResourceIds(List.of("Subscription"));
-        CfnResourceDispatcher dispatcher = CfnProvisionerFixture.builder().sns(mock(SnsService.class)).build();
-
-        CloudFormationServiceFixture.create(dispatcher).resumeUpdateRollback(stack, List.of(), false, REGION);
-
-        assertEquals("UPDATE_ROLLBACK_FAILED", stack.getStatus());
-        assertEquals("UPDATE_FAILED", subscription.getStatus());
-    }
-
-    /**
-     * A skip naming a resource of a nested stack Floci holds is one AWS would act on and Floci does
-     * not support: the rollback fails again with Floci's reason, touching no resource and keeping
-     * what a later retry needs.
-     */
-    @Test
-    void resumeUpdateRollback_skippingANestedStackResource_failsAgainWithoutTouchingAResource() {
+    void resumeUpdateRollback_skippingAResourceOfAGoneNestedStack_failsAgainWithoutTouchingAResource() {
         Stack stack = new Stack();
         stack.setStackName("nested-skip");
         stack.setStackId("stack-id");
@@ -1341,12 +1546,11 @@ class CloudFormationServiceRollbackTest {
         service.resumeUpdateRollback(stack, List.of("Nested.Child"), false, REGION);
 
         assertEquals("UPDATE_ROLLBACK_FAILED", stack.getStatus());
-        assertEquals("Skipping a resource of a nested stack is not supported by Floci: Nested.Child",
-                stack.getStatusReason());
+        assertEquals("Stack [Nested] does not exist", stack.getStatusReason());
         assertEquals("UPDATE_FAILED", nested.getStatus());
         assertEquals(previousState, stack.getUpdateRollbackSnapshot());
         assertEquals(List.of("Nested"), stack.getUpdateRollbackResourceIds());
-        verify(provisioner, never()).rollbackUpdate(any(StackResource.class), any());
+        verify(provisioner, never()).rollbackUpdate(any(StackResource.class), any(), any());
     }
 
     /**
@@ -1368,7 +1572,7 @@ class CloudFormationServiceRollbackTest {
                 "previous-template", "previous-original", Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
                 Map.of("Dashboard", resource("Dashboard", "ops", "AWS::CloudWatch::Dashboard", "CREATE_COMPLETE")),
                 Map.of());
-        when(provisioner.rollbackUpdate(eq(dashboard), any()))
+        when(provisioner.rollbackUpdate(eq(dashboard), any(), any()))
                 .thenThrow(new IllegalStateException("simulated restore failure"))
                 .thenReturn(true);
 
@@ -1383,7 +1587,7 @@ class CloudFormationServiceRollbackTest {
 
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack.getStatus());
         assertEquals("CREATE_COMPLETE", dashboard.getStatus());
-        verify(provisioner, times(2)).rollbackUpdate(eq(dashboard), any());
+        verify(provisioner, times(2)).rollbackUpdate(eq(dashboard), any(), any());
     }
 
     /**
@@ -1468,7 +1672,7 @@ class CloudFormationServiceRollbackTest {
         StackResource subnet = resource("SubnetC", "subnet-c", "AWS::EC2::Subnet", "CREATE_COMPLETE");
         stack.getResources().put(loadBalancer.getLogicalId(), loadBalancer);
         stack.getResources().put(subnet.getLogicalId(), subnet);
-        when(provisioner.completeDeleteCleanup(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
 
         service.deleteStackResources(stack, REGION, ACCOUNT);
 
@@ -1511,7 +1715,7 @@ class CloudFormationServiceRollbackTest {
         StackResource a = resource("A", "queue-a", "AWS::SQS::Queue", "CREATE_COMPLETE");
         stack.getResources().put(b.getLogicalId(), b);
         stack.getResources().put(a.getLogicalId(), a);
-        when(provisioner.completeDeleteCleanup(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
 
         service.deleteStackResources(stack, REGION, ACCOUNT);
 
@@ -1569,7 +1773,7 @@ class CloudFormationServiceRollbackTest {
         for (StackResource resource : new StackResource[] {loadBalancer, subnetA, subnetB, subnetC, y, x}) {
             stack.getResources().put(resource.getLogicalId(), resource);
         }
-        when(provisioner.completeDeleteCleanup(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
 
         service.deleteStackResources(stack, REGION, ACCOUNT);
 
@@ -1611,7 +1815,7 @@ class CloudFormationServiceRollbackTest {
         for (StackResource resource : new StackResource[] {vpc, subnet, loadBalancer, leftover}) {
             stack.getResources().put(resource.getLogicalId(), resource);
         }
-        when(provisioner.completeDeleteCleanup(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
 
         service.deleteStackResources(stack, REGION, ACCOUNT);
 
@@ -1643,7 +1847,7 @@ class CloudFormationServiceRollbackTest {
         for (StackResource resource : new StackResource[] {queue, namer, bucket}) {
             stack.getResources().put(resource.getLogicalId(), resource);
         }
-        when(provisioner.completeDeleteCleanup(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
 
         service.deleteStackResources(stack, REGION, ACCOUNT);
 
@@ -2147,8 +2351,37 @@ class CloudFormationServiceRollbackTest {
         deletes.verify(provisioner).delete(chain[length - 1], REGION);
     }
 
+    /** Each deletion looks at the other resources in place: a copy for each would add up to their number squared. */
+    @Test
+    void deleteStack_copiesItsResourcesAsOftenForManyAsForFew() {
+        assertEquals(copiesTakenByDeleting(2), copiesTakenByDeleting(40));
+    }
+
+    private int copiesTakenByDeleting(int leftovers) {
+        AtomicInteger copies = new AtomicInteger();
+        Stack stack = leftoverStack(new Stack() {
+            @Override
+            public Map<String, StackResource> resourcesSnapshot() {
+                copies.incrementAndGet();
+                return super.resourcesSnapshot();
+            }
+        }, "delete-leftovers-" + leftovers, "{\"Queue\": {\"Type\": \"AWS::SQS::Queue\"}}");
+        for (int i = 0; i < leftovers; i++) {
+            stack.getResources().put("Link" + i, resource("Link" + i, "link-" + i, "AWS::Test::Link", "UPDATE_COMPLETE"));
+        }
+        hold(stack);
+
+        service.deleteStackResources(stack, REGION, ACCOUNT);
+
+        assertEquals("DELETE_COMPLETE", stack.getStatus());
+        return copies.get();
+    }
+
     private static Stack leftoverStack(String name, String resources) {
-        Stack stack = new Stack();
+        return leftoverStack(new Stack(), name, resources);
+    }
+
+    private static Stack leftoverStack(Stack stack, String name, String resources) {
         stack.setStackName(name);
         stack.setStackId("stack-id");
         stack.setRegion(REGION);
@@ -2161,7 +2394,7 @@ class CloudFormationServiceRollbackTest {
         for (StackResource resource : resources) {
             stack.getResources().put(resource.getLogicalId(), resource);
         }
-        when(provisioner.completeDeleteCleanup(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
     }
 
     /** The resources a stack delete reached, in order, as its DELETE_IN_PROGRESS events name them. */
@@ -2197,7 +2430,7 @@ class CloudFormationServiceRollbackTest {
         for (StackResource resource : new StackResource[] {vpc, leftoverSubnet, leftoverVpc}) {
             stack.getResources().put(resource.getLogicalId(), resource);
         }
-        when(provisioner.completeDeleteCleanup(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
 
         service.deleteStackResources(stack, REGION, ACCOUNT);
 
@@ -2215,7 +2448,7 @@ class CloudFormationServiceRollbackTest {
     @Test
     void resumeUpdateRollback_whenTheBodyThrows_settlesInUpdateRollbackFailedAndCanBeContinued()
             throws Exception {
-        HookedClock clock = new HookedClock();
+        FailingClock clock = new FailingClock();
         CloudFormationService resumeService = serviceReading(clock);
         resumeService.createChangeSet("resume-throws", "create", "CREATE",
                 "{\"Resources\":{\"LogGroup\":{\"Type\":\"AWS::Logs::LogGroup\"}}}", null,
@@ -2229,8 +2462,9 @@ class CloudFormationServiceRollbackTest {
         stack.setUpdateRollbackSnapshot(previousState);
         stack.setUpdateRollbackResourceIds(List.of("LogGroup"));
         stack.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
-        when(provisioner.rollbackUpdate(eq(logGroup), any())).thenReturn(true, false);
-        clock.failNextRead("simulated clock failure");
+        when(provisioner.rollbackUpdate(eq(logGroup), any(), any())).thenReturn(true, false);
+        clock.failFirstReadAfter(() -> reported(stack, "LogGroup", "Resource update rolled back"),
+                "simulated clock failure");
 
         resumeService.resumeUpdateRollback(stack, List.of(), false, REGION);
 
@@ -2248,7 +2482,7 @@ class CloudFormationServiceRollbackTest {
 
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack.getStatus());
         assertNull(stack.getUpdateRollbackSnapshot());
-        verify(provisioner).rollbackUpdate(eq(logGroup), any());
+        verify(provisioner).rollbackUpdate(eq(logGroup), any(), any());
     }
 
     /**
@@ -2257,7 +2491,7 @@ class CloudFormationServiceRollbackTest {
      */
     @Test
     void resumeUpdateRollback_whenTheBodyThrowsAfterASkip_noLongerOwesTheSkippedResource() throws Exception {
-        HookedClock clock = new HookedClock();
+        FailingClock clock = new FailingClock();
         CloudFormationService resumeService = serviceReading(clock);
         resumeService.createChangeSet("resume-throws-after-skip", "create", "CREATE",
                 "{\"Resources\":{\"LogGroup\":{\"Type\":\"AWS::Logs::LogGroup\"}}}", null,
@@ -2271,7 +2505,8 @@ class CloudFormationServiceRollbackTest {
         stack.setUpdateRollbackSnapshot(previousState);
         stack.setUpdateRollbackResourceIds(List.of("Skipped"));
         stack.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
-        clock.failNextRead("simulated clock failure");
+        clock.failFirstReadAfter(() -> reported(stack, "Skipped", "Resource skipped during UpdateRollback"),
+                "simulated clock failure");
 
         resumeService.resumeUpdateRollback(stack, List.of("Skipped"), false, REGION);
 
@@ -2287,7 +2522,7 @@ class CloudFormationServiceRollbackTest {
 
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack.getStatus());
         assertEquals("UPDATE_COMPLETE", skipped.getStatus());
-        verify(provisioner, never()).rollbackUpdate(any(StackResource.class), any());
+        verify(provisioner, never()).rollbackUpdate(any(StackResource.class), any(), any());
     }
 
     /**
@@ -2322,7 +2557,7 @@ class CloudFormationServiceRollbackTest {
             assertEquals("UPDATE_COMPLETE", skipped.getStatus(), skipped.getLogicalId());
             assertEquals("Resource skipped during UpdateRollback", skipped.getStatusReason(), skipped.getLogicalId());
         }
-        verify(provisioner, never()).rollbackUpdate(any(StackResource.class), any());
+        verify(provisioner, never()).rollbackUpdate(any(StackResource.class), any(), any());
         assertEquals(List.of(
                         "Role UPDATE_COMPLETE Resource skipped during UpdateRollback",
                         "LogGroup UPDATE_COMPLETE Resource skipped during UpdateRollback",
@@ -2362,14 +2597,11 @@ class CloudFormationServiceRollbackTest {
             bucket.setStatusReason("The bucket you tried to delete is not empty");
             stack.getResources().put(logicalId, bucket);
         }
-        when(provisioner.completeDeleteCleanup(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
         return stack;
     }
 
-    /**
-     * CREATE_FAILED shows a moment before the execution that wrote it ends. A RollbackStack arriving then waits for
-     * the execution, and the delete it left still takes what RetainExceptOnCreate marks.
-     */
+    /** CREATE_FAILED shows a moment before the execution that wrote it ends, and a RollbackStack may arrive then. */
     @ParameterizedTest
     @CsvSource({"RetainExceptOnCreate, false, true", "Retain, false, false", "Retain, true, true"})
     void rollbackStack_whileTheFailedCreateEnds_keepsOnlyWhatACreateRollbackRetains(
@@ -2384,6 +2616,7 @@ class CloudFormationServiceRollbackTest {
             return null;
         }).when(logs).provision(any(), any(), any());
         AtomicReference<CloudFormationService> rollingBack = new AtomicReference<>();
+        AtomicReference<Future<?>> rolledBack = new AtomicReference<>();
         InMemoryStorage<String, Stack> store = new InMemoryStorage<>() {
             @Override
             public void put(String key, Stack stack) {
@@ -2391,14 +2624,15 @@ class CloudFormationServiceRollbackTest {
                 if ("CREATE_FAILED".equals(stack.getStatus())) {
                     CloudFormationService failed = rollingBack.getAndSet(null);
                     if (failed != null) {
-                        failed.rollbackStack(stack.getStackId(), retainExceptOnCreate, REGION, null);
+                        rolledBack.set(failed.rollbackStack(stack.getStackId(), retainExceptOnCreate, REGION, null,
+                                null, null).done());
                     }
                 }
             }
         };
         CloudFormationService realService = CloudFormationServiceFixture.create(
                 new CfnResourceDispatcher(JacksonConfig.jsonMapper(), new CloudFormationResourceRegistry(List.of(logs)),
-                        null, null),
+                        null, null, CfnResourceAccesses.unchecked()),
                 mock(S3Service.class), Clock.systemUTC(),
                 new InMemoryStorageFactory(ACCOUNT).withStore("cloudformation-stacks.json", store));
         realService.createChangeSet("rollback-ending", "create", "CREATE", """
@@ -2406,33 +2640,27 @@ class CloudFormationServiceRollbackTest {
                   "Created":{"Type":"AWS::Logs::LogGroup","DeletionPolicy":"%s"},
                   "Failing":{"Type":"AWS::Logs::LogGroup","DependsOn":"Created"}}}
                 """.formatted(deletionPolicy), null, Map.of(), List.of(), Map.of(), REGION, ACCOUNT);
-        realService.recordOnFailure("rollback-ending", REGION, "DO_NOTHING");
         Stack stack = realService.describeStacks("rollback-ending", REGION, ACCOUNT).getFirst();
         rollingBack.set(realService);
 
-        realService.executeChangeSet("rollback-ending", "create", REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
+        realService.executeCreateChangeSet("rollback-ending", "create", REGION, true).get(30, TimeUnit.SECONDS);
 
         assertNull(rollingBack.get());
+        rolledBack.get().get(30, TimeUnit.SECONDS);
         assertEquals("DELETE_COMPLETE", stack.getStatus());
         verify(logs, times(deleted ? 1 : 0)).delete("AWS::Logs::LogGroup", "/created", REGION);
     }
 
-    /** An update that starts after RollbackStack read CREATE_FAILED is not deleted once it ends. */
+    /** The status is read under the stack's lock, so an update that started after CREATE_FAILED showed is seen. */
     @Test
     void rollbackStack_whenAnUpdateStartsFirst_isRefusedAndDeletesNothing() {
-        HookedClock clock = new HookedClock();
-        CloudFormationService racingService = serviceReading(clock);
-        racingService.createChangeSet("rollback-races", "create", "CREATE",
-                "{\"Resources\":{\"LogGroup\":{\"Type\":\"AWS::Logs::LogGroup\"}}}", null,
-                Map.of(), List.of(), Map.of(), REGION, ACCOUNT);
-        Stack stack = racingService.describeStacks("rollback-races", REGION, ACCOUNT).getFirst();
+        Stack stack = liveStack("rollback-races");
         StackResource logGroup = resource("LogGroup", "/lg", "AWS::Logs::LogGroup", "CREATE_COMPLETE");
         stack.getResources().put(logGroup.getLogicalId(), logGroup);
-        stack.setStatus("CREATE_FAILED");
-        clock.beforeNextRead(() -> stack.setStatus("UPDATE_IN_PROGRESS"));
+        stack.setStatus("UPDATE_IN_PROGRESS");
 
         AwsException refused = assertThrows(AwsException.class,
-                () -> racingService.rollbackStack("rollback-races", false, REGION, null));
+                () -> service.rollbackStack("rollback-races", false, REGION, null, null, null));
 
         assertEquals("ValidationError", refused.getErrorCode());
         assertTrue(refused.getMessage().contains("UPDATE_IN_PROGRESS"), refused.getMessage());
@@ -2526,8 +2754,10 @@ class CloudFormationServiceRollbackTest {
 
     /** A service over the shared provisioner that reads the time from {@code clock}. */
     private CloudFormationService serviceReading(Clock clock) {
-        return CloudFormationServiceFixture.create(provisioner, mock(S3Service.class), clock,
+        CloudFormationService created = CloudFormationServiceFixture.create(provisioner, mock(S3Service.class), clock,
                 new InMemoryStorageFactory(ACCOUNT));
+        ownedServices.add(created);
+        return created;
     }
 
     /** The stack as {@code PersistentStorage} writes it and reads it back. */
@@ -2536,18 +2766,24 @@ class CloudFormationServiceRollbackTest {
         return mapper.readValue(mapper.writeValueAsString(stack), Stack.class);
     }
 
-    /** The system clock, except that the read after {@link #beforeNextRead} runs the hook first. */
-    private static final class HookedClock extends Clock {
-        private final AtomicReference<Runnable> hook = new AtomicReference<>();
+    /** Whether the stack carries an event of {@code logicalId} with this reason. */
+    private static boolean reported(Stack stack, String logicalId, String reason) {
+        return stack.getEvents().stream().anyMatch(event -> logicalId.equals(event.getLogicalResourceId())
+                && reason.equals(event.getResourceStatusReason()));
+    }
 
-        void beforeNextRead(Runnable action) {
-            hook.set(action);
-        }
+    /**
+     * The system clock, except that one read throws: the first one made once the step given to
+     * {@link #failFirstReadAfter} is reached. Stack events are stamped from this clock too, so
+     * "the next read" would fail the step itself instead of the body that follows it.
+     */
+    private static final class FailingClock extends Clock {
+        private final AtomicReference<String> failure = new AtomicReference<>();
+        private volatile BooleanSupplier reached = () -> false;
 
-        void failNextRead(String message) {
-            beforeNextRead(() -> {
-                throw new IllegalStateException(message);
-            });
+        void failFirstReadAfter(BooleanSupplier reached, String message) {
+            this.reached = reached;
+            failure.set(message);
         }
 
         @Override
@@ -2562,9 +2798,9 @@ class CloudFormationServiceRollbackTest {
 
         @Override
         public Instant instant() {
-            Runnable action = hook.getAndSet(null);
-            if (action != null) {
-                action.run();
+            String message = failure.get();
+            if (message != null && reached.getAsBoolean() && failure.compareAndSet(message, null)) {
+                throw new IllegalStateException(message);
             }
             return Instant.now();
         }
