@@ -36,7 +36,6 @@ class AutoScalingQueryHandlerTest {
     @ParameterizedTest
     @MethodSource("malformedTagPropagationValues")
     void malformedTagPropagationIsRejectedBeforeServiceCalls(String action, String flag) {
-        AutoScalingService service = mock(AutoScalingService.class);
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         params.add("AutoScalingGroupName", "missing");
         params.add("Tags.member.1.Key", "valid");
@@ -46,27 +45,18 @@ class AutoScalingQueryHandlerTest {
         params.add("Tags.member.2.ResourceId", "missing");
         params.add("Tags.member.2.PropagateAtLaunch", flag);
 
-        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class)).handle(action, params, REGION);
-
-        assertEquals(400, response.getStatus(), action);
-        assertTrue(response.getEntity().toString().contains("<Code>MalformedInput</Code>"), action);
-        verifyNoInteractions(service);
+        assertMalformedInputBeforeServiceCalls(action, params);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"CreateAutoScalingGroup", "CreateOrUpdateTags", "DeleteTags"})
     void sparseMalformedTagPropagationIsRejectedBeforeServiceCalls(String action) {
-        AutoScalingService service = mock(AutoScalingService.class);
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         params.add("AutoScalingGroupName", "missing");
         params.add("Tags.member.3.Key", "invalid");
         params.add("Tags.member.3.PropagateAtLaunch", "yes");
 
-        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class)).handle(action, params, REGION);
-
-        assertEquals(400, response.getStatus());
-        assertTrue(response.getEntity().toString().contains("<Code>MalformedInput</Code>"));
-        verifyNoInteractions(service);
+        assertMalformedInputBeforeServiceCalls(action, params);
     }
 
     @ParameterizedTest
@@ -114,6 +104,72 @@ class AutoScalingQueryHandlerTest {
         assertEquals(400, response.getStatus());
         assertTrue(response.getEntity().toString().contains("Tags.member.3.Key is required"));
         verifyNoInteractions(service);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "CreateLaunchConfiguration, AssociatePublicIpAddress",
+            "CreateLaunchConfiguration, InstanceMonitoring.Enabled",
+            "CreateLaunchConfiguration, BlockDeviceMappings.member.1.NoDevice",
+            "CreateLaunchConfiguration, BlockDeviceMappings.member.1.Ebs.DeleteOnTermination",
+            "CreateLaunchConfiguration, BlockDeviceMappings.member.1.Ebs.Encrypted",
+            "CreateAutoScalingGroup, CapacityRebalance",
+            "CreateAutoScalingGroup, MixedInstancesPolicy.LaunchTemplate.Overrides.member.1.InstanceRequirements"
+                    + ".RequireHibernateSupport",
+            "DeleteAutoScalingGroup, ForceDelete",
+            "DeleteWarmPool, ForceDelete",
+            "DetachInstances, ShouldDecrementDesiredCapacity",
+            "EnterStandby, ShouldDecrementDesiredCapacity",
+            "TerminateInstanceInAutoScalingGroup, ShouldDecrementDesiredCapacity",
+            "PutScalingPolicy, TargetTrackingConfiguration.DisableScaleIn",
+            "PutScalingPolicy, TargetTrackingConfiguration.CustomizedMetricSpecification.Metrics.member.1.ReturnData",
+            "PutWarmPool, InstanceReusePolicy.ReuseOnScaleIn",
+            "SetInstanceHealth, ShouldRespectGracePeriod",
+            "SetInstanceProtection, ProtectedFromScaleIn",
+            "StartInstanceRefresh, Preferences.AutoRollback",
+            "StartInstanceRefresh, Preferences.SkipMatching"})
+    void malformedBooleanIsRejectedBeforeServiceCalls(String action, String member) {
+        for (String value : List.of("", "yes", "TRUE", " true")) {
+            MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+            params.add("AutoScalingGroupName", "group");
+            params.add("BlockDeviceMappings.member.1.DeviceName", "/dev/sdb");
+            params.add("TargetTrackingConfiguration.CustomizedMetricSpecification.Metrics.member.1.Id", "m1");
+            params.add(member, value);
+
+            assertMalformedInputBeforeServiceCalls(action, params);
+        }
+    }
+
+    private static void assertMalformedInputBeforeServiceCalls(String action,
+                                                               MultivaluedHashMap<String, String> params) {
+        AutoScalingService service = mock(AutoScalingService.class);
+
+        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class)).handle(action, params, REGION);
+
+        assertEquals(400, response.getStatus(), () -> action + params);
+        assertTrue(response.getEntity().toString().contains("<Code>MalformedInput</Code>"), () -> action + params);
+        verifyNoInteractions(service);
+    }
+
+    @ParameterizedTest
+    @CsvSource(nullValues = "omitted", value = {"omitted, false, true", "0, false, false", "1, true, true"})
+    void optionalBooleanTakesDigitsAndKeepsItsDefault(String value, boolean forceDelete, boolean respectGracePeriod) {
+        AutoScalingService service = mock(AutoScalingService.class);
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("AutoScalingGroupName", "group");
+        params.add("InstanceId", "i-1");
+        params.add("HealthStatus", "Unhealthy");
+        if (value != null) {
+            params.add("ForceDelete", value);
+            params.add("ShouldRespectGracePeriod", value);
+        }
+
+        assertEquals(200, handler.handle("DeleteAutoScalingGroup", params, REGION).getStatus());
+        assertEquals(200, handler.handle("SetInstanceHealth", params, REGION).getStatus());
+
+        verify(service).deleteAutoScalingGroup(REGION, "group", forceDelete);
+        verify(service).setInstanceHealth(REGION, "i-1", "Unhealthy", respectGracePeriod);
     }
 
     private static Stream<Arguments> malformedTagPropagationValues() {

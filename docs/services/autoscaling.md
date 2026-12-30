@@ -6,6 +6,9 @@ Floci implements the EC2 Auto Scaling API — stored-state management for launch
 
 **XML namespace:** `http://autoscaling.amazonaws.com/doc/2011-01-01/`, as declared by the AWS service model.
 
+A boolean parameter that Floci reads takes `true`, `false`, `1` or `0`. Any other value is refused with `MalformedInput`
+before the request changes anything.
+
 **ARN formats:**
 
 - `arn:aws:autoscaling:<region>:<account>:autoScalingGroup:<uuid>:autoScalingGroupName/<name>`
