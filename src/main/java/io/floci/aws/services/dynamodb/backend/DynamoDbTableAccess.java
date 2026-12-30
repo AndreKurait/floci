@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb.backend;
 
 import io.floci.aws.core.resource.ExplorerResource;
+import io.floci.aws.services.dynamodb.DynamoDbConsistencyChange;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
@@ -14,6 +15,9 @@ import java.util.Optional;
 
 /** Typed table operations for Java consumers that manage DynamoDB tables directly. */
 public interface DynamoDbTableAccess {
+
+    /** A table's point-in-time recovery: whether it is on, and the recovery period in days while it is. */
+    record PointInTimeRecovery(boolean enabled, Integer recoveryPeriodInDays) {}
 
     /** A table's time-to-live setting, as DescribeTimeToLive reports it. */
     record TimeToLive(boolean enabled, String attributeName) {
@@ -91,16 +95,18 @@ public interface DynamoDbTableAccess {
     TableDefinition updateKinesisStreamingDestination(Scope scope, String tableName, String streamArn,
                                                       String precision);
 
+    TimeToLive timeToLive(Scope scope, String tableName);
+
+    void updateTimeToLive(Scope scope, String tableName, String attributeName, boolean enabled);
+
+    /** A table's point-in-time recovery, as DescribeContinuousBackups reports it; the period is null while it is off. */
+    PointInTimeRecovery pointInTimeRecovery(Scope scope, String tableName);
+
     /**
      * Turns point-in-time recovery on or off, as UpdateContinuousBackups does. A null
      * {@code recoveryPeriodInDays} keeps the period of a table that already has recovery on.
      */
-    TableDefinition updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
-                                              Integer recoveryPeriodInDays);
-
-    TimeToLive timeToLive(Scope scope, String tableName);
-
-    void updateTimeToLive(Scope scope, String tableName, String attributeName, boolean enabled);
+    void updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled, Integer recoveryPeriodInDays);
 
     /** The resource-based policy attached to the table, empty when it has none. */
     Optional<String> resourcePolicy(Scope scope, String tableName);
@@ -108,8 +114,23 @@ public interface DynamoDbTableAccess {
     /** Attaches {@code policy} to the table, replacing the one it has. */
     void putResourcePolicy(Scope scope, String tableName, String policy);
 
+    /** Attaches {@code policy}, which the table had before, again, without the checks of a new one. */
+    void restoreResourcePolicy(Scope scope, String tableName, String policy);
+
     /** Detaches the table's resource-based policy; a table with none is left as it is. */
     void deleteResourcePolicy(Scope scope, String tableName);
+
+    /** The resource-based policy attached to the stream {@code streamArn} names, empty when it has none. */
+    Optional<String> streamResourcePolicy(Scope scope, String streamArn);
+
+    /** Attaches {@code policy} to the stream {@code streamArn} names, replacing the one it has. */
+    void putStreamResourcePolicy(Scope scope, String streamArn, String policy);
+
+    /** Attaches {@code policy}, which this table's stream had before, again, without the checks of a new one. */
+    void restoreStreamResourcePolicy(Scope scope, String streamArn, String policy);
+
+    /** Detaches the stream's resource-based policy; a stream with none is left as it is. */
+    void deleteStreamResourcePolicy(Scope scope, String streamArn);
 
     Map<String, String> listTagsOfResource(Scope scope, String resourceArn);
 
@@ -125,6 +146,15 @@ public interface DynamoDbTableAccess {
     Map<String, String> storedTags(String arn);
 
     /**
+     * The Regions of the replicas of the global table {@code arn} names, its own among them, in the account and Region
+     * the ARN names, read without changing anything; empty for a table with none, as every table of a backend that has
+     * no replicas is, and for any other ARN.
+     */
+    default List<String> storedReplicaRegions(String arn) {
+        return List.of();
+    }
+
+    /**
      * The table {@code arn} names, in the account and Region the ARN names, read without changing anything; empty for
      * an ARN naming no table held, an index's, or any other resource's.
      */
@@ -133,5 +163,18 @@ public interface DynamoDbTableAccess {
     TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                         List<String> removeRegions);
 
+    TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
+                                        List<String> removeRegions, DynamoDbConsistencyChange consistency);
+
     List<ExplorerResource> resources(String accountId);
+
+    /** Whether the engine keeps the encryption setting of a table, so that its key can be read back. */
+    default boolean keepsEncryption() {
+        return true;
+    }
+
+    /** Whether the engine takes a table class, on-demand maximums and Contributor Insights. */
+    default boolean keepsTableSettings() {
+        return true;
+    }
 }

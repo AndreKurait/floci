@@ -14,9 +14,13 @@ import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.function.Predicate;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
@@ -46,6 +50,10 @@ public final class CfnStackWaits {
 
     private static final Set<String> OPERATION_STARTS = Set.of("CREATE_IN_PROGRESS", "UPDATE_IN_PROGRESS");
 
+    /** The stack operation runs on another thread: the first look is immediate and the rest are close together. */
+    private static final Duration TIMEOUT = Duration.ofSeconds(10);
+    private static final Duration POLL = Duration.ofMillis(10);
+
     /**
      * Waits until DescribeStacks reports a terminal status for a create or update and returns
      * it, so the caller decides what counts as success. A DescribeStacks that is not 200 (the
@@ -57,36 +65,35 @@ public final class CfnStackWaits {
     }
 
     public static StackState awaitTerminal(String stackName, String authorization) {
-        long deadline = System.currentTimeMillis() + 10_000;
-        StackState last = new StackState(null, "");
-        while (System.currentTimeMillis() < deadline) {
-            RequestSpecification request = given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stackName);
-            if (authorization != null) {
-                request.header("Authorization", authorization);
-            }
-            Response response = request.when().post("/");
-            if (response.statusCode() != 200) {
-                fail("DescribeStacks " + stackName + " answered " + response.statusCode() + ": " + response.asString());
-            }
-            XmlPath xml = response.xmlPath();
-            String status = xml.getString("**.find { it.name() == 'StackStatus' }");
-            String reason = xml.getString("**.find { it.name() == 'StackStatusReason' }");
-            last = new StackState(status == null || status.isEmpty() ? null : status, reason == null ? "" : reason);
-            if (last.status() != null && TERMINAL.contains(last.status())) {
-                return last;
-            }
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("Interrupted while waiting for stack " + stackName, e);
-            }
+        AtomicReference<StackState> last = new AtomicReference<>(new StackState(null, ""));
+        try {
+            return await("Stack " + stackName + " to reach a terminal status")
+                    .atMost(TIMEOUT).pollDelay(Duration.ZERO).pollInterval(POLL).until(() -> {
+                        last.set(describe(stackName, authorization));
+                        return last.get();
+                    }, state -> state.status() != null && TERMINAL.contains(state.status()));
+        } catch (ConditionTimeoutException timeout) {
+            return fail("Stack " + stackName + " reached no terminal status within ten seconds, last: " + last.get());
         }
-        fail("Stack " + stackName + " reached no terminal status within ten seconds, last: " + last);
-        return last;
+    }
+
+    /** One DescribeStacks; anything but 200 fails at once with the error body. */
+    private static StackState describe(String stackName, String authorization) {
+        RequestSpecification request = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DescribeStacks")
+            .formParam("StackName", stackName);
+        if (authorization != null) {
+            request.header("Authorization", authorization);
+        }
+        Response response = request.when().post("/");
+        if (response.statusCode() != 200) {
+            fail("DescribeStacks " + stackName + " answered " + response.statusCode() + ": " + response.asString());
+        }
+        XmlPath xml = response.xmlPath();
+        String status = xml.getString("**.find { it.name() == 'StackStatus' }");
+        String reason = xml.getString("**.find { it.name() == 'StackStatusReason' }");
+        return new StackState(status == null || status.isEmpty() ? null : status, reason == null ? "" : reason);
     }
 
     /**
@@ -99,7 +106,7 @@ public final class CfnStackWaits {
     }
 
     public static StackState awaitStatus(String stackName, String expectedStatus, String authorization) {
-        return awaitStatus(stackName, expectedStatus, authorization, Duration.ofSeconds(10));
+        return awaitStatus(stackName, expectedStatus, authorization, TIMEOUT);
     }
 
     /** Like {@link #awaitStatus(String, String)}, with a caller-supplied timeout. */
@@ -107,44 +114,32 @@ public final class CfnStackWaits {
         return awaitStatus(stackName, expectedStatus, null, timeout);
     }
 
-    private static StackState awaitStatus(String stackName, String expectedStatus, String authorization, Duration timeout) {
-        long deadline = System.currentTimeMillis() + timeout.toMillis();
-        StackState last = new StackState(null, "");
-        while (System.currentTimeMillis() < deadline) {
-            RequestSpecification request = given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stackName);
-            if (authorization != null) {
-                request.header("Authorization", authorization);
-            }
-            Response response = request.when().post("/");
-            if (response.statusCode() != 200) {
-                fail("DescribeStacks " + stackName + " answered " + response.statusCode() + ": " + response.asString());
-            }
-            XmlPath xml = response.xmlPath();
-            String status = xml.getString("**.find { it.name() == 'StackStatus' }");
-            String reason = xml.getString("**.find { it.name() == 'StackStatusReason' }");
-            last = new StackState(status == null || status.isEmpty() ? null : status, reason == null ? "" : reason);
-            if (hasExpectedStatus(stackName, expectedStatus, last)) {
-                return last;
-            }
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("Interrupted while waiting for stack " + stackName, e);
-            }
+    /** Like {@link #awaitStatusWithin(String, String, Duration)}, signing each DescribeStacks with {@code authorization}. */
+    public static StackState awaitStatusWithin(String stackName, String expectedStatus, String authorization,
+                                               Duration timeout) {
+        return awaitStatus(stackName, expectedStatus, authorization, timeout);
+    }
+
+    private static StackState awaitStatus(String stackName, String expectedStatus, String authorization,
+                                          Duration limit) {
+        AtomicReference<StackState> last = new AtomicReference<>(new StackState(null, ""));
+        try {
+            return await("Stack " + stackName + " to reach " + expectedStatus)
+                    .atMost(limit).pollDelay(Duration.ZERO).pollInterval(POLL).until(() -> {
+                        last.set(describe(stackName, authorization));
+                        return last.get();
+                    }, state -> hasExpectedStatus(stackName, expectedStatus, state));
+        } catch (ConditionTimeoutException expired) {
+            return fail("Stack " + stackName + " did not reach " + expectedStatus + " within "
+                    + (TIMEOUT.equals(limit) ? "ten seconds" : limit) + ", last: " + last.get());
         }
-        fail("Stack " + stackName + " did not reach " + expectedStatus + " within " + timeout + ", last: " + last);
-        return last;
     }
 
     /** SDK counterpart of {@link #awaitStatus(String, String)}, retaining the complete stack response. */
     public static Stack awaitStatus(CloudFormationClient client, String stackName, String expectedStatus) {
         DescribeStacksRequest request = DescribeStacksRequest.builder().stackName(stackName).build();
         return await("Stack " + stackName + " to reach " + expectedStatus)
-                .atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(50))
+                .atMost(TIMEOUT).pollDelay(Duration.ZERO).pollInterval(POLL)
                 .until(() -> describeStack(client, request),
                         stack -> hasExpectedStatus(stackName, expectedStatus, stateOf(stack)));
     }
@@ -154,10 +149,55 @@ public final class CfnStackWaits {
                 stack.stackStatusReason() == null ? "" : stack.stackStatusReason());
     }
 
+    /**
+     * Waits for state that a stack operation's executor changes after the request was answered: reads
+     * until {@code settled} accepts what was read, and returns it. The first read is immediate and the
+     * rest are ten milliseconds apart, on the calling thread. A read or a check that throws ends the wait
+     * at once; when {@code atMost} passes first the wait fails with {@code onTimeout} of the last read.
+     */
+    public static <T> T awaitState(Duration atMost, Callable<T> read, Predicate<T> settled,
+                                   Function<T, String> onTimeout) {
+        AtomicReference<T> last = new AtomicReference<>();
+        if (!settledWithin(atMost, read, settled, last)) {
+            fail(onTimeout.apply(last.get()));
+        }
+        return last.get();
+    }
+
+    /**
+     * As {@link #awaitState}, but returns the last read when {@code atMost} passes without {@code settled}
+     * accepting one, for a caller that asserts on what it gets.
+     */
+    public static <T> T lastStateWithin(Duration atMost, Callable<T> read, Predicate<T> settled) {
+        AtomicReference<T> last = new AtomicReference<>();
+        settledWithin(atMost, read, settled, last);
+        return last.get();
+    }
+
+    private static <T> boolean settledWithin(Duration atMost, Callable<T> read, Predicate<T> settled,
+                                             AtomicReference<T> last) {
+        try {
+            await().pollInSameThread().atMost(atMost).pollDelay(Duration.ZERO).pollInterval(POLL).until(() -> {
+                last.set(read.call());
+                return settled.test(last.get());
+            });
+            return true;
+        } catch (ConditionTimeoutException timeout) {
+            return false;
+        }
+    }
+
     /** Creates {@code stackName} from {@code template} through the SDK and waits for {@code expectedStatus}. */
     public static Stack createStack(CloudFormationClient client, String stackName, String template,
                                     String expectedStatus) {
         client.createStack(request -> request.stackName(stackName).templateBody(template));
+        return awaitStatus(client, stackName, expectedStatus);
+    }
+
+    /** As above with {@code DisableValidation}, so that a taken name is refused as its resource is made. */
+    public static Stack createStackUnvalidated(CloudFormationClient client, String stackName, String template,
+                                               String expectedStatus) {
+        client.createStack(request -> request.stackName(stackName).templateBody(template).disableValidation(true));
         return awaitStatus(client, stackName, expectedStatus);
     }
 
@@ -168,13 +208,25 @@ public final class CfnStackWaits {
         return awaitStatus(client, stackName, expectedStatus);
     }
 
-    /** Waits for prior work, deletes through the SDK, and follows the retained stack id until deletion completes. */
-    public static void deleteStack(CloudFormationClient client, String stackName) {
+    /** As above with {@code DisableValidation}, so that a taken name is refused as its resource is made. */
+    public static Stack updateStackUnvalidated(CloudFormationClient client, String stackName, String template,
+                                               String expectedStatus) {
+        client.updateStack(request -> request.stackName(stackName).templateBody(template).disableValidation(true));
+        return awaitStatus(client, stackName, expectedStatus);
+    }
+
+    /** As {@link #awaitTerminal(String)}, for a stack in the account and the Region of {@code client}. */
+    public static Stack awaitTerminal(CloudFormationClient client, String stackName) {
         DescribeStacksRequest request = DescribeStacksRequest.builder().stackName(stackName).build();
-        Stack stack = await("Stack " + stackName + " to finish before cleanup")
-                .atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(50))
+        return await("Stack " + stackName + " to reach a terminal status")
+                .atMost(TIMEOUT).pollDelay(Duration.ZERO).pollInterval(POLL)
                 .until(() -> describeStack(client, request),
                         current -> TERMINAL.contains(current.stackStatusAsString()));
+    }
+
+    /** Waits for prior work, deletes through the SDK, and follows the retained stack id until deletion completes. */
+    public static void deleteStack(CloudFormationClient client, String stackName) {
+        Stack stack = awaitTerminal(client, stackName);
         if ("DELETE_COMPLETE".equals(stack.stackStatusAsString())) {
             return;
         }
@@ -191,6 +243,10 @@ public final class CfnStackWaits {
         }
         return stacks.getFirst();
     }
+
+    /** What the resource of {@link #failingResourceAfter} fails with. */
+    public static final String FAILING_RESOURCE_REASON =
+            "The specified launch template, with template ID lt-0123456789abcdef0, does not exist.";
 
     /**
      * A resource to append to a template's {@code Resources}, after the one named {@code logicalId}:
@@ -231,11 +287,23 @@ public final class CfnStackWaits {
         return false;
     }
 
+    /** What a stack's reason says of the refused {@code action}, which SNS and SQS write in a form of their own. */
+    public static String refusalOf(String action) {
+        return "is not authorized to perform: " + spelled(action);
+    }
+
+    /** {@code action} as the service it is of writes it where it refuses a request. */
+    public static String spelled(String action) {
+        return action.startsWith("sqs:") ? action.toLowerCase(Locale.ROOT)
+                : action.startsWith("sns:") ? "SNS:" + action.substring("sns:".length()) : action;
+    }
+
     /**
-     * The reason on the first resource event that failed a create or update in the stack's latest
-     * operation, the one its last stack-level CREATE_IN_PROGRESS or UPDATE_IN_PROGRESS began. The
-     * stack's own reason only names the failed resource, as on AWS, so the failure's message is read
-     * here. Fails when DescribeStackEvents is not 200 or no resource failed in that operation.
+     * The reason on the first resource event that failed since the stack's last stack-level
+     * CREATE_IN_PROGRESS or UPDATE_IN_PROGRESS. A delete that failed after it counts too, so the
+     * reason of a refused DeleteStack is read here when nothing failed before it. The stack's own
+     * reason only names the failed resource, as on AWS, so the failure's message is read here. Fails
+     * when DescribeStackEvents is not 200 or no resource failed.
      */
     public static String failedResourceReason(String stackName) {
         return failedResourceReason(stackName, null);
@@ -262,7 +330,8 @@ public final class CfnStackWaits {
                 if (OPERATION_STARTS.contains(status)) {
                     break;
                 }
-            } else if ("CREATE_FAILED".equals(status) || "UPDATE_FAILED".equals(status)) {
+            } else if ("CREATE_FAILED".equals(status) || "UPDATE_FAILED".equals(status)
+                    || "DELETE_FAILED".equals(status)) {
                 reason = text(event, "ResourceStatusReason");
             }
         }
@@ -340,7 +409,8 @@ public final class CfnStackWaits {
         awaitStackDeleted(stackName, authorization, Duration.ofSeconds(10));
     }
 
-    static void awaitStackDeleted(String stackName, String authorization, Duration deadline) {
+    /** Like {@link #awaitStackDeleted(String, String)}, with a caller-supplied deadline. */
+    public static void awaitStackDeleted(String stackName, String authorization, Duration deadline) {
         AtomicReference<String> lastResponse = new AtomicReference<>("No completed DescribeStacks response");
         Response response;
         try {

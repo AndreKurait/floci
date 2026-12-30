@@ -183,6 +183,21 @@ class CloudFormationDynamoDbDeletionProtectionIntegrationTest {
         assertTrue(protectionEnabled());
     }
 
+    @Test
+    void anUpdateRollbackKeepsAProtectedReplacement() {
+        String first = tableName;
+        CfnStackWaits.createStack(cfn, stackName, template(PROTECTED.formatted("true"), ""), "CREATE_COMPLETE");
+
+        tableName = first + "-2";
+        CfnStackWaits.updateStack(cfn, stackName,
+                template(PROTECTED.formatted("true"), CfnStackWaits.failingResourceAfter("Orders")),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(List.of(REFUSAL), refusedDeletes(tableName));
+        assertTrue(protectionEnabled());
+        assertTrue(dynamoDb.describeTable(r -> r.tableName(first)).table().deletionProtectionEnabled());
+    }
+
     private List<String> refusedDeletes(String physicalId) {
         return CfnStackWaits.resourceEvents(cfn, stackName, physicalId, ResourceStatus.DELETE_FAILED).stream()
                 .map(StackEvent::resourceStatusReason)
