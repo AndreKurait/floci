@@ -14,6 +14,7 @@ import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.HealthCheckPathRequestObject;
 import software.amazon.awssdk.services.ec2.model.HealthCheckPathSourceRequestObject;
 import software.amazon.awssdk.services.ec2.model.InstanceBlockDeviceMappingSpecification;
+import software.amazon.awssdk.services.ec2.model.IpamMeteredAccount;
 import software.amazon.awssdk.services.ec2.model.SecurityGroupRuleUpdate;
 
 import java.net.URI;
@@ -28,7 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
  * A request is checked on what a structure of each element of its lists names, and what each element of a list inside
  * it names, where nothing else in it names that type: a launch on the snapshot each of its block device mappings makes
  * a volume from, as the Service Reference has {@code ec2:RunInstances} act on a {@code snapshot}, and an application
- * status check on the subnet of each destination of each of its paths.
+ * status check on the subnet of each destination of each of its paths. An IPAM is checked also where the request says
+ * who is charged for it.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -166,6 +168,17 @@ class Ec2HeldResourceIamIntegrationTest {
         assertNotEquals(DENIED, code(policy, ec2 -> ec2.requestSpotInstances(r -> r.dryRun(true)
                 .launchSpecification(l -> l.imageId(IMAGE).instanceType("t3.micro")
                         .networkInterfaces(n -> n.deviceIndex(0).networkInterfaceId("eni-0allowed"))))));
+    }
+
+    @Test
+    void anIpamIsCheckedWhereTheRequestSaysWhoIsChargedForIt() throws Exception {
+        String policy = allowAllBut("ec2:ModifyIpam", "arn:aws:ec2::" + ACCOUNT + ":ipam/ipam-0denied");
+        for (IpamMeteredAccount charged : IpamMeteredAccount.knownValues()) {
+            assertEquals(DENIED, code(policy, ec2 -> ec2.modifyIpam(r -> r.dryRun(true).ipamId("ipam-0denied")
+                    .meteredAccount(charged))));
+            assertNotEquals(DENIED, code(policy, ec2 -> ec2.modifyIpam(r -> r.dryRun(true).ipamId("ipam-0allowed")
+                    .meteredAccount(charged))));
+        }
     }
 
     /** The error code {@code call} gets as a caller holding {@code policy}, or {@code OK} where it succeeds. */
