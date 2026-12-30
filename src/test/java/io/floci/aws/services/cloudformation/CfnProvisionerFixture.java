@@ -86,6 +86,7 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2VpcCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcEndpointCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcGatewayAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcrCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.EcrPrefixCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcrRegistryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCapacityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCfnProvisioner;
@@ -478,6 +479,7 @@ final class CfnProvisionerFixture {
             }
             if (ecrService != null) {
                 discovered.add(new EcrCfnProvisioner(ecrService));
+                discovered.add(new EcrPrefixCfnProvisioner(Mockito.mock(EcrJsonHandler.class), ecrService));
                 discovered.add(new EcrRegistryCfnProvisioner(Mockito.mock(EcrJsonHandler.class), ecrService));
             }
             if (pipesService != null) {

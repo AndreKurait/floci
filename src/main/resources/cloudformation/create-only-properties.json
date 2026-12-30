@@ -539,6 +539,15 @@
   "AWS::EC2::VPCGatewayAttachment": [
     "VpcId"
   ],
+  "AWS::ECR::PullThroughCacheRule": [
+    "EcrRepositoryPrefix",
+    "UpstreamRegistryUrl",
+    "CredentialArn",
+    "UpstreamRegistry",
+    "CustomRoleArn",
+    "UpstreamRoleArn",
+    "UpstreamRepositoryPrefix"
+  ],
   "AWS::ECR::PullTimeUpdateExclusion": [
     "PrincipalArn"
   ],
@@ -549,6 +558,9 @@
     "EncryptionConfiguration",
     "EncryptionConfiguration/EncryptionType",
     "EncryptionConfiguration/KmsKey"
+  ],
+  "AWS::ECR::RepositoryCreationTemplate": [
+    "Prefix"
   ],
   "AWS::ECS::CapacityProvider": [
     "AutoScalingGroupProvider/AutoScalingGroupArn",
