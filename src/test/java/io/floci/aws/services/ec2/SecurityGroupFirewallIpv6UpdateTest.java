@@ -1,5 +1,8 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.services.ec2.model.IpPermission;
+import io.floci.aws.services.ec2.model.Ipv6Range;
+import io.floci.aws.services.ec2.model.SecurityGroup;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
@@ -8,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -15,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SecurityGroupFirewallIpv6UpdateTest extends SecurityGroupFirewallPeerFixture {
+    private static final List<String> NEW_ADDRESS = List.of("2001:db8::20");
 
     @Test
     void addressReplacementAndRemovalPreserveNativeIdentity() throws ReflectiveOperationException {
@@ -57,6 +62,119 @@ class SecurityGroupFirewallIpv6UpdateTest extends SecurityGroupFirewallPeerFixtu
         assertEquals(original.withIpv6Addresses(List.of("2001:db8::20")),
                 storedEndpoint(manager, original.eniId()));
         assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
+    }
+
+    /** Catches: each load balancer whose interface got or lost an IPv6 address had every namespace written again. */
+    @Test
+    void aChangeOfAddressesWritesOnlyThePoliciesThatItChanges() {
+        SecurityGroupFirewallManager manager = manager();
+        registerFour(manager);
+        assertFalse(acceptsNewAddress(helper(1)), "Its rule names an address that nobody has yet");
+        installs.clear();
+
+        manager.updateIpv6Addresses("eni-0", NEW_ADDRESS);
+
+        assertTrue(acceptsNewAddress(helper(1)), "Its rule names the new address");
+        assertTrue(written().contains(helper(1)));
+        assertFalse(written().contains(helper(2)), "It has no rule for the others");
+        assertComplete(manager);
+        installs.clear();
+
+        manager.updateIpv6Addresses("eni-0", List.of());
+
+        assertFalse(acceptsNewAddress(helper(1)), "The address is gone");
+        assertFalse(written().contains(helper(2)));
+        assertComplete(manager);
+        assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
+    }
+
+    @Test
+    void aChangeOfAddressesWritesEveryPolicyAfterAFailedWrite() {
+        SecurityGroupFirewallManager manager = manager();
+        registerFour(manager);
+        failNextInstall.add(helper(1));
+        assertThrows(IllegalStateException.class, () -> manager.updateIpv6Addresses("eni-0", NEW_ADDRESS));
+        assertEquals(Set.of(SecurityGroupNftCompiler.quarantineRuleset()), Set.copyOf(installed.values()));
+        installs.clear();
+
+        manager.updateIpv6Addresses("eni-0", NEW_ADDRESS);
+
+        assertEquals(installed.keySet(), written());
+        assertTrue(acceptsNewAddress(helper(1)));
+        assertComplete(manager);
+    }
+
+    /** Catches: a helper that Docker started again kept its default-deny table, as Floci took its old policy as there. */
+    @Test
+    void aNamespaceThatStartsAgainGetsItsWholePolicy() {
+        SecurityGroupFirewallManager manager = manager();
+        registerFour(manager);
+        String before = installed.get(helper(2));
+        stoppedHelpers.add(helper(2));
+        manager.restartNamespace(helper(2));
+        assertEquals(SecurityGroupNftCompiler.initialRuleset(), installed.get(helper(2)));
+
+        manager.register(alone(2), helper(2), Map.of());
+
+        assertEquals(before, installed.get(helper(2)));
+        manager.updateIpv6Addresses("eni-0", NEW_ADDRESS);
+        assertEquals(before, installed.get(helper(2)));
+        assertComplete(manager);
+    }
+
+    /** The namespaces outlive Floci, with the policies of the one before. */
+    @Test
+    void anotherFlociWritesEveryPolicyAgain() {
+        registerFour(manager());
+        installed.replaceAll((helper, rules) -> "of the Floci before");
+        installs.clear();
+        SecurityGroupFirewallManager manager = manager();
+
+        registerFour(manager);
+        manager.updateIpv6Addresses("eni-0", NEW_ADDRESS);
+
+        assertEquals(installed.keySet(), written());
+        assertFalse(installed.containsValue("of the Floci before"));
+        assertTrue(acceptsNewAddress(helper(1)));
+        assertComplete(manager);
+    }
+
+    /** One that changes, one with a rule for its new address, one of the first one's group and one without a rule. */
+    private void registerFour(SecurityGroupFirewallManager manager) {
+        manager.register(dualStackEndpoint(), helper(0), Map.of(), false);
+        SecurityGroup range = new SecurityGroup();
+        range.setGroupId("sg-range");
+        IpPermission permission = new IpPermission();
+        permission.setIpProtocol("tcp");
+        permission.setFromPort(443);
+        permission.setToPort(443);
+        permission.setIpv6Ranges(List.of(new Ipv6Range(NEW_ADDRESS.getFirst() + "/128")));
+        range.setIpPermissions(List.of(permission));
+        manager.register(endpoint(3), helper(3), Map.of(), false);
+        // After the two of sg-a, so that their policies name these: one that comes later changes no verdict of theirs.
+        manager.register(endpoint(1).withPolicy(Set.of("sg-range"), List.of(range)), helper(1), Map.of(), false);
+        manager.register(alone(2), helper(2), Map.of());
+    }
+
+    private SecurityGroupNftCompiler.Endpoint alone(int index) {
+        SecurityGroup group = new SecurityGroup();
+        group.setGroupId("sg-alone");
+        return endpoint(index).withPolicy(Set.of("sg-alone"), List.of(group));
+    }
+
+    private boolean acceptsNewAddress(String helper) {
+        return installed.get(helper).lines().anyMatch(line ->
+                line.contains(" ip6 saddr 2001:db8:1::10 ") && line.endsWith(" accept"));
+    }
+
+    private Set<String> written() {
+        return installs.stream().map(install -> install[0]).collect(Collectors.toSet());
+    }
+
+    private void assertComplete(SecurityGroupFirewallManager manager) {
+        Map<String, String> now = Map.copyOf(installed);
+        manager.reconcileAll();
+        assertEquals(now, installed, "A pass that writes every policy changes nothing");
     }
 
     @Test
