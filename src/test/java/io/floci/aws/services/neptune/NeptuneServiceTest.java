@@ -50,6 +50,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -69,6 +70,7 @@ class NeptuneServiceTest {
     private String currentAccount;
     private String currentRegion;
     private AccountAwareStorageBackend<NeptuneCluster> clusterStorage;
+    private AccountAwareStorageBackend<NeptuneInstance> instanceStorage;
     private RdsService rds;
     private String storageMode = "memory";
     /** Neptune's own storage mode, or null when it names none. */
@@ -117,6 +119,9 @@ class NeptuneServiceTest {
                     if ("neptune-clusters.json".equals(inv.getArgument(1))) {
                         store = spy(store);
                         clusterStorage = (AccountAwareStorageBackend<NeptuneCluster>) store;
+                    } else if ("neptune-instances.json".equals(inv.getArgument(1))) {
+                        store = spy(store);
+                        instanceStorage = (AccountAwareStorageBackend<NeptuneInstance>) store;
                     }
                     return store;
                 });
@@ -727,6 +732,36 @@ class NeptuneServiceTest {
                 Map.of("role", "writer"));
         assertTrue(service.hasResourceWithArn(instance.getDbInstanceArn()));
         assertEquals(Map.of("role", "writer"), service.listTagsForResource(instance.getDbInstanceArn()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aTagCallBesideADeleteDoesNotStoreTheResourceAgain(boolean ofInstance) throws InterruptedException {
+        String clusterArn = service.createDbCluster("tagged", "1.3.2.1", false, NeptuneClusterSettings.defaults(),
+                Map.of()).getDbClusterArn();
+        String arn = ofInstance ? service.createDbInstance("tagged-db", "tagged", null, null, false, Map.of())
+                .getDbInstanceArn() : clusterArn;
+        Thread delete = new Thread(() -> {
+            if (ofInstance) {
+                service.deleteDbInstance("tagged-db");
+            } else {
+                service.deleteDbCluster("tagged");
+            }
+        });
+        doAnswer(write -> {
+            if (delete.getState() == Thread.State.NEW) {
+                delete.start();
+                while (delete.isAlive() && delete.getState() != Thread.State.BLOCKED) {
+                    Thread.onSpinWait();
+                }
+            }
+            return write.callRealMethod();
+        }).when(ofInstance ? instanceStorage : clusterStorage).putForAccount(anyString(), anyString(), any());
+
+        service.addTagsToResource(arn, Map.of("env", "test"));
+        delete.join();
+
+        assertFalse(service.hasResourceWithArn(arn));
     }
 
     @Test

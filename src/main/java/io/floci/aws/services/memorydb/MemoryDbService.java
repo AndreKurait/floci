@@ -1177,11 +1177,20 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
 
     private Map<String, String> changeTags(String resourceArn, UnaryOperator<Map<String, String>> change) {
         return gate.call(regionResolver.getAccountId(), () -> {
-            synchronized (this) {
-                refuseBuiltIn(resourceArn);
-                return tags(resourceArn, change);
+            synchronized (tagChangeLock(resourceArn)) {
+                synchronized (this) {
+                    refuseBuiltIn(resourceArn);
+                    return tags(resourceArn, change);
+                }
             }
         });
+    }
+
+    /** What a tag change holds before the service's monitor: a cluster's lock, so a deleted one is not stored again. */
+    private Object tagChangeLock(String resourceArn) {
+        String[] resource = ownResource(resourceArn);
+        return "cluster".equals(resource[0])
+                ? clusterLocks.lockFor(regionResolver.getAccountId() + "/" + key(currentRegion(), resource[1])) : this;
     }
 
     /**

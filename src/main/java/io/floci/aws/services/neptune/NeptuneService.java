@@ -1645,7 +1645,8 @@ public class NeptuneService implements Resettable, AccountPurgeable {
 
     // ── Tags ──────────────────────────────────────────────────────────────────
 
-    private record TagTarget(Map<String, String> tags, Consumer<Map<String, String>> save,
+    /** @param lock what a change of the resource's tags holds, as its delete does */
+    private record TagTarget(Object lock, Map<String, String> tags, Consumer<Map<String, String>> save,
                              Consumer<Map<String, String>> restore) {}
 
     public Map<String, String> listTagsForResource(String resourceName) {
@@ -1734,13 +1735,16 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         });
     }
 
-    private synchronized void updateTags(String resourceName, Consumer<Map<String, String>> change) {
-        TagTarget target = resolveTagTarget(resourceName);
-        Map<String, String> previous = target.tags();
-        Map<String, String> updated = new LinkedHashMap<>(previous);
-        change.accept(updated);
-        // The new tags are set on the resource and stored; a store that refuses the write gets the old ones back.
-        TagCommits.commit(() -> target.save().accept(updated), previous, target.restore());
+    private void updateTags(String resourceName, Consumer<Map<String, String>> change) {
+        synchronized (resolveTagTarget(resourceName).lock()) {
+            // Read again under the lock: a resource deleted in between is not stored again.
+            TagTarget target = resolveTagTarget(resourceName);
+            Map<String, String> previous = target.tags();
+            Map<String, String> updated = new LinkedHashMap<>(previous);
+            change.accept(updated);
+            // The new tags are set on the resource and stored; a store that refuses the write gets the old ones back.
+            TagCommits.commit(() -> target.save().accept(updated), previous, target.restore());
+        }
     }
 
     private TagTarget resolveTagTarget(String resourceName) {
@@ -1763,7 +1767,8 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         return switch (ArnResourcePrefix.forStem(NeptuneResourceType.values(), type)) {
             case CLUSTER_SNAPSHOT -> {
                 NeptuneClusterSnapshot snapshot = getDbClusterSnapshot(resourceName);
-                yield new TagTarget(snapshot.tags(), updated -> putSnapshot(snapshot.withTags(updated)), restored -> { });
+                yield new TagTarget(this, snapshot.tags(), updated -> putSnapshot(snapshot.withTags(updated)),
+                        restored -> { });
             }
             case CLUSTER -> {
                 NeptuneCluster cluster = scanClusters().stream()
@@ -1771,7 +1776,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
                         .findFirst()
                         .orElseThrow(() -> new AwsException("DBClusterNotFoundFault",
                                 "Neptune cluster " + id + " not found.", 404));
-                yield new TagTarget(cluster.getTags(), updated -> {
+                yield new TagTarget(clusterLock(resourceIdentity(cluster)), cluster.getTags(), updated -> {
                     cluster.setTags(updated);
                     putCluster(cluster);
                 }, cluster::setTags);
@@ -1782,7 +1787,9 @@ public class NeptuneService implements Resettable, AccountPurgeable {
                         .findFirst()
                         .orElseThrow(() -> new AwsException("DBInstanceNotFound",
                                 "Neptune instance " + id + " not found.", 404));
-                yield new TagTarget(instance.getTags(), updated -> {
+                String identity = resourceIdentity(arnAccount(resourceName), arnRegion(resourceName),
+                        instance.getDbInstanceIdentifier());
+                yield new TagTarget(instanceLock(identity), instance.getTags(), updated -> {
                     instance.setTags(updated);
                     putInstance(instance);
                 }, instance::setTags);
