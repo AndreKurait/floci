@@ -31,8 +31,10 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -56,9 +58,20 @@ public class RedshiftZeroEtlWriter {
             + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING";
     private static final String COLUMNS_OF_TABLE = "SELECT column_name, data_type FROM information_schema.columns "
             + "WHERE table_schema = 'public' AND table_name = ?";
-    /** Whether a table exists, and the comment it carries: the mark of the integration that made it. */
-    private static final String TABLE_OWNER = "SELECT to_regclass(?) IS NOT NULL, "
-            + "obj_description(to_regclass(?), 'pg_class')";
+    /**
+     * The comment of a table Floci made: a plain table of a superuser with no trigger and no rule. Any other
+     * relation gives no row.
+     */
+    private static final String OWN_TABLE = "SELECT obj_description(c.oid, 'pg_class') FROM pg_class c "
+            + "JOIN pg_roles r ON r.oid = c.relowner "
+            + "WHERE c.oid = to_regclass(?) AND c.relkind = 'r' AND r.rolsuper AND NOT c.relhasrules "
+            + "AND NOT EXISTS (SELECT FROM pg_trigger t WHERE t.tgrelid = c.oid AND NOT t.tgisinternal)";
+    /** Whether a relation exists, and the comment of a table Floci made: the mark of the integration it is for. */
+    private static final String TABLE_OWNER = "SELECT to_regclass(?) IS NOT NULL, (" + OWN_TABLE + ")";
+    /** Holds a schema's name until the transaction ends: a RENAME waits for it. */
+    private static final String HOLD_SCHEMA = "SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = ? FOR SHARE";
+    /** No foreign key acts on a table that refers to a row, as Redshift enforces none, and so no trigger there. */
+    private static final String NO_FOREIGN_KEYS = "SET session_replication_role = replica";
     private static final String OWNER_MARKER_PREFIX = "floci-zetl-integration:";
     private static final Pattern INTEGRATION_ID = Pattern.compile("[A-Za-z0-9-]{1,64}");
     private static final Logger LOG = Logger.getLogger(RedshiftZeroEtlWriter.class);
@@ -85,6 +98,7 @@ public class RedshiftZeroEtlWriter {
         try (Connection connection = open(target(accountId, targetArn));
              Statement statement = connection.createStatement()) {
             statement.executeUpdate(LANDING_TABLE_DDL.formatted(safeTableName) + ")");
+            requireOwnTable(connection, "public." + safeTableName);
         } catch (SQLException e) {
             throw new AwsException("InternalFailure", "Could not create Redshift zero-ETL landing table.", 500);
         }
@@ -162,6 +176,42 @@ public class RedshiftZeroEtlWriter {
         }
     }
 
+    /**
+     * Holds the table and its schema's name against a replacement or a new trigger until the transaction ends, and
+     * refuses a table Floci did not make: the owner of a schema may replace any table in it.
+     */
+    private static void lockOwnTable(Connection connection, String schema, String qualifiedName)
+            throws SQLException {
+        holdSchema(connection, schema);
+        try (Statement lock = connection.createStatement()) {
+            lock.execute("LOCK TABLE " + qualifiedName + " IN ROW EXCLUSIVE MODE");
+        }
+        requireOwnTable(connection, qualifiedName);
+    }
+
+    private static void holdSchema(Connection connection, String schema) throws SQLException {
+        if (!finds(connection, HOLD_SCHEMA, schema)) {
+            throw new SQLException("schema \"" + schema + "\" does not exist", "3F000");
+        }
+    }
+
+    /** A write runs what is defined on its table, a trigger or a default, so the writer writes to its own alone. */
+    private static void requireOwnTable(Connection connection, String qualifiedName) throws SQLException {
+        if (!finds(connection, OWN_TABLE, qualifiedName)) {
+            throw new AwsException("InvalidParameterValue", "Table " + qualifiedName
+                    + " is not one that a zero-ETL integration created, so none will write into it.", 400);
+        }
+    }
+
+    private static boolean finds(Connection connection, String sql, String name) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, name);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        }
+    }
+
     private static String ownerMarker(String integrationId) {
         if (integrationId == null || !INTEGRATION_ID.matcher(integrationId).matches()) {
             throw new AwsException("InvalidParameterValue", "Integration id is invalid.", 400);
@@ -190,7 +240,10 @@ public class RedshiftZeroEtlWriter {
     public void resetCurrentStateTable(String accountId, String targetArn, RedshiftZeroEtlCurrentState state) {
         try (Connection connection = open(target(accountId, targetArn));
              Statement statement = connection.createStatement()) {
+            connection.setAutoCommit(false);
+            lockOwnTable(connection, "public", state.qualifiedName());
             statement.executeUpdate(state.resetSql());
+            connection.commit();
         } catch (SQLException e) {
             LOG.warnv(e, "Could not empty Redshift zero-ETL table {0}", state.qualifiedName());
             throw new AwsException("InternalFailure", "Could not empty Redshift zero-ETL table "
@@ -210,6 +263,7 @@ public class RedshiftZeroEtlWriter {
         }
         try (Connection connection = open(target(accountId, targetArn))) {
             connection.setAutoCommit(false);
+            lockOwnTable(connection, "public", state.qualifiedName());
             try (PreparedStatement upsert = connection.prepareStatement(state.upsertSql());
                  PreparedStatement delete = connection.prepareStatement(state.deleteSql())) {
                 for (RedshiftZeroEtlCurrentState.Change change : changes) {
@@ -236,7 +290,7 @@ public class RedshiftZeroEtlWriter {
         }
     }
 
-    /** Writes AWS DynamoDB Streams {@code Records[]} elements, skipping event ids already landed. */
+    /** Writes AWS DynamoDB Streams {@code Records[]} elements in one transaction, skipping event ids already landed. */
     public void writeBatch(String accountId, String targetArn, String tableName, List<JsonNode> records) {
         if (records == null || records.isEmpty()) {
             return;
@@ -244,10 +298,13 @@ public class RedshiftZeroEtlWriter {
         String safeTableName = validateTableName(tableName);
         try (Connection connection = open(target(accountId, targetArn));
              PreparedStatement statement = connection.prepareStatement(INSERT_RECORD.formatted(safeTableName))) {
+            connection.setAutoCommit(false);
+            lockOwnTable(connection, "public", "public." + safeTableName);
             for (JsonNode record : records) {
                 bind(statement, record);
                 statement.executeUpdate();
             }
+            connection.commit();
         } catch (SQLException e) {
             throw new AwsException("InternalFailure", "Could not write Redshift zero-ETL records.", 500);
         }
@@ -345,6 +402,7 @@ public class RedshiftZeroEtlWriter {
                     try (Statement statement = connection.createStatement()) {
                         statement.executeUpdate("CREATE SCHEMA IF NOT EXISTS "
                                 + PostgresWire.quoteIdentifier(table.schema()));
+                        holdSchema(connection, table.schema());
                         statement.executeUpdate("DROP TABLE IF EXISTS " + table.qualifiedName());
                         statement.executeUpdate(table.ddl());
                         return connection.unwrap(PGConnection.class).getCopyAPI()
@@ -407,7 +465,7 @@ public class RedshiftZeroEtlWriter {
                     try {
                         producer.accept(change -> {
                             try {
-                                apply(lazy.get(), change);
+                                apply(lazy.writingTo(change.table()), change);
                             } catch (SQLException e) {
                                 throw new StreamingSqlException(e);
                             }
@@ -534,6 +592,7 @@ public class RedshiftZeroEtlWriter {
         private final String accountId;
         private final String targetArn;
         private final String database;
+        private final Set<ReplicatedTable> written = new HashSet<>();
         private Connection connection;
         private boolean started;
 
@@ -550,6 +609,15 @@ public class RedshiftZeroEtlWriter {
                 started = true;
             }
             return connection;
+        }
+
+        /** The connection, once it holds the table until the transaction ends. */
+        private Connection writingTo(ReplicatedTable table) throws SQLException {
+            Connection open = get();
+            if (written.add(table)) {
+                lockOwnTable(open, table.schema(), table.qualifiedName());
+            }
+            return open;
         }
 
         private void commitIfOpen() throws SQLException {
@@ -617,9 +685,12 @@ public class RedshiftZeroEtlWriter {
         return state != null && (state.startsWith("08") || state.startsWith("57P"));
     }
 
-    /** A session on {@code target} that looks into {@code pg_catalog} alone, so every other name has its schema. */
+    /**
+     * A session on {@code target} that looks into {@code pg_catalog} alone, so every other name has its schema, and
+     * that touches no table but the one it writes to.
+     */
     private Connection open(RedshiftDataResourceResolver.DatabaseTarget target) throws SQLException {
-        return PostgresSuperuserSession.catalogOnly(connectionFactory.open(target));
+        return PostgresSuperuserSession.catalogOnly(connectionFactory.open(target), NO_FOREIGN_KEYS);
     }
 
     private RedshiftDataResourceResolver.DatabaseTarget target(String accountId, String targetArn) {

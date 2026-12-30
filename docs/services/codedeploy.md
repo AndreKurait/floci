@@ -37,7 +37,7 @@ has, and a null in a list stays.
 | `BatchGetApplications` | Returns info for multiple applications |
 
 `ListApplications`, `ListDeploymentGroups`, `ListDeploymentConfigs`,
-`ListDeployments` and `ListOnPremisesInstances` return results in stable order with opaque `nextToken`
+`ListDeployments`, `ListDeploymentTargets` and `ListOnPremisesInstances` return results in stable order with opaque `nextToken`
 continuation. Floci uses 100 names per page as an emulator choice; the AWS API
 does not expose a page-size input or document a fixed page size. Continue with
 the returned token until it is absent. Empty and final pages omit `nextToken`.
@@ -127,7 +127,7 @@ Stack deletion removes the owned configuration.
 | `ContinueDeployment` | Accepted (no-op for fully automated deployments) |
 | `ListDeployments` | Returns deployment IDs filtered by application, group, status, or creation time range, with `nextToken` continuation |
 | `BatchGetDeployments` | Returns info for multiple deployments; with IAM enforcement enabled it is checked on the deployment group of each |
-| `ListDeploymentTargets` | Returns target IDs for a deployment |
+| `ListDeploymentTargets` | Returns target IDs for a deployment, with `nextToken` continuation; `targetFilters` keep the targets with a given `TargetStatus` or `ServerInstanceLabel` |
 | `GetDeploymentTarget` | Returns one target and its lifecycle event diagnostics |
 | `BatchGetDeploymentTargets` | Returns target details including lifecycle event status |
 | `PutLifecycleEventHookExecutionStatus` | Called by lifecycle hook Lambda to report `Succeeded` or `Failed`; a failed hook fails the deployment |
@@ -186,6 +186,11 @@ Lambda canary and linear deployments honor their configured intervals in minutes
 stays `InProgress` between traffic shifts. Stop requests are observed during the wait, leave
 later shifts unexecuted, and mark the interrupted `AllowTraffic` event `Skipped`.
 `LambdaAllAtOnce` moves traffic immediately.
+
+`ListDeploymentTargets` takes the `targetFilters` AWS defines. `TargetStatus` keeps the targets in any of the
+listed statuses, and an unknown status raises `InvalidInstanceStatusException`. `ServerInstanceLabel` raises
+`InvalidDeploymentInstanceTypeException` on a Lambda deployment. Floci keeps no label on a target, so on any
+other deployment it keeps none. Any other filter name raises `InvalidTargetFilterNameException`.
 
 ### Tagging
 

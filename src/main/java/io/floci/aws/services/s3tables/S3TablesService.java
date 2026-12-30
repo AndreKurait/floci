@@ -36,7 +36,9 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -49,7 +51,7 @@ public class S3TablesService implements Resettable, AccountPurgeable {
     private static final String WAREHOUSE_SCHEME = "s3://";
     private static final String NAMESPACE_INFIX = S3TablesResourceType.NAMESPACE.prefix();
     private static final int LIST_PAGE_SIZE = 1000;
-    private static final int MAX_LIST_TABLES = 1000;
+    private static final int MAX_LIST_ITEMS = 1000;
     private static final String SSE_AES256 = "AES256";
     /** What S3 Tables answers any other name of a key with (recorded by AWS's evaluation suite). */
     private static final String KEY_ARN_ONLY = "The specified KMS key ARN is invalid. Only key ARN format "
@@ -243,6 +245,13 @@ public class S3TablesService implements Resettable, AccountPurgeable {
                 .toList();
     }
 
+    /** The {@code maxBuckets} table buckets after {@code continuationToken}, listed in name order. */
+    public synchronized PaginatedResult<TableBucket> listTableBuckets(String prefix, Integer maxBuckets,
+                                                                     String continuationToken, String region) {
+        return page(() -> listTableBuckets(prefix, region), TableBucket::getName, maxBuckets, "maxBuckets",
+                continuationToken, "tableBuckets:" + region + ":" + prefix);
+    }
+
     public synchronized void deleteTableBucket(String tableBucketArn, String region) {
         TableBucket bucket = getTableBucket(tableBucketArn, region);
         if (!bucket.getNamespaces().isEmpty()) {
@@ -361,6 +370,14 @@ public class S3TablesService implements Resettable, AccountPurgeable {
                 .filter(namespace -> prefix == null || namespace.getName().startsWith(prefix))
                 .sorted(Comparator.comparing(Namespace::getName))
                 .toList();
+    }
+
+    /** The {@code maxNamespaces} namespaces of a table bucket after {@code continuationToken}, in name order. */
+    public synchronized PaginatedResult<Namespace> listNamespaces(String tableBucketArn, String prefix,
+                                                                 Integer maxNamespaces, String continuationToken,
+                                                                 String region) {
+        return page(() -> listNamespaces(tableBucketArn, prefix, region), Namespace::getName, maxNamespaces,
+                "maxNamespaces", continuationToken, "namespaces:" + region + ":" + tableBucketArn + ":" + prefix);
     }
 
     public synchronized void deleteNamespace(String tableBucketArn, String namespaceName, String region) {
@@ -636,15 +653,24 @@ public class S3TablesService implements Resettable, AccountPurgeable {
     public synchronized PaginatedResult<S3Table> listTables(String tableBucketArn, String namespaceName,
                                                             String prefix, Integer maxTables,
                                                             String continuationToken, String region) {
-        if (maxTables != null && (maxTables < 1 || maxTables > MAX_LIST_TABLES)) {
-            throw badRequest("maxTables must be between 1 and " + MAX_LIST_TABLES + ".");
+        return page(() -> listTables(tableBucketArn, namespaceName, prefix, region), S3TablesService::cursorOf,
+                maxTables, "maxTables", continuationToken,
+                "tables:" + region + ":" + tableBucketArn + ":" + namespaceName + ":" + prefix);
+    }
+
+    /**
+     * One page of a listing, as the three paged lists cut it. The page size is checked before the listing
+     * is read, so a bad size answers the same whether or not the bucket exists. The cursor names one entry
+     * of one filtered listing, and the scope in the token names that listing, so another prefix or bucket
+     * cannot resume it.
+     */
+    private <T> PaginatedResult<T> page(Supplier<List<T>> listing, Function<T, String> cursorOf, Integer maxItems,
+                                        String maxName, String continuationToken, String scope) {
+        if (maxItems != null && (maxItems < 1 || maxItems > MAX_LIST_ITEMS)) {
+            throw badRequest(maxName + " must be between 1 and " + MAX_LIST_ITEMS + ".");
         }
-        List<S3Table> tables = listTables(tableBucketArn, namespaceName, prefix, region);
-        // The cursor names one table of one filtered listing, so another prefix cannot resume it.
-        return Pagination.paginate(tables, S3TablesService::cursorOf,
-                maxTables == null ? Integer.MAX_VALUE : maxTables, continuationToken,
-                "tables:" + region + ":" + tableBucketArn + ":" + namespaceName + ":" + prefix,
-                token -> badRequest("Invalid continuationToken."));
+        return Pagination.paginate(listing.get(), cursorOf, maxItems == null ? Integer.MAX_VALUE : maxItems,
+                continuationToken, scope, token -> badRequest("Invalid continuationToken."));
     }
 
     /**

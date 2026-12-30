@@ -293,6 +293,14 @@ class AwsArnUtilsTest {
         assertFalse(AwsArnUtils.looksLikeArn(null));
     }
 
+    @ParameterizedTest
+    @CsvSource({"arn:aws:sqs, arn:aws:sqs:*:*:*", "arn:aws:sqs:us-east-1, arn:aws:sqs:us-east-1:*:*",
+            "arn:aws:iam::000000000000, arn:aws:iam::000000000000:*", "arn:aws:sqs:, arn:aws:sqs::*:*",
+            "arn:aws:s3:::bucket, arn:aws:s3:::bucket", "arn:aws:s3:::, arn:aws:s3:::", "*, *", "queue, queue"})
+    void withEveryFieldAddsTheFieldsAnArnLeavesOutAtItsEnd(String value, String whole) {
+        assertEquals(whole, AwsArnUtils.withEveryField(value));
+    }
+
     @Test
     void looksLikeArnAcceptsAMalformedArnThatIsArnRejects() {
         assertTrue(AwsArnUtils.looksLikeArn("arn:aws:rds:us-east-1"));

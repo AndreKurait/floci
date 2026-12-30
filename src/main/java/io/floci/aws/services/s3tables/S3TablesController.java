@@ -64,10 +64,14 @@ public class S3TablesController {
 
     @GET
     @Path("/buckets")
-    public Response listTableBuckets(@Context HttpHeaders headers, @QueryParam("prefix") String prefix) {
-        List<Map<String, Object>> buckets = service.listTableBuckets(prefix, region(headers)).stream()
-                .map(this::bucketRepresentation).toList();
-        return Response.ok(Map.of("tableBuckets", buckets)).build();
+    public Response listTableBuckets(@Context HttpHeaders headers, @QueryParam("prefix") String prefix,
+                                     @QueryParam("continuationToken") String continuationToken,
+                                     @QueryParam("maxBuckets") String maxBuckets) {
+        PaginatedResult<TableBucket> page = service.listTableBuckets(prefix,
+                Pagination.parseMaxResults(maxBuckets, "maxBuckets", "BadRequestException"), continuationToken,
+                region(headers));
+        return pageResponse("tableBuckets", page.items().stream().map(this::bucketRepresentation).toList(),
+                page.nextToken());
     }
 
     @GET
@@ -202,11 +206,15 @@ public class S3TablesController {
     @GET
     @Path("/namespaces/{tableBucketARN}")
     public Response listNamespaces(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
-                                   @QueryParam("prefix") String prefix) {
+                                   @QueryParam("prefix") String prefix,
+                                   @QueryParam("continuationToken") String continuationToken,
+                                   @QueryParam("maxNamespaces") String maxNamespaces) {
         String arn = decode(tableBucketArn);
-        List<Map<String, Object>> namespaces = service.listNamespaces(arn, prefix, region(headers)).stream()
-                .map(namespace -> namespaceSummary(arn, namespace)).toList();
-        return Response.ok(Map.of("namespaces", namespaces)).build();
+        PaginatedResult<Namespace> page = service.listNamespaces(arn, prefix,
+                Pagination.parseMaxResults(maxNamespaces, "maxNamespaces", "BadRequestException"), continuationToken,
+                region(headers));
+        return pageResponse("namespaces", page.items().stream().map(namespace -> namespaceSummary(arn, namespace)).toList(),
+                page.nextToken());
     }
 
     @GET
@@ -267,11 +275,7 @@ public class S3TablesController {
         PaginatedResult<S3Table> page = service.listTables(decode(tableBucketArn), namespace, prefix,
                 Pagination.parseMaxResults(maxTables, "maxTables", "BadRequestException"), continuationToken,
                 region(headers));
-        List<Map<String, Object>> tables = page.items().stream().map(this::tableRepresentation).toList();
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("tables", tables);
-        putIfNotNull(response, "continuationToken", page.nextToken());
-        return Response.ok(response).build();
+        return pageResponse("tables", page.items().stream().map(this::tableRepresentation).toList(), page.nextToken());
     }
 
     @DELETE
@@ -445,6 +449,13 @@ public class S3TablesController {
         response.put("versionToken", table.getVersionToken());
         putIfNotNull(response, "warehouseLocation", table.getWarehouseLocation());
         return response;
+    }
+
+    private Response pageResponse(String listKey, List<Map<String, Object>> items, String continuationToken) {
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put(listKey, items);
+        putIfNotNull(response, "continuationToken", continuationToken);
+        return Response.ok(response).build();
     }
 
     private void putIfNotNull(Map<String, Object> target, String key, Object value) {

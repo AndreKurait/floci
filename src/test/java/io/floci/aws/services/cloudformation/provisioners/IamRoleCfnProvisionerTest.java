@@ -1273,7 +1273,9 @@ class IamRoleCfnProvisionerTest {
         doThrow(new AwsException("MalformedPolicyDocument", "trust refused", 400))
                 .when(realIam).updateAssumeRolePolicy(eq("app-role"), any());
 
-        assertThrows(AwsException.class, () -> owner.provision(r, described("next", 7200), ctx()));
+        JsonNode next = ((ObjectNode) described("next", 7200))
+                .set("AssumeRolePolicyDocument", mapper.readTree(trustFor("ec2.amazonaws.com")));
+        assertThrows(AwsException.class, () -> owner.provision(r, next, ctx()));
 
         // The same string, as that is how the dispatcher tells that the update recorded nothing.
         assertSame(owed, r.getAttributes().get("__FlociRoleDurationSnapshot"));

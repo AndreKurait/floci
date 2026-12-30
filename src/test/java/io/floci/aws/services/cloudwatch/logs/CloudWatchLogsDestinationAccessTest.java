@@ -5,6 +5,7 @@ import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
@@ -125,6 +126,30 @@ class CloudWatchLogsDestinationAccessTest {
     @Test
     void sameAccountDoesNotRequireACrossAccountPolicy() {
         assertDoesNotThrow(() -> access.requireAccountAccess(destination(null), RECIPIENT, "us-east-1"));
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = " ")
+    void aSubscriptionNeedsAnAccessPolicyInTheSameAccountToo(String none) {
+        AwsException failure = assertThrows(AwsException.class,
+                () -> access.requireSubscription(destination(none), RECIPIENT, "us-east-1"));
+        assertEquals("AccessDeniedException", failure.getErrorCode());
+        assertEquals("User with accountId: " + RECIPIENT + " is not authorized to perform: "
+                + "logs:PutSubscriptionFilter on resource: " + ARN, failure.getMessage());
+    }
+
+    @Test
+    void aSubscriptionOfTheSameAccountTakesAnyAccessPolicyAndOneOfAnotherItsGrant() {
+        LogDestination destination = destination("""
+                {"Statement":[{"Effect":"Allow","Principal":{"AWS":"111111111111"},
+                "Action":"logs:PutSubscriptionFilter","Resource":"*"}]}
+                """);
+        assertDoesNotThrow(() -> access.requireSubscription(destination, RECIPIENT, "us-east-1"));
+        assertDoesNotThrow(() -> access.requireSubscription(destination, SOURCE, "us-east-1"));
+        AwsException failure = assertThrows(AwsException.class,
+                () -> access.requireSubscription(destination, "333333333333", "us-east-1"));
+        assertEquals("AccessDeniedException", failure.getErrorCode());
     }
 
     private void denied(LogDestination destination, String account, String region) {

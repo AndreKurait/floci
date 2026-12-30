@@ -137,7 +137,9 @@ a new token to a new one.
 
 `GetCredentialsForIdentity` with logins of user pools makes the same checks, and refuses logins of
 which none is the identity's (`NotAuthorizedException`). The session has the pool's authenticated
-role. The role's trust policy finds in `cognito-identity.amazonaws.com:amr` the values
+role. IAM stores a role for identity pools only if its trust policy names the pool, in
+`cognito-identity.amazonaws.com:aud` ([IAM](iam.md#rules-a-policy-document-is-held-to)). The role's trust
+policy finds in `cognito-identity.amazonaws.com:amr` the values
 `authenticated`, the user pool's provider name, and that name with `:CognitoSignIn:` and the user's
 `sub`. An anonymous call finds the user pool in the account of the identity pool, or else in another
 account that has it with an app client the identity pool names for it. In Floci, tags let an account

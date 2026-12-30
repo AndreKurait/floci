@@ -37,6 +37,10 @@ public final class AuthorizerPolicyFixtures {
                         + "\"Action\":[\"s3:GetObject\",\"EXECUTE-API:Invoke\"],"
                         + "\"Resource\":[\"${arn}/other\",\"${arn}\"]}]", 200),
                 Arguments.of("case sensitive resource", "[" + statement("Allow", "execute-api:Invoke", "${upperArn}") + "]", 403),
+                Arguments.of("incomplete ARN allows as it is written",
+                        "[" + statement("Allow", "execute-api:Invoke", "arn:aws:execute-api") + "]", 403),
+                Arguments.of("incomplete ARN denies as it is written",
+                        "[" + allow + "," + statement("Deny", "execute-api:Invoke", "arn:aws:execute-api") + "]", 200),
                 Arguments.of("missing action", "[{\"Effect\":\"Allow\",\"Resource\":\"*\"}]", 500),
                 Arguments.of("missing resource", "[{\"Effect\":\"Allow\",\"Action\":\"execute-api:Invoke\"}]", 500),
                 Arguments.of("malformed later statement", "[" + allow + ",{}]", 500),
