@@ -203,6 +203,8 @@ RESOURCE_TYPES = [
     'AWS::EC2::VPNGateway',
     'AWS::EC2::VPNGatewayRoutePropagation',
     'AWS::ECR::PullTimeUpdateExclusion',
+    'AWS::ECR::RegistryScanningConfiguration',
+    'AWS::ECR::ReplicationConfiguration',
     'AWS::ECS::PrimaryTaskSet',
     'AWS::ECS::TaskDefinition',
     'AWS::ECS::TaskSet',

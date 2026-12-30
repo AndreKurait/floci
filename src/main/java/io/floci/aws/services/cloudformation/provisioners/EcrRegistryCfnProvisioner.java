@@ -16,9 +16,11 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 /**
@@ -28,14 +30,15 @@ import java.util.function.UnaryOperator;
  * API its properties stand for, which is checked as one made directly.
  */
 @ApplicationScoped
-public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
+public class EcrRegistryCfnProvisioner implements CfnSnapshotUndo {
 
     private static final String REPLICATION = "AWS::ECR::ReplicationConfiguration";
     private static final String SCANNING = "AWS::ECR::RegistryScanningConfiguration";
     private static final String TEMPLATE = "AWS::ECR::RepositoryCreationTemplate";
     private static final String CACHE_RULE = "AWS::ECR::PullThroughCacheRule";
     private static final String EXCLUSION = "AWS::ECR::PullTimeUpdateExclusion";
-    private static final String SNAPSHOT_ATTR = "__FlociEcrRegistryUpdateSnapshot";
+    private static final String SNAPSHOT_ATTR = CfnRollback.ECR_REGISTRY_UPDATE_SNAPSHOT_ATTR;
+    private static final String CREATE_UNDO = CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR;
     private static final int CACHE_RULE_PREFIX_MAX = 30;
     private static final ApiShapeConverter.Rules API_NAMES = new ApiShapeConverter.Rules(
             Map.of("Key", "Key", "Value", "Value", "ImageTagMutabilityExclusionFilterType", "filterType",
@@ -83,24 +86,31 @@ public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
         };
     }
 
+    /** A create sets the registry's one scanning configuration, but fails where there are replication rules already. */
+    @Override
+    public boolean writesOverExisting(String resourceType) {
+        return SCANNING.equals(resourceType);
+    }
+
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         ReplacementCleanup.endRollbackRetry(r);
         r.getAttributes().remove(SNAPSHOT_ATTR);
+        r.getAttributes().remove(CREATE_UNDO);
         switch (r.getResourceType()) {
             case REPLICATION -> {
-                put(r, props, ctx, request(ctx, props, "ReplicationConfiguration"));
+                put(r, props, ctx, () -> modeled(r, ctx, props, "ReplicationConfiguration"));
                 publishRegistry(r, ctx);
             }
             case SCANNING -> {
-                put(r, props, ctx, request(ctx, props, "ScanType", "Rules"));
+                put(r, props, ctx, () -> modeled(r, ctx, props, "ScanType", "Rules"));
                 publishRegistry(r, ctx);
             }
             case TEMPLATE -> {
                 ObjectNode request = request(ctx, props, "Prefix", "AppliedFor", "CustomRoleArn", "Description",
                         "EncryptionConfiguration", "ImageTagMutability", "ImageTagMutabilityExclusionFilters",
                         "LifecyclePolicy", "RepositoryPolicy", "ResourceTags");
-                JsonNode answer = put(r, props, ctx, request);
+                JsonNode answer = put(r, props, ctx, () -> request);
                 if (answer != null) {
                     JsonNode template = answer.path("repositoryCreationTemplate");
                     r.setPhysicalId(CfnRollback.snapshotText(request, "prefix"));
@@ -111,41 +121,56 @@ public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
             case CACHE_RULE -> createCacheRule(r, props, ctx, request(ctx, props, "EcrRepositoryPrefix",
                     "UpstreamRegistryUrl", "UpstreamRegistry", "UpstreamRepositoryPrefix", "CredentialArn",
                     "CustomRoleArn"));
-            case EXCLUSION -> exclude(r, props, ctx, request(ctx, props, "PrincipalArn"));
+            case EXCLUSION -> exclude(r, props, ctx);
             default -> throw new IllegalArgumentException("Unsupported resource type: " + r.getResourceType());
         }
     }
 
     /** ECR's answer, or null when an update has nothing to change. */
-    private JsonNode put(StackResource r, JsonNode props, ProvisionContext ctx, ObjectNode request) {
+    private JsonNode put(StackResource r, JsonNode props, ProvisionContext ctx, Supplier<ObjectNode> wanted) {
         String type = r.getResourceType();
-        boolean update = ctx.isUpdate() && !ctx.changes(type, props).requiresReplacement()
-                && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+        boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+        boolean update = ctx.isUpdate() && !ctx.changes(type, props).requiresReplacement() && !stub;
         String digest = SettledValues.digest(props, ctx);
         if (update && SettledValues.unchanged(r, props, digest, ctx)) {
             return null;
         }
+        ObjectNode request = wanted.get();
         String region = ctx.region();
-        JsonNode answer;
-        if (update) {
-            ObjectNode snapshot = MAPPER.createObjectNode().put("region", region);
-            snapshot.set("request", held(type, ctx.priorPhysicalId(), region));
-            if (TEMPLATE.equals(type)) {
-                UNSET.properties().stream().filter(property -> ctx.previouslyDeclared(property.getKey()))
-                        .forEach(property -> request.putIfAbsent(ApiShapeConverter.lowerFirst(property.getKey()),
-                                property.getValue()));
-                if (ctx.leaves(type, props, "RepositoryPolicy")) {
-                    // It takes an action of its own, and the template keeps what the request says nothing of.
-                    request.remove("repositoryPolicy");
-                }
-            }
-            answer = call(update(type), request, region);
-            r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
-        } else {
-            answer = call(TEMPLATE.equals(type) ? "CreateRepositoryCreationTemplate" : update(type), request, region);
+        if (REPLICATION.equals(type) && !stub && !ctx.takesFormerValues()) {
+            requireRules(update, ctx);
         }
+        if (!update && TEMPLATE.equals(type)) {
+            JsonNode created = call("CreateRepositoryCreationTemplate", request, region);
+            SettledValues.record(r, digest);
+            return created;
+        }
+        ObjectNode snapshot = MAPPER.createObjectNode().put("region", region);
+        snapshot.set("request", held(type, ctx.priorPhysicalId(), region));
+        if (TEMPLATE.equals(type)) {
+            UNSET.properties().stream().filter(property -> ctx.previouslyDeclared(property.getKey()))
+                    .forEach(property -> request.putIfAbsent(ApiShapeConverter.lowerFirst(property.getKey()),
+                            property.getValue()));
+            if (ctx.leaves(type, props, "RepositoryPolicy")) {
+                // It takes an action of its own, and the template keeps what the request says nothing of.
+                request.remove("repositoryPolicy");
+            }
+        }
+        JsonNode answer = call(update(type), request, region);
+        r.getAttributes().put(ctx.isUpdate() ? SNAPSHOT_ATTR : CREATE_UNDO, snapshot.toString());
         SettledValues.record(r, digest);
         return answer;
+    }
+
+    /**
+     * As in AWS's handler, a create of replication rules fails where the registry has some, and an update where it has
+     * none. A stub made none, so its first update takes what the registry has.
+     */
+    private void requireRules(boolean update, ProvisionContext ctx) {
+        if (update == held(REPLICATION, null, ctx.region()).path("replicationConfiguration").path("rules").isEmpty()) {
+            throw update ? CfnExceptions.notFound(REPLICATION, ctx.accountId())
+                    : CfnExceptions.alreadyExists(REPLICATION, ctx.accountId());
+        }
     }
 
     private static void publishRegistry(StackResource r, ProvisionContext ctx) {
@@ -168,11 +193,12 @@ public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(prefix);
     }
 
-    private void exclude(StackResource r, JsonNode props, ProvisionContext ctx, ObjectNode request) {
+    private void exclude(StackResource r, JsonNode props, ProvisionContext ctx) {
         if (ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes())
                 && !ctx.changes(EXCLUSION, props).requiresReplacement()) {
             return;
         }
+        ObjectNode request = modeled(r, ctx, props, "PrincipalArn");
         ctx.requireCreate(r, props);
         String principal = CfnRollback.snapshotText(request, "principalArn");
         InPlaceCfnLifecycle.create(EXCLUSION, principal, "ExclusionAlreadyExistsException",
@@ -214,6 +240,24 @@ public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
         return (JsonNode) ecr.handle(action, request, region).getEntity();
     }
 
+    /**
+     * The request of a type whose handler checks its properties against the schema first. What the registry had before
+     * is given back as it was. RegistryId is read-only. A stack whose template set it before it was refused can still be
+     * updated, and has the account's registry as before.
+     */
+    private static ObjectNode modeled(StackResource r, ProvisionContext ctx, JsonNode props, String... properties) {
+        if (ctx.takesFormerValues()) {
+            return request(ctx, props, properties);
+        }
+        JsonNode resolved = CfnPropertyTypes.readValidated(r.getResourceType(), props, ctx.engine());
+        if (!ctx.previouslyDeclared("RegistryId")) {
+            CfnExceptions.refuseReadOnly(resolved, List.of("RegistryId"));
+        }
+        ObjectNode request = (ObjectNode) CfnPropertyTypes.withApiNames(r.getResourceType(), resolved);
+        request.remove("registryId");
+        return request;
+    }
+
     private static ObjectNode request(ProvisionContext ctx, JsonNode props, String... properties) {
         ObjectNode request = MAPPER.createObjectNode();
         for (String property : properties) {
@@ -247,6 +291,18 @@ public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
         return Instant.ofEpochSecond(epochSeconds.asLong()).toString();
     }
 
+    /** What the create of a registry's settings found is back again. A delete that is no rollback resets them. */
+    @Override
+    public boolean undoTakeover(StackResource resource, String region) {
+        JsonNode found = CfnRollback.updateSnapshot(resource, CREATE_UNDO);
+        if (found == null) {
+            return false;
+        }
+        restore(resource, found);
+        resource.getAttributes().remove(CREATE_UNDO);
+        return true;
+    }
+
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         ObjectNode request = MAPPER.createObjectNode();
@@ -278,34 +334,28 @@ public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public String snapshotAttribute() {
+        return SNAPSHOT_ATTR;
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
         SettledValues.forget(resource);
-        if (ReplacementCleanup.rollback(resource, this::delete)) {
-            return true;
-        }
-        JsonNode before = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
-        if (before != null) {
-            call(update(resource.getResourceType()), (ObjectNode) before.path("request"),
-                    CfnRollback.snapshotText(before, "region"));
-            resource.getAttributes().remove(SNAPSHOT_ATTR);
-        }
+        // The first update of a stub wrote over what the registry had, so nothing is deleted once that is back.
+        boolean tookOver = resource.getAttributes().containsKey(SNAPSHOT_ATTR);
+        restoreSnapshot(resource);
+        ReplacementCleanup.rollback(resource, tookOver ? (type, id, region) -> { } : this::delete);
         return true;
     }
 
     @Override
-    public UpdateCleanupResult completeUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT_ATTR);
-        return ReplacementCleanup.complete(resource, this::delete);
+    public void restore(StackResource resource, JsonNode snapshot) {
+        call(update(resource.getResourceType()), (ObjectNode) snapshot.path("request"),
+                CfnRollback.snapshotText(snapshot, "region"));
     }
 
     @Override
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
         SettledValues.carryFailedUndo(previous, attempted, SNAPSHOT_ATTR);
-    }
-
-    @Override
-    public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT_ATTR);
-        ReplacementCleanup.clear(resource);
     }
 }

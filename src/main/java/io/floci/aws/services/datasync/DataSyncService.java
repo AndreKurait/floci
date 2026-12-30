@@ -15,6 +15,7 @@ import io.floci.aws.services.datasync.model.DataSyncLocation;
 import io.floci.aws.services.datasync.model.DataSyncLocationType;
 import io.floci.aws.services.datasync.model.DataSyncTaggable;
 import io.floci.aws.services.datasync.model.DataSyncTask;
+import io.floci.aws.services.datasync.model.DataSyncTaskExecution;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -72,7 +73,7 @@ public class DataSyncService implements StoredResourceArns {
     /** Reported by DescribeAgent and ListAgents; floci runs no agent software. */
     public static final String AGENT_PLATFORM_VERSION = "1.0.0";
 
-    private static final int DEFAULT_MAX_RESULTS = 100;
+    static final int DEFAULT_MAX_RESULTS = 100;
 
     private static final Set<String> CREDENTIAL_MEMBERS = Set.of(
             "Password", "SecretKey", "SasConfiguration", "KerberosKeytab", "KerberosKrb5Conf");
@@ -80,8 +81,10 @@ public class DataSyncService implements StoredResourceArns {
     private final StorageBackend<String, DataSyncAgent> agents;
     private final StorageBackend<String, DataSyncLocation> locations;
     private final StorageBackend<String, DataSyncTask> tasks;
+    private final AccountAwareStorageBackend<DataSyncTaskExecution> executions;
     private final RegionResolver regionResolver;
     private final ObjectMapper mapper;
+    private final Object lock = new Object();
 
     @Inject
     public DataSyncService(StorageFactory storageFactory, RegionResolver regionResolver, ObjectMapper mapper) {
@@ -91,12 +94,28 @@ public class DataSyncService implements StoredResourceArns {
                 new TypeReference<Map<String, DataSyncLocation>>() {});
         this.tasks = storageFactory.create("datasync", "datasync-tasks.json",
                 new TypeReference<Map<String, DataSyncTask>>() {});
+        this.executions = storageFactory.create("datasync", "datasync-task-executions.json",
+                new TypeReference<Map<String, DataSyncTaskExecution>>() {});
         this.regionResolver = regionResolver;
         this.mapper = mapper;
     }
 
     /** A page of list results plus the token that resumes after it, or {@code null} at the end. */
     public record Page<T>(List<T> items, String nextToken) {
+    }
+
+    /** What a change of a task execution or of a resource's tags is made under. */
+    Object lock() {
+        return lock;
+    }
+
+    /** The task executions by ARN, which {@link DataSyncTaskExecutions} changes under {@link #lock()}. */
+    AccountAwareStorageBackend<DataSyncTaskExecution> executions() {
+        return executions;
+    }
+
+    boolean inRequestRegion(String arn) {
+        return regionResolver.inRequestRegion(arn);
     }
 
     // ---- Agents ----
@@ -180,9 +199,13 @@ public class DataSyncService implements StoredResourceArns {
 
     public DataSyncLocation getLocation(String locationArn) {
         requireArn(locationArn, "LocationArn");
-        return locations.get(locationArn).filter(location -> regionResolver.inRequestRegion(locationArn))
+        return findLocation(locationArn)
                 .orElseThrow(() -> new AwsException("InvalidRequestException",
                         "Location " + locationArn + " is not found.", 400));
+    }
+
+    Optional<DataSyncLocation> findLocation(String locationArn) {
+        return locations.get(locationArn).filter(location -> regionResolver.inRequestRegion(locationArn));
     }
 
     public DataSyncLocation getLocation(String locationArn, DataSyncLocationType expected) {
@@ -243,6 +266,14 @@ public class DataSyncService implements StoredResourceArns {
     // ---- Tasks ----
 
     public DataSyncTask createTask(JsonNode request, String region) {
+        return createTask(request, region, false);
+    }
+
+    /**
+     * As {@link #createTask(JsonNode, String)}. A stack that goes back {@code takesFormerValues}, whose options
+     * may be older than the checks on them.
+     */
+    public DataSyncTask createTask(JsonNode request, String region, boolean takesFormerValues) {
         String sourceArn = requiredText(request, "SourceLocationArn", "CreateTask");
         String destinationArn = requiredText(request, "DestinationLocationArn", "CreateTask");
         getLocation(sourceArn);
@@ -257,7 +288,8 @@ public class DataSyncService implements StoredResourceArns {
         task.setSourceLocationArn(sourceArn);
         task.setDestinationLocationArn(destinationArn);
         task.setCloudWatchLogGroupArn(optionalText(request, "CloudWatchLogGroupArn"));
-        task.setOptions(mergedOptions(request.get("Options"), taskMode));
+        ObjectNode options = overlaid(defaultOptions(taskMode), request.get("Options"));
+        task.setOptions(takesFormerValues ? options : checked(options, taskMode));
         task.setExcludes(filterList(request.get("Excludes")));
         task.setIncludes(filterList(request.get("Includes")));
         task.setSchedule(copyOrNull(request.get("Schedule")));
@@ -279,8 +311,16 @@ public class DataSyncService implements StoredResourceArns {
     }
 
     public DataSyncTask updateTask(JsonNode request) {
+        return updateTask(request, false);
+    }
+
+    /** As {@link #updateTask(JsonNode)}, with {@code takesFormerValues} as for a task that is created. */
+    public DataSyncTask updateTask(JsonNode request, boolean takesFormerValues) {
         String taskArn = requiredText(request, "TaskArn", "UpdateTask");
         DataSyncTask task = getTask(taskArn);
+        // Checked before anything changes.
+        JsonNode options = request.hasNonNull("Options")
+                ? updatedOptions(task, request.get("Options"), takesFormerValues) : null;
 
         if (request.hasNonNull("Name")) {
             task.setName(JsonNodes.asText(request.get("Name")));
@@ -288,8 +328,8 @@ public class DataSyncService implements StoredResourceArns {
         if (request.hasNonNull("CloudWatchLogGroupArn")) {
             task.setCloudWatchLogGroupArn(JsonNodes.asText(request.get("CloudWatchLogGroupArn")));
         }
-        if (request.hasNonNull("Options")) {
-            task.setOptions(mergedOptions(request.get("Options"), taskModeOf(task)));
+        if (options != null) {
+            task.setOptions(options);
         }
         if (request.hasNonNull("Excludes")) {
             task.setExcludes(filterList(request.get("Excludes")));
@@ -359,23 +399,27 @@ public class DataSyncService implements StoredResourceArns {
      * Gives the resource a new map holding its tags and {@code tags}. Tag calls run one at a time, so two of them never
      * lose one's tags, and a lookup reads one whole set.
      */
-    public synchronized void tagResource(String resourceArn, Map<String, String> tags) {
-        DataSyncTaggable resource = findTaggable(resourceArn);
-        Map<String, String> merged = new LinkedHashMap<>(resource.getTags());
-        merged.putAll(tags);
-        Map<String, String> previous = resource.getTags();
-        resource.setTags(merged);
-        TagCommits.commit(() -> persist(resourceArn, resource), previous, resource::setTags);
+    public void tagResource(String resourceArn, Map<String, String> tags) {
+        synchronized (lock) {
+            DataSyncTaggable resource = findTaggable(resourceArn);
+            Map<String, String> merged = new LinkedHashMap<>(resource.getTags());
+            merged.putAll(tags);
+            Map<String, String> previous = resource.getTags();
+            resource.setTags(merged);
+            TagCommits.commit(() -> persist(resourceArn, resource), previous, resource::setTags);
+        }
     }
 
     /** Gives the resource a new map without {@code tagKeys}, one tag call at a time, as {@link #tagResource}. */
-    public synchronized void untagResource(String resourceArn, List<String> tagKeys) {
-        DataSyncTaggable resource = findTaggable(resourceArn);
-        Map<String, String> remaining = new LinkedHashMap<>(resource.getTags());
-        tagKeys.forEach(remaining::remove);
-        Map<String, String> previous = resource.getTags();
-        resource.setTags(remaining);
-        TagCommits.commit(() -> persist(resourceArn, resource), previous, resource::setTags);
+    public void untagResource(String resourceArn, List<String> tagKeys) {
+        synchronized (lock) {
+            DataSyncTaggable resource = findTaggable(resourceArn);
+            Map<String, String> remaining = new LinkedHashMap<>(resource.getTags());
+            tagKeys.forEach(remaining::remove);
+            Map<String, String> previous = resource.getTags();
+            resource.setTags(remaining);
+            TagCommits.commit(() -> persist(resourceArn, resource), previous, resource::setTags);
+        }
     }
 
     @Override
@@ -383,18 +427,17 @@ public class DataSyncService implements StoredResourceArns {
         return "datasync";
     }
 
-    /** A request names an agent, a location or a task by its ARN: nothing to find. */
+    /** A request names an agent, a location, a task or a task execution by its ARN: nothing to find. */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
     }
 
     /**
-     * The tags of the agent, the location or the task whose ARN is {@code arn}, in the account the ARN names, whichever
-     * account the request is made in, so a Deny on the resource's tags holds for a request of another account too.
-     * Read in place under the ARN itself, which each is stored
-     * under, an agent, a location or a task stored before storage was account-aware included. A task execution's ARN
-     * reads nothing, Floci holding no tags of its own for it. Tag calls give the resource a new map, so the read is of
+     * The tags of the agent, the location, the task or the task execution whose ARN is {@code arn}, in the account the
+     * ARN names, whichever account the request is made in, so a Deny on the resource's tags holds for a request of
+     * another account too. Read in place under the ARN itself, which each is stored under, an agent, a location or a
+     * task stored before storage was account-aware included. Tag calls give the resource a new map, so the read is of
      * one whole set.
      */
     @Override
@@ -409,7 +452,9 @@ public class DataSyncService implements StoredResourceArns {
         Optional<DataSyncTaggable> resource = AccountAwareStorageBackend.readInAccount(agents, account, arn)
                 .<DataSyncTaggable>map(agent -> agent)
                 .or(() -> AccountAwareStorageBackend.readInAccount(locations, account, arn).map(location -> location))
-                .or(() -> AccountAwareStorageBackend.readInAccount(tasks, account, arn).map(task -> task));
+                .or(() -> AccountAwareStorageBackend.readInAccount(tasks, account, arn).map(task -> task))
+                .or(() -> AccountAwareStorageBackend.readInAccount(executions, account, arn)
+                        .map(execution -> execution));
         return new LinkedHashMap<>(resource.map(DataSyncTaggable::getTags).orElse(Map.of()));
     }
 
@@ -418,6 +463,7 @@ public class DataSyncService implements StoredResourceArns {
         return agents.get(resourceArn).<DataSyncTaggable>map(agent -> agent)
                 .or(() -> locations.get(resourceArn).map(location -> location))
                 .or(() -> tasks.get(resourceArn).map(task -> task))
+                .or(() -> executions.get(resourceArn).map(execution -> execution))
                 .filter(resource -> regionResolver.inRequestRegion(resourceArn))
                 .orElseThrow(() -> new AwsException("InvalidRequestException",
                         "Resource " + resourceArn + " is not found.", 400));
@@ -428,6 +474,8 @@ public class DataSyncService implements StoredResourceArns {
             agents.put(resourceArn, agent);
         } else if (resource instanceof DataSyncLocation location) {
             locations.put(resourceArn, location);
+        } else if (resource instanceof DataSyncTaskExecution execution) {
+            executions.put(resourceArn, execution);
         } else {
             tasks.put(resourceArn, (DataSyncTask) resource);
         }
@@ -547,7 +595,7 @@ public class DataSyncService implements StoredResourceArns {
                 + subdirectory(configuration);
     }
 
-    private static String subdirectory(JsonNode configuration) {
+    static String subdirectory(JsonNode configuration) {
         String subdirectory = JsonNodes.asText(configuration.path("Subdirectory"), "").trim();
         while (subdirectory.endsWith("/")) {
             subdirectory = subdirectory.substring(0, subdirectory.length() - 1);
@@ -678,7 +726,15 @@ public class DataSyncService implements StoredResourceArns {
 
     // ---- Helpers ----
 
-    private JsonNode mergedOptions(JsonNode requested, String taskMode) {
+    /** The options of an update, checked as a new task's unless the task has them already or had them before. */
+    private JsonNode updatedOptions(DataSyncTask task, JsonNode requested, boolean takesFormerValues) {
+        String taskMode = taskModeOf(task);
+        ObjectNode held = overlaid(defaultOptions(taskMode), task.getOptions());
+        ObjectNode options = overlaid(defaultOptions(taskMode), requested);
+        return takesFormerValues || options.toString().equals(held.toString()) ? options : checked(options, taskMode);
+    }
+
+    private ObjectNode defaultOptions(String taskMode) {
         ObjectNode options = mapper.createObjectNode();
         options.put("VerifyMode", defaultVerifyMode(taskMode));
         options.put("OverwriteMode", "ALWAYS");
@@ -695,11 +751,49 @@ public class DataSyncService implements StoredResourceArns {
         options.put("TransferMode", "CHANGED");
         options.put("SecurityDescriptorCopyFlags", "OWNER_DACL");
         options.put("ObjectTags", "PRESERVE");
+        options.put("ObjectMetadata", "PRESERVE");
+        return options;
+    }
+
+    /** The task's options with those {@code requested} for one execution in their place. */
+    ObjectNode overriddenOptions(DataSyncTask task, JsonNode requested) {
+        return checked(overlaid((ObjectNode) task.getOptions().deepCopy(), requested), taskModeOf(task));
+    }
+
+    private static ObjectNode overlaid(ObjectNode options, JsonNode requested) {
         if (requested != null && requested.isObject()) {
             requested.properties().forEach(member -> options.set(member.getKey(), member.getValue().deepCopy()));
         }
-        requireSupportedVerifyMode(JsonNodes.asText(options.path("VerifyMode")), taskMode);
         return options;
+    }
+
+    private static ObjectNode checked(ObjectNode options, String taskMode) {
+        requireBytesPerSecond(options.path("BytesPerSecond"));
+        requireSupportedVerifyMode(JsonNodes.asText(options.path("VerifyMode")), taskMode);
+        requireCompatible(options, "TransferMode", "ALL", "PreserveDeletedFiles", "REMOVE");
+        if (!TASK_MODE_ENHANCED.equals(taskMode)) {
+            requireCompatible(options, "Atime", "BEST_EFFORT", "Mtime", "NONE");
+            requireCompatible(options, "Atime", "NONE", "Mtime", "PRESERVE");
+        }
+        requireCompatible(options, "TransferMode", "ALL", "OverwriteMode", "NEVER");
+        return options;
+    }
+
+    /** Refuses a bandwidth limit that is not a whole number of at least -1, the value for no limit. */
+    static void requireBytesPerSecond(JsonNode bytesPerSecond) {
+        if (!bytesPerSecond.isIntegralNumber() || !bytesPerSecond.canConvertToLong() || bytesPerSecond.asLong() < -1) {
+            throw new AwsException("InvalidRequestException",
+                    "Invalid parameter: BytesPerSecond must be a whole number of at least -1.", 400);
+        }
+    }
+
+    private static void requireCompatible(ObjectNode options, String first, String firstValue, String second,
+                                          String secondValue) {
+        if (firstValue.equals(JsonNodes.asText(options.path(first), ""))
+                && secondValue.equals(JsonNodes.asText(options.path(second), ""))) {
+            throw new AwsException("InvalidRequestException", "Invalid SyncOption value. Option: " + first + ","
+                    + second + ", Value: " + firstValue + "," + secondValue + ".", 400);
+        }
     }
 
     private static String requestedTaskMode(JsonNode request) {
@@ -716,7 +810,7 @@ public class DataSyncService implements StoredResourceArns {
      * The mode a stored task was created with. {@code UpdateTaskRequest} carries no
      * {@code TaskMode}, so a task keeps the mode it was created with for life.
      */
-    private static String taskModeOf(DataSyncTask task) {
+    static String taskModeOf(DataSyncTask task) {
         return task.getTaskMode() != null ? task.getTaskMode() : DEFAULT_TASK_MODE;
     }
 
@@ -802,7 +896,7 @@ public class DataSyncService implements StoredResourceArns {
         }
     }
 
-    private static String randomResourceId() {
+    static String randomResourceId() {
         StringBuilder id = new StringBuilder(RESOURCE_ID_LENGTH);
         for (int i = 0; i < RESOURCE_ID_LENGTH; i++) {
             id.append(HEX_ALPHABET.charAt(RANDOM.nextInt(HEX_ALPHABET.length())));

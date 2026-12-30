@@ -150,14 +150,14 @@ public final class ProvisionContexts {
     }
 
     /** As {@link #standalone}, for an update of which the stack says what it changes, as a stack's own does. */
-    static ProvisionContext changing(String type, String priorPhysicalId, JsonNode before, JsonNode after) {
+    public static ProvisionContext changing(String type, String priorPhysicalId, JsonNode before, JsonNode after) {
         return new ProvisionContext(CloudFormationTemplateEngine.standalone("000000000000", "us-east-1", "my-stack",
                 MAPPER, null), "us-east-1", "000000000000", "my-stack", priorPhysicalId, event -> {}, before,
                 PropertyChanges.between(type, true, before, after));
     }
 
     /** As {@link #changing}, for a stack that goes back to its last stable state, which has {@code after}. */
-    static ProvisionContext goingBack(String type, String priorPhysicalId, JsonNode before, JsonNode after) {
+    public static ProvisionContext goingBack(String type, String priorPhysicalId, JsonNode before, JsonNode after) {
         return new ProvisionContext(CloudFormationTemplateEngine.standalone("000000000000", "us-east-1", "my-stack",
                 MAPPER, null), "us-east-1", "000000000000", "my-stack", priorPhysicalId, event -> {}, before,
                 PropertyChanges.between(type, true, before, after).goingBack());
@@ -177,6 +177,16 @@ public final class ProvisionContexts {
         assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
         assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
         assertTrue(ReplacementCleanup.owedPhysicalIds(r).contains(physicalId));
+    }
+
+    /** The resource {@code Thing} as a stack holds it, without a physical id before its create. */
+    static StackResource resource(String type, String physicalId, Map<String, String> attributes) {
+        StackResource r = new StackResource();
+        r.setLogicalId("Thing");
+        r.setResourceType(type);
+        r.setPhysicalId(physicalId);
+        r.setAttributes(new HashMap<>(attributes));
+        return r;
     }
 
     /** Tags in the order given, as key and value pairs: {@code tags("team", "data", "stage", "prod")}. */

@@ -14,7 +14,6 @@ import io.floci.aws.services.amplifygen3.model.Gen3NetworkConnector;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -30,7 +29,7 @@ import java.util.Set;
  * of the first two and the ID of a connection, which has nothing to update.
  */
 @ApplicationScoped
-public class AmplifyGen3ConnectCfnProvisioner implements CfnResourceProvisioner {
+public class AmplifyGen3ConnectCfnProvisioner implements CfnSnapshotUndo {
 
     private static final String CONNECTOR = "AWS::AmplifyGen3::NetworkConnector";
     private static final String INTEGRATION = "AWS::AmplifyGen3::IntegrationConfiguration";
@@ -251,14 +250,8 @@ public class AmplifyGen3ConnectCfnProvisioner implements CfnResourceProvisioner 
     }
 
     @Override
-    public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT);
-        ReplacementCleanup.clear(resource);
-    }
-
-    @Override
-    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
-        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT);
+    public String snapshotAttribute() {
+        return SNAPSHOT;
     }
 
     @Override
@@ -267,38 +260,24 @@ public class AmplifyGen3ConnectCfnProvisioner implements CfnResourceProvisioner 
                 before -> MAPPER.valueToTree(stored(resource.getResourceType(), resource.getPhysicalId())));
     }
 
-    /** With neither a replacement nor a snapshot the update failed before it changed anything. */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (!ReplacementCleanup.rollback(resource, this::delete)) {
-            restoreSnapshot(resource);
-        }
-        return true;
+        return undoUpdate(resource);
     }
 
-    /** The snapshot is spent only once it was written back, so that a restore that fails can be tried again. */
-    private void restoreSnapshot(StackResource resource) {
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
-        if (snapshot == null) {
-            return;
-        }
+    @Override
+    public void restore(StackResource resource, JsonNode snapshot) {
         if (!CfnRollback.takeTagsAlone(snapshot)) {
             restoreSettings(resource, snapshot);
         }
         MovedTags.restore(resource, this::tagCalls);
-        resource.getAttributes().remove(SNAPSHOT);
     }
 
     private void restoreSettings(StackResource resource, JsonNode snapshot) {
-        try {
-            if (CONNECTOR.equals(resource.getResourceType())) {
-                connectors.restore(MAPPER.treeToValue(snapshot, Gen3NetworkConnector.class));
-            } else {
-                integrations.restore(MAPPER.treeToValue(snapshot, Gen3Integration.class));
-            }
-        } catch (JacksonException e) {
-            throw new IllegalStateException("Could not read the Amplify Gen 3 update snapshot for "
-                    + resource.getLogicalId(), e);
+        if (CONNECTOR.equals(resource.getResourceType())) {
+            connectors.restore(MAPPER.treeToValue(snapshot, Gen3NetworkConnector.class));
+        } else {
+            integrations.restore(MAPPER.treeToValue(snapshot, Gen3Integration.class));
         }
     }
 
