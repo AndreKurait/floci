@@ -21,7 +21,7 @@ import java.util.Set;
  * not list, without both limits as whole numbers of -1 or more, or with a soft limit above its hard
  * limit, is skipped so the task still starts.
  */
-final class EcsUlimits {
+public final class EcsUlimits {
 
     private static final Logger LOG = Logger.getLogger(EcsUlimits.class);
 
@@ -36,7 +36,7 @@ final class EcsUlimits {
     private EcsUlimits() {
     }
 
-    static void apply(ContainerBuilder.Builder spec, ContainerDefinition def, LaunchType launchType) {
+    public static void apply(ContainerBuilder.Builder spec, ContainerDefinition def, LaunchType launchType) {
         Object ulimits = def.getUnparsed() == null ? null : def.getUnparsed().get("ulimits");
         List<Map<?, ?>> entries = EcsLinuxParameters.entries(ulimits);
         boolean hasNofile = false;

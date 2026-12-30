@@ -6,6 +6,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.InputStream;
@@ -14,7 +15,9 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Registry of schema-defined createOnlyProperties for CloudFormation resource types.
@@ -88,6 +91,12 @@ public final class CfnCreateOnlyProperties {
         return pointers;
     }
 
+    /** The top-level properties with a pointer of {@link #replacementPointers} at or under them. */
+    static Set<String> replacementProperties(String resourceType) {
+        return replacementPointers(resourceType).stream().map(pointer -> pointer.split("/")[0])
+                .collect(Collectors.toSet());
+    }
+
     /** True when the registry table has an entry for the type, so its pointers are authoritative. */
     public static boolean hasSchema(String resourceType) {
         return PROPERTIES.containsKey(resourceType);
@@ -96,8 +105,8 @@ public final class CfnCreateOnlyProperties {
     /**
      * True when the value at any create-only pointer of the type differs between the old and the new
      * properties. A pointer compares the values at that path, a top-level name included: a value added, removed or
-     * changed is a change, absent on both sides is not. A {@code *} segment compares every array
-     * element's subtree.
+     * changed is a change, absent on both sides is not, and neither is a number or a boolean in the place of its
+     * text. A {@code *} segment compares every array element's subtree.
      */
     public static boolean createOnlyValueChanged(String resourceType, JsonNode oldProps, JsonNode newProps) {
         return createOnlyValueChanged(resourceType, oldProps, newProps, null);
@@ -106,30 +115,54 @@ public final class CfnCreateOnlyProperties {
     /** As above, only the pointers at and under {@code property}; null means every property. */
     public static boolean createOnlyValueChanged(String resourceType, JsonNode oldProps, JsonNode newProps,
                                                  String property) {
+        JsonNode oldCompared = comparable(resourceType, oldProps);
+        JsonNode newCompared = comparable(resourceType, newProps);
         for (String pointer : replacementPointers(resourceType)) {
-            if (isUnder(pointer, property) && createOnlyPointerChanged(pointer, oldProps, newProps)) {
+            if (isUnder(pointer, property) && pointerChanged(oldCompared, newCompared, pointer.split("/"), 0)) {
                 return true;
             }
         }
         return false;
     }
 
+    /**
+     * The properties as {@link #createOnlyPointerChanged} and {@link #subtreesAt} read them: those of an instance hold
+     * of its block devices what replaces it, see {@link Ec2InstanceBlockDevices}, and those of any other type are as
+     * they were. What it returned once it leaves as it is.
+     */
+    static JsonNode comparable(String resourceType, JsonNode props) {
+        if (!Ec2InstanceBlockDevices.INSTANCE.equals(resourceType) || props == null
+                || !props.has(Ec2InstanceBlockDevices.PROPERTY)) {
+            return props;
+        }
+        ObjectNode compared = JsonNodeFactory.instance.objectNode();
+        props.properties().iterator().forEachRemaining(member -> compared.set(member.getKey(), member.getValue()));
+        JsonNode devices = Ec2InstanceBlockDevices.replacing(props.get(Ec2InstanceBlockDevices.PROPERTY));
+        if (devices.isEmpty()) {
+            compared.remove(Ec2InstanceBlockDevices.PROPERTY);
+        } else {
+            compared.set(Ec2InstanceBlockDevices.PROPERTY, devices);
+        }
+        return compared;
+    }
+
     /** The pointers of the type's table whose value differs between the two states. */
     public static List<String> changedPointers(String resourceType, JsonNode oldProps, JsonNode newProps) {
         return replacementPointers(resourceType).stream()
-                .filter(pointer -> createOnlyPointerChanged(pointer, oldProps, newProps)).toList();
+                .filter(pointer -> createOnlyPointerChanged(resourceType, pointer, oldProps, newProps)).toList();
     }
 
     /** {@link #createOnlyValueChanged} for one pointer of the type's table. */
-    public static boolean createOnlyPointerChanged(String pointer, JsonNode oldProps, JsonNode newProps) {
-        String[] segments = pointer.split("/");
-        return pointerChanged(oldProps, newProps, segments, 0);
+    public static boolean createOnlyPointerChanged(String resourceType, String pointer, JsonNode oldProps,
+                                                   JsonNode newProps) {
+        return pointerChanged(comparable(resourceType, oldProps), comparable(resourceType, newProps),
+                pointer.split("/"), 0);
     }
 
-    /** The subtrees of the properties that sit under one create-only pointer. */
-    public static List<JsonNode> subtreesAt(String pointer, JsonNode props) {
+    /** The subtrees of the properties that sit under one create-only pointer of the type. */
+    public static List<JsonNode> subtreesAt(String resourceType, String pointer, JsonNode props) {
         List<JsonNode> out = new ArrayList<>();
-        collect(props, pointer.split("/"), 0, out);
+        collect(comparable(resourceType, props), pointer.split("/"), 0, out);
         return out;
     }
 
@@ -141,9 +174,10 @@ public final class CfnCreateOnlyProperties {
     /** As above, only the pointers at and under {@code property}; null means every property. */
     public static List<JsonNode> createOnlySubtrees(String resourceType, JsonNode props, String property) {
         List<JsonNode> out = new ArrayList<>();
+        JsonNode compared = comparable(resourceType, props);
         for (String pointer : replacementPointers(resourceType)) {
             if (isUnder(pointer, property)) {
-                collect(props, pointer.split("/"), 0, out);
+                collect(compared, pointer.split("/"), 0, out);
             }
         }
         return out;
@@ -190,20 +224,20 @@ public final class CfnCreateOnlyProperties {
 
     private static boolean pointerChanged(JsonNode oldNode, JsonNode newNode, String[] segments, int index) {
         if (index == segments.length) {
-            return oldNode == null ? newNode != null : !oldNode.equals(newNode);
+            return !sameValue(oldNode, newNode);
         }
         if (oldNode == null && newNode == null) {
             return false;
         }
         if (index > 0 && (isIntrinsic(oldNode) || isIntrinsic(newNode))) {
             // A Ref or Fn:: node stands for a value this walk cannot see into, so compare it whole.
-            return oldNode == null ? newNode != null : !oldNode.equals(newNode);
+            return !sameValue(oldNode, newNode);
         }
         if ("*".equals(segments[index])) {
             int size = Math.max(oldNode != null && oldNode.isArray() ? oldNode.size() : 0,
                     newNode != null && newNode.isArray() ? newNode.size() : 0);
             if (size == 0 && (oldNode != null && !oldNode.isArray() || newNode != null && !newNode.isArray())) {
-                return oldNode == null ? newNode != null : !oldNode.equals(newNode);
+                return !sameValue(oldNode, newNode);
             }
             for (int i = 0; i < size; i++) {
                 JsonNode o = oldNode != null && oldNode.isArray() ? oldNode.get(i) : null;
@@ -217,6 +251,20 @@ public final class CfnCreateOnlyProperties {
         JsonNode o = oldNode != null && oldNode.isObject() ? oldNode.get(segments[index]) : null;
         JsonNode n = newNode != null && newNode.isObject() ? newNode.get(segments[index]) : null;
         return pointerChanged(o, n, segments, index + 1);
+    }
+
+    /**
+     * Whether both are one value whatever type the schema declares: they are equal, or one is a number or a boolean
+     * and the other its text, which is what a parameter gives.
+     */
+    private static boolean sameValue(JsonNode before, JsonNode now) {
+        return Objects.equals(before, now)
+                || before != null && now != null && (isTextOf(before, now) || isTextOf(now, before));
+    }
+
+    private static boolean isTextOf(JsonNode text, JsonNode value) {
+        return text.isString() && (value.isNumber() || value.isBoolean())
+                && text.asString().equals(value.asString());
     }
 
     private static void collect(JsonNode node, String[] segments, int index, List<JsonNode> out) {

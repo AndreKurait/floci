@@ -14,12 +14,15 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.time.Duration;
+import java.util.List;
 
 import static io.floci.aws.services.cloudcontrol.CloudControlRequests.JSON;
 import static io.floci.aws.services.cloudcontrol.CloudControlRequests.cloudControl;
@@ -30,6 +33,7 @@ import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -85,13 +89,36 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
     }
 
+    /** Of a type whose handler is asked for as it makes the resource, which is when that gets its name. */
+    @Test
+    void aCreateThatGivesNoNameNeedsItsCallAllowedUnderTheGeneratedOne() {
+        String user = uniqueName("cc-user");
+        String key = EnforcementFixtures.createUser(cleanup, port(), auth(ACCOUNT, "iam"), user).accessKeyId();
+        String caller = auth(key, "cloudcontrol");
+        String applications = "arn:aws:codedeploy:us-east-1:" + ACCOUNT + ":application:";
+        ObjectNode unnamed = MAPPER.createObjectNode().put("ComputePlatform", "Server");
+        putPolicy(user, policyOf(CLOUD_CONTROL + ","
+                + statement("Allow", "codedeploy:CreateApplication", applications + "other-*")));
+
+        JsonNode denied = create("AWS::CodeDeploy::Application", unnamed, null, caller);
+
+        assertEquals("FAILED", denied.path("OperationStatus").asString(), denied::toString);
+        assertEquals("AccessDenied", denied.path("ErrorCode").asString(), denied::toString);
+        assertTrue(denied.path("StatusMessage").asString().contains("is not authorized to perform:"
+                + " codedeploy:CreateApplication on resource: " + applications + "cloudcontrol-"), denied::toString);
+        putPolicy(user, policyOf(CLOUD_CONTROL + ","
+                + statement("Allow", "codedeploy:CreateApplication", applications + "cloudcontrol-*")));
+        JsonNode created = create("AWS::CodeDeploy::Application", unnamed, null, caller);
+        assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
+    }
+
     @Test
     void aConditionOnTheTagsOfACreateReadsThoseOfTheDesiredState() {
         String user = uniqueName("cc-user");
         String key = EnforcementFixtures.createUser(cleanup, port(), auth(ACCOUNT, "iam"), user).accessKeyId();
         String caller = auth(key, "cloudcontrol");
         String tagged = """
-                {"Effect":"Allow","Action":"sqs:CreateQueue","Resource":"*",
+                {"Effect":"Allow","Action":["sqs:CreateQueue","sqs:TagQueue"],"Resource":"*",
                  "Condition":{"StringEquals":{"aws:RequestTag/team":"a"}}}""";
         putPolicy(user, policyOf(CLOUD_CONTROL + "," + tagged));
         String role = role(cloudFormationTrust(), tagged);
@@ -101,6 +128,26 @@ class CloudControlHandlerAuthorizationIntegrationTest {
             assertEquals("FAILED", create("AWS::SQS::Queue", taggedQueue("b"), as, authorization)
                     .path("OperationStatus").asString());
             JsonNode created = create("AWS::SQS::Queue", taggedQueue("a"), as, authorization);
+            assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
+        }
+    }
+
+    /** RDS reads them as its own key too, and a policy denying a tag under it refuses the create. */
+    @Test
+    void aConditionOnTheServicesOwnKeyReadsTheTagsOfTheDesiredState() {
+        String user = uniqueName("cc-user");
+        String key = EnforcementFixtures.createUser(cleanup, port(), auth(ACCOUNT, "iam"), user).accessKeyId();
+        String statements = statement("Allow", "rds:*", "*") + """
+                ,{"Effect":"Deny","Action":["rds:CreateDBParameterGroup","rds:AddTagsToResource"],"Resource":"*",
+                 "Condition":{"StringNotEquals":{"rds:req-tag/team":"a"}}}""";
+        putPolicy(user, policyOf(CLOUD_CONTROL + "," + statements));
+        String role = role(cloudFormationTrust(), statements);
+
+        for (String as : new String[]{null, role}) {
+            String authorization = as == null ? auth(key, "cloudcontrol") : ROOT;
+            JsonNode denied = create("AWS::RDS::DBParameterGroup", taggedParameterGroup("b"), as, authorization);
+            assertEquals("AccessDenied", denied.path("ErrorCode").asString(), denied::toString);
+            JsonNode created = create("AWS::RDS::DBParameterGroup", taggedParameterGroup("a"), as, authorization);
             assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
         }
     }
@@ -125,6 +172,33 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         }
     }
 
+    /** The create of a bucket names the Region it is made in, except in us-east-1. */
+    @Test
+    void aConditionOnTheRegionOfABucketReadsThatOfTheRequest() {
+        String user = uniqueName("cc-user");
+        String key = EnforcementFixtures.createUser(cleanup, port(), auth(ACCOUNT, "iam"), user).accessKeyId();
+        String statements = """
+                {"Effect":"Allow","Action":"s3:CreateBucket","Resource":"*",
+                 "Condition":{"StringEquals":{"s3:LocationConstraint":"eu-west-1"}}}""";
+        putPolicy(user, policyOf(CLOUD_CONTROL + "," + statements));
+        String role = role(cloudFormationTrust(), statements);
+
+        for (String as : new String[]{null, role}) {
+            String authorization = as == null ? auth(key, "cloudcontrol") : ROOT;
+            ObjectNode bucket = properties("BucketName", uniqueName("cc-bucket"));
+            JsonNode denied = create("AWS::S3::Bucket", bucket, as, authorization);
+            assertEquals("AccessDenied", denied.path("ErrorCode").asString(), denied::toString);
+            cleanup.register(() -> cloudControl("DeleteResource", request("AWS::S3::Bucket", null)
+                    .put("Identifier", bucket.path("BucketName").asString()), inIreland(ROOT)));
+            JsonNode created = create("AWS::S3::Bucket", bucket, as, inIreland(authorization));
+            assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
+        }
+    }
+
+    private static String inIreland(String authorization) {
+        return authorization.replace("us-east-1", "eu-west-1");
+    }
+
     @Test
     void aRoleTheCallerMayNotPassIsRefused() {
         String user = uniqueName("cc-user");
@@ -139,7 +213,7 @@ class CloudControlHandlerAuthorizationIntegrationTest {
                     auth(key, "cloudcontrol"))
                     .statusCode(400)
                     .body("__type", equalTo("AccessDeniedException"))
-                    .body("message", containsString("is not authorized to perform: iam:PassRole on resource: " + role));
+                    .body("Message", containsString("is not authorized to perform: iam:PassRole on resource: " + role));
         }
     }
 
@@ -193,6 +267,33 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         assertEquals("SUCCESS", delete("AWS::SSM::Parameter", name, null, ROOT).path("OperationStatus").asString());
     }
 
+    /** AWS reads the resource first, and the answer and the patch's own tests tell what was read. */
+    @Test
+    void anUpdateNeedsTheReadHandlersCallTooBeforeItTellsOrChangesAnything() {
+        String group = uniqueName("cc-group");
+        create("AWS::Logs::LogGroup", properties("LogGroupName", group).put("RetentionInDays", 7), null, ROOT);
+        String retention = statement("Allow", "logs:PutRetentionPolicy", "*");
+        String writer = role(cloudFormationTrust(), retention);
+        String change = "[{\"op\":\"replace\",\"path\":\"/RetentionInDays\",\"value\":14}]";
+
+        for (String patch : List.of("[]", "[{\"op\":\"test\",\"path\":\"/RetentionInDays\",\"value\":1}]", change)) {
+            cloudControl("UpdateResource", request("AWS::Logs::LogGroup", writer).put("Identifier", group)
+                    .put("PatchDocument", patch), ROOT).statusCode(403)
+                    .body("__type", equalTo("AccessDeniedException"))
+                    .body(containsString("DescribeLogGroups"))
+                    .body(not(containsString("RetentionInDays")))
+                    .body(not(containsString("mismatch")));
+        }
+        JsonNode kept = MAPPER.readTree(cloudControl("GetResource", request("AWS::Logs::LogGroup", null)
+                .put("Identifier", group), ROOT).statusCode(200).extract().asString());
+        assertEquals(7, MAPPER.readTree(kept.at("/ResourceDescription/Properties").asString()).path("RetentionInDays")
+                .asInt(), kept::toString);
+
+        String reader = role(cloudFormationTrust(), retention + "," + statement("Allow", "logs:DescribeLogGroups", "*"));
+        JsonNode updated = update("AWS::Logs::LogGroup", group, reader, change);
+        assertEquals("SUCCESS", updated.path("OperationStatus").asString(), updated::toString);
+    }
+
     @Test
     void anUpdateNeedsItsHandlersCallAllowedToTheRole() {
         String name = uniqueName("cc-param");
@@ -225,7 +326,7 @@ class CloudControlHandlerAuthorizationIntegrationTest {
             cloudControl(operation, named.deepCopy().put("DesiredState", "{}").put("PatchDocument", "[]"), ROOT)
                     .statusCode(403)
                     .body("__type", equalTo("AccessDeniedException"))
-                    .body("message", equalTo(message));
+                    .body("Message", equalTo(message));
         }
     }
 
@@ -240,7 +341,7 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         cloudControl("GetResource", request("AWS::Logs::LogGroup", withoutDescribe).put("Identifier", group), ROOT)
                 .statusCode(403)
                 .body("__type", equalTo("AccessDeniedException"))
-                .body("message", matchesPattern("AWS::Logs::LogGroup Handler returned status FAILED: Access denied for "
+                .body("Message", matchesPattern("AWS::Logs::LogGroup Handler returned status FAILED: Access denied for "
                         + "operation 'logs:DescribeLogGroups'\\. \\(HandlerErrorCode: AccessDenied, RequestToken: "
                         + UUID_PATTERN + "\\)"));
         cloudControl("GetResource", request("AWS::Logs::LogGroup", withDescribe).put("Identifier", group), ROOT)
@@ -256,7 +357,7 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         cloudControl("ListResources", request("AWS::Logs::LogGroup", withoutDescribe), ROOT)
                 .statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
-                .body("message", matchesPattern("AWS::Logs::LogGroup Handler returned status FAILED: User: "
+                .body("Message", matchesPattern("AWS::Logs::LogGroup Handler returned status FAILED: User: "
                         + "arn:aws:sts::" + ACCOUNT + ":assumed-role/" + roleName + "/\\S+ is not authorized to "
                         + "perform: logs:DescribeLogGroups .+ \\(Service: CloudWatchLogs, Status Code: 400, "
                         + "Request ID: " + UUID_PATTERN + "\\) \\(SDK Attempt Count: 1\\) \\(HandlerErrorCode: "
@@ -267,13 +368,15 @@ class CloudControlHandlerAuthorizationIntegrationTest {
                 .body("__type", equalTo("UnsupportedActionException"));
     }
 
-    @Test
-    void aDeleteIsCheckedOnTheResourceItsCreateNamed() {
+    /** The ID AppConfig gives an environment is its own, whatever the create's request has for it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"EnvironmentId\":\"other\"}"})
+    void aDeleteIsCheckedOnTheResourceItsCreateNamed(String given) {
         JsonNode application = create("AWS::AppConfig::Application", properties("Name", uniqueName("cc-app")), null,
                 ROOT);
         String applicationId = application.path("Identifier").asString();
         JsonNode environment = create("AWS::AppConfig::Environment",
-                properties("Name", "env").put("ApplicationId", applicationId), null, ROOT);
+                ((ObjectNode) MAPPER.readTree(given)).put("Name", "env").put("ApplicationId", applicationId), null, ROOT);
         String environmentId = environment.path("Identifier").asString();
         String arn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + applicationId;
         String onApplication = statement("Allow", "appconfig:DeleteEnvironment", arn) + ",";
@@ -286,6 +389,51 @@ class CloudControlHandlerAuthorizationIntegrationTest {
                 .path("OperationStatus").asString());
         JsonNode deleted = delete("AWS::AppConfig::Environment", environmentId, thisEnvironment, ROOT);
 
+        assertEquals("SUCCESS", deleted.path("OperationStatus").asString(), deleted::toString);
+    }
+
+    /** Mutual TLS that a domain name has set up needs its action when the domain name is deleted, as sent directly. */
+    @Test
+    void aDeleteNeedsTheActionsWhatIsDeletedCallsFor() {
+        String domain = uniqueName("cc-domain") + ".example.com";
+        ObjectNode properties = properties("DomainName", domain).put("RegionalCertificateArn",
+                "arn:aws:acm:us-east-1:" + ACCOUNT + ":certificate/cc");
+        properties.putObject("EndpointConfiguration").putArray("Types").add("REGIONAL");
+        properties.putObject("MutualTlsAuthentication").put("TruststoreUri", "s3://cc-truststore/truststore.pem");
+        JsonNode created = create("AWS::ApiGateway::DomainName", properties, null, ROOT);
+        assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
+        String arn = "arn:aws:apigateway:us-east-1::/domainnames/" + domain;
+        String deletes = statement("Allow", "apigateway:DELETE", arn);
+
+        JsonNode kept = delete("AWS::ApiGateway::DomainName", domain, role(cloudFormationTrust(), deletes), ROOT);
+        assertEquals("FAILED", kept.path("OperationStatus").asString(), kept::toString);
+
+        JsonNode deleted = delete("AWS::ApiGateway::DomainName", domain, role(cloudFormationTrust(), deletes + ","
+                + statement("Allow", "apigateway:RemoveCertificateFromDomain", arn)), ROOT);
+        assertEquals("SUCCESS", deleted.path("OperationStatus").asString(), deleted::toString);
+    }
+
+    /** Of a type whose handler's own calls AWS does not say, at least what its work cannot do without is asked. */
+    @Test
+    void aCreateAndADeleteNeedTheActionThatDoesThem() {
+        ObjectNode bucket = properties("TableBucketName", uniqueName("cc-tables"));
+        String none = role(cloudFormationTrust(), statement("Allow", "s3tables:GetTableBucket", "*"));
+        String creates = role(cloudFormationTrust(), statement("Allow", "s3tables:CreateTableBucket", "*"));
+
+        JsonNode denied = create("AWS::S3Tables::TableBucket", bucket, none, ROOT);
+        assertEquals("FAILED", denied.path("OperationStatus").asString(), denied::toString);
+        assertEquals("AccessDenied", denied.path("ErrorCode").asString());
+        assertTrue(denied.path("StatusMessage").asString().contains("s3tables:CreateTableBucket"), denied::toString);
+
+        JsonNode created = create("AWS::S3Tables::TableBucket", bucket, creates, ROOT);
+        assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
+        String arn = created.path("Identifier").asString();
+        JsonNode kept = delete("AWS::S3Tables::TableBucket", arn, creates, ROOT);
+        assertEquals("FAILED", kept.path("OperationStatus").asString(), kept::toString);
+        assertEquals("AccessDenied", kept.path("ErrorCode").asString());
+
+        JsonNode deleted = delete("AWS::S3Tables::TableBucket", arn,
+                role(cloudFormationTrust(), statement("Allow", "s3tables:DeleteTableBucket", arn)), ROOT);
         assertEquals("SUCCESS", deleted.path("OperationStatus").asString(), deleted::toString);
     }
 
@@ -325,6 +473,13 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         return alarm;
     }
 
+    private static ObjectNode taggedParameterGroup(String team) {
+        ObjectNode group = properties("DBParameterGroupName", uniqueName("cc-group")).put("Family", "mysql8.0")
+                .put("Description", "d");
+        group.putArray("Tags").addObject().put("Key", "team").put("Value", team);
+        return group;
+    }
+
     private static ObjectNode taggedQueue(String team) {
         ObjectNode queue = properties("QueueName", uniqueName("cc-queue"));
         queue.putArray("Tags").addObject().put("Key", "team").put("Value", team);
@@ -347,8 +502,12 @@ class CloudControlHandlerAuthorizationIntegrationTest {
 
     /** The terminal event of an update, made as {@code role}, that replaces the resource's {@code Value}. */
     private static JsonNode update(String type, String identifier, String role) {
+        return update(type, identifier, role, "[{\"op\":\"replace\",\"path\":\"/Value\",\"value\":\"w\"}]");
+    }
+
+    private static JsonNode update(String type, String identifier, String role, String patch) {
         JsonNode accepted = event(cloudControl("UpdateResource", request(type, role).put("Identifier", identifier)
-                .put("PatchDocument", "[{\"op\":\"replace\",\"path\":\"/Value\",\"value\":\"w\"}]"), ROOT));
+                .put("PatchDocument", patch), ROOT));
         assertEquals("IN_PROGRESS", accepted.path("OperationStatus").asString(), accepted::toString);
         return CloudControlWaits.awaitCreateProgress(accepted.path("RequestToken").asString(), JSON, ROOT, TIMEOUT);
     }

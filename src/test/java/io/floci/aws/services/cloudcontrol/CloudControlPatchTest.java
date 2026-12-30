@@ -134,6 +134,26 @@ class CloudControlPatchTest {
                 [{"op":"add","path":"/Description","value":"d"}]""").path("Description").asString());
     }
 
+    /** Nor does a structure that holds one show it, whether it is compared or copied. */
+    @Test
+    void anOperationThatReadsAWriteOnlyPropertyFindsNone() {
+        String user = "{\"UserName\":\"u\",\"Path\":\"/\",\"LoginProfile\":{\"Password\":\"secret\"}}";
+        assertRefused("ValidationException",
+                "[TEST Operation] noSuchPath in source, path provided : //LoginProfile/Password", "AWS::IAM::User",
+                user, """
+                [{"op":"test","path":"/LoginProfile/Password","value":"secret"}]""");
+        assertRefused("ValidationException", "[TEST Operation] value mismatch", "AWS::IAM::User", user, """
+                [{"op":"test","path":"/LoginProfile","value":{"Password":"secret"}}]""");
+        assertRefused("ValidationException",
+                "Model validation failed (#/Path: expected type: String, found: Null)", "AWS::IAM::User", user, """
+                [{"op":"copy","from":"/LoginProfile/Password","path":"/Path"}]""");
+
+        ObjectNode patched = patched("AWS::IAM::User", user, user, """
+                [{"op":"test","path":"/LoginProfile","value":{}},{"op":"replace","path":"/Path","value":"/a/"}]""");
+
+        assertEquals("secret", patched.at("/LoginProfile/Password").asString());
+    }
+
     @Test
     void aReadOnlyValueIsRefusedInsideAWholeReplacementAndMayBeLeftOut() {
         String parameter = "{\"Name\":\"p\",\"Type\":\"String\",\"Value\":\"v\"}";

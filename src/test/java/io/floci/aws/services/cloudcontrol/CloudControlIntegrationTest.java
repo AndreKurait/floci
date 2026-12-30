@@ -6,6 +6,7 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CloudControlWaits;
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.SamlMetadata;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.parsing.Parser;
@@ -17,6 +18,8 @@ import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
 import software.amazon.awssdk.services.iam.model.Role;
+import software.amazon.awssdk.services.lambda.LambdaClient;
+import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -165,6 +168,22 @@ class CloudControlIntegrationTest {
         assertThat(progress.path("StatusMessage").asString(), containsString("log group does not exist"));
     }
 
+    /** CreateCustomerGateway answers a request like an earlier one with that gateway, which this one did not make. */
+    @Test
+    void aCreateThatEc2AnswersWithAStandingGatewayFails() {
+        String contentType = "application/x-amz-json-1.0";
+        String desiredState = MAPPER.createObjectNode().put("Type", "ipsec.1").put("IpAddress", "198.51.100.61")
+                .put("DeviceName", "cloudcontrol-standing").toString();
+        String made = awaitIdentifier(startCreate("AWS::EC2::CustomerGateway", desiredState, contentType,
+                ACCOUNT_A_AUTH), contentType, ACCOUNT_A_AUTH);
+
+        JsonNode progress = CloudControlWaits.awaitCreateProgress(startCreate("AWS::EC2::CustomerGateway",
+                desiredState, contentType, ACCOUNT_A_AUTH), contentType, ACCOUNT_A_AUTH, CREATE_TIMEOUT);
+
+        assertEquals("FAILED", progress.path("OperationStatus").asString(), progress::toString);
+        assertThat(progress.path("StatusMessage").asString(), containsString("'" + made + "' already exists"));
+    }
+
     @Test
     void failedInlinePolicyCreateCanDeleteItsSuccessfulAttachment() {
         String role = "cc-partial-" + UUID.randomUUID();
@@ -232,6 +251,33 @@ class CloudControlIntegrationTest {
         deleteThroughCloudControl(ct, ACCOUNT_B_AUTH, vpcB, "SUCCESS");
     }
 
+    /** Each is identified by its ARN, which names its account; a direct delete finds it in the caller's account only. */
+    @Test
+    void deletingByArnLeavesWhatAnotherAccountOwns() {
+        String ct = "application/x-amz-json-1.0";
+        try (IamClient iam = AwsTestClients.create(IamClient.builder(), "111111111111", Region.US_EAST_1);
+             LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), "111111111111", Region.US_EAST_1)) {
+            String provider = iam.createSAMLProvider(r -> r.name("cloudcontrol-idp")
+                    .samlMetadataDocument(SamlMetadata.forEntity("https://idp.example.com"))).samlProviderArn();
+            String config = lambda.createCodeSigningConfig(r -> r.allowedPublishers(p -> p.signingProfileVersionArns(
+                    "arn:aws:signer:us-east-1:111111111111:/signing-profiles/cloudcontrol/abcdefghij")))
+                    .codeSigningConfig().codeSigningConfigArn();
+
+            deleteThroughCloudControl(ct, ACCOUNT_B_AUTH, "AWS::IAM::SAMLProvider", provider, "FAILED");
+            deleteThroughCloudControl(ct, ACCOUNT_B_AUTH, "AWS::Lambda::CodeSigningConfig", config, "FAILED");
+
+            assertNotNull(iam.getSAMLProvider(r -> r.samlProviderArn(provider)).samlMetadataDocument());
+            assertNotNull(lambda.getCodeSigningConfig(r -> r.codeSigningConfigArn(config)).codeSigningConfig());
+
+            deleteThroughCloudControl(ct, ACCOUNT_A_AUTH, "AWS::IAM::SAMLProvider", provider, "SUCCESS");
+            deleteThroughCloudControl(ct, ACCOUNT_A_AUTH, "AWS::Lambda::CodeSigningConfig", config, "SUCCESS");
+
+            assertTrue(iam.listSAMLProviders().samlProviderList().stream().noneMatch(p -> provider.equals(p.arn())));
+            assertThrows(ResourceNotFoundException.class,
+                    () -> lambda.getCodeSigningConfig(r -> r.codeSigningConfigArn(config)));
+        }
+    }
+
     @Test
     void malformedRequestsReportInvalidRequestException() {
         // InvalidRequestException is the code Cloud Control declares, so an SDK can map it onto a
@@ -288,7 +334,7 @@ class CloudControlIntegrationTest {
     void requestTrackingAnswersWhatItCannotTakeAsAwsDoes() {
         trackRequest("CancelResourceRequest", "{\"RequestToken\":\"edge-token+with/slash=\"}", ACCOUNT_A_AUTH)
                 .statusCode(400).body("__type", containsString("RequestTokenNotFoundException"))
-                .body("message", equalTo("Request with token edge-token+with/slash= was not found"));
+                .body("Message", equalTo("Request with token edge-token+with/slash= was not found"));
         trackRequest("CancelResourceRequest", "{\"RequestToken\":\"\"}", ACCOUNT_A_AUTH).statusCode(400)
                 .body("message", equalTo("2 validation errors detected: Value '' at 'requestToken' failed to satisfy "
                         + "constraint: Member must satisfy regular expression pattern: [-A-Za-z0-9+/=]+; Value '' at "

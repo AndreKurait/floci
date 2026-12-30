@@ -3,13 +3,16 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsProtocolClaimFilter;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.ProtocolClaim;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.WireProtocol;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -58,6 +61,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
@@ -76,6 +80,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -104,6 +109,25 @@ class ResourceArnBuilderTest {
 
     @ParameterizedTest
     @CsvSource({"aws,us-east-1", "aws-us-gov,us-gov-west-1", "aws-cn,cn-north-1"})
+    void missingRoleLookupKeepsItsNameAccountAndPartition(String partition, String region) {
+        setFormBody("Action=GetRole&RoleName=bootstrap-role&Path=%2Funrelated%2F");
+        assertEquals(List.of("arn:" + partition + ":iam::" + ACCOUNT + ":role/bootstrap-role"),
+                builder.buildResources("iam", "iam:GetRole", ctx, region, ACCOUNT, partition));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"aws,us-east-1", "aws-us-gov,us-gov-west-1", "aws-cn,cn-north-1"})
+    void iotJobDeletionUsesTheDecodedJobAndRequestScope(String partition, String region) {
+        when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost/jobs/owned%5Fjob"));
+        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
+        parameters.putSingle("jobId", "owned_job");
+        when(uriInfo.getPathParameters()).thenReturn(parameters);
+        assertEquals(List.of("arn:" + partition + ":iot:" + region + ":" + ACCOUNT + ":job/owned_job"),
+                builder.buildResources("iot", "iot:DeleteJob", ctx, region, ACCOUNT, partition));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"aws,us-east-1", "aws-us-gov,us-gov-west-1", "aws-cn,cn-north-1"})
     void delegationSetResourcesAreGlobalAndUseTheDecodedId(String partition, String region) {
         for (String id : List.of("N1", "%2Fdelegationset%2FN1")) {
             when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost/2013-04-01/delegationset/" + id));
@@ -117,9 +141,24 @@ class ResourceArnBuilderTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"iotjobsdata,true", "sqs,false", "lambda,false"})
+    void commandExecutionResourcesRequireTheServingNamespace(String scope, boolean servesOperation) {
+        when(ctx.getMethod()).thenReturn("POST");
+        request("/command-executions");
+        for (String region : List.of("us-east-1", "cn-north-1", "us-gov-west-1")) {
+            String partition = AwsRegions.partitionFor(region);
+            String command = "arn:" + partition + ":iot:" + region + ":" + ACCOUNT + ":command/cmd";
+            String thing = "arn:" + partition + ":iot:" + region + ":" + ACCOUNT + ":thing/device";
+            setJsonBody("{\"commandArn\":\"" + command + "\",\"targetArn\":\"" + thing + "\"}");
+            assertEquals(servesOperation ? List.of(command, thing) : List.of("*"),
+                    builder.buildResources(scope, "iot:StartCommandExecution", ctx, region, ACCOUNT, partition));
+        }
+    }
+
     @BeforeEach
     void setUp() {
-        builder = new ResourceArnBuilder(JacksonConfig.jsonMapper());
+        builder = new ResourceArnBuilder();
         ctx = mock(ContainerRequestContext.class);
         uriInfo = mock(UriInfo.class);
         queryParams = new MultivaluedHashMap<>();
@@ -134,6 +173,51 @@ class ResourceArnBuilderTest {
             contextProperties.put(inv.getArgument(0), inv.getArgument(1));
             return null;
         }).when(ctx).setProperty(any(), any());
+    }
+
+    @Test
+    void provisionedCapacityExtensionUsesTheNamedResourceForActionAndOperation() {
+        String arn = "arn:aws:elasticloadbalancing:us-east-1:000000000000:"
+                + "loadbalancer/app/allowed/0123456789abcdef";
+        for (String selector : List.of("Action", "Operation")) {
+            setFormBody(selector + "=DescribeProvisionedCapacity&LoadBalancerArn=" + arn);
+            assertEquals(List.of(arn), builder.buildResources("elasticloadbalancing",
+                    "elasticloadbalancing:DescribeProvisionedCapacity", ctx, "us-east-1", ACCOUNT, "aws"));
+        }
+    }
+
+    @Test
+    void provisionedCapacityExtensionDoesNotChangeOtherElbResourceTargets() {
+        setFormBody("Action=DescribeCapacityReservation&LoadBalancerArn=not-a-resource");
+        assertEquals(List.of("*"), builder.buildResources("elasticloadbalancing",
+                "elasticloadbalancing:DescribeCapacityReservation", ctx, "us-east-1", ACCOUNT, "aws"));
+        setFormBody("Action=DescribeProvisionedCapacity");
+        assertEquals(List.of("*"), builder.buildResources("elasticloadbalancing",
+                "elasticloadbalancing:DescribeProvisionedCapacity", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    @Test
+    void ordinaryElbOperationsRetainModeledResourceTargets() {
+        String arn = "arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/allowed/0123456789abcdef";
+        setFormBody("Action=DeleteTargetGroup&TargetGroupArn=" + arn);
+        assertEquals(List.of(arn), builder.buildResources("elasticloadbalancing",
+                "elasticloadbalancing:DeleteTargetGroup", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    @Test
+    void dispatchedElbOperationOverridesExtensionSelectorInBody() {
+        String arn = "arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/allowed/0123456789abcdef";
+        setFormBody("Action=DescribeProvisionedCapacity&LoadBalancerArn=wrong-resource&TargetGroupArn=" + arn);
+        assertEquals(List.of(arn), builder.buildResources("elasticloadbalancing",
+                "elasticloadbalancing:DeleteTargetGroup", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    @Test
+    void dispatchedExtensionRetainsItsNamedLoadBalancer() {
+        String arn = "arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/app/allowed/0123456789abcdef";
+        setFormBody("Action=DeleteTargetGroup&LoadBalancerArn=" + arn);
+        assertEquals(List.of(arn), builder.buildResources("elasticloadbalancing",
+                "elasticloadbalancing:DescribeProvisionedCapacity", ctx, "us-east-1", ACCOUNT, "aws"));
     }
 
     /** Query-protocol services carry their parameters in a form body, as IAM does, posted to the root path. */
@@ -154,7 +238,7 @@ class ResourceArnBuilderTest {
 
     @ParameterizedTest
     @CsvSource({"aws,us-east-1", "aws-us-gov,us-gov-west-1", "aws-cn,cn-north-1"})
-    void rdsGroupLifecycleUsesTheNamedGroupAndUnfilteredListsRemainWildcard(String partition, String region) {
+    void rdsGroupLifecycleUsesTheNamedGroupAndUnfilteredListsEveryOne(String partition, String region) {
         String prefix = "arn:" + partition + ":rds:" + region + ":" + ACCOUNT + ":";
         for (String[] group : List.of(new String[]{"DBParameterGroup", "pg"},
                 new String[]{"DBClusterParameterGroup", "cluster-pg"}, new String[]{"DBSubnetGroup", "subgrp"})) {
@@ -165,8 +249,8 @@ class ResourceArnBuilderTest {
                         builder.buildResources("rds", "rds:" + action, ctx, region, ACCOUNT, partition), action);
             }
             setFormBody("");
-            assertEquals(List.of("*"), builder.buildResources("rds", "rds:Describe" + group[0] + "s",
-                    ctx, region, ACCOUNT, partition));
+            assertEquals(List.of(prefix + group[1] + ":*"), builder.buildResources("rds",
+                    "rds:Describe" + group[0] + "s", ctx, region, ACCOUNT, partition));
         }
         for (String action : List.of("AddTagsToResource", "RemoveTagsFromResource", "ListTagsForResource")) {
             setFormBody("ResourceName=" + prefix + "pg:owned");
@@ -450,37 +534,38 @@ class ResourceArnBuilderTest {
     }
 
     /**
-     * {@code SimulatePrincipalPolicy} is checked on each user, role or group its request names by ARN, as the table
-     * reads every member holding an ARN of a type the action acts on: its {@code PolicySourceArn}, and a
-     * {@code CallerArn} or {@code ResourceArns} entry naming one too. A resource of another service there names nothing
-     * of IAM's, so a simulation of S3 objects is checked on its source principal alone.
+     * {@code SimulatePrincipalPolicy} is checked on the principal whose policies it reads, its {@code PolicySourceArn},
+     * and on a {@code CallerArn}. The {@code ResourceArns} it evaluates and the policies it leaves out are no resources
+     * of the request: "to give a user named Bob permission to simulate a policy assigned to a user named Alice, give
+     * Bob access to the resource arn:aws:iam::777788889999:user/alice" (IAM User Guide, "Permissions for using the
+     * policy simulator").
      */
     @Test
-    void iamChecksASimulationOnEachPrincipalItsRequestNames() {
+    void iamChecksASimulationOnThePrincipalsItReadsAndNotOnWhatItEvaluates() {
         String alice = "arn:aws:iam::000000000000:user/alice";
         String bob = "arn:aws:iam::000000000000:user/bob";
-        setFormBody("Action=SimulatePrincipalPolicy&ActionNames.member.1=s3%3AGetObject"
-                + "&PolicySourceArn=" + URLEncoder.encode(alice, StandardCharsets.UTF_8)
-                + "&ResourceArns.member.1=" + URLEncoder.encode(bob, StandardCharsets.UTF_8)
-                + "&ResourceArns.member.2=arn%3Aaws%3As3%3A%3A%3Abucket%2Fkey");
-        assertEquals(List.of(alice, bob), iamResources(builder, "us-east-1", ACCOUNT));
-        setFormBody("Action=SimulatePrincipalPolicy&ActionNames.member.1=s3%3AGetObject"
-                + "&PolicySourceArn=" + URLEncoder.encode(alice, StandardCharsets.UTF_8)
-                + "&ResourceArns.member.1=arn%3Aaws%3As3%3A%3A%3Abucket%2Fkey");
+        String simulation = "Action=SimulatePrincipalPolicy&ActionNames.member.1=iam%3AGetUser"
+                + "&PolicySourceArn=" + URLEncoder.encode(alice, StandardCharsets.UTF_8);
+        setFormBody(simulation + "&ResourceArns.member.1=" + URLEncoder.encode(bob, StandardCharsets.UTF_8)
+                + "&ResourceArns.member.2=arn%3Aaws%3As3%3A%3A%3Abucket%2Fkey"
+                + "&PolicyExclusionList.member.1.PolicyArn="
+                + URLEncoder.encode("arn:aws:iam::aws:policy/ReadOnlyAccess", StandardCharsets.UTF_8));
         assertEquals(List.of(alice), iamResources(builder, "us-east-1", ACCOUNT));
+        setFormBody(simulation + "&CallerArn=" + URLEncoder.encode(bob, StandardCharsets.UTF_8));
+        assertEquals(List.of(bob, alice), iamResources(builder, "us-east-1", ACCOUNT));
     }
 
     /**
      * A SAML provider's ARN is its bare name, which carries no path. An OIDC provider's is its URL without the scheme,
-     * which no source the table reads says of the request's {@code Url}, so that create names nothing and is checked
-     * on {@code *}.
+     * and the URL selector is resolved before the generated member templates are applied.
      */
     @Test
-    void iamNamesASamlProviderByItsNameAndAnOidcCreateByNothing() {
+    void iamNamesASamlProviderByItsNameAndAnOidcProviderByItsUrl() {
         assertEquals("arn:aws:iam::000000000000:saml-provider/corp",
                 resourceOf(builder, "Action=CreateSAMLProvider&Name=corp"));
-        assertEquals("*", resourceOf(builder, "Action=CreateOpenIDConnectProvider"
-                + "&Url=https%3A%2F%2Fexample.com%2Fapp"));
+        assertEquals("arn:aws:iam::000000000000:oidc-provider/example.com/app",
+                resourceOf(builder, "Action=CreateOpenIDConnectProvider"
+                        + "&Url=https%3A%2F%2Fexample.com%2Fapp"));
     }
 
     /**
@@ -509,11 +594,12 @@ class ResourceArnBuilderTest {
 
     /**
      * {@code CreateServiceLinkedRole} does not name the role it creates: AWS derives it from {@code AWSServiceName},
-     * which no source the table reads says, so the create is checked on a role with its path and name open.
+     * so authorization resolves the same service path, role name and optional suffix as creation.
      */
     @Test
-    void iamChecksAServiceLinkedCreateOnAnyRole() {
-        assertEquals("arn:aws:iam::000000000000:role/*", resourceOf(builder, "Action=CreateServiceLinkedRole"
+    void iamChecksAServiceLinkedCreateOnTheDerivedRole() {
+        assertEquals("arn:aws:iam::000000000000:role/aws-service-role/autoscaling.amazonaws.com/"
+                        + "AWSServiceRoleForAutoScaling_fleet", resourceOf(builder, "Action=CreateServiceLinkedRole"
                 + "&AWSServiceName=autoscaling.amazonaws.com&CustomSuffix=fleet"));
     }
 
@@ -575,7 +661,7 @@ class ResourceArnBuilderTest {
      */
     @Test
     void iamFallsBackToTheWildcardWhenTheRequestNamesNoResource() {
-        for (String form : List.of("Action=ListUsers", "Action=GetAccountSummary",
+        for (String form : List.of("Action=GetAccountSummary",
                 "Action=CreateAccountAlias&AccountAlias=corp", "Action=GetUser",
                 "Action=ChangePassword", "Action=SimulateCustomPolicy")) {
             assertEquals("*", resourceOf(builder, form), form);
@@ -962,9 +1048,6 @@ class ResourceArnBuilderTest {
     /** ListServerCertificates names no certificate, nor does a delete leaving its name out: both are on {@code *}. */
     @Test
     void iamFallsBackToTheWildcardWhenNoCertificateIsNamed() {
-        setFormBody("Action=ListServerCertificates&PathPrefix=/team/");
-        assertEquals("*", iamResource(builder, "us-east-1", "000000000000"));
-
         setFormBody("Action=DeleteServerCertificate");
         assertEquals("*", iamResource(builder, "us-east-1", "000000000000"));
     }
@@ -1002,6 +1085,16 @@ class ResourceArnBuilderTest {
         request("/groups");
         setJsonBody("{\"Name\":\"pool\"}");
         assertEquals(List.of("*"), builder.buildResources("resource-groups", "resource-groups:CreateGroup", ctx,
+                "us-east-1", ACCOUNT, "aws"));
+        // A group's query is read on the group, as the group is. ListGroups acts on no resource type either, and a
+        // group its body names does not narrow what it is checked on.
+        setJsonBody("{\"Group\":\"pool\"}");
+        request("/get-group-query");
+        assertEquals(List.of("arn:aws:resource-groups:us-east-1:" + ACCOUNT + ":group/pool"), builder.buildResources(
+                "resource-groups", "resource-groups:GetGroupQuery", ctx, "us-east-1", ACCOUNT, "aws"));
+        request("/groups-list");
+        setJsonBody("{\"Group\":\"pool\"}");
+        assertEquals(List.of("*"), builder.buildResources("resource-groups", "resource-groups:ListGroups", ctx,
                 "us-east-1", ACCOUNT, "aws"));
     }
 
@@ -1055,9 +1148,13 @@ class ResourceArnBuilderTest {
                 builder.buildResources("logs", "logs:PutSubscriptionFilter", ctx, "us-east-1", ACCOUNT, "aws"));
     }
 
+    /** Logs takes a log group's plain name there too, which names the group its handler tags. */
     @Test
     void logTagTargetsAreTheArnTheRequestCarries() {
         for (String action : List.of("logs:TagResource", "logs:UntagResource", "logs:ListTagsForResource")) {
+            setJsonBody("{\"resourceArn\":\"/app/one\"}");
+            assertEquals(List.of("arn:aws-cn:logs:cn-north-1:" + ACCOUNT + ":log-group:/app/one"),
+                    builder.buildResources("logs", action, ctx, "cn-north-1", ACCOUNT, "aws-cn"));
             for (String region : List.of("us-east-1", "cn-north-1", "us-gov-west-1", "custom-region-1")) {
                 String partition = AwsRegions.partitionFor(region);
                 for (String resource : List.of("log-group:group", "destination:central")) {
@@ -1089,8 +1186,8 @@ class ResourceArnBuilderTest {
     @Test
     void deliveryActionsAreAuthorizedOnTheSourceDestinationOrDeliveryTheyName() {
         String prefix = "arn:aws:logs:us-east-1:" + ACCOUNT + ":";
-        // A delivery is the one CloudWatch Logs holds under its id; a deleted delivery source is checked on the
-        // delivery destinations its deliveries send to, the type the Service Reference gives DeleteDeliverySource.
+        // A delivery is the one CloudWatch Logs holds under its id. Deletion is scoped to its source, including
+        // an idle source whose deliveries have already been removed.
         CloudWatchLogsDeliveryService deliveries = mock(CloudWatchLogsDeliveryService.class);
         Delivery delivery = new Delivery();
         delivery.setArn(prefix + "delivery:AbCdEfGh12345678");
@@ -1106,11 +1203,10 @@ class ResourceArnBuilderTest {
                     builder.buildResources("logs", action, ctx, "us-east-1", ACCOUNT, "aws"));
         }
         setJsonBody("{\"name\":\"bus-source\"}");
-        assertEquals(List.of(prefix + "delivery-destination:bus-logs"),
+        assertEquals(List.of(prefix + "delivery-source:bus-source"),
                 builder.buildResources("logs", "logs:DeleteDeliverySource", ctx, "us-east-1", ACCOUNT, "aws"));
-        // A source with no deliveries reaches no destination, so the request names none of its resource type.
         setJsonBody("{\"name\":\"idle-source\"}");
-        assertEquals(List.of("*"),
+        assertEquals(List.of(prefix + "delivery-source:idle-source"),
                 builder.buildResources("logs", "logs:DeleteDeliverySource", ctx, "us-east-1", ACCOUNT, "aws"));
         for (String action : List.of("logs:PutDeliveryDestination", "logs:GetDeliveryDestination",
                 "logs:DeleteDeliveryDestination")) {
@@ -1204,7 +1300,6 @@ class ResourceArnBuilderTest {
                 "aws");
     }
 
-
     // ── DynamoDB ─────────────────────────────────────────────────────────────────
 
     @Test
@@ -1271,6 +1366,30 @@ class ResourceArnBuilderTest {
             List<String> checked = dynamoDb("GetItem");
             assertEquals(fullArn, checked.getFirst());
             assertTrue(checked.contains(DDB + "FgacTable"), checked.toString());
+        }
+    }
+
+    /**
+     * A request naming an index is checked on that index and not on its table, as the developer guide's policy that
+     * "allows queries on a secondary index" grants it, the table named by its name or its ARN.
+     */
+    @Test
+    void dynamoDbChecksARequestNamingAnIndexOnTheIndexAlone() {
+        String elsewhere = "arn:aws:dynamodb:us-east-1:111122223333:table/Music";
+        for (String operation : List.of("Query", "Scan", "SearchVectors", "DescribeContributorInsights",
+                "UpdateContributorInsights")) {
+            for (String table : List.of("Music", DDB + "Music")) {
+                setJsonBody("{\"TableName\":\"" + table + "\",\"IndexName\":\"byArtist\"}");
+                assertEquals(List.of(DDB + "Music/index/byArtist"), dynamoDb(operation), operation);
+            }
+            setJsonBody("{\"TableName\":\"" + elsewhere + "\",\"IndexName\":\"byArtist\"}");
+            assertEquals(elsewhere + "/index/byArtist", dynamoDb(operation).getFirst(), operation);
+        }
+        for (String operation : List.of("Query", "Scan", "DescribeContributorInsights", "UpdateContributorInsights")) {
+            for (String body : List.of("{\"TableName\":\"Music\"}", "{\"TableName\":\"Music\",\"IndexName\":null}")) {
+                setJsonBody(body);
+                assertEquals(List.of(DDB + "Music"), dynamoDb(operation), operation);
+            }
         }
     }
 
@@ -1426,6 +1545,97 @@ class ResourceArnBuilderTest {
                 builder.buildResources("kinesis", "kinesis:TagResource", ctx, "us-east-1", ACCOUNT, "aws"));
     }
 
+    private static String shardIterator(String streamName) {
+        String raw = streamName + "|shardId-000000000000|TRIM_HORIZON||0|1700000000000";
+        return Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String shardsToken(String scope) {
+        return Base64Url.encode(scope + "|shardId-000000000000|1700000000000");
+    }
+
+    private List<String> kinesisResources(String operation, String body) {
+        setJsonBody(body);
+        return builder.buildResources("kinesis", operation, ctx, "us-east-1", ACCOUNT, "aws");
+    }
+
+    /** A request naming a stream by StreamName and by StreamARN is checked on each, which the service may act on either. */
+    @Test
+    void kinesisChecksARequestOnTheStreamItsNameAndOnTheOneItsArnNames() {
+        assertEquals(List.of("arn:aws:kinesis:us-east-1:000000000000:stream/order-events",
+                        "arn:aws:kinesis:us-east-1:000000000000:stream/billing"),
+                kinesisResources("kinesis:PutRecord", "{\"StreamARN\":\"arn:aws:kinesis:us-east-1:000000000000:stream/"
+                        + "order-events\",\"StreamName\":\"billing\"}"));
+    }
+
+    /** A GetRecords that sends only its iterator is checked on the stream the iterator reads. */
+    @Test
+    void kinesisChecksGetRecordsOnTheStreamItsIteratorReads() {
+        assertEquals(List.of("arn:aws:kinesis:us-east-1:000000000000:stream/order-events"),
+                kinesisResources("kinesis:GetRecords", "{\"ShardIterator\":\"" + shardIterator("order-events") + "\"}"));
+    }
+
+    /** A StreamARN sent with the iterator adds nothing when it names the stream the iterator reads. */
+    @Test
+    void kinesisChecksGetRecordsOnceWhenTheStreamArnNamesTheStreamOfItsIterator() {
+        String arn = "arn:aws:kinesis:us-east-1:000000000000:stream/order-events";
+        assertEquals(List.of(arn), kinesisResources("kinesis:GetRecords",
+                "{\"StreamARN\":\"" + arn + "\",\"ShardIterator\":\"" + shardIterator("order-events") + "\"}"));
+    }
+
+    /** A request naming another stream than its iterator reads is checked on both, so neither policy is skipped. */
+    @Test
+    void kinesisChecksGetRecordsOnTheStreamItsIteratorReadsAndOnTheOneItsStreamArnNames() {
+        String named = "arn:aws:kinesis:us-east-1:731000000181:stream/shared";
+        assertEquals(List.of("arn:aws:kinesis:us-east-1:000000000000:stream/order-events", named),
+                kinesisResources("kinesis:GetRecords",
+                        "{\"StreamARN\":\"" + named + "\",\"ShardIterator\":\"" + shardIterator("order-events") + "\"}"));
+    }
+
+    /** A StreamName sent with the iterator is checked as well, since a service that reads it would otherwise go unjudged. */
+    @Test
+    void kinesisChecksGetRecordsOnTheStreamNameItNamesBesidesItsIterator() {
+        assertEquals(List.of("arn:aws:kinesis:us-east-1:000000000000:stream/order-events",
+                        "arn:aws:kinesis:us-east-1:000000000000:stream/billing"),
+                kinesisResources("kinesis:GetRecords",
+                        "{\"StreamName\":\"billing\",\"ShardIterator\":\"" + shardIterator("order-events") + "\"}"));
+    }
+
+    /** An iterator that names no stream is left to the table, and the service refuses it as invalid. */
+    @Test
+    void kinesisLeavesAnIteratorThatNamesNoStreamToTheTable() {
+        String notAnIterator = Base64.getEncoder().encodeToString("only|three|parts".getBytes(StandardCharsets.UTF_8));
+        assertEquals(List.of("*"),
+                kinesisResources("kinesis:GetRecords", "{\"ShardIterator\":\"" + notAnIterator + "\"}"));
+        assertEquals(List.of("*"),
+                kinesisResources("kinesis:GetRecords", "{\"ShardIterator\":\"not base64 at all!\"}"));
+    }
+
+    /** A ListShards that pages on with only its token is checked on the stream the token belongs to. */
+    @Test
+    void kinesisChecksListShardsOnTheStreamItsNextTokenBelongsTo() {
+        assertEquals(List.of("arn:aws:kinesis:us-east-1:000000000000:stream/order-events"),
+                kinesisResources("kinesis:ListShards", "{\"NextToken\":\"" + shardsToken("order-events") + "\"}"));
+    }
+
+    /** A StreamARN naming another stream than the token belongs to is checked as well, and the service refuses it. */
+    @Test
+    void kinesisChecksListShardsOnTheStreamItsNextTokenBelongsToAndOnTheOneItsStreamArnNames() {
+        String named = "arn:aws:kinesis:us-east-1:731000000181:stream/shared";
+        assertEquals(List.of("arn:aws:kinesis:us-east-1:000000000000:stream/order-events", named),
+                kinesisResources("kinesis:ListShards",
+                        "{\"StreamARN\":\"" + named + "\",\"NextToken\":\"" + shardsToken("order-events") + "\"}"));
+    }
+
+    /** A ListShards without a token, or with one of ListStreams, is read from the table as before. */
+    @Test
+    void kinesisLeavesAListShardsWithoutAShardsTokenToTheTable() {
+        assertEquals(List.of("arn:aws:kinesis:us-east-1:000000000000:stream/order-events"),
+                kinesisResources("kinesis:ListShards", "{\"StreamName\":\"order-events\"}"));
+        assertEquals(List.of("arn:aws:kinesis:us-east-1:000000000000:stream/null"),
+                kinesisResources("kinesis:ListShards", "{\"NextToken\":\"" + shardsToken("ListStreams|us-east-1") + "\"}"));
+    }
+
     // ── Secrets Manager ──────────────────────────────────────────────────────────
 
     private static final String SECRET = "arn:aws:secretsmanager:us-east-1:000000000000:secret:";
@@ -1536,10 +1746,15 @@ class ResourceArnBuilderTest {
     private static final String KMS_ALIAS_ARN = "arn:aws:kms:us-east-1:000000000000:alias/app";
 
     /** A builder reading {@code kms} as KMS's stored ARNs answer from it, in the caller's account. */
+    @SuppressWarnings("unchecked")
     private static ResourceArnBuilder backedBy(KmsService kms) {
         RegionResolver regions = mock(RegionResolver.class);
         when(regions.getAccountId()).thenReturn(ACCOUNT);
-        return reading(new KmsStoredResourceArns(kms, regions));
+        Instance<KmsService> services = mock(Instance.class);
+        when(services.get()).thenReturn(kms);
+        Instance<StoredResourceArns> stored = mock(Instance.class);
+        when(stored.iterator()).thenAnswer(invocation -> List.of(new KmsStoredResourceArns(kms, regions)).iterator());
+        return new ResourceArnBuilder(null, services, stored, null);
     }
 
     /** The resources a KMS request is checked on, as the table reads {@code operation}. */
@@ -1561,10 +1776,36 @@ class ResourceArnBuilderTest {
         ObjectNode request = JacksonConfig.jsonMapper().createObjectNode().put("QueueUrl", url);
 
         assertEquals(List.of(new RequestChecks.Check("sqs:SendMessage", arn, Map.of())),
-                builder.requestChecks("sqs:SendMessageBatch", request, "aws", "us-east-1", ACCOUNT));
+                builder.requestChecks("sqs:SendMessageBatch", request, "aws", "us-east-1", ACCOUNT,
+                new PassedRoleLookups(null, List.of())));
         assertEquals(List.of(new RequestChecks.Check("sqs:SendMessage", everyQueue, Map.of())),
                 builder.requestChecks("sqs:SendMessageBatch", request.put("QueueUrl", url + "-gone"), "aws",
-                        "us-east-1", ACCOUNT));
+                        "us-east-1", ACCOUNT, new PassedRoleLookups(null, List.of())));
+    }
+
+    /** IAM forms these ARNs from a URL and a service principal, for a request made for a caller as for a direct one. */
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            CreateOpenIDConnectProvider, Url, https://idp.example.com/one, oidc-provider/idp.example.com/one
+            CreateServiceLinkedRole, AWSServiceName, autoscaling.amazonaws.com, \
+            role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling
+            """)
+    void aForwardedCreateIsCheckedOnTheResourceItCreates(String operation, String member, String value,
+                                                         String resource) {
+        ResourceArnBuilder builder = reading(stored("sqs", "queue", "none", "none"));
+        PassedRoleLookups roles = new PassedRoleLookups(null, List.of());
+        String arn = "arn:aws:iam::" + ACCOUNT + ":" + resource;
+        ObjectNode body = JacksonConfig.jsonMapper().createObjectNode().put(member, value);
+        MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
+        form.putSingle(member, value);
+
+        for (List<RequestChecks.Check> checks : List.of(
+                builder.requestChecks("iam:" + operation, body, "aws", "us-east-1", ACCOUNT, roles),
+                builder.requestChecks("iam:" + operation, SentRequest.form(form), "aws", "us-east-1", ACCOUNT, roles),
+                builder.requestChecksOfForm("iam:" + operation, form, "aws", "us-east-1", ACCOUNT, null, roles))) {
+            assertEquals(List.of("iam:" + operation + " " + arn),
+                    checks.stream().map(check -> check.action() + " " + check.resource()).toList());
+        }
     }
 
     @Test
@@ -1575,7 +1816,7 @@ class ResourceArnBuilderTest {
         @SuppressWarnings("unchecked")
         Instance<StoredResourceArns> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(invocation -> List.of(first, later).iterator());
-        ResourceArnBuilder backed = new ResourceArnBuilder(JacksonConfig.jsonMapper(), providers);
+        ResourceArnBuilder backed = new ResourceArnBuilder(providers);
         verify(providers, never()).iterator();
 
         String arn = "arn:aws:secretsmanager:us-east-1:" + ACCOUNT + ":secret:orders-";
@@ -1588,7 +1829,6 @@ class ResourceArnBuilderTest {
                 "us-east-1", "aws"));
 
         verify(providers).iterator();
-        verify(later, never()).namespace();
     }
 
     /** A builder reading the stored ARNs of a namespace, for every request of that namespace. */
@@ -1596,7 +1836,7 @@ class ResourceArnBuilderTest {
         @SuppressWarnings("unchecked")
         Instance<StoredResourceArns> instance = mock(Instance.class);
         when(instance.iterator()).thenAnswer(invocation -> List.of(stored).iterator());
-        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), instance);
+        return new ResourceArnBuilder(instance);
     }
 
     /** The finder of the stored ARNs of a namespace, answering one name of one type with one ARN. */
@@ -1643,7 +1883,10 @@ class ResourceArnBuilderTest {
         }
     }
 
-    /** A key KMS holds none of is checked on its id in the request's partition, as KMS mints a key there. */
+    /**
+     * A key KMS holds none of is checked on its id in the request's partition, as KMS mints a key there, and an alias
+     * it holds none of on the name in a key's place: KMS refuses both once the check is passed.
+     */
     @Test
     void aKmsKeyNoneHoldsIsCheckedOnItsIdInTheRequestsPartition() {
         KmsService kms = mock(KmsService.class);
@@ -1651,6 +1894,9 @@ class ResourceArnBuilderTest {
         setJsonBody("{\"KeyId\":\"" + KMS_KEY_ID + "\"}");
         assertEquals(List.of("arn:aws-cn:kms:cn-north-1:000000000000:key/" + KMS_KEY_ID),
                 backedBy(kms).buildResources("kms", "kms:Encrypt", ctx, "cn-north-1", ACCOUNT, "aws-cn"));
+        setJsonBody("{\"KeyId\":\"alias/gone\"}");
+        assertEquals(List.of("arn:aws:kms:us-east-1:" + ACCOUNT + ":key/alias/gone"),
+                kms(backedBy(kms), "Encrypt"));
     }
 
     /**
@@ -1662,7 +1908,8 @@ class ResourceArnBuilderTest {
         ResourceArnBuilder backed = backedBy(mock(KmsService.class));
         setJsonBody("{\"CustomKeyStoreId\":\"cks-1234567890abcdef0\"}");
         for (String operation : List.of("CreateKey", "GenerateRandom", "ListKeys", "ListAliases",
-                "ListRetirableGrants", "ConnectCustomKeyStore", "DescribeCustomKeyStores", "DeleteCustomKeyStore")) {
+                "ListRetirableGrants", "CreateCustomKeyStore", "DescribeCustomKeyStores", "UpdateCustomKeyStore",
+                "ConnectCustomKeyStore", "DisconnectCustomKeyStore", "DeleteCustomKeyStore")) {
             assertEquals(List.of("*"), kms(backed, operation), operation);
         }
     }
@@ -1686,8 +1933,10 @@ class ResourceArnBuilderTest {
         assertEquals(List.of(KMS_KEY_ARN), kms(backed, "Decrypt"));
         setJsonBody("{\"CiphertextBlob\":\"" + encoded + "\",\"KeyId\":\"alias/app\"}");
         assertEquals(List.of(KMS_OTHER_KEY_ARN), kms(backed, "Decrypt"));
-        setJsonBody("{\"CiphertextBlob\":\"not base64!\"}");
-        assertEquals(List.of("*"), kms(backed, "Decrypt"));
+        for (String none : List.of("\"not base64!\"", "629", "{\"KeyId\":\"alias/app\"}", "[\"" + encoded + "\"]")) {
+            setJsonBody("{\"CiphertextBlob\":" + none + "}");
+            assertEquals(List.of("*"), kms(backed, "Decrypt"), none);
+        }
     }
 
     /**
@@ -1708,6 +1957,10 @@ class ResourceArnBuilderTest {
         assertEquals(List.of(KMS_ALIAS_ARN, KMS_KEY_ARN, KMS_OTHER_KEY_ARN), kms(backed, "UpdateAlias"));
         setJsonBody("{\"AliasName\":\"alias/app\"}");
         assertEquals(List.of(KMS_ALIAS_ARN, KMS_OTHER_KEY_ARN), kms(backed, "DeleteAlias"));
+        setJsonBody("{\"AliasName\":\"app\",\"TargetKeyId\":\"" + KMS_KEY_ID + "\"}");
+        assertEquals(List.of(KMS_ALIAS_ARN, KMS_KEY_ARN), kms(backed, "CreateAlias"), "a name KMS refuses");
+        setJsonBody("{}");
+        assertEquals(List.of("*"), kms(backed, "DeleteAlias"));
     }
 
     /**
@@ -1778,8 +2031,8 @@ class ResourceArnBuilderTest {
 
     /**
      * The grant calls are checked on the key they name and on the key the grant their {@code GrantId} names is on,
-     * which closes naming one key while revoking another key's grant. A RetireGrant naming its grant by token alone
-     * names neither, as botocore's record of a grant holds no token: it is checked on {@code *}.
+     * which closes naming one key while revoking another key's grant. A stored grant token resolves its key
+     * through the service; a token no grant holds names no key and retains the table's {@code *} target.
      */
     @Test
     void theKmsGrantCallsAreCheckedOnTheirKeyAndTheKeyOfTheirGrant() {
@@ -1795,7 +2048,31 @@ class ResourceArnBuilderTest {
         assertEquals(List.of(KMS_OTHER_KEY_ARN, KMS_KEY_ARN), kms(backed, "RetireGrant"));
         setJsonBody("{\"KeyId\":\"" + KMS_KEY_ID + "\",\"GrantId\":\"grant-id\"}");
         assertEquals(List.of(KMS_KEY_ARN), kms(backed, "RevokeGrant"));
+        setJsonBody("{\"KeyId\":\"" + KMS_KEY_ID + "\",\"GrantId\":\"grant-id\",\"GrantToken\":\"grant-token\"}");
+        assertEquals(List.of(KMS_KEY_ARN), kms(backed, "RevokeGrant"), "RevokeGrant takes no token");
         setJsonBody("{\"GrantToken\":\"grant-token\"}");
+        assertEquals(List.of("*"), kms(backed, "RetireGrant"));
+        when(kms.findGrantKeyArn("grant-token", null, "us-east-1")).thenReturn(Optional.of(KMS_KEY_ARN));
+        assertEquals(List.of(KMS_KEY_ARN), kms(backed, "RetireGrant"));
+    }
+
+    /**
+     * A {@code RetireGrant} carrying a token its account holds is checked on the key of the token's grant alone, as
+     * the handler finds the grant by the token, whatever key or grant the request's other members name; a token no
+     * grant holds keeps the table's {@code *} target.
+     */
+    @Test
+    void aKnownKmsGrantTokenNamesItsStoredKeyBeforeOtherSelectors() {
+        KmsService kms = mock(KmsService.class);
+        when(kms.findKeyArnOfAccount(any(), any(), any())).thenReturn(Optional.empty());
+        when(kms.findKeyArnOfAccount("other-key", ACCOUNT, "us-east-1")).thenReturn(Optional.of(KMS_OTHER_KEY_ARN));
+        when(kms.findGrantKeyArn("known-token", null, "us-east-1")).thenReturn(Optional.of(KMS_KEY_ARN));
+        ResourceArnBuilder backed = backedBy(kms);
+        setJsonBody("{\"GrantToken\":\"known-token\"}");
+        assertEquals(List.of(KMS_KEY_ARN), kms(backed, "RetireGrant"));
+        setJsonBody("{\"GrantToken\":\"known-token\",\"KeyId\":\"other-key\",\"GrantId\":\"other-grant\"}");
+        assertEquals(List.of(KMS_KEY_ARN), kms(backed, "RetireGrant"));
+        setJsonBody("{\"GrantToken\":\"unknown-token\"}");
         assertEquals(List.of("*"), kms(backed, "RetireGrant"));
     }
 
@@ -1980,7 +2257,7 @@ class ResourceArnBuilderTest {
         assertEquals(List.of("arn:aws:cloudwatch:us-west-2:000000000000:alarm:high-cpu"),
                 builder.buildResources("cloudwatch", "cloudwatch:SetAlarmState", ctx, "us-west-2", ACCOUNT, "aws"));
         setFormBody("Action=DescribeAlarms&Version=2010-08-01&AlarmNamePrefix=high");
-        assertEquals(List.of("*"),
+        assertEquals(List.of("arn:aws:cloudwatch:us-west-2:000000000000:alarm:*"),
                 builder.buildResources("cloudwatch", "cloudwatch:DescribeAlarms", ctx, "us-west-2", ACCOUNT, "aws"));
     }
 
@@ -2048,19 +2325,19 @@ class ResourceArnBuilderTest {
 
     /**
      * An ARN a member names that fits its own type's format and a narrower one the table gives as lying within it is
-     * the narrower type's, not checked as the member's own: an endpoint group's ARN named as an accelerator, and an AWS
-     * managed RAM permission's named as a customer managed one, leave the request checked on {@code *}, while the
-     * member's own type's ARN is checked on itself.
+     * the narrower type's, not checked as the member's own: a Rekognition model version's ARN named as a project, and
+     * an AWS managed RAM permission's named as a customer managed one, leave the request checked on {@code *}, while
+     * the member's own type's ARN is checked on itself.
      */
     @Test
     void anArnOfANarrowerTypeIsNotCheckedAsTheMembersOwn() {
-        String accelerator = "arn:aws:globalaccelerator::000000000000:accelerator/1234abcd";
-        setJsonBody("{\"AcceleratorArn\":\"" + accelerator + "\"}");
-        assertEquals(List.of(accelerator), builder.buildResources("globalaccelerator",
-                "globalaccelerator:DescribeAccelerator", ctx, "us-west-2", ACCOUNT, "aws"));
-        setJsonBody("{\"AcceleratorArn\":\"" + accelerator + "/listener/0123abcd/endpoint-group/0123456789ab\"}");
-        assertEquals(List.of("*"), builder.buildResources("globalaccelerator",
-                "globalaccelerator:DescribeAccelerator", ctx, "us-west-2", ACCOUNT, "aws"));
+        String project = "arn:aws:rekognition:us-east-1:000000000000:project/parts";
+        setJsonBody("{\"ProjectArn\":\"" + project + "/1700000000000\"}");
+        assertEquals(List.of(project + "/1700000000000"), builder.buildResources("rekognition",
+                "rekognition:DeleteProject", ctx, "us-east-1", ACCOUNT, "aws"));
+        setJsonBody("{\"ProjectArn\":\"" + project + "/version/first/1700000000000\"}");
+        assertEquals(List.of("*"), builder.buildResources("rekognition",
+                "rekognition:DeleteProject", ctx, "us-east-1", ACCOUNT, "aws"));
 
         when(ctx.getMethod()).thenReturn("POST");
         request("/updatepermission");
@@ -2071,6 +2348,43 @@ class ResourceArnBuilderTest {
         setJsonBody("{\"permissionArn\":\"arn:aws:ram::aws:permission/AWSRAMDefaultPermissionSubnet\"}");
         assertEquals(List.of("*"),
                 builder.buildResources("ram", "ram:UpdatePermission", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    /**
+     * A Distributed Map child's execution ARN, which carries its Map Run's label, fits an execution's format and the
+     * labelled one the table gives as checked as given ({@code checkedNarrower}): the actions reading an execution are
+     * checked on it, as on a plain execution's ARN, and not on {@code *}.
+     */
+    @Test
+    void anArnOfAMapRunChildIsCheckedOnItself() {
+        String plain = "arn:aws:states:us-east-1:000000000000:execution:orders:run-1";
+        String child = "arn:aws:states:us-east-1:000000000000:execution:orders/fan-out:child-1";
+        for (String operation : List.of("DescribeExecution", "GetExecutionHistory", "StopExecution",
+                "RedriveExecution")) {
+            for (String arn : List.of(plain, child)) {
+                setJsonBody("{\"executionArn\":\"" + arn + "\"}");
+                assertEquals(List.of(arn),
+                        builder.buildResources("states", "states:" + operation, ctx, "us-east-1", ACCOUNT, "aws"));
+            }
+        }
+    }
+
+    /**
+     * A Global Accelerator listener's ARN and an endpoint group's extend the accelerator's, and the tag operations take
+     * all three: each is checked on the ARN given, not on {@code *}.
+     */
+    @Test
+    void theTagActionsOfGlobalAcceleratorAreCheckedOnAListenerAndAnEndpointGroup() {
+        String accelerator = "arn:aws:globalaccelerator::000000000000:accelerator/1234abcd";
+        String listener = accelerator + "/listener/0123abcd";
+        String endpointGroup = listener + "/endpoint-group/0123456789ab";
+        for (String operation : List.of("TagResource", "UntagResource", "ListTagsForResource")) {
+            for (String arn : List.of(accelerator, listener, endpointGroup)) {
+                setJsonBody("{\"ResourceArn\":\"" + arn + "\"}");
+                assertEquals(List.of(arn), builder.buildResources("globalaccelerator",
+                        "globalaccelerator:" + operation, ctx, "us-west-2", ACCOUNT, "aws"));
+            }
+        }
     }
 
     // ── AWS Backup ──────────────────────────────────────────────────────────────
@@ -2138,8 +2452,8 @@ class ResourceArnBuilderTest {
 
     /**
      * An ElastiCache request is checked on the cluster, replication group or parameter group its identifier names, as
-     * {@code <type>:<name>} in the request's Region, the ARN ElastiCache mints; a tag call names its resource in
-     * {@code ResourceName}, which the table does not read, so it is checked on {@code *}.
+     * {@code <type>:<name>} in the request's Region, the ARN ElastiCache mints; a tag call is checked on the ARN its
+     * {@code ResourceName} gives.
      */
     @Test
     void elastiCacheChecksTheResourceItsIdentifierNames() {
@@ -2154,11 +2468,12 @@ class ResourceArnBuilderTest {
                         ACCOUNT, "aws"));
         setFormBody("Action=ListTagsForResource&Version=2015-02-02"
                 + "&ResourceName=arn%3Aaws%3Aelasticache%3Aus-west-2%3A000000000000%3Acluster%3Acache-1");
-        assertEquals(List.of("*"), builder.buildResources("elasticache", "elasticache:ListTagsForResource", ctx,
-                "us-west-2", ACCOUNT, "aws"));
+        assertEquals(List.of("arn:aws:elasticache:us-west-2:000000000000:cluster:cache-1"),
+                builder.buildResources("elasticache", "elasticache:ListTagsForResource", ctx, "us-west-2", ACCOUNT,
+                        "aws"));
         setFormBody("Action=DescribeCacheClusters&Version=2015-02-02");
-        assertEquals(List.of("*"), builder.buildResources("elasticache", "elasticache:DescribeCacheClusters", ctx,
-                "us-west-2", ACCOUNT, "aws"));
+        assertEquals(List.of("arn:aws:elasticache:us-west-2:000000000000:cluster:*"), builder.buildResources(
+                "elasticache", "elasticache:DescribeCacheClusters", ctx, "us-west-2", ACCOUNT, "aws"));
         // A user group's change is checked on the group and on each user it adds or removes.
         setFormBody("Action=ModifyUserGroup&Version=2015-02-02&UserGroupId=admins&UserIdsToAdd.member.1=alice"
                 + "&UserIdsToRemove.member.1=bob");
@@ -2323,9 +2638,58 @@ class ResourceArnBuilderTest {
         assertEquals(List.of("arn:aws:sagemaker:us-east-1:000000000000:model/churn"),
                 builder.buildResources("sagemaker", "sagemaker:DescribeModel", ctx, "us-east-1", ACCOUNT, "aws"));
         setJsonBody("{\"EndpointName\":\"churn\",\"EndpointConfigName\":\"churn-config\"}");
-        assertEquals(List.of("arn:aws:sagemaker:us-east-1:000000000000:endpoint/churn",
-                        "arn:aws:sagemaker:us-east-1:000000000000:endpoint-config/churn-config"),
+        assertEquals(List.of("arn:aws:sagemaker:us-east-1:000000000000:endpoint-config/churn-config",
+                        "arn:aws:sagemaker:us-east-1:000000000000:endpoint/churn"),
                 builder.buildResources("sagemaker", "sagemaker:CreateEndpoint", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    // ── Recorded refusals ───────────────────────────────────────────────────────
+
+    /**
+     * A request naming nothing is checked on the resource AWS is recorded to refuse it on, whichever way its namespace
+     * reads its other requests: DynamoDB, IAM, SSM and SNS build their own ARNs, States and RDS read the table.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "dynamodb, ListContributorInsights, '{\"TableName\":\"mine\"}', arn:aws:dynamodb:us-east-1:000000000000:table/*",
+            "dynamodb, ListBackups, '{\"TableName\":\"mine\"}', arn:aws:dynamodb:us-east-1:000000000000:table/*/backup/*",
+            "dynamodb, ListGlobalTables, {}, arn:aws:dynamodb::000000000000:global-table/*",
+            "ssm, DescribeParameters, {}, arn:aws:ssm:us-east-1:000000000000:*",
+            "ssm, PutInventory, '{\"InstanceId\":\"i-1\"}', arn:aws:ec2:us-east-1:000000000000:instance/i-1",
+            "sqs, ListQueues, '{\"QueueNamePrefix\":\"mine\"}', arn:aws:sqs:us-east-1:000000000000:",
+            "kinesis, DescribeLimits, {}, arn:aws:kinesis:us-east-1:000000000000:stream/null",
+            "states, ListStateMachines, {}, arn:aws:states:us-east-1:000000000000:stateMachine:*",
+            "codedeploy, ListDeployments, {}, arn:aws:codedeploy:us-east-1:000000000000:deploymentgroup:*",
+            "ecr, DescribeRepositories, {}, arn:aws:ecr:us-east-1:000000000000:repository/*",
+            "ecr, DescribeRepositories, '{\"repositoryNames\":[]}', arn:aws:ecr:us-east-1:000000000000:repository/*",
+            "ecr, DescribeRepositories, '{\"repositoryNames\":[\"mine\"]}', arn:aws:ecr:us-east-1:000000000000:repository/mine",
+            "logs, DescribeLogGroups, '{\"logGroupNamePrefix\":\"mine\"}', arn:aws:logs:us-east-1:000000000000:log-group::log-stream:"})
+    void aJsonRequestNamingNothingIsCheckedOnWhatAwsIsRecordedToRefuseItOn(String service, String operation, String body,
+                                                                           String checked) {
+        when(ctx.getMethod()).thenReturn("POST");
+        request("/");
+        setJsonBody(body);
+        assertEquals(List.of(checked), builder.buildResources(service, service + ":" + operation, ctx, "us-east-1",
+                "000000000000", "aws"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "iam, ListRoles, '', arn:aws:iam::000000000000:role/",
+            "iam, ListRoles, &PathPrefix=/team/, arn:aws:iam::000000000000:role/team/",
+            "iam, ListUsers, &MaxItems=5, arn:aws:iam::000000000000:user/",
+            "iam, ListServerCertificates, &PathPrefix=/team/, arn:aws:iam::000000000000:server-certificate/team/",
+            "iam, ListOpenIDConnectProviders, '', arn:aws:iam::000000000000:oidc-provider/*",
+            "sns, ListTopics, '', arn:aws:sns:us-east-1:000000000000:*",
+            "rds, DescribeDBInstances, '', arn:aws:rds:us-east-1:000000000000:db:*",
+            "rds, DescribeDBInstances, &DBInstanceIdentifier=mine, arn:aws:rds:us-east-1:000000000000:db:mine",
+            "cloudformation, ListStacks, '', arn:aws:cloudformation:us-east-1:000000000000:stack/*/*"})
+    void aFormRequestNamingNothingIsCheckedOnWhatAwsIsRecordedToRefuseItOn(String service, String operation,
+                                                                           String parameters, String checked) {
+        request("/");
+        setFormBody("Action=" + operation + parameters);
+        assertEquals(List.of(checked), builder.buildResources(service, service + ":" + operation, ctx, "us-east-1",
+                "000000000000", "aws"));
     }
 
     // ── Transcribe ──────────────────────────────────────────────────────────────
@@ -2383,7 +2747,7 @@ class ResourceArnBuilderTest {
         Instance<RequestPathLabels> labels = mock(Instance.class);
         when(labels.isUnsatisfied()).thenReturn(false);
         when(labels.iterator()).thenAnswer(invocation -> List.of(s3Keys).iterator());
-        return new ResourceArnBuilder(JacksonConfig.jsonMapper(), null, labels);
+        return new ResourceArnBuilder(null, labels);
     }
 
     /** A current request whose path is {@code sentPath}, the path the server received. */
@@ -2507,10 +2871,10 @@ class ResourceArnBuilderTest {
 
     /**
      * A function is named by its name, its ARN or a partial ARN, and a whole or partial ARN keeps its account. An
-     * invocation of another account's function, a {@code GetFunction} of it and every other operation the Lambda guide
-     * lists as what a function's policy can grant another account are checked on that account's function alone, in the
-     * ARN's Region and in the request's. {@code GetRuntimeManagementConfig}, which the list does not have, is also
-     * checked as the caller's function of that name (see {@code docs/services/lambda.md}).
+     * invocation of another account's or Region's function, a {@code GetFunction} of it and every other operation the
+     * Lambda guide lists as what a function's policy can grant another account are checked on that function alone.
+     * {@code GetFunctionUrlConfig}, which the list does not have, is also checked as the caller's function of that
+     * name (see {@code docs/services/lambda.md}).
      */
     @Test
     void aFunctionIsNamedByItsNameOrItsWholeOrPartialArn() {
@@ -2520,16 +2884,15 @@ class ResourceArnBuilderTest {
         assertEquals(List.of(OTHER_FUNCTION), lambda("POST",
                 "/2015-03-31/functions/111122223333:function:my-function/invocations", "Invoke"));
         String path = "/2015-03-31/functions/eu-west-1:111122223333:function:my-function";
-        Set<String> inItsAccount = Set.of("arn:aws:lambda:eu-west-1:111122223333:function:my-function",
-                "arn:aws:lambda:us-east-1:111122223333:function:my-function");
-        assertEquals(inItsAccount, Set.copyOf(lambda("GET", path, "GetFunction")));
-        assertEquals(inItsAccount, Set.copyOf(lambda("GET", path + "/configuration", "GetFunctionConfiguration")));
+        assertEquals(List.of("arn:aws:lambda:eu-west-1:111122223333:function:my-function"),
+                lambda("GET", path, "GetFunction"));
+        assertEquals(List.of("arn:aws:lambda:eu-west-1:111122223333:function:my-function"),
+                lambda("GET", path + "/configuration", "GetFunctionConfiguration"));
         // An operation the guide does not list keeps checking the caller's function of that name, in its Region.
         assertEquals(Set.of("arn:aws:lambda:eu-west-1:111122223333:function:my-function",
                         "arn:aws:lambda:eu-west-1:000000000000:function:my-function",
                         "arn:aws:lambda:us-east-1:111122223333:function:my-function", FUNCTION),
-                Set.copyOf(lambda("GET", path.replace("2015-03-31", "2021-07-20") + "/runtime-management-config",
-                        "GetRuntimeManagementConfig")));
+                Set.copyOf(lambda("GET", path.replace("2015-03-31", "2021-10-31") + "/url", "GetFunctionUrlConfig")));
         // Code-signing attachment names its function by Lambda's broader shape, the resource part alone included.
         assertEquals(List.of("arn:aws:lambda:us-east-1:000000000000:function:protected"),
                 lambda("GET", "/2020-06-30/functions/function:protected/code-signing-config",
@@ -2540,7 +2903,29 @@ class ResourceArnBuilderTest {
     }
 
     /**
-     * A version or alias written into the function's name is part of the name it is checked on. The Qualifier member
+     * The settings operations take a function's name behind a Region, an account or an ARN's start without {@code
+     * function:}, and are checked on the function they then act on. One colon alone also parts a name from a qualifier,
+     * so such a name is checked as both, but only where the Region or the account is the request's.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"us-east-1:000000000000:my-function", "arn:aws:lambda:us-east-1:000000000000:my-function",
+            "us-east-1:function:my-function", "us-east-1:my-function", "000000000000:my-function"})
+    void aFunctionNamedBehindARegionOrAnAccountAloneIsTheOneTheCallActsOn(String name) {
+        for (String operation : List.of("GetFunctionRecursionConfig", "GetFunctionCodeSigningConfig")) {
+            String path = operation.equals("GetFunctionRecursionConfig")
+                    ? "/2024-08-31/functions/" + name + "/recursion-config"
+                    : "/2020-06-30/functions/" + name + "/code-signing-config";
+            List<String> checked = lambda("GET", path, operation);
+            assertTrue(checked.contains(FUNCTION), operation + ": " + checked);
+            assertEquals(name.indexOf(':') == name.lastIndexOf(':') ? 2 : 1, checked.size(), operation + ": " + checked);
+        }
+        assertEquals(List.of("arn:aws:lambda:us-east-1:000000000000:function:my-function-1:live"),
+                lambda("GET", "/2015-03-31/functions/my-function-1:live", "GetFunction"));
+    }
+
+    /**
+     * A version or alias written into the function's name is part of the name it is checked on, for an operation
+     * documented as taking one there. The Qualifier member
      * names the version or alias an invoke is checked on, as measured on AWS (#11687), and nothing for another action
      * the Service Reference gives the function alone.
      */
@@ -2556,6 +2941,34 @@ class ResourceArnBuilderTest {
         assertEquals(List.of(FUNCTION), lambda("GET", "/2015-03-31/functions/my-function", "GetFunction"));
         assertEquals(List.of(FUNCTION + ":1"), lambda("POST",
                 "/2021-11-15/functions/my-function/response-streaming-invocations", "InvokeWithResponseStream"));
+    }
+
+    /**
+     * An operation whose {@code FunctionName} botocore documents as "The name or ARN of the Lambda function" acts on
+     * the function whatever version or alias the name ends in, and is checked on it.
+     */
+    @Test
+    void anOperationOnTheFunctionAloneIsCheckedOnItWithoutAQualifierInTheName() {
+        for (String name : List.of("my-function:1", FUNCTION + ":live", "000000000000:function:my-function:$LATEST")) {
+            String path = "/2015-03-31/functions/" + name;
+            assertEquals(List.of(FUNCTION), lambda("PUT", path + "/code", "UpdateFunctionCode"), name);
+            assertEquals(List.of(FUNCTION), lambda("DELETE",
+                    path.replace("2015-03-31", "2017-10-31") + "/concurrency", "DeleteFunctionConcurrency"), name);
+            assertEquals(List.of(FUNCTION), lambda("GET", path + "/aliases/live", "GetAlias"), name);
+        }
+        assertEquals(List.of(OTHER_FUNCTION), lambda("PUT",
+                "/2015-03-31/functions/" + OTHER_FUNCTION + ":1/code", "UpdateFunctionCode"));
+    }
+
+    // The guide: "A policy that grants a qualified ARN matches only requests that use a qualified function name".
+    @Test
+    void theJobsOfAFunctionSDurableExecutionsAreCheckedOnTheVersionItsNameEndsIn() {
+        for (String name : List.of("my-function:1", FUNCTION + ":1")) {
+            String jobs = "/2025-12-01/functions/" + name + "/durable-execution-jobs";
+            assertEquals(List.of(FUNCTION + ":1"), lambda("GET", jobs, "ListDurableExecutionJobs"), name);
+            assertEquals(List.of(FUNCTION + ":1"), lambda("GET", jobs + "/job", "GetDurableExecutionJob"), name);
+            assertEquals(List.of(FUNCTION + ":1"), lambda("POST", jobs + "/cancel", "CancelDurableExecutionJob"), name);
+        }
     }
 
     /**
@@ -3038,7 +3451,11 @@ class ResourceArnBuilderTest {
         queryParams.putSingle("TagKeys", "team");
         assertEquals(List.of(group), schedulerResources(backed, "DELETE", encoded + "?TagKeys=team", "UntagResource"));
         queryParams.clear();
-        assertEquals(List.of("*"), schedulerResources(backed, "GET", "/schedules", "ListSchedules"));
+        assertEquals(List.of(schedule + "*/*"), schedulerResources(backed, "GET", "/schedules", "ListSchedules"));
+        queryParams.putSingle("ScheduleGroup", "reports");
+        assertEquals(List.of(schedule + "*/*"),
+                schedulerResources(backed, "GET", "/schedules?ScheduleGroup=reports", "ListSchedules"));
+        queryParams.clear();
         assertEquals(List.of("*"), schedulerResources(backed, "GET", "/schedule-groups", "ListScheduleGroups"));
     }
 
@@ -3083,6 +3500,16 @@ class ResourceArnBuilderTest {
         assertNull(builder.taggedArn(ctx));
         when(uriInfo.getPath()).thenReturn("/v1/pipes/orders");
         assertNull(builder.taggedArn(ctx));
+    }
+
+    @Test
+    void theTaggedArnIsReadBesideAStringOfAnyLength() {
+        String arn = "arn:aws:pipes:us-east-1:" + ACCOUNT + ":pipe/orders";
+        setJsonBody("{\"tags\":{\"note\":\"" + "x".repeat(20_000_001) + "\"},\"resourceArn\":\"" + arn + "\"}");
+        when(uriInfo.getPath()).thenReturn("/tags");
+        when(ctx.getMethod()).thenReturn("POST");
+
+        assertEquals(arn, builder.taggedArn(ctx));
     }
 
     @Test
@@ -3229,10 +3656,133 @@ class ResourceArnBuilderTest {
         assertEquals(List.of(cluster), eks(eksHolding(), "GET", "/tags/" + encoded, "eks:ListTagsForResource"));
     }
 
+    @ParameterizedTest
+    @CsvSource({"application/a", "application/a/environment/e", "application/a/configurationprofile/c",
+            "deploymentstrategy/d"})
+    void appConfigTagActionsUseTheExactResourceArn(String resource) {
+        String arn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":" + resource;
+        for (String action : List.of("TagResource", "UntagResource", "ListTagsForResource")) {
+            request("/tags/" + arn.replace(":", "%3A").replace("/", "%2F"));
+            when(ctx.getMethod()).thenReturn(switch (action) {
+                case "TagResource" -> "POST";
+                case "UntagResource" -> "DELETE";
+                default -> "GET";
+            });
+            assertEquals(List.of(arn), builder.buildResources("appconfig", "appconfig:" + action,
+                    ctx, "us-east-1", ACCOUNT, "aws"));
+            // The shared dispatcher rejects an unencoded slash outside the ARN's modeled path label.
+            request("/tags/" + arn);
+            assertFalse(IamActionRegistry.modelRoutes("appconfig", uriInfo));
+            assertEquals(List.of("*"), builder.buildResources("appconfig", "appconfig:" + action,
+                    ctx, "us-east-1", ACCOUNT, "aws"));
+        }
+        request("/tags");
+        when(ctx.getMethod()).thenReturn("GET");
+        queryParams.putSingle("resourceArn", arn);
+        assertFalse(IamActionRegistry.modelRoutes("appconfig", uriInfo));
+        assertEquals(List.of("*"), builder.buildResources("appconfig", "appconfig:ListTagsForResource",
+                ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
     /** Stubs the request path as sent and, decoded, as {@link UriInfo#getPath()} gives it. */
     private void request(String sent) {
         when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost:4566" + sent));
         when(uriInfo.getBaseUri()).thenReturn(URI.create("http://localhost:4566/"));
         when(uriInfo.getPath()).thenReturn(URI.create(sent).getPath());
+    }
+
+    @Test
+    void unscopedLogsActionsKeepWildcardResources() {
+        setJsonBody("{\"logGroupName\":\"group\",\"logStreamName\":\"stream\"}");
+        for (String action : List.of("logs:StopQuery", "logs:StopLiveTail")) {
+            assertEquals(List.of("*"), builder.buildResources("logs", action, ctx, "us-east-1", ACCOUNT, "aws"));
+        }
+        assertEquals(List.of("arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group::log-stream:"),
+                builder.buildResources("logs", "logs:DescribeLogGroups", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    private static final String PC_KEY_ARN =
+            "arn:aws:payment-cryptography:us-east-1:000000000000:key/abc123";
+
+    @Test
+    void paymentCryptographyResolvesAnAliasToTheKeyItPointsAt() {
+        when(ctx.getMethod()).thenReturn("GET");
+        request("/key/alias%2Fteam%2Fcard-key");
+        ResourceArnBuilder reading = reading(stored("payment-cryptography", "key", "alias/team/card-key", PC_KEY_ARN));
+
+        setJsonBody("{\"KeyIdentifier\":\"alias/team/card-key\"}");
+        assertEquals(List.of(PC_KEY_ARN),
+                reading.buildResources("payment-cryptography", "payment-cryptography:GetKey", ctx,
+                        "us-east-1", ACCOUNT, "aws"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"aws,us-east-1", "aws-us-gov,us-gov-west-1", "aws-cn,cn-north-1"})
+    void sqsNameOperationsUseTheDispatchedOperationsQueueName(String partition, String region) {
+        queryParams.putSingle("QueueName", "query-decoy");
+        for (String operation : List.of("sqs:GetQueueUrl", "sqs:CreateQueue")) {
+            setFormBody("Action=SendMessage&QueueName=orders.fifo&QueueUrl=http://localhost/000000000000/decoy");
+            assertEquals(List.of("arn:" + partition + ":sqs:" + region + ":" + ACCOUNT + ":orders.fifo"),
+                    builder.buildResources("sqs", operation, ctx, region, ACCOUNT, partition));
+        }
+    }
+
+    @Test
+    void sqsJsonNameOperationsIgnoreAnUnrelatedQueueUrl() {
+        setJsonBody("""
+                {"QueueName":"orders","QueueUrl":"http://localhost/111122223333/decoy",
+                 "QueueOwnerAWSAccountId":"111122223333"}
+                """);
+        // GetQueueUrl selects the named owner's queue, so that queue is authorized; CreateQueue has no owner.
+        assertEquals(List.of("arn:aws:sqs:us-east-1:111122223333:orders"),
+                builder.buildResources("sqs", "sqs:GetQueueUrl", ctx, "us-east-1", ACCOUNT, "aws"));
+        assertEquals(List.of("arn:aws:sqs:us-east-1:" + ACCOUNT + ":orders"),
+                builder.buildResources("sqs", "sqs:CreateQueue", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    @Test
+    void sqsQueryGetQueueUrlAuthorizesTheNamedOwnersQueue() {
+        setFormBody("Action=GetQueueUrl&QueueName=orders&QueueOwnerAWSAccountId=111122223333");
+        assertEquals(List.of("arn:aws:sqs:us-east-1:111122223333:orders"),
+                builder.buildResources("sqs", "sqs:GetQueueUrl", ctx, "us-east-1", ACCOUNT, "aws"));
+        setFormBody("Action=GetQueueUrl&QueueName=orders&QueueOwnerAWSAccountId=not-an-account");
+        assertEquals(List.of("arn:aws:sqs:us-east-1:" + ACCOUNT + ":orders"),
+                builder.buildResources("sqs", "sqs:GetQueueUrl", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    @Test
+    void sqsUrlOperationsDoNotAuthorizeAnUnrelatedQueueName() {
+        builder = reading(stored("sqs", "queue", "http://localhost/000000000000/denied",
+                "arn:aws:sqs:us-east-1:" + ACCOUNT + ":denied"));
+        setJsonBody("{\"QueueName\":\"allowed\",\"QueueUrl\":\"http://localhost/000000000000/denied\"}");
+        assertEquals(List.of("arn:aws:sqs:us-east-1:" + ACCOUNT + ":denied"),
+                builder.buildResources("sqs", "sqs:SendMessage", ctx, "us-east-1", ACCOUNT, "aws"));
+        setJsonBody("{\"QueueName\":\"allowed\"}");
+        assertEquals(List.of("*"),
+                builder.buildResources("sqs", "sqs:SendMessage", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"aws,us-east-1", "aws-cn,cn-north-1", "aws-us-gov,future-1"})
+    void derivedCreateAndQueueOwnerSelectorsKeepTheRequestPartition(String partition, String region) {
+        setFormBody("Action=CreateServiceLinkedRole&AWSServiceName=autoscaling.amazonaws.com&CustomSuffix=fleet");
+        assertEquals(List.of("arn:" + partition + ":iam::" + ACCOUNT
+                        + ":role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling_fleet"),
+                builder.buildResources("iam", "iam:CreateServiceLinkedRole", ctx, region, ACCOUNT, partition));
+        setFormBody("Action=CreateOpenIDConnectProvider&Url=https%3A%2F%2Fexample.com%2Fissuer&Path=%2Fignored%2F");
+        assertEquals(List.of("arn:" + partition + ":iam::" + ACCOUNT + ":oidc-provider/example.com/issuer"),
+                builder.buildResources("iam", "iam:CreateOpenIDConnectProvider", ctx, region, ACCOUNT, partition));
+        setFormBody("Action=GetQueueUrl&QueueName=orders&QueueOwnerAWSAccountId=111122223333");
+        assertEquals(List.of("arn:" + partition + ":sqs:" + region + ":111122223333:orders"),
+                builder.buildResources("sqs", "sqs:GetQueueUrl", ctx, region, ACCOUNT, partition));
+    }
+
+    @Test
+    void s3ControlTaggingDecodesItsArnExactlyAsTheRouterDoes() {
+        String regional = "arn:aws:s3:us-east-1:000000000000:bucket/repro-bucket";
+        String encoded = regional.replace(":", "%3A").replace("/", "%2F");
+        assertEquals(List.of(regional), s3("GET", "/v20180820/tags/" + encoded, "ListTagsForResource"));
+        assertEquals(List.of("*"), s3("GET", "/v20180820/tags/" + encoded.replace("%", "%25"),
+                "ListTagsForResource"));
     }
 }

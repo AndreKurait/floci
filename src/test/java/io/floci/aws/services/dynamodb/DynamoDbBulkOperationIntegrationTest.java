@@ -517,7 +517,7 @@ class DynamoDbBulkOperationIntegrationTest {
         assertEquals(members.size(), errors.size());
         for (int i = 0; i < members.size(); i++) {
             String refusal = ddb("PutItem", "{\"TableName\":\"BulkUnreadable\"," + members.get(i) + "}")
-                    .statusCode(400).body("__type", endsWith("SerializationException")).extract().path("message");
+                    .statusCode(400).body("__type", endsWith("SerializationException")).extract().path("Message");
             JsonPath error = JsonPath.from(errors.get(i));
             assertEquals(List.of("Invalid record: " + refusal), error.getList("errorMessages"));
             assertEquals(Set.of("inputSourceArn"), error.getMap("itemLocation").keySet());

@@ -8,12 +8,16 @@ import com.github.dockerjava.api.model.Device;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Ulimit;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
 import io.floci.aws.services.ecs.model.EcsTask;
+import io.floci.aws.services.ecs.model.LaunchType;
+import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.ScopedServiceSettingsProfile;
 import io.floci.aws.testing.TestImages;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -25,7 +29,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecs.EcsClient;
-import software.amazon.awssdk.services.ecs.model.NetworkConfiguration;
 import software.amazon.awssdk.services.ecs.model.Task;
 
 import java.time.Duration;
@@ -87,8 +90,6 @@ class EcsLinuxParametersDockerNightlyIntegrationTest {
     void fargateRunTaskAndSpotServiceGetTheDefaultOpenFileLimits() {
         String name = "nofile-" + UUID.randomUUID();
         String subnet = Ec2Service.defaultSubnetId(REGION, "a", "000000000000");
-        NetworkConfiguration network = NetworkConfiguration.builder()
-                .awsvpcConfiguration(vpc -> vpc.subnets(subnet)).build();
         try (EcsClient ecs = AwsTestClients.create(EcsClient.builder(), "test", Region.US_EAST_1)) {
             ecs.createCluster(request -> request.clusterName(name).capacityProviders("FARGATE_SPOT"));
             try {
@@ -99,14 +100,16 @@ class EcsLinuxParametersDockerNightlyIntegrationTest {
                         .taskDefinition().taskDefinitionArn();
                 try {
                     String task = ecs.runTask(request -> request.cluster(name).taskDefinition(definition)
-                            .launchType("FARGATE").networkConfiguration(network)).tasks().getFirst().taskArn();
+                            .launchType("FARGATE").networkConfiguration(
+                                    network -> network.awsvpcConfiguration(vpc -> vpc.subnets(subnet)))).tasks().getFirst().taskArn();
                     try {
                         assertFargateLimits(ecs, name, task, null);
                     } finally {
                         ecs.stopTask(request -> request.cluster(name).task(task));
                     }
                     ecs.createService(request -> request.cluster(name).serviceName(name).taskDefinition(definition)
-                            .desiredCount(1).networkConfiguration(network)
+                            .desiredCount(1)
+                            .networkConfiguration(network -> network.awsvpcConfiguration(vpc -> vpc.subnets(subnet)))
                             .capacityProviderStrategy(item -> item.capacityProvider("FARGATE_SPOT").weight(1)));
                     try {
                         List<String> tasks = await().atMost(Duration.ofMinutes(2)).until(
@@ -168,16 +171,7 @@ class EcsLinuxParametersDockerNightlyIntegrationTest {
                 .when().post("/").then().statusCode(200)
                 .extract().path("taskDefinition.taskDefinitionArn");
 
-        clusterName = family;
-        ecsService.createCluster(clusterName, REGION);
-        EcsTask task = ecsService.runTask(clusterName, taskDefinitionArn, 1,
-                null, null, null, null, null, REGION).getFirst();
-        taskArn = task.getTaskArn();
-        EcsTask described = awaitLastStatus(
-                () -> ecsService.describeTasks(clusterName, List.of(taskArn), REGION).getFirst(),
-                EcsTask::getLastStatus, Duration.ofMinutes(2), "RUNNING", "STOPPED");
-        assertEquals("RUNNING", described.getLastStatus(), "the container must be up: " + described.getStoppedReason());
-        String containerId = described.getContainers().getFirst().getRuntimeId();
+        String containerId = runningContainer(family, taskDefinitionArn, LaunchType.EC2, null);
 
         InspectContainerResponse inspected = dockerClient.inspectContainerCmd(containerId).exec();
         HostConfig hostConfig = inspected.getHostConfig();
@@ -195,6 +189,36 @@ class EcsLinuxParametersDockerNightlyIntegrationTest {
         assertTrue(command >= 0, Arrays.toString(top.getTitles()));
         assertTrue(top.getProcesses()[0][command].contains("docker-init"),
                 "PID 1 is the init process, with the command under it: " + Arrays.deepToString(top.getProcesses()));
+    }
+
+    /** "On Fargate, the default nofile soft limit is 65535 and hard limit is 65535". */
+    @Test
+    void aFargateContainerWithoutUlimitsMayOpen65535Files() throws InterruptedException {
+        String family = "fargate-nofile-" + UUID.randomUUID().toString().substring(0, 8);
+        String taskDefinitionArn = given().contentType(ECS_CT)
+                .header("X-Amz-Target", ECS_TARGET + "RegisterTaskDefinition")
+                .body("""
+                        {
+                          "family": "%s",
+                          "requiresCompatibilities": ["FARGATE"],
+                          "networkMode": "awsvpc",
+                          "cpu": "256",
+                          "memory": "512",
+                          "containerDefinitions": [{"name": "worker", "image": "%s", "command": ["sleep", "120"]}]
+                        }
+                        """.formatted(family, TestImages.BUSYBOX))
+                .when().post("/").then().statusCode(200)
+                .extract().path("taskDefinition.taskDefinitionArn");
+        AwsVpcConfiguration awsvpc = new AwsVpcConfiguration();
+        awsvpc.setSubnets(List.of(Ec2Service.defaultSubnetId(REGION, "a", "000000000000")));
+        NetworkConfiguration network = new NetworkConfiguration();
+        network.setAwsvpcConfiguration(awsvpc);
+
+        String containerId = runningContainer(family, taskDefinitionArn, LaunchType.FARGATE, network);
+
+        ContainerExec.Result limits = ContainerExec.run(dockerClient, containerId,
+                new String[] {"sh", "-c", "ulimit -Sn; ulimit -Hn"}, 30);
+        assertEquals(List.of("65535", "65535"), limits.stdout().lines().toList(), limits.summary());
     }
 
     @Test
@@ -219,18 +243,25 @@ class EcsLinuxParametersDockerNightlyIntegrationTest {
                 .when().post("/").then().statusCode(200)
                 .extract().path("taskDefinition.taskDefinitionArn");
 
-        clusterName = family;
+        String containerId = runningContainer(family, taskDefinitionArn, LaunchType.EC2, null);
+        InspectContainerResponse inspected = dockerClient.inspectContainerCmd(containerId).exec();
+        assertEquals(Boolean.TRUE, inspected.getHostConfig().getPrivileged());
+    }
+
+    /** Runs one task of the definition in a cluster of its own, and gives the Docker ID of its container once it is up. */
+    private String runningContainer(String cluster, String taskDefinitionArn, LaunchType launchType,
+                                    NetworkConfiguration network) {
+        clusterName = cluster;
         ecsService.createCluster(clusterName, REGION);
-        EcsTask task = ecsService.runTask(clusterName, taskDefinitionArn, 1,
-                null, null, null, null, null, REGION).getFirst();
-        taskArn = task.getTaskArn();
+        if (launchType == LaunchType.EC2) {
+            ecsService.registerContainerInstance(clusterName, null, null, REGION);
+        }
+        taskArn = ecsService.runTask(clusterName, taskDefinitionArn, 1, launchType, null, null, null, network, REGION)
+                .getFirst().getTaskArn();
         EcsTask described = awaitLastStatus(
                 () -> ecsService.describeTasks(clusterName, List.of(taskArn), REGION).getFirst(),
                 EcsTask::getLastStatus, Duration.ofMinutes(2), "RUNNING", "STOPPED");
         assertEquals("RUNNING", described.getLastStatus(), "the container must be up: " + described.getStoppedReason());
-
-        String containerId = described.getContainers().getFirst().getRuntimeId();
-        InspectContainerResponse inspected = dockerClient.inspectContainerCmd(containerId).exec();
-        assertEquals(Boolean.TRUE, inspected.getHostConfig().getPrivileged());
+        return described.getContainers().getFirst().getRuntimeId();
     }
 }

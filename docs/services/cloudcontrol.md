@@ -33,15 +33,20 @@ Cloud Control.
   remove it and any recorded partial attachments.
   `DeleteResource` is synchronous (deletes are fast enough not to need polling) but
   still returns a `ProgressEvent` for API-shape consistency.
+- **Write-only properties** of the type's schema, such as the `MasterUserPassword` of an
+  `AWS::RDS::DBCluster`, are left out of `ResourceModel` and of what `GetResource` returns.
 - **Updating**: `UpdateResource` applies the RFC 6902 `PatchDocument` to the resource's
   desired state, one operation after the other, and answers with an `IN_PROGRESS` event
-  carrying the patched model; the update itself runs in the background. A patch that cannot
-  be carried out is refused at once, as AWS does: `NotUpdatableException` for a create-only
+  carrying the patched model; the update itself runs in the background. It needs the call of
+  the type's read handler too, as `GetResource` does. A patch that cannot be carried out is
+  refused at once, as AWS does: `NotUpdatableException` for a create-only
   property, `ValidationException` for a read-only one, for a write-only one with any
   operation but `add`, for a path or a `test` that does not hold, and for a result that lacks
-  a required property or gives a top-level property the wrong JSON type. Other schema
+  a required property or gives a top-level property the wrong JSON type. A `test`, `copy` or
+  `move` that reads a write-only property finds none. Other schema
   constraints (enums, patterns, the types inside a structure) are left to the service. A type
-  whose schema has no update handler fails with `UnsupportedActionException`. A failed update
+  whose schema has no update handler fails with `UnsupportedActionException`. A change that
+  Floci can only make with a new resource ends `FAILED`. A failed update
   is not rolled back, as on AWS. These lists come from AWS's resource schemas
   (`src/main/resources/cloudformation/update-rules.json`, `make cfn-create-only-sync`).
   Only a resource `CreateResource` made can be updated: for one made by a stack or by its
@@ -91,6 +96,9 @@ Cloud Control.
   parts with `|`, as Cloud Control does: an `AWS::ApiGatewayV2::ApiMapping` is
   `<ApiMappingId>|<DomainName>` and an `AWS::VerifiedPermissions::Policy`
   `<PolicyId>|<PolicyStoreId>`.
+- **Delete stays in the account and Region**: an identifier that is an ARN of another
+  account or Region, or starts with one, ends `FAILED` and deletes nothing. The ARN of an
+  `AWS::SNS::Subscription` has the account of its topic, so only its Region counts.
 - **Delete needs create-time state** for `AWS::EKS::Nodegroup`, `AWS::IAM::Policy`,
   `Custom::*` and `AWS::CloudFormation::CustomResource`. If Cloud Control lacks
   the saved attributes, `DeleteResource` returns a `FAILED` progress event.
@@ -131,16 +139,29 @@ Cloud Control.
   service's refusal (`... (Service: CloudWatchLogs, Status Code: 400, ...)`), or else the
   handler's own sentence, in that envelope with `HandlerErrorCode: InvalidRequest`.
   A create's call carries the resource's tags as `aws:RequestTag` and `aws:TagKeys`, and
-  the other condition keys a property gives by name (`cloudwatch:AlarmActions`). A condition
-  on any other input of the call, such as `s3:locationconstraint`, finds no key.
-  A handler is checked only where AWS says which single call it makes: 20 resource types,
-  in `src/main/resources/aws/cloudcontrol-handler-requests.json`, whose `leftOut` gives the
-  reason for each handler left out. `make cloudcontrol-handler-requests-sync` regenerates it
-  from what AWS publishes. The other types' handlers and the calls a handler makes only for
-  some requests (`iam:PassRole` on a role in `DesiredState`) are not
-  checked, since the schema's permission list says what a handler may call and not what a
-  request needs. The table also gives each type the tagging calls an update changing its
-  tags makes (`tagging`), decided for `UpdateResource` as for a stack's update.
+  the other condition keys a property gives by name (`cloudwatch:AlarmActions`), and that of
+  a bucket the Region it is made in, except in `us-east-1`, as `s3:locationconstraint`. A
+  condition on any other input of the call, such as `s3:x-amz-acl`, finds no key. A call made
+  for the caller has `aws:ViaAWSService` true, and an `Allow` on `aws:CalledVia` does not
+  hold, since no AWS page says what it names there.
+  A handler is checked so only where AWS says which single call it makes: the resource types
+  with `operations` in `src/main/resources/aws/cfn-handler-requests.json`, whose `leftOut`
+  gives the reason for each handler left out. `make cfn-handler-requests-sync` regenerates it
+  from what AWS publishes. The other types' handlers and the calls a
+  handler makes only for some requests (tagging) are not checked, since the schema's
+  permission list says what a handler may call and not what a request needs, except where a
+  stack's resource needs them too: `CreateResource`, `UpdateResource` and `DeleteResource` act
+  as that role, or as the caller, for the
+  [`AWS::IAM::*` types, those of the services that hold data and of AWS WAF, and the roles
+  given to other types](cloudformation.md#permissions-for-a-stacks-resources), the
+  [managed password](cloudformation.md#managed-passwords-under-iam-enforcement) of a
+  database and [dynamic references](cloudformation.md#stack-output-references-fngetstackoutput).
+  An `UpdateResource` that changes the tags needs the tagging calls that a stack's update needs.
+  A refusal of one of these ends the request `FAILED` with the
+  [`ErrorCode`](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-test-contract-errors.html)
+  `AccessDenied`.
+  A create or update that Floci takes up again after a restart no longer has a caller, so all
+  of these are refused there.
 
 ## Configuration
 

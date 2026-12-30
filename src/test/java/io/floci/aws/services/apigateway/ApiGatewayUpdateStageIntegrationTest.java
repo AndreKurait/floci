@@ -28,6 +28,28 @@ class ApiGatewayUpdateStageIntegrationTest {
             given().delete("/restapis/" + apiId).then().statusCode(202);
         }
     }
+    @Test
+    void theFormatOfAStagesAccessLogsIsRemovedOnItsOwn() {
+        String apiId = given().contentType("application/json").body("{\"name\":\"stage-logs\"}")
+                .post("/restapis").then().statusCode(201).extract().path("id");
+        String deploymentId = given().contentType("application/json").body("{}")
+                .post("/restapis/" + apiId + "/deployments").then().statusCode(201).extract().path("id");
+        given().contentType("application/json")
+                .body("{\"stageName\":\"dev\",\"deploymentId\":\"" + deploymentId + "\"}")
+                .post("/restapis/" + apiId + "/stages").then().statusCode(201);
+        String logs = "arn:aws:logs:us-east-1:000000000000:log-group:stage-logs";
+
+        given().contentType("application/json").body("""
+                {"patchOperations":[{"op":"add","path":"/accessLogSettings/destinationArn","value":"%s"},
+                 {"op":"add","path":"/accessLogSettings/format","value":"$context.requestId"}]}""".formatted(logs))
+                .patch("/restapis/" + apiId + "/stages/dev").then().statusCode(200)
+                .body("accessLogSettings.format", equalTo("$context.requestId"));
+        given().contentType("application/json")
+                .body("{\"patchOperations\":[{\"op\":\"remove\",\"path\":\"/accessLogSettings/format\"}]}")
+                .patch("/restapis/" + apiId + "/stages/dev").then().statusCode(200)
+                .body("accessLogSettings.destinationArn", equalTo(logs))
+                .body("accessLogSettings.format", nullValue());
+    }
 
     @ParameterizedTest
     @ValueSource(strings = {"/nope", "/*/*/caching/unknown", "/GET/metrics/enabled", "/metrics/enabled",
@@ -61,8 +83,6 @@ class ApiGatewayUpdateStageIntegrationTest {
         String apiId = createRestApi("stage-canary-paths");
         try {
             String stagePath = createDevStage(apiId);
-            // Canary settings are not implemented here. Keep their prior treatment so the
-            // unknown-path check does not prevent otherwise supported operations.
             given().contentType("application/json").body("""
                     {"patchOperations":[
                         {"op":"replace","path":"/canarySettings/percentTraffic","value":"25.0"},

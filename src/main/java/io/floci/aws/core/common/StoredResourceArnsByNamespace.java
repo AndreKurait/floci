@@ -2,38 +2,27 @@ package io.floci.aws.core.common;
 
 import jakarta.enterprise.inject.Instance;
 
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
+import java.util.List;
 
-/** Lazily locates the first application-scoped ARN provider for each requested service namespace. */
+/**
+ * The {@link StoredResourceArns} finders by the namespace they serve. A request asks for them several times, so the
+ * beans are looked up once ({@link BeansOnce}). Which namespace each serves is asked every time: a test can put a mock,
+ * which serves none, in a finder's place for a while, and what one test sees must not depend on who asked first.
+ */
 public final class StoredResourceArnsByNamespace {
 
-    private final Instance<StoredResourceArns> providers;
-    private final ConcurrentMap<String, StoredResourceArns> byNamespace = new ConcurrentHashMap<>();
+    private final Instance<StoredResourceArns> finders;
 
-    public StoredResourceArnsByNamespace(Instance<StoredResourceArns> providers) {
-        this.providers = providers;
+    /** {@code finders} may be null, which serves nothing. */
+    public StoredResourceArnsByNamespace(Instance<StoredResourceArns> finders) {
+        this.finders = BeansOnce.of(finders);
     }
 
-    /** Returns null for an unregistered namespace. Only a registered provider can add a cache entry. */
-    public StoredResourceArns find(String namespace) {
-        if (providers == null || namespace == null) {
-            return null;
+    /** The finders of {@code namespace} in their own order; none for null and for a namespace that nobody serves. */
+    public List<StoredResourceArns> of(String namespace) {
+        if (finders == null || namespace == null || finders.isUnsatisfied()) {
+            return List.of();
         }
-        StoredResourceArns cached = byNamespace.get(namespace);
-        if (cached != null) {
-            return cached;
-        }
-        if (providers.isUnsatisfied()) {
-            return null;
-        }
-        // A provider's first method call can initialize its service. Keep that work outside the map lock.
-        for (StoredResourceArns provider : providers) {
-            if (namespace.equals(provider.namespace())) {
-                StoredResourceArns existing = byNamespace.putIfAbsent(namespace, provider);
-                return existing == null ? provider : existing;
-            }
-        }
-        return null;
+        return finders.stream().filter(finder -> namespace.equals(finder.namespace())).toList();
     }
 }

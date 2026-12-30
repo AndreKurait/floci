@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.VendoredResources;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -43,5 +44,10 @@ public record CfnUpdateRules(List<String> primaryIdentifier, List<String> readOn
     /** The rules of {@code resourceType}, empty for a type Floci does not provision. */
     public static CfnUpdateRules of(String resourceType) {
         return Holder.BY_TYPE.getOrDefault(resourceType, NONE);
+    }
+
+    /** Takes the properties no read reports out of {@code model}, in each element where one leads through a list. */
+    public void removeWriteOnly(JsonNode model) {
+        writeOnly.forEach(property -> CfnCreateOnlyProperties.removeAt(property, model));
     }
 }
