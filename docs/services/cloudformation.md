@@ -565,7 +565,8 @@ operations take the rule name and the bus separately, so split the value at the 
 `DescribeRule` or `DeleteRule`. `Fn::GetAtt` still gives `RuleName` and `Arn`. A rule saved by an
 earlier Floci keeps its bare name as its id until an update changes the rule. An update that moves a
 rule to another bus, or renames it, creates the rule on that bus or under that name and leaves the
-old rule where it was.
+old rule where it was. When an update fails, the rollback puts back the pattern, schedule, state,
+description, role and targets the rule had.
 
 ## EventBridge archives
 

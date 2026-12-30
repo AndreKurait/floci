@@ -13,6 +13,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
+import software.amazon.awssdk.services.eventbridge.model.DescribeRuleResponse;
 import software.amazon.awssdk.services.eventbridge.model.ResourceNotFoundException;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -64,6 +65,27 @@ class CloudFormationRuleRollbackIdentityIntegrationTest {
             deleteRule(events, attempted, customBus ? bus() : "default");
             deleteRule(events, original, bus());
         }
+    }
+
+    @Test
+    void aFailedUpdatePutsBackTheSettingsOfTheRule() {
+        String name = stack.name() + "-rule";
+        String before = template(name, false, false, 30).replace("\"EventPattern\"", """
+                "ScheduleExpression":"rate(1 day)","State":"DISABLED","Description":"before",
+                "RoleArn":"arn:aws:iam::000000000000:role/before","EventPattern\"""");
+        String after = template(name, false, true, 30).replace("rollback.test", "rollback.other");
+        EventBridgeClient events = stack.client(EventBridgeClient.builder());
+        stack.create(before);
+
+        stack.update(after, "UPDATE_ROLLBACK_COMPLETE");
+
+        DescribeRuleResponse rule = events.describeRule(r -> r.name(name));
+        assertAll(
+                () -> assertEquals("{\"source\":[\"rollback.test\"]}", rule.eventPattern()),
+                () -> assertEquals("rate(1 day)", rule.scheduleExpression()),
+                () -> assertEquals("DISABLED", rule.stateAsString()),
+                () -> assertEquals("before", rule.description()),
+                () -> assertEquals("arn:aws:iam::000000000000:role/before", rule.roleArn()));
     }
 
     @Test

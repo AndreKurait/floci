@@ -11,6 +11,7 @@ import io.floci.aws.services.eventbridge.model.EcsParameters;
 import io.floci.aws.services.eventbridge.model.EventBus;
 import io.floci.aws.services.eventbridge.model.HttpParameters;
 import io.floci.aws.services.eventbridge.model.Rule;
+import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -1109,6 +1110,57 @@ class EventsCfnProvisionerTest {
 
         assertNull(r.getAttributes().get(RULE_TARGETS_SNAPSHOT_ATTR));
         assertFalse(provisioner.rollbackUpdate(r));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aFailedUpdatePutsBackTheSettingsTheRuleHad(boolean ownTargetsFail) {
+        stubStandingRule("before", RuleState.DISABLED);
+        stubTargetSequence(List.of(storedTarget("keep")));
+        StackResource r = resource("AWS::Events::Rule", "Rule");
+        ObjectNode props = ruleProps("keep").put("Description", "after");
+
+        if (ownTargetsFail) {
+            AwsException putFailure = new AwsException("ValidationException", "Too many targets", 400);
+            when(events.putTargets(anyString(), any(), any(), anyString())).thenThrow(putFailure);
+            assertSame(putFailure, assertThrows(AwsException.class,
+                    () -> provisioner.provision(r, props, ctx("orders"))));
+        } else {
+            provisioner.provision(r, props, ctx("orders"));
+            assertTrue(provisioner.rollbackUpdate(r));
+        }
+
+        ArgumentCaptor<Rule> restored = ArgumentCaptor.forClass(Rule.class);
+        verify(events).restoreRule(eq("orders"), any(), restored.capture(), eq(REGION));
+        assertEquals("before", restored.getValue().getDescription());
+        assertEquals(RuleState.DISABLED, restored.getValue().getState());
+    }
+
+    @Test
+    void aRuleTheUpdateMadeHasNoSettingsToPutBack() {
+        stubPutRule();
+        StackResource r = updatedRuleWithTargets("keep");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(events, never()).describeRule(anyString(), any(), anyString());
+        verify(events, never()).restoreRule(anyString(), any(), any(), anyString());
+    }
+
+    /** A stored rule "orders", which PutRule changes in place as the service does. */
+    private void stubStandingRule(String description, RuleState state) {
+        Rule rule = new Rule();
+        rule.setArn(RULE_ARN);
+        rule.setDescription(description);
+        rule.setState(state);
+        when(events.ruleExists("orders", null, REGION)).thenReturn(true);
+        when(events.describeRule("orders", null, REGION)).thenReturn(rule);
+        when(events.putRule(anyString(), any(), any(), any(), any(), any(), any(), any(), anyString()))
+                .thenAnswer(call -> {
+                    rule.setState(call.getArgument(4));
+                    rule.setDescription(call.getArgument(5));
+                    return rule;
+                });
     }
 
     /** Runs an update that reconciles the rule down to {@code desiredIds}, and returns the resource. */

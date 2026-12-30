@@ -103,10 +103,12 @@ class EventBridgeManagedRuleTest {
     }
 
     @Test
-    void disableEnablePutRuleAndPutTargetsRefuseAManagedRule() {
+    void disableEnableRestorePutRuleAndPutTargetsRefuseAManagedRule() {
         String message = RULE + " is a managed rule.";
         assertManaged(assertThrows(AwsException.class, () -> service.disableRule(RULE, null, REGION)), message);
         assertManaged(assertThrows(AwsException.class, () -> service.enableRule(RULE, null, REGION)), message);
+        assertManaged(assertThrows(AwsException.class,
+                () -> service.restoreRule(RULE, null, new Rule(), REGION)), message);
         assertManaged(assertThrows(AwsException.class, () -> service.putRule(RULE, null, "{\"source\":[\"x\"]}", null,
                 RuleState.ENABLED, null, null, null, REGION)), message);
         assertManaged(assertThrows(AwsException.class, () -> service.putTargets(RULE, null,

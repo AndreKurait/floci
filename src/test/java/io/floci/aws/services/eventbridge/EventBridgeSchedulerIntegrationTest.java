@@ -24,6 +24,8 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.Clock;
 import java.util.List;
@@ -142,6 +144,27 @@ class EventBridgeSchedulerIntegrationTest {
             eventBridgeService.enableRule("test-rule", "default", REGION);
 
             assertTrue(scheduler.isRunning(arn));
+        }
+
+        @ParameterizedTest
+        @EnumSource(RuleState.class)
+        void restoreRulePutsBackTheSettingsAndTheTimer(RuleState state) {
+            Rule rule = eventBridgeService.putRule("test-rule", "default", null, "rate(1 minute)", state,
+                    "before", "arn:aws:iam::000000000000:role/before", null, REGION);
+            Rule before = JacksonConfig.jsonMapper().convertValue(rule, Rule.class);
+            eventBridgeService.putRule("test-rule", "default", "{\"source\":[\"my.app\"]}", null,
+                    RuleState.ENABLED, null, null, null, REGION);
+
+            eventBridgeService.restoreRule("test-rule", "default", before, REGION);
+
+            Rule restored = eventBridgeService.describeRule("test-rule", "default", REGION);
+            assertAll(
+                    () -> assertNull(restored.getEventPattern()),
+                    () -> assertEquals("rate(1 minute)", restored.getScheduleExpression()),
+                    () -> assertEquals(state, restored.getState()),
+                    () -> assertEquals("before", restored.getDescription()),
+                    () -> assertEquals("arn:aws:iam::000000000000:role/before", restored.getRoleArn()),
+                    () -> assertEquals(state == RuleState.ENABLED, scheduler.isRunning(rule.getArn())));
         }
 
         @Test

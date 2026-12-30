@@ -230,7 +230,12 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                     priorBus != null ? priorBus : attributesBefore.get("EventBusName"), ctx.accountId());
         }
         boolean replaced = ctx.isUpdate() && !sameRuleBackend(physicalId, priorPhysicalId);
-        boolean replacementPreexisting = replaced && eventBridgeService.ruleExists(ruleName, busName, ctx.region());
+        boolean standing = ctx.isUpdate() && eventBridgeService.ruleExists(ruleName, busName, ctx.region());
+        boolean replacementPreexisting = replaced && standing;
+        // Read as JSON before PutRule, which changes the stored rule.
+        JsonNode settingsBefore = standing
+                ? MAPPER.valueToTree(eventBridgeService.describeRule(ruleName, busName, ctx.region()))
+                : null;
         Rule rule = eventBridgeService.putRule(ruleName, busName, eventPattern, scheduleExpression,
                 state, description, roleArn, Map.of(), ctx.region());
         r.setPhysicalId(physicalId);
@@ -250,7 +255,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             if (ctx.isUpdate()) {
-                snapshotTargetsBeforeUpdate(r, ruleName, busName, ctx.region(), priorIdentity);
+                snapshotBeforeUpdate(r, ruleName, busName, ctx.region(), priorIdentity, settingsBefore);
             }
             if (!targets.isEmpty()) {
                 eventBridgeService.putTargets(ruleName, busName, targets, ctx.region());
@@ -344,32 +349,35 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Records the targets the rule carries before this update reconciles them, so they can be put
-     * back when the stack update fails: by {@link #restoreTargetsAfterFailedUpdate} when this
+     * Records the settings the rule had and the targets it carries before this update reconciles them,
+     * so both can be put back when the stack update fails: by {@link #restoreTargetsAfterFailedUpdate} when this
      * rule's own reconciliation is what failed, and by {@link #rollbackUpdate} when a later
      * resource is. Only taken on an update, because a create has nothing to restore to.
      *
-     * <p>The rule name, its bus and the region travel with the targets because the rollback hook is
-     * handed the stack resource alone, and those three are how targets are addressed.
+     * <p>The rule name, its bus and the region travel with them because the rollback hook is
+     * handed the stack resource alone, and those three are how the rule is addressed.
+     *
+     * @param settingsBefore the rule as it stood, or null for one this update made
      */
-    private void snapshotTargetsBeforeUpdate(StackResource r, String ruleName, String busName, String region,
-                                             ObjectNode priorIdentity) {
+    private void snapshotBeforeUpdate(StackResource r, String ruleName, String busName, String region,
+                                      ObjectNode priorIdentity, JsonNode settingsBefore) {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("ruleName", ruleName);
         snapshot.put("busName", busName);
         snapshot.put("region", region);
         snapshot.set("identity", priorIdentity);
+        snapshot.set("settings", settingsBefore);
         snapshot.set("targets", MAPPER.valueToTree(
                 eventBridgeService.listTargetsByRule(ruleName, busName, region)));
         r.getAttributes().put(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR, snapshot.toString());
     }
 
     /**
-     * Puts the rule's targets back from the snapshot this update took, while the failure that
+     * Puts the rule back from the snapshot this update took, while the failure that
      * interrupted the reconciliation is on its way out of the provisioner. The snapshot is spent
      * here, so the rollback hook finds nothing left to act on for a rule already restored.
      *
-     * <p>A restore that fails itself leaves the rule delivering to a set of targets nobody
+     * <p>A restore that fails itself leaves the rule with settings or targets nobody
      * recorded. Its reason goes on the resource under
      * {@link CfnRollback#UPDATE_ROLLBACK_FAILURE_ATTR}, which is what makes the stack report
      * UPDATE_ROLLBACK_FAILED naming this resource instead of a clean rollback, and it is attached
@@ -382,7 +390,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         String rawSnapshot = r.getAttributes().get(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR);
         try {
             if (rawSnapshot != null) {
-                restoreSnapshottedTargets(r, MAPPER.readTree(rawSnapshot));
+                restoreSnapshot(r, MAPPER.readTree(rawSnapshot));
             } else {
                 ReplacementCleanup.rollback(r, this::delete);
             }
@@ -393,7 +401,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             String reason = restoreFailure.getMessage() != null
                     ? restoreFailure.getMessage()
                     : restoreFailure.getClass().getSimpleName();
-            LOG.errorv("Could not restore the targets of rule {0} after a failed update: {1}",
+            LOG.errorv("Could not restore rule {0} after a failed update: {1}",
                     r.getPhysicalId(), reason);
             r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, reason);
         }
@@ -427,7 +435,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts the rule's targets back to what the snapshot holds and spends it. Exact rather than
+     * Puts the rule's settings and targets back to what the snapshot holds and spends it. Exact rather than
      * additive: a target the failed update added is removed, and every snapshotted target is put
      * again, so one the update modified goes back to the configuration it was found with.
      *
@@ -455,7 +463,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                     && ReplacementCleanup.rollback(resource, this::delete);
         }
         try {
-            restoreSnapshottedTargets(resource, MAPPER.readTree(rawSnapshot));
+            restoreSnapshot(resource, MAPPER.readTree(rawSnapshot));
         } catch (JacksonException unreadableSnapshot) {
             throw new IllegalStateException("Could not read the rule target snapshot for "
                     + resource.getLogicalId(), unreadableSnapshot);
@@ -463,7 +471,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         return true;
     }
 
-    private void restoreSnapshottedTargets(StackResource resource, JsonNode snapshot) {
+    private void restoreSnapshot(StackResource resource, JsonNode snapshot) {
         String ruleName = snapshotText(snapshot, "ruleName");
         String busName = snapshotText(snapshot, "busName");
         String region = JsonNodes.asText(snapshot.get("region"));
@@ -476,6 +484,10 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 .toList();
         if (!added.isEmpty()) {
             eventBridgeService.removeTargets(ruleName, busName, added, region);
+        }
+        if (snapshot.hasNonNull("settings")) {
+            eventBridgeService.restoreRule(ruleName, busName,
+                    MAPPER.convertValue(snapshot.get("settings"), Rule.class), region);
         }
         if (!restored.isEmpty()) {
             eventBridgeService.restoreAcceptedTargets(ruleName, busName, restored, region);
