@@ -6,6 +6,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.InvalidArnException;
@@ -48,19 +50,18 @@ class StepFunctionsListExecutionsMissingMachineIntegrationTest {
         assertEquals("StateMachineDoesNotExist", refused.awsErrorDetails().errorCode());
     }
 
-    @Test
-    void listExecutionsRefusesAMalformedStateMachineArn() {
+    @ParameterizedTest
+    @ValueSource(strings = {"", "not-an-arn"})
+    void listExecutionsRefusesAMalformedStateMachineArn(String arn) {
         InvalidArnException refused = assertThrows(InvalidArnException.class,
-                () -> sfn.listExecutions(request -> request.stateMachineArn("not-an-arn")));
+                () -> sfn.listExecutions(request -> request.stateMachineArn(arn)));
         assertEquals(400, refused.statusCode());
         assertEquals("InvalidArn", refused.awsErrorDetails().errorCode());
     }
 
     @Test
     void listExecutionsAnswersAnEmptyListForAStateMachineWithNoExecutions() {
-        String machine = sfn.createStateMachine(request -> request
-                .name("list-executions-" + UUID.randomUUID()).definition(DEFINITION).roleArn(ROLE))
-                .stateMachineArn();
+        String machine = createMachine(StateMachineType.STANDARD);
         try {
             assertEquals(0, sfn.listExecutions(request -> request.stateMachineArn(machine)).executions().size());
         } finally {
@@ -71,8 +72,7 @@ class StepFunctionsListExecutionsMissingMachineIntegrationTest {
     /** As aws-emulator-evaluation-suite express-state-machine-type-restrictions records it. */
     @Test
     void listExecutionsRefusesAnExpressStateMachine() {
-        String machine = sfn.createStateMachine(request -> request.name("list-express-" + UUID.randomUUID())
-                .type(StateMachineType.EXPRESS).definition(DEFINITION).roleArn(ROLE)).stateMachineArn();
+        String machine = createMachine(StateMachineType.EXPRESS);
         try {
             assertExpressRefused(machine);
             String version = sfn.publishStateMachineVersion(request -> request.stateMachineArn(machine))
@@ -83,6 +83,11 @@ class StepFunctionsListExecutionsMissingMachineIntegrationTest {
         } finally {
             sfn.deleteStateMachine(request -> request.stateMachineArn(machine));
         }
+    }
+
+    private String createMachine(StateMachineType type) {
+        return sfn.createStateMachine(request -> request.name("list-executions-" + UUID.randomUUID())
+                .definition(DEFINITION).roleArn(ROLE).type(type)).stateMachineArn();
     }
 
     private void assertExpressRefused(String stateMachineArn) {
