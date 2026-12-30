@@ -186,8 +186,9 @@ listener on `127.0.0.1` set with `FLOCI_DNS_HOST_PORT`. See
 and `ALL` health filters, and matches instances whose attributes contain every
 key/value pair supplied in `QueryParameters`. If any of those also match every pair in
 `OptionalParameters`, only they are returned; otherwise `OptionalParameters` is ignored.
-Both filter by custom attributes: a key that starts with `AWS_` is refused with `InvalidInput`, and a
-filter that is not a map of strings with `SerializationException`.
+Both filter by custom attributes: a key that starts with `AWS_`, in any letter case, is refused with
+`InvalidInput`, and a filter that is not a map of strings with `SerializationException`. A `MaxResults`, a
+`HealthStatus` or a name its model does not allow is refused with `ValidationException`.
 
 ## CloudFormation
 

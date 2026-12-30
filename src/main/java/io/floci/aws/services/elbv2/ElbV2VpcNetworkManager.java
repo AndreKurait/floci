@@ -407,10 +407,14 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                 interfaces.remove(eni);
                 eni = withIpv6Address(region, eni, zone, leftIpv6);
             }
-            eni = withNodeIpv6(balancer, eni, zone, leftIpv6);
+            Attachment attachment = live.remove(eni.getNetworkInterfaceId());
+            if (attachment != null && attachment.ipv4Only() && ipv6InDns(balancer)) {
+                // Its clients find it over IPv6 now. A process started without can't get it, so another takes its place.
+                attachment = null;
+            }
+            eni = withNodeIpv6(balancer, eni, zone, attachment != null, leftIpv6);
             ec2.holdNetworkInterfaceForService(region, eni.getNetworkInterfaceId());
             List<String> groups = nodeGroups(balancer, region, eni, persist);
-            Attachment attachment = live.remove(eni.getNetworkInterfaceId());
             zones.add(eni.getNetworkInterfaceId());
             if (attachment == null) {
                 launches.add(new Launch(arn, eni, groups, ipv6InDns(balancer)));
@@ -469,18 +473,24 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
 
     /**
      * On AWS a dual-stack load balancer's interface has an IPv6 address of its subnet. Security groups in the same VPC
-     * judge the node by it, so a node that guests with IPv6 are to reach needs one.
+     * judge the node by it, so a node that guests with IPv6 are to reach needs one. One that is not {@code running} yet
+     * loses what it is not to have before the firewall knows it, as a change later is one more pass over all policies.
      */
     private NetworkInterface withNodeIpv6(LoadBalancer balancer, NetworkInterface eni, AvailabilityZone zone,
-                                          Map<String, List<String>> left) {
+                                          boolean running, Map<String, List<String>> left) {
         boolean held = !eni.getIpv6Addresses().isEmpty();
         if (!guestsReachIpv6(balancer) || zone.getIpv6Address() != null || held == ipv6InDns(balancer)) {
             return eni;
         }
         String eniId = eni.getNetworkInterfaceId();
-        if (held) {
+        if (held && running) {
             left.put(eniId, eni.getIpv6Addresses());
             return eni;
+        }
+        if (held) {
+            ec2.unassignIpv6Addresses(balancer.getRegion(), eniId, eni.getIpv6Addresses());
+            return ec2.describeNetworkInterfaces(balancer.getRegion(), List.of(eniId), Map.of())
+                    .networkInterfaces().getFirst();
         }
         try {
             ec2.assignIpv6Addresses(balancer.getRegion(), eniId, List.of(), 1);
@@ -587,7 +597,9 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         try {
             List<Attachment> started = eachAtOnce(account, region, launches, launch -> {
                 Attachment attachment = attach(account, region, "alb-", launch, helpers,
-                        "ALB backend namespace could not attach to its VPC", guestsReachIpv6(balancer));
+                        "ALB backend namespace could not attach to its VPC",
+                        ipv4Only(balancer) ? NodeIpv6.NONE : guestsReachIpv6(balancer) ? NodeIpv6.GUESTS
+                                : NodeIpv6.AS_ITS_NETWORK);
                 if (frontendsEnabled()) {
                     frontends.prepare(balancer, launch.eni(), attachment);
                 }
@@ -611,7 +623,15 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         }
     }
 
-    /** Whatever its address type is now: it can become dual-stack while its nodes run. */
+    /** As on AWS, where only a dual-stack load balancer has IPv6 addresses. Without a type it is {@code ipv4}. */
+    private static boolean ipv4Only(LoadBalancer balancer) {
+        return balancer.getIpAddressType() == null || "ipv4".equals(balancer.getIpAddressType());
+    }
+
+    /** What IPv6 a node's network process has: none at all, by the VPC's network too, or what Docker gives it. */
+    private enum NodeIpv6 { NONE, GUESTS, AS_ITS_NETWORK }
+
+    /** Whether guests with IPv6 can reach a node that has IPv6 itself. */
     private boolean guestsReachIpv6(LoadBalancer balancer) {
         return config.services().ec2().guestIpv6() && frontendsEnabled()
                 && "internet-facing".equals(balancer.getScheme());
@@ -619,14 +639,19 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
 
     /** Creates the helper of an interface, closed until its policy is registered, and attaches it to its subnet. */
     private Attachment attach(String account, String region, String prefix, Launch launch, Map<String, String> helpers,
-                              String unattached, boolean ipv6) {
+                              String unattached, NodeIpv6 given) {
         NetworkInterface eni = launch.eni();
+        boolean ipv6 = given == NodeIpv6.GUESTS;
+        Optional<String> dockerNetwork = config.docker().network();
         Map<String, String> labels = Map.of(ENI_LABEL, launch.eniId(), BALANCER_LABEL, launch.balancer());
-        SecurityGroupFirewallManager.Namespace namespace = ipv6
-                ? firewall.createNamespace("elbv2", prefix + launch.eniId(), account, region, config.docker().network(),
-                        Map.of(), labels, null, null, true)
-                : firewall.createNamespace("elbv2", prefix + launch.eniId(), account, region, config.docker().network(),
-                        Map.of(), labels);
+        String id = prefix + launch.eniId();
+        SecurityGroupFirewallManager.Namespace namespace = switch (given) {
+            case NONE -> firewall.createIpv4Namespace("elbv2", id, account, region, dockerNetwork, labels);
+            case GUESTS -> firewall.createNamespace("elbv2", id, account, region, dockerNetwork, Map.of(), labels,
+                    null, null, true);
+            case AS_ITS_NETWORK -> firewall.createNamespace("elbv2", id, account, region, dockerNetwork, Map.of(),
+                    labels);
+        };
         helpers.put(launch.eniId(), namespace.helperId());
         String network = (ipv6
                 ? vpcNetworks.attach(account, region, eni.getVpcId(), eni.getSubnetId(), namespace.helperId(),
@@ -635,7 +660,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                         eni.getPrivateIpAddress())).orElseThrow(() -> new IllegalStateException(unattached));
         return new Attachment(launch.eniId(), namespace.helperId(), namespace.transportAddress(),
                 controllerAddress(namespace.transportAddress()), namespace.transportIpv6Address(),
-                ipv6 ? network : null, false);
+                ipv6 ? network : null, false, given == NodeIpv6.NONE);
     }
 
     /** Lets guests with IPv6 reach the node while DNS gives them its IPv6 address, and takes that back otherwise. */
@@ -655,7 +680,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
             ec2.withdrawIpv6Frontend(node.helperId());
         }
         return new Attachment(node.eniId(), node.helperId(), node.transportAddress(), node.controllerAddress(), address,
-                node.guestNetwork(), serving);
+                node.guestNetwork(), serving, false);
     }
 
     /** Its address may go to another container then, which no guest may reach. */
@@ -827,7 +852,8 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                 // Match the exact endpoint, provider and resource namespace when recovering after a killed parent.
                 removeSavedHelpers(launch.balancer(), launch.eniId());
                 Attachment attachment = attach(account, region, "vpce-", launch, helpers,
-                        "PrivateLink interface failed to attach to its consumer subnet", false);
+                        "PrivateLink interface failed to attach to its consumer subnet",
+                        NodeIpv6.AS_ITS_NETWORK);
                 frontends.preparePrivateLink(account, region, launch.eni().getVpcId(), launch.balancer(), launch.eni(),
                         attachment);
                 return attachment;
@@ -1123,9 +1149,18 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         }
     }
 
-    /** {@code guestNetwork} is the VPC network by which guests with IPv6 can reach the node, null when none ever can. */
+    /**
+     * {@code guestNetwork} is the VPC network by which guests with IPv6 can reach the node, null when none ever can. One
+     * that is {@code ipv4Only} was started without IPv6 and can't get it.
+     */
     record Attachment(String eniId, String helperId, String transportAddress, String controllerAddress,
-                      String transportIpv6Address, String guestNetwork, boolean guestsReachIpv6) {
+                      String transportIpv6Address, String guestNetwork, boolean guestsReachIpv6, boolean ipv4Only) {
+        Attachment(String eniId, String helperId, String transportAddress, String controllerAddress,
+                   String transportIpv6Address, String guestNetwork, boolean guestsReachIpv6) {
+            this(eniId, helperId, transportAddress, controllerAddress, transportIpv6Address, guestNetwork,
+                    guestsReachIpv6, false);
+        }
+
         Attachment(String eniId, String helperId, String transportAddress, String controllerAddress,
                    String transportIpv6Address) {
             this(eniId, helperId, transportAddress, controllerAddress, transportIpv6Address, null, false);

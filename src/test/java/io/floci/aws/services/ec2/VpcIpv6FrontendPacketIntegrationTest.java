@@ -60,6 +60,13 @@ class VpcIpv6FrontendPacketIntegrationTest {
     private static final int PORT = 8080;
     private static final int REFUSED = 7;
     private static final int TIMED_OUT = 28;
+    private static final String ANSWER = """
+            cat > /tmp/answer.sh <<'EOF'
+            IFS= read -r request || exit 0
+            from=$(printf '%s' "$SOCAT_PEERADDR" | tr -d '[]')
+            printf 'HTTP/1.1 200 OK\\r\\nContent-Length: %d\\r\\nConnection: close\\r\\n\\r\\n%s' "${#from}" "$from"
+            EOF
+            """;
 
     public static class GuestIpv6 implements QuarkusTestProfile {
         private static final String NAMESPACE = "ipv6-frontend-" + UUID.randomUUID();
@@ -219,6 +226,79 @@ class VpcIpv6FrontendPacketIntegrationTest {
         ends(TIMED_OUT, neighbor, node, "nor does one in the load balancer's VPC");
     }
 
+    /** Docker's network has IPv6 here, and peers have no rule against a node that must not be reached there. */
+    @Test
+    void anIpv4OnlyNodeHasNoIpv6OnceStartedOnItsVpcNetworkAndWithItsPolicy() {
+        Vpc own = vpc(ACCOUNT, "10.89");
+        String bystander = bystander(null);
+        Member peer = member(own, false, false);
+        String eni = ec2(ACCOUNT).createNetworkInterface(request -> request.subnetId(own.subnet()).groups(own.group()))
+                .networkInterface().networkInterfaceId();
+        cleanup.addFirst(() -> ec2(ACCOUNT).deleteNetworkInterface(request -> request.networkInterfaceId(eni)));
+        RequestScopes.runAs(ACCOUNT, REGION, () -> {
+            service.holdNetworkInterfaceForService(REGION, eni);
+            cleanup.addFirst(() -> RequestScopes.runAs(ACCOUNT, REGION,
+                    () -> service.releaseNetworkInterfaceFromService(REGION, eni)));
+            NetworkInterface networkInterface = service.describeNetworkInterfaces(REGION, List.of(eni), Map.of())
+                    .networkInterfaces().getFirst();
+            String address = networkInterface.getPrivateIpAddress();
+            SecurityGroupFirewallManager.Namespace namespace = firewall.createIpv4Namespace(SERVICE,
+                    UUID.randomUUID().toString(), ACCOUNT, REGION, Optional.of(control), Map.of());
+            String helper = namespace.helperId();
+            cleanup.addFirst(() -> RequestScopes.runAs(ACCOUNT, REGION, () -> {
+                lifecycle.removeIfExistsStrict(helper);
+                firewall.unregister(eni);
+                routing.unregister(ACCOUNT, REGION, eni);
+            }));
+            assertNull(namespace.transportIpv6Address());
+            assertEquals("", ipv6(helper), "on Docker's network, link-local addresses included");
+            networks.attach(ACCOUNT, REGION, own.id(), own.subnet(), helper, address).orElseThrow();
+            assertEquals("", ipv6(helper), "on the VPC's network");
+            routing.attachPublicFrontend(ACCOUNT, REGION, networkInterface, helper);
+            firewall.register(new SecurityGroupNftCompiler.Endpoint(ACCOUNT, REGION, own.id(), eni, address,
+                    networkInterface.getIpv6Addresses(), namespace.transportAddress(), null, Set.of(own.group()),
+                    service.describeSecurityGroups(REGION, List.of(own.group()), List.of(), Map.of()), List.of(), false,
+                    Set.of(address), List.of(), Map.of(), true, false), helper, Map.of());
+            routing.publishFrontendListeners(ACCOUNT, REGION, eni, helper, Set.of(PORT), namespace.transportAddress(),
+                    null);
+            assertEquals("", ipv6(helper), "with its policy and its routes");
+
+            String given = docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks().get(control)
+                    .getGlobalIPv6Address();
+            if (given != null && given.contains(":")) {
+                assertNotEquals(0, execute(bystander, "ping", "-6", "-c", "1", "-W", "1", given).exitCode(),
+                        "nobody answers at the address that Docker reports: " + given);
+            }
+
+            listenIpv4(helper, address);
+            listenIpv4(peer.helper(), peer.privateAddress());
+            assertNotEquals(0, requestIpv4(peer.helper(), address).exitCode(), "its group admits nobody yet");
+            ec2(ACCOUNT).authorizeSecurityGroupIngress(request -> request.groupId(own.group()).ipPermissions(
+                    permission -> permission.ipProtocol("tcp").fromPort(PORT).toPort(PORT)
+                            .userIdGroupPairs(pair -> pair.groupId(own.group()))));
+            assertEquals(peer.privateAddress(), output(requestIpv4(peer.helper(), address)), "inbound");
+            assertEquals(address, output(requestIpv4(helper, peer.privateAddress())), "outbound");
+        });
+        assertNotEquals("", ipv6(member(own, true, true).helper()), "a dual-stack node keeps its addresses");
+    }
+
+    private String ipv6(String helper) {
+        return output(execute(helper, "cat", "/proc/net/if_inet6"));
+    }
+
+    private void listenIpv4(String helper, String address) {
+        output(execute(helper, "sh", "-c", ANSWER + """
+                socat "TCP4-LISTEN:$1,bind=$2,reuseaddr,fork" 'EXEC:sh /tmp/answer.sh' >/tmp/answer.log 2>&1 &
+                """, "listen", String.valueOf(PORT), address));
+        await().atMost(Duration.ofSeconds(5)).until(() ->
+                execute(helper, "ss", "-H", "-lnt").stdout().contains(":" + PORT + " "));
+    }
+
+    private ContainerExec.Result requestIpv4(String client, String address) {
+        return execute(client, "curl", "--silent", "--show-error", "--connect-timeout", "1", "--max-time", "2",
+                "http://" + address + ":" + PORT + "/");
+    }
+
     @Test
     void aRouterThatAKilledFlociLeftGivesWayToTheNewOne() {
         Vpc own = vpc(ACCOUNT, "10.88");
@@ -364,12 +444,7 @@ class VpcIpv6FrontendPacketIntegrationTest {
     }
 
     private void listen(String helper, String address, int port) {
-        output(execute(helper, "sh", "-c", """
-                cat > /tmp/answer.sh <<'EOF'
-                IFS= read -r request || exit 0
-                from=$(printf '%s' "$SOCAT_PEERADDR" | tr -d '[]')
-                printf 'HTTP/1.1 200 OK\\r\\nContent-Length: %d\\r\\nConnection: close\\r\\n\\r\\n%s' "${#from}" "$from"
-                EOF
+        output(execute(helper, "sh", "-c", ANSWER + """
                 socat "TCP6-LISTEN:$1,bind=[$2],reuseaddr,fork" 'EXEC:sh /tmp/answer.sh' >/tmp/answer.log 2>&1 &
                 """, "listen", String.valueOf(port), address));
         await().atMost(Duration.ofSeconds(5)).until(() ->

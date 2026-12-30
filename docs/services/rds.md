@@ -138,6 +138,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `ModifyCertificates` | Set or remove the account's default certificate authority for new instances |
 | `CreateEventSubscription` | Create an event notification subscription (stored, nothing is published) |
 | `DescribeEventSubscriptions` | List subscriptions, or the one the request names |
+| `DescribeEventCategories` | List the event categories of every source type, or of the one the request names; see [Event notification subscriptions](#event-notification-subscriptions) |
 | `ModifyEventSubscription` | Update the members the request names |
 | `DeleteEventSubscription` | Delete a subscription |
 | `CreateDBClusterEndpoint` | Create an Aurora custom endpoint (`READER` or `ANY`) with a static or exclusion member list; see [Cluster endpoints](#cluster-endpoints) |
@@ -573,6 +574,15 @@ An update adds the `SourceIds` the template gained and removes the ones it dropp
 ids and tags added outside the stack alone. A dropped `SourceType` or `EventCategories` keeps its
 value, as `ModifyEventSubscription` has no way to unset one, and a dropped `Enabled` turns the
 subscription on again. Another `SubscriptionName` or `SnsTopicArn` replaces the subscription.
+
+`DescribeEventCategories` answers with the categories the RDS and the Aurora user guides publish,
+taken together, for every source type except `zero-etl`, which has none published.
+The Aurora guide's DB shard group categories are left out too, because the subscription operations do
+not take `db-shard-group` as a source type. Create and modify
+refuse a category the subscription's `SourceType` does not have with `SubscriptionCategoryNotFound`,
+or one no source type has when the subscription names none. The case of a category is ignored, and it
+is reported as sent. Categories of a `zero-etl` subscription are not checked. AWS may list fewer
+categories in a Region than its guides do, and the wording of the refusal was not compared with AWS.
 
 ## Configuration
 
