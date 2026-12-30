@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.Answers;
+import org.mockito.InOrder;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -26,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -36,7 +38,7 @@ import static org.mockito.Mockito.when;
 class Gen3DatabasesTest {
 
     private final Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn", "b1",
-            "dev", 0, Gen3Branch.READY, null, List.of(), null, null, null);
+            "dev", 0, Gen3Branch.READY, null, List.of(), null, null, null, null);
     private final TrustingPostgres postgres = mock(TrustingPostgres.class);
     private final Gen3PostgRest postgRest = mock(Gen3PostgRest.class);
     private final EmulatorConfig config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
@@ -137,19 +139,51 @@ class Gen3DatabasesTest {
     void anAccountsPurgeTriesEveryDatabaseBeforeItFails() {
         Gen3BranchStore branches = new Gen3BranchStore(AccountAwareStorageBackend.inMemory("000000000000"),
                 AccountAwareStorageBackend.inMemory("000000000000"), databases, task -> { });
-        for (String name : List.of("a", "b", "c")) {
-            branches.put(new Gen3Branch("000000000000", "us-east-1", "shop", "preview", name, "arn:" + name, name, name,
-                    0, name.equals("b") ? Gen3Branch.FAILED_TO_CREATE : Gen3Branch.READY, null, List.of(), null,
-                    null, null));
+        branches.put(named("a", Gen3Branch.READY));
+        branches.put(named("b", Gen3Branch.FAILED_TO_CREATE));
+        branches.put(named("c", Gen3Branch.READY));
+        branches.put(named("d", Gen3Branch.CREATING));
+        for (String name : List.of("a", "b", "d")) {
+            doThrow(new IllegalStateException("no Docker")).when(postgres).stop("amplifygen3", name, true);
+            when(postgres.givesUpForReset("amplifygen3", name, false)).thenReturn(true);
         }
-        doThrow(new IllegalStateException("no Docker")).when(postgres).stop("amplifygen3", "a", true);
-        doThrow(new IllegalStateException("no Docker")).when(postgres).stop("amplifygen3", "b", true);
-        when(postgres.givesUpForReset("amplifygen3", "b", false)).thenReturn(true);
 
         IllegalStateException refused =
                 assertThrows(IllegalStateException.class, () -> branches.purgeAccount("000000000000"));
 
         assertEquals("Could not remove the databases of the Amplify Gen 3 branches [arn:a]", refused.getMessage());
         verify(postgres).stop("amplifygen3", "c", true);
+    }
+
+    @Test
+    void aCopyThatFailsLeavesNoDatabase() throws SQLException {
+        Gen3Branch restored = branch.restored(1, "b2", 0);
+        doThrow(new SQLException("no space")).when(postgres).startCopy(any(), any(), any());
+
+        assertThrows(SQLException.class, () -> databases.copy(branch, restored, () -> true));
+        verify(postgres).stop("amplifygen3", "b2", true);
+        verify(postgres, never()).stop("amplifygen3", "b1", true);
+        assertThrows(SQLException.class, () -> databases.copy(branch, restored, () -> false));
+        verify(postgres).startCopy(argThat(from -> from.id().equals("b1")), argThat(to -> to.id().equals("b2")), any());
+        verify(postgres, never()).start(argThat(database -> database.id().equals("b2")), any());
+    }
+
+    @Test
+    void aResetRemovesWhatARestoreCopiesFirst() {
+        Gen3BranchStore branches = new Gen3BranchStore(AccountAwareStorageBackend.inMemory("000000000000"),
+                AccountAwareStorageBackend.inMemory("000000000000"), databases, task -> { });
+        branches.put(named("a", Gen3Branch.CREATING));
+        branches.put(named("c", Gen3Branch.READY));
+
+        branches.removeAll();
+
+        InOrder order = inOrder(postgres);
+        order.verify(postgres).stop("amplifygen3", "c", true);
+        order.verify(postgres).stop("amplifygen3", "a", true);
+    }
+
+    private static Gen3Branch named(String name, String status) {
+        return new Gen3Branch("000000000000", "us-east-1", "shop", "preview", name, "arn:" + name, name, name, 0,
+                status, null, List.of(), null, null, null, null);
     }
 }
