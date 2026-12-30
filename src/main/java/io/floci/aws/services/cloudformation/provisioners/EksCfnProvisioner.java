@@ -236,7 +236,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** What {@code lookup} returns, or null when it reports the entity gone; any other failure is thrown. */
-    private static <T> T orNullWhenGone(Supplier<T> lookup) {
+    static <T> T orNullWhenGone(Supplier<T> lookup) {
         try {
             return lookup.get();
         } catch (AwsException e) {
@@ -531,7 +531,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         return !Objects.equals(prior, current);
     }
 
-    private static boolean changed(PropertyChanges changes, String name) {
+    /** Whether the update gives the property another value, dropping it included. */
+    static boolean changed(PropertyChanges changes, String name) {
         return !changes.unchanged().contains(name) && changes.kindOf(name) != null;
     }
 

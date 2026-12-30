@@ -138,7 +138,9 @@ AWS::ECS::TaskDefinition	own
 AWS::EFS::AccessPoint	own
 AWS::EFS::FileSystem	own
 AWS::EFS::MountTarget	own
+AWS::EKS::Addon	own
 AWS::EKS::Cluster	own
+AWS::EKS::FargateProfile	own
 AWS::EKS::Nodegroup	own
 AWS::EMR::Cluster	own
 AWS::EMR::InstanceFleetConfig	own

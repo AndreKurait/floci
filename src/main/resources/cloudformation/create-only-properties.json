@@ -615,6 +615,11 @@
     "SubnetId",
     "FileSystemId"
   ],
+  "AWS::EKS::Addon": [
+    "ClusterName",
+    "AddonName",
+    "NamespaceConfig"
+  ],
   "AWS::EKS::Cluster": [
     "OutpostConfig",
     "EncryptionConfig",
@@ -624,6 +629,13 @@
     "Name",
     "RoleArn",
     "BootstrapSelfManagedAddons"
+  ],
+  "AWS::EKS::FargateProfile": [
+    "ClusterName",
+    "FargateProfileName",
+    "PodExecutionRoleArn",
+    "Subnets",
+    "Selectors"
   ],
   "AWS::EKS::Nodegroup": [
     "CapacityType",

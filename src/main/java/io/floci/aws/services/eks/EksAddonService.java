@@ -182,12 +182,13 @@ public class EksAddonService {
         if (addonName == null || addonName.isBlank()) {
             throw new AwsException("InvalidParameterException", "addonName is required", 400);
         }
+        return find(cluster, addonName).orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                "No addon: " + addonName + " found for cluster: " + cluster.getName(), 404));
+    }
 
-        String storageKey = prefix(cluster) + addonName.trim().toLowerCase(Locale.ROOT);
-        StoredAddon stored = storage.get(storageKey)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "No addon: " + addonName + " found for cluster: " + cluster.getName(), 404));
-        return stored.addon();
+    /** The add-on {@code addonName} of {@code cluster}, whatever the cluster's status. */
+    public Optional<Addon> find(Cluster cluster, String addonName) {
+        return storage.get(prefix(cluster) + addonName.trim().toLowerCase(Locale.ROOT)).map(StoredAddon::addon);
     }
 
     /**
@@ -297,13 +298,7 @@ public class EksAddonService {
 
         List<String> updatedAssociations = current.podIdentityAssociations();
         if (request != null && request.podIdentityAssociations() != null) {
-            validatePodIdentityAssociations(cluster, request.podIdentityAssociations());
-            if (podIdentityAssociations != null && current.podIdentityAssociations() != null) {
-                for (String arn : current.podIdentityAssociations()) {
-                    deleteAssociationSilently(cluster, arn);
-                }
-            }
-            updatedAssociations = createOrLinkPodIdentityAssociations(cluster, addonName, request.podIdentityAssociations());
+            updatedAssociations = replaceAssociations(cluster, current, request.podIdentityAssociations());
             params.add(new UpdateParam("PodIdentityAssociations", serializeAssociations(request.podIdentityAssociations())));
         }
 
@@ -332,6 +327,41 @@ public class EksAddonService {
         LOG.infov("Updated EKS addon {0} on cluster {1}", addonName, cluster.getName());
 
         return recordUpdate(cluster, "AddonUpdate", params, addonName);
+    }
+
+    /**
+     * Gives an add-on the version, role and configuration of {@code prior} again, and the Pod Identity associations
+     * {@code associations} unless that is null: what undoes a stack's update of it. UpdateAddon cannot, as it leaves
+     * alone what a request does not name, so one that had no configuration would keep the update's.
+     */
+    public synchronized void restore(Cluster cluster, Addon prior, List<AddonPodIdentityAssociation> associations) {
+        Addon current = describe(cluster, prior.addonName());
+        List<String> arns = associations == null ? current.podIdentityAssociations()
+                : replaceAssociations(cluster, current, associations);
+        String storageKey = prefix(cluster) + prior.addonName().toLowerCase(Locale.ROOT);
+        String token = storage.get(storageKey).map(StoredAddon::clientRequestToken).orElse(null);
+        storage.put(storageKey, new StoredAddon(new Addon(current.addonArn(), current.addonName(),
+                prior.addonVersion(), current.clusterName(), current.status(), current.health(), current.createdAt(),
+                EpochSeconds.fromInstant(Instant.now()), prior.serviceAccountRoleArn(), prior.configurationValues(),
+                current.tags(), arns, current.owner(), current.publisher()), token));
+    }
+
+    /** The role and service account of each Pod Identity association {@code addon} has. */
+    public List<AddonPodIdentityAssociation> associationsOf(Cluster cluster, Addon addon) {
+        return addon.podIdentityAssociations().stream()
+                .flatMap(arn -> podIdentityAssociations.find(cluster, associationId(arn)).stream())
+                .map(held -> new AddonPodIdentityAssociation(held.roleArn(), held.serviceAccount())).toList();
+    }
+
+    private List<String> replaceAssociations(Cluster cluster, Addon addon,
+                                             List<AddonPodIdentityAssociation> associations) {
+        validatePodIdentityAssociations(cluster, associations);
+        if (podIdentityAssociations != null && addon.podIdentityAssociations() != null) {
+            for (String arn : addon.podIdentityAssociations()) {
+                deleteAssociationSilently(cluster, arn);
+            }
+        }
+        return createOrLinkPodIdentityAssociations(cluster, addon.addonName(), associations);
     }
 
     public synchronized Addon delete(Cluster cluster, String addonName, boolean preserve) {
@@ -554,12 +584,16 @@ public class EksAddonService {
         if (associationArn == null || associationArn.isBlank() || podIdentityAssociations == null) {
             return;
         }
-        String associationId = associationArn.substring(associationArn.lastIndexOf('/') + 1);
+        String associationId = associationId(associationArn);
         try {
             podIdentityAssociations.delete(cluster, associationId);
         } catch (AwsException e) {
             LOG.debugf("Ignored error deleting pod identity association %s: %s", associationId, e.getMessage());
         }
+    }
+
+    private static String associationId(String associationArn) {
+        return associationArn.substring(associationArn.lastIndexOf('/') + 1);
     }
 
     private static String resolveAddonNamespace(String addonName) {

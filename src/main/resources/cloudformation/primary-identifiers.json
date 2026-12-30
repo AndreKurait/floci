@@ -139,8 +139,16 @@
   "AWS::ECS::ClusterCapacityProviderAssociations": [
     "Cluster"
   ],
+  "AWS::EKS::Addon": [
+    "ClusterName",
+    "AddonName"
+  ],
   "AWS::EKS::Cluster": [
     "Name"
+  ],
+  "AWS::EKS::FargateProfile": [
+    "ClusterName",
+    "FargateProfileName"
   ],
   "AWS::EMR::SecurityConfiguration": [
     "Name"

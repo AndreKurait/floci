@@ -63,7 +63,7 @@ RESOURCE_TYPES = ["AWS::Amplify::App", "AWS::Amplify::Branch", "AWS::Amplify::Do
                   "AWS::CloudWatch::ResourceMetricsConfiguration", "AWS::DSQL::Cluster", "AWS::EC2::Instance",
                   "AWS::EC2::LaunchTemplate", "AWS::ECR::PullTimeUpdateExclusion",
                   "AWS::ECR::RegistryScanningConfiguration", "AWS::ECR::ReplicationConfiguration",
-                  "AWS::ECS::TaskDefinition", "AWS::EKS::Cluster",
+                  "AWS::ECS::TaskDefinition", "AWS::EKS::Addon", "AWS::EKS::Cluster", "AWS::EKS::FargateProfile",
                   "AWS::EMR::Cluster", "AWS::EMR::InstanceFleetConfig", "AWS::EMR::InstanceGroupConfig",
                   "AWS::EMR::SecurityConfiguration", "AWS::EMR::Step", "AWS::EMR::Studio",
                   "AWS::EMR::StudioSessionMapping",
