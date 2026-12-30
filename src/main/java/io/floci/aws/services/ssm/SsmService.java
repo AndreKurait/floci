@@ -17,7 +17,6 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
-import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.eks.EksAmiReleaseVersions;
 import io.floci.aws.services.eventbridge.ScheduleExpressionParser;
 import io.floci.aws.services.iam.PassedRoleLookup;
@@ -133,13 +132,6 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
     private static final Pattern PARAMETER_NAME_PATTERN = Pattern.compile("[A-Za-z0-9_./-]+");
     /** A hybrid-activated managed node's ID, as a session's Target gives it. */
     private static final Pattern MANAGED_NODE_TARGET = Pattern.compile("mi-[0-9a-f]{17}");
-    /**
-     * The request members the generated tables read a node ID through: a session's {@code Target}, an association's
-     * or a patch query's {@code InstanceId}, a list of them, and the values of a {@code Targets} entry keyed
-     * {@code InstanceIds}. Tag and resource-group targets name no node until the command or association runs.
-     */
-    private static final Set<String> NODE_ID_MEMBERS = Set.of("Target", "InstanceId", "InstanceIds[]",
-            "Targets[].Values[]");
     /** A bare name, or a path of non-empty segments; AWS also lets a colon through here. */
     private static final Pattern UNLABEL_NAME_PATTERN = Pattern.compile("[A-Za-z0-9_.:-]+|(/[A-Za-z0-9_.:-]+)+");
 
@@ -3147,21 +3139,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
                 : Optional.empty();
     }
 
-    /**
-     * The node a node-ID member ({@code NODE_ID_MEMBERS}) names: an EC2 instance, or a hybrid-activated managed node,
-     * whose IDs the Session Manager guide distinguishes by their "mi-" prefix, as the {@code managed-instance} type's
-     * ARN names it.
-     */
-    List<String> through(String member, String value, String region) {
-        if (!NODE_ID_MEMBERS.contains(member) || value == null || !isNodeId(value)) {
-            return List.of();
-        }
-        return List.of(SsmSessionService.isEc2Target(value)
-                ? regionResolver.buildArn("ec2", region, Ec2ResourceType.INSTANCE.prefix() + value)
-                : regionResolver.buildArn("ssm", region, SsmResourceType.MANAGED_INSTANCE.prefix() + value));
-    }
-
-    /** Whether {@code value} is a node's ID. {@link #through} names a node for each of these, so IAM enforcement checks it. */
+    /** Whether {@code value} is a node's ID: each of these begins with a prefix the request resource table reads it by. */
     static boolean isNodeId(String value) {
         return SsmSessionService.isEc2Target(value) || MANAGED_NODE_TARGET.matcher(value).matches();
     }
