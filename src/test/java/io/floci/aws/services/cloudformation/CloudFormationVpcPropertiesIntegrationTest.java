@@ -43,7 +43,7 @@ class CloudFormationVpcPropertiesIntegrationTest {
                   "Outputs": {
                     "VpcId": {"Value": {"Ref": "Vpc"}},
                     "Acl": {"Value": {"Fn::GetAtt": ["Vpc", "DefaultNetworkAcl"]}},
-                    "Assoc": {"Value": {"Fn::GetAtt": ["Vpc", "CidrBlockAssociations"]}}
+                    "Assoc": {"Value": {"Fn::Join": [";", {"Fn::GetAtt": ["Vpc", "CidrBlockAssociations"]}]}}
                   }
                 }
                 """.formatted(name, extraTags);

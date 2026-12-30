@@ -397,6 +397,8 @@ class OrganizationsCfnProvisionerTest {
         assertEquals("CREATED", r.getAttributes().get("JoinedMethod"));
         assertEquals("2026-08-23T00:00:00Z", r.getAttributes().get("JoinedTimestamp"));
         assertEquals(ACCOUNT_PATH, r.getAttributes().get("Paths"));
+        assertEquals(mapper.createArrayNode().add(ACCOUNT_PATH), provisioner.attributeValue(
+                r.getResourceType(), "Paths", ACCOUNT_PATH));
     }
 
     @Test
