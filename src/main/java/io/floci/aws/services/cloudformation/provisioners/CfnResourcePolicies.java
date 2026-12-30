@@ -85,6 +85,11 @@ public class CfnResourcePolicies {
 
         void put(String id, Policy policy, String region);
 
+        /** Puts the policy of the stack's last stable state, whose form may be from before a check of its service. */
+        default void putFormer(String id, Policy policy, String region) {
+            put(id, policy, region);
+        }
+
         /** Puts back the policy the target had before a failed update, which its service may no longer take anew. */
         default void restore(String id, Policy policy, String region) {
             put(id, policy, region);
@@ -151,6 +156,11 @@ public class CfnResourcePolicies {
         @Override
         public void put(String id, Policy policy, String region) {
             queues.setQueueAttributes(id, Map.of("Policy", policy.document()), region);
+        }
+
+        @Override
+        public void putFormer(String id, Policy policy, String region) {
+            queues.setFormerQueueAttributes(id, Map.of("Policy", policy.document()), region);
         }
 
         @Override

@@ -6758,6 +6758,36 @@ def test_an_operation_of_another_verb_makes_the_type_its_name_gives_where_it_ans
         [queue, dict(job, made=True)] if made else [queue, job])
 
 
+def test_a_made_resource_the_guides_policy_leaves_out_is_only_tagged(tmp_path, monkeypatch):
+    source = tmp_path / "policy.json"
+    source.write_text(json.dumps({"policy": {"action": "batch:SubmitJob", "types": ["job-definition", "job-queue"]}}))
+    monkeypatch.setattr(r, "SUBMISSION_SOURCES", {"batch": source})
+    queue = {"type": "job-queue", "fill": {"JobQueueName": "jobQueue"}}
+    resource = {"type": "consumable-resource", "fill": {"ConsumableResourceName": "needs[].resource"}}
+    job = {"type": "job", "fill": {}, "find": ["jobName"], "made": True}
+    types = ["consumable-resource", "job", "job-definition", "job-queue"]
+    # What the request names stays checked, though the policy doesn't show its type.
+    assert r.with_made_unasked([queue, job, resource], "batch:SubmitJob", types) == (
+        [queue, resource], [{"type": "job", "fill": {}}])
+    # A type the policy shows stays, made or not, and so does what any other operation makes.
+    made = dict(queue, made=True)
+    assert r.with_made_unasked([made, resource], "batch:SubmitJob", types) == ([made, resource], [])
+    assert r.with_made_unasked([queue, job], "batch:SubmitServiceJob", types) == ([queue, job], [])
+    assert r.with_made_unasked([queue, job], "glue:SubmitJob", types) == ([queue, job], [])
+    with pytest.raises(ValueError, match="not all of them types the Service Reference lists for it"):
+        r.with_made_unasked([queue, job], "batch:SubmitJob", ["job", "job-queue"])
+
+
+def test_the_vendored_table_checks_a_submission_on_its_queue_and_definition_and_its_tags_on_the_job():
+    operations = json.loads(r.OUTPUT.read_text())["operations"]
+    submit = operations["batch:SubmitJob"]
+    assert [resource["type"] for resource in submit["resources"]] == [
+        "job-queue", "job-definition-revision", "consumable-resource", "consumable-resource"]
+    assert submit["makes"] == [{"type": "job", "fill": {}}]
+    service = operations["batch:SubmitServiceJob"]
+    assert [resource["type"] for resource in service["resources"] if resource.get("made")] == ["service-job"]
+
+
 def test_ec2_query_names_follow_model_serialization_and_only_read_resource_members():
     ec2 = model({"CreateNetworkInterface": {"Groups": "Strings", "SubnetId": "String", "Ignored": "Strings"}}, "ec2")
     group = ec2["shapes"]["CreateNetworkInterfaceIn"]["members"]["Groups"]

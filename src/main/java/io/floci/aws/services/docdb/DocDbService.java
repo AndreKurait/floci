@@ -23,6 +23,7 @@ import io.floci.aws.services.docdb.model.DocDbClusterSnapshot;
 import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.docdb.model.DocDbInstanceSettings;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
@@ -64,7 +65,7 @@ import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
-public class DocDbService implements Resettable, AccountPurgeable {
+public class DocDbService implements VpcDependencyProvider, Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(DocDbService.class);
     private static final String ENGINE_VERSION_DEFAULT = "5.0.0";
@@ -345,7 +346,14 @@ public class DocDbService implements Resettable, AccountPurgeable {
                 }
             }
 
-            clusters.put(key(region, id), cluster);
+            try {
+                withSecurityGroupsHeld(region, settings.vpcSecurityGroupIds(),
+                        () -> clusters.put(key(region, id), cluster));
+            } catch (RuntimeException e) {
+                // A security group was deleted while the container started, so the cluster is not created.
+                removeCluster(region, cluster, true);
+                throw e;
+            }
             LOG.infov("DocDB cluster {0} created, endpoint={1}:{2}",
                     id, cluster.getEndpoint(), String.valueOf(cluster.getPort()));
             return cluster;
@@ -778,15 +786,57 @@ public class DocDbService implements Resettable, AccountPurgeable {
                     ? requireKnownEngineVersion(engineVersion) : cluster.getEngineVersion();
             DocDbClusterSettings resolved = resolveClusterSettings(settings, cluster, effectiveEngineVersion, region,
                     named -> resolveKmsKeyArn(named, region));
-            cluster.setEngineVersion(effectiveEngineVersion);
-            if (iamEnabled != null) {
-                cluster.setIamDatabaseAuthenticationEnabled(iamEnabled);
-            }
-            resolved.applyTo(cluster);
-            clusters.put(key(region, id), cluster);
+            withSecurityGroupsHeld(region, settings.vpcSecurityGroupIds(), () -> {
+                cluster.setEngineVersion(effectiveEngineVersion);
+                if (iamEnabled != null) {
+                    cluster.setIamDatabaseAuthenticationEnabled(iamEnabled);
+                }
+                resolved.applyTo(cluster);
+                clusters.put(key(region, id), cluster);
+            });
             LOG.infov("DocDB cluster {0} modified", id);
             return cluster;
         }
+    }
+
+    /**
+     * Stores a cluster with the security groups its request names, which are looked up again under the lock
+     * DeleteSecurityGroup holds, so none of them is deleted between that check and the write. A request that names
+     * none needs no lock: the default security group cannot be deleted.
+     */
+    private void withSecurityGroupsHeld(String region, List<String> groupIds, Runnable store) {
+        if (groupIds == null || groupIds.isEmpty()) {
+            store.run();
+            return;
+        }
+        ec2Service.runWithSubnetReferencesHeld(region, () -> {
+            RdsSecurityGroups.requireInVpc(ec2Service, region, groupIds, null);
+            store.run();
+        });
+    }
+
+    /** False: a cluster names a DB subnet group, and which of its subnets the cluster is in is not kept. */
+    @Override
+    public boolean hasSubnetDependency(String region, String subnetId) {
+        return false;
+    }
+
+    /** False, as for a subnet. */
+    @Override
+    public boolean hasVpcDependency(String region, String vpcId) {
+        return false;
+    }
+
+    /**
+     * By a cluster, as AWS assigns it a network interface with its security groups. One being deleted does not count:
+     * its delete has been answered, though after a restart it goes only once its container has started again.
+     */
+    @Override
+    public boolean hasSecurityGroupDependency(String region, String groupId) {
+        return inRegion(clusters, region, DocDbCluster::getDbClusterIdentifier).stream()
+                .anyMatch(cluster -> !"deleting".equals(cluster.getStatus())
+                        && cluster.getVpcSecurityGroupIds() != null
+                        && cluster.getVpcSecurityGroupIds().contains(groupId));
     }
 
     /** Takes the serverless capacity range away from a cluster, which no ModifyDBCluster request can do. */

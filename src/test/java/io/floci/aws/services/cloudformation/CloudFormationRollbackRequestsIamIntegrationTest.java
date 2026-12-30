@@ -107,6 +107,45 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                 resource(type, set + ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]"));
     }
 
+    /** The move writes the secret it leaves, too, and so does its rollback. */
+    @Test
+    void anAttachmentLeavesASecretOnlyForWhoMayWriteIt() {
+        deploy("CreateStack", root, attachedTo("One"), "CREATE_COMPLETE");
+        assertThat(secret("one"), containsString("dbInstanceIdentifier"));
+        String write = "secretsmanager:PutSecretValue";
+
+        deploy("UpdateStack", caller(ALL, statement("Deny", write, "arn:aws:secretsmanager:*:*:secret:" + stack
+                + "-one-*")), attachedTo("Two"), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(stackEvents(), containsString(refusalOf(write)));
+        assertThat(secret("one"), containsString("dbInstanceIdentifier"));
+        assertThat(secret("two"), not(containsString("dbInstanceIdentifier")));
+
+        deploy("UpdateStack", caller(ALL, NO_TOPIC), failingAfter("Resource", attachedTo("Two")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(secret("one"), containsString("dbInstanceIdentifier"));
+        assertThat(secret("two"), not(containsString("dbInstanceIdentifier")));
+        deleteStack(root);
+    }
+
+    private String attachedTo(String secret) {
+        return """
+                {"Resources": {
+                  "Database": {"Type": "AWS::RDS::DBInstance", "Properties": {"Engine": "postgres",
+                    "MasterUsername": "dbadmin", "MasterUserPassword": "database-password",
+                    "DBInstanceClass": "db.t3.micro", "AllocatedStorage": 20}},
+                  "One": {"Type": "AWS::SecretsManager::Secret", "Properties": {"Name": "%1$s-one",
+                    "SecretString": "{\\"username\\":\\"one\\",\\"password\\":\\"own\\"}"}},
+                  "Two": {"Type": "AWS::SecretsManager::Secret", "Properties": {"Name": "%1$s-two",
+                    "SecretString": "{\\"username\\":\\"two\\",\\"password\\":\\"own\\"}"}},
+                  "Resource": {"Type": "AWS::SecretsManager::SecretTargetAttachment", "Properties": {
+                    "SecretId": {"Ref": "%2$s"}, "TargetType": "AWS::RDS::DBInstance",
+                    "TargetId": {"Ref": "Database"}}}}}""".formatted(stack, secret);
+    }
+
+    private String secret(String name) {
+        return read("secretsmanager secretsmanager.GetSecretValue {\"SecretId\":\"" + stack + "-" + name + "\"}");
+    }
+
     @Test
     void theSubscriptionsOfATopicArePutBackOnlyByWhoMay() {
         String topic = "\"TopicName\": \"" + stack + "\", \"Subscription\": [{\"Protocol\": \"email\", "

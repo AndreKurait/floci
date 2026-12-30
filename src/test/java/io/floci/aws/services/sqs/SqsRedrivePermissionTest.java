@@ -131,6 +131,20 @@ class SqsRedrivePermissionTest {
         assertEquals(redrivePolicy, attribute(otherUrl, "RedrivePolicy"));
     }
 
+    /** The stable template of a stack can name another dead-letter queue by now, so that one is asked. */
+    @Test
+    void aStackThatGoesBackAsksTheDeadLetterQueueAgain() {
+        allow("{\"redrivePermission\":\"denyAll\"}");
+
+        assertRefused("InvalidParameterValue", permissionRefusal(arn("dead-letters"), 2),
+                () -> sqs.setFormerQueueAttributes(otherUrl, Map.of("RedrivePolicy", redrivePolicy), REGION));
+        assertRefused("InvalidParameterValue", permissionRefusal(arn("dead-letters"), 2),
+                () -> sqs.recreateQueue("created", Map.of("RedrivePolicy", redrivePolicy), REGION));
+
+        assertNull(attribute(otherUrl, "RedrivePolicy"));
+        assertFalse(sqs.hasQueue("created", REGION));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"not-json", "{}", "[]", "{\"redrivePermission\":\"ALLOWALL\"}"})
     void aPolicyWithoutAPermissionIsRefused(String policy) {

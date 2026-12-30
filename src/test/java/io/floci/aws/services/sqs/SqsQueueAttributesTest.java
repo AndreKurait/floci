@@ -117,6 +117,22 @@ class SqsQueueAttributesTest {
         assertEquals("1", attribute("KmsDataKeyReusePeriodSeconds"));
     }
 
+    /** The attributes of a stack's last stable state can be from before each of these checks. */
+    @Test
+    void whatAStackGoesBackToIsTakenWhateverARequestMaySay() {
+        Map<String, String> throughput = Map.of("DeduplicationScope", "queue", "FifoThroughputLimit",
+                "perMessageGroupId");
+        sqs.setFormerQueueAttributes(fifoUrl, new HashMap<>(throughput), REGION);
+        sqs.setFormerQueueAttributes(standardUrl, Map.of("Policy", policy(21, 11)), REGION);
+        String created = sqs.recreateQueue("created.fifo", Map.of("FifoQueue", "true", "FifoThroughputLimit",
+                "perMessageGroupId", "Policy", policy(21, 11)), REGION).getQueueUrl();
+
+        assertEquals(throughput, sqs.getQueueAttributes(fifoUrl, List.copyOf(throughput.keySet()), REGION));
+        assertEquals(policy(21, 11), attribute("Policy"));
+        assertEquals(Map.of("FifoThroughputLimit", "perMessageGroupId", "Policy", policy(21, 11)),
+                sqs.getQueueAttributes(created, List.of("FifoThroughputLimit", "Policy"), REGION));
+    }
+
     @Test
     void aDefaultTheQueueDoesNotStoreIsNotStoredByPuttingItBack() {
         Map<String, String> changed = Map.of("DeduplicationScope", "messageGroup", "FifoThroughputLimit",

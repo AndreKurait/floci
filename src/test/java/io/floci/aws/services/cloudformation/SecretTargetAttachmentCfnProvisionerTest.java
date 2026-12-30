@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -41,6 +42,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -54,6 +57,10 @@ class SecretTargetAttachmentCfnProvisionerTest {
     private static final String SECRET_ID = "database-secret";
     private static final String SECRET_ARN =
             "arn:aws:secretsmanager:eu-west-1:000000000000:secret:database-secret-a1b2c3";
+    private static final String OLD_ARN = "arn:aws:secretsmanager:eu-west-1:000000000000:secret:old-a1b2c3";
+    private static final String NEW_ARN = "arn:aws:secretsmanager:eu-west-1:000000000000:secret:new-d4e5f6";
+    private static final Map<String, String> ATTACHED = Map.of("Id", OLD_ARN,
+            "__FlociSecretTargetManagedKeys", "host", "__FlociSecretTargetOwner", "stack/Attachment");
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private SecretsManagerService secretsManagerService;
@@ -438,6 +445,86 @@ class SecretTargetAttachmentCfnProvisionerTest {
         assertFalse(detached.has("host"));
         assertFalse(detached.has("port"));
         assertFalse(detached.has("dbInstanceIdentifier"));
+    }
+
+    @Test
+    void aMoveIsUndoneOnce() {
+        StackResource resource = moved();
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        assertEquals(OLD_ARN, resource.getPhysicalId());
+        assertEquals(ATTACHED, resource.getAttributes());
+        InOrder calls = inOrder(secretsManagerService);
+        calls.verify(secretsManagerService).claimTargetAttachment(OLD_ARN, "stack/Attachment", REGION);
+        calls.verify(secretsManagerService).putSecretValue(eq(OLD_ARN), eq(
+                "{\"username\":\"old-user\",\"password\":\"rotated\",\"host\":\"old.local\"}"),
+                isNull(), isNull(), eq(REGION), isNull());
+        calls.verify(secretsManagerService).putSecretValue(eq(NEW_ARN), eq(
+                "{\"username\":\"new-user\",\"password\":\"new-password\",\"host\":\"own.local\"}"),
+                isNull(), isNull(), eq(REGION), isNull());
+        calls.verify(secretsManagerService).releaseTargetAttachment(NEW_ARN, "stack/Attachment", REGION);
+
+        assertFalse(provisioner.rollbackUpdate(resource));
+        calls.verifyNoMoreInteractions();
+    }
+
+    @Test
+    void aMoveWhoseFormerSecretIsGoneIsNotUndone() {
+        StackResource resource = moved();
+        Map<String, String> before = Map.copyOf(resource.getAttributes());
+        when(secretsManagerService.claimTargetAttachment(OLD_ARN, "stack/Attachment", REGION))
+                .thenThrow(new AwsException("ResourceNotFoundException", "secret is gone", 400));
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource));
+
+        assertEquals("secret is gone", refused.getMessage());
+        assertEquals(NEW_ARN, resource.getPhysicalId());
+        assertEquals(before, resource.getAttributes());
+        verify(secretsManagerService, never()).putSecretValue(any(), any(), any(), any(), any(), any());
+        verify(secretsManagerService, never()).releaseTargetAttachment(any(), any(), any());
+    }
+
+    @Test
+    void aMoveThatIsDoneIsNotUndone() {
+        StackResource resource = moved();
+
+        provisioner.completeUpdate(resource, REGION);
+
+        assertFalse(provisioner.rollbackUpdate(resource));
+        assertEquals(NEW_ARN, resource.getPhysicalId());
+        verifyNoInteractions(secretsManagerService);
+    }
+
+    /** An attachment that got through its move, with the password of its former secret rotated since. */
+    private StackResource moved() {
+        ObjectNode properties = instanceProperties();
+        properties.put("SecretId", "new-secret");
+        when(rdsService.getDbInstance("database", REGION)).thenReturn(dbInstance());
+        when(secretsManagerService.describeSecret("new-secret", REGION)).thenReturn(secret(NEW_ARN));
+        when(secretsManagerService.describeSecret(NEW_ARN, REGION)).thenReturn(secret(NEW_ARN));
+        when(secretsManagerService.describeSecret(OLD_ARN, REGION)).thenReturn(secret(OLD_ARN));
+        SecretVersion newOne = version("new-1",
+                "{\"username\":\"new-user\",\"password\":\"new-password\",\"host\":\"own.local\"}");
+        SecretVersion oldOne = version("old-1",
+                "{\"username\":\"old-user\",\"password\":\"old-password\",\"host\":\"old.local\"}");
+        when(secretsManagerService.getSecretValue(NEW_ARN, null, null, REGION)).thenReturn(newOne, version("new-2",
+                "{\"username\":\"new-user\",\"password\":\"new-password\",\"engine\":\"postgres\",\"port\":5432}"));
+        when(secretsManagerService.getSecretValue(NEW_ARN, "new-1", null, REGION)).thenReturn(newOne);
+        when(secretsManagerService.getSecretValue(OLD_ARN, null, null, REGION)).thenReturn(oldOne,
+                version("old-2", "{\"username\":\"old-user\",\"password\":\"rotated\"}"));
+        when(secretsManagerService.getSecretValue(OLD_ARN, "old-1", null, REGION)).thenReturn(oldOne);
+        StackResource resource = provision(properties, OLD_ARN, ATTACHED);
+        assertEquals("CREATE_COMPLETE", resource.getStatus(), resource.getStatusReason());
+        assertEquals(NEW_ARN, resource.getPhysicalId());
+        clearInvocations(secretsManagerService);
+        return resource;
+    }
+
+    private SecretVersion version(String id, String value) {
+        SecretVersion version = secretVersion(value);
+        version.setVersionId(id);
+        return version;
     }
 
     @Test

@@ -29,10 +29,17 @@ their own spelling (`awslogs-group`), which LogConfiguration holds in its `optio
 
     https://docs.aws.amazon.com/batch/latest/userguide/using_awslogs.html
 
+The user guide's policy "to submit jobs that use the jobDefA job definition to the jobqueue1 job queue with the lowCpu
+share identifier" allows SubmitJob on the two under one condition on `batch:ShareIdentifier`, a key the Service
+Reference lists on the job alone. No job could be submitted under it if the job queue or the definition lacked the key,
+so it is in the context of every resource a SubmitJob is checked on (`everyResource`, `every_resource`):
+
+    https://docs.aws.amazon.com/batch/latest/userguide/iam-example-share-identifier.html
+
 This script copies, for each key, its row and the data types with the member of theirs that holds it (`types`), and for
-an option its name in that member (`entry`), or the operations with the parameter. A key none of the pages has a member
-for fails the run. Nothing in the output is written by hand; regen_request_condition_keys.py reads it to read each key
-from every structure of those types that a request holds.
+an option its name in that member (`entry`), or the operations with the parameter, and the keys of that policy. A key
+none of the pages has a member for fails the run. Nothing in the output is written by hand;
+regen_request_condition_keys.py reads it to read each key from every structure of those types that a request holds.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_batch_conditions.py           # rewrite the vendored file from the pages
@@ -47,21 +54,24 @@ from pathlib import Path
 
 import http_fetch
 import vendored_sources
+from fetch_batch_submission_policy import policy_statements
 from fetch_eks_conditions import fetch_url, key_rows
+from fetch_rds_conditions import actions_of, condition_keys
 
 PAGE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsbatch.html"
 API = "https://docs.aws.amazon.com/batch/latest/APIReference/API_"
 AWSLOGS_PAGE = "https://docs.aws.amazon.com/batch/latest/userguide/using_awslogs.html"
+SHARE_PAGE = "https://docs.aws.amazon.com/batch/latest/userguide/iam-example-share-identifier.html"
 # The data types a job definition holds a container's settings in, and the operations taking a parameter named as a key.
 TYPE_PAGES = tuple(f"{API}{name}.html" for name in (
     "ContainerProperties", "TaskContainerProperties", "LogConfiguration", "EksPodProperties", "EksMetadata",
     "EksPodSecurityContext", "EksContainer", "EksContainerSecurityContext"))
 OPERATION_PAGES = tuple(f"{API}{name}.html" for name in ("SubmitJob", "SubmitServiceJob", "UpdateServiceJob"))
-PAGES = (PAGE, AWSLOGS_PAGE, *TYPE_PAGES, *OPERATION_PAGES)
+PAGES = (PAGE, AWSLOGS_PAGE, SHARE_PAGE, *TYPE_PAGES, *OPERATION_PAGES)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/batch-condition-keys.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("keys",)
+FIELDS = ("keys", "everyResource")
 
 KEY_RE = re.compile(r"^batch:[A-Za-z]+$")
 # How a row of the table of condition keys starts, and no row of the page's other tables.
@@ -94,6 +104,20 @@ def option_name(key: str) -> str:
     """The awslogs option an `AWSLogs` key is named for: `awslogs-stream-prefix`, `AWSLogsStreamPrefix`."""
     words = re.findall(r"[A-Z][a-z]*", key.removeprefix(AWSLOGS))
     return "-".join([AWSLOGS.lower(), *(word.lower() for word in words)])
+
+
+def every_resource(page: str) -> dict:
+    """The operation the page's one statement allows on resources of several types, with the keys it is allowed under,
+    which are then in the context of each of those resources."""
+    statements = policy_statements(page, SHARE_PAGE)
+    statement, actions = statements[0], actions_of(statements[0])
+    resources = statement.get("Resource", [])
+    keys = sorted(condition_keys(statement))
+    if len(statements) != 1 or statement.get("Effect") != "Allow" or len(actions) != 1 or not keys \
+            or isinstance(resources, str) or len({arn.split(":", 5)[-1].split("/")[0] for arn in resources}) < 2:
+        raise ValueError(f"{SHARE_PAGE} no longer shows one statement allowing an operation on several resources under "
+                         f"a condition: its wording changed")
+    return {"operation": actions[0].split(":", 1)[1], "keys": keys}
 
 
 def build(fetch) -> dict:
@@ -137,9 +161,11 @@ def build(fetch) -> dict:
                     "the member of each data type of a job definition (types), those of an Amazon EKS job for a key "
                     "whose row says so, or the parameter of each operation (member, operations). An AWSLogs key is "
                     "held by the option of its name in the user guide's list of the awslogs log driver's options "
-                    "(entry), in the member of the one data type that holds options.",
+                    "(entry), in the member of the one data type that holds options. everyResource gives the keys "
+                    "the user guide's policy allows an operation under on the resources of several types.",
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
+        "everyResource": every_resource(fetch(SHARE_PAGE)),
     }
 
 

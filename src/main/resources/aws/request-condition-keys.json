@@ -12033,11 +12033,6 @@
         "RestApi"
       ]
     },
-    "batch:SubmitJob": {
-      "batch:ShareIdentifier": [
-        "job"
-      ]
-    },
     "batch:SubmitServiceJob": {
       "batch:ShareIdentifier": [
         "service-job"
@@ -12972,13 +12967,6 @@
       "MethodResponse",
       "RestApi",
       "Tags"
-    ],
-    "batch:SubmitJob": [
-      "consumable-resource",
-      "job",
-      "job-definition",
-      "job-definition-revision",
-      "job-queue"
     ],
     "batch:SubmitServiceJob": [
       "job-queue",
