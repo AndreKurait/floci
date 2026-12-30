@@ -5,12 +5,11 @@ import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SqlParameterParser;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.services.glue.GlueService;
-import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.glue.model.Partition;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.redshift.RedshiftService;
-import io.floci.aws.services.redshift.spectrum.SpectrumGlueAccess.GlueRequest;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
+import io.floci.aws.services.redshift.proxy.S3CopySimulator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -68,8 +67,7 @@ public class SpectrumQueryPreparation {
     private final ExternalTableMaterializer materializer;
     private final FederatedMaterializer federatedMaterializer;
     private final ExternalStatementParser parser;
-    private final GlueService glue;
-    private final SpectrumGlueAccess glueAccess;
+    private final ExternalGlueCatalog glue;
     private final ExternalMetadataWriter metadata;
     private final ExternalCatalogLocks catalogLocks;
     /** The Region of an account's cluster, by its identifier; null when it isn't known. */
@@ -89,17 +87,16 @@ public class SpectrumQueryPreparation {
     /** What to bind once the statement that created each schema has committed, by backend. */
     private final Map<BackendSql, List<Runnable>> pendingBindings = new ConcurrentHashMap<>();
 
-    public SpectrumQueryPreparation(ExternalCatalogRegistry registry, ExternalTableMaterializer materializer,
-                                    ExternalStatementParser parser, GlueService glue, SpectrumGlueAccess glueAccess,
-                                    ExternalMetadataWriter metadata) {
-        this(registry, materializer, parser, glue, glueAccess, metadata, new ExternalCatalogLocks());
+    SpectrumQueryPreparation(ExternalCatalogRegistry registry, ExternalTableMaterializer materializer,
+                             ExternalStatementParser parser, ExternalGlueCatalog glue, ExternalMetadataWriter metadata) {
+        this(registry, materializer, parser, glue, metadata, new ExternalCatalogLocks());
     }
 
-    public SpectrumQueryPreparation(ExternalCatalogRegistry registry, ExternalTableMaterializer materializer,
-                                    ExternalStatementParser parser, GlueService glue, SpectrumGlueAccess glueAccess,
-                                    ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks) {
+    SpectrumQueryPreparation(ExternalCatalogRegistry registry, ExternalTableMaterializer materializer,
+                             ExternalStatementParser parser, ExternalGlueCatalog glue, ExternalMetadataWriter metadata,
+                             ExternalCatalogLocks catalogLocks) {
         this(registry, new KinesisSchemaRegistry(AccountAwareStorageBackend.<KinesisSchemaBinding>inMemory("000000000000")),
-                materializer, parser, glue, glueAccess, metadata, catalogLocks, (accountId, clusterIdentifier) -> null);
+                materializer, parser, glue, metadata, catalogLocks, (accountId, clusterIdentifier) -> null);
     }
 
     @Inject
@@ -110,56 +107,52 @@ public class SpectrumQueryPreparation {
                                     ExternalTableMaterializer materializer,
                                     FederatedMaterializer federatedMaterializer,
                                     ExternalStatementParser parser,
-                                    GlueService glue, SpectrumGlueAccess glueAccess, ExternalMetadataWriter metadata,
+                                    ExternalGlueCatalog glue, ExternalMetadataWriter metadata,
                                     ExternalCatalogLocks catalogLocks, KinesisStreamingViews views,
                                     MskStreamingViews mskViews, Instance<RedshiftService> redshift,
                                     Instance<IntegrationDatabaseCreator> integrationDatabases) {
         this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions, models, udfEvaluator, materializer,
-                federatedMaterializer, parser, glue, glueAccess, metadata, catalogLocks, views, mskViews,
+                federatedMaterializer, parser, glue, metadata, catalogLocks, views, mskViews,
                 (accountId, clusterIdentifier) -> redshift.get().clusterRegion(accountId, clusterIdentifier).orElse(null),
                 (accountId, clusterIdentifier) -> redshift.get().clusterDefaultIamRoleArn(accountId, clusterIdentifier).orElse(null),
                 (statement, session, backend) -> integrationDatabases.get().create(statement, session, backend));
     }
 
     SpectrumQueryPreparation(ExternalCatalogRegistry registry, ExternalTableMaterializer materializer,
-                             ExternalStatementParser parser, GlueService glue, SpectrumGlueAccess glueAccess,
-                             ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
-                             BiFunction<String, String, String> clusterRegion) {
+                             ExternalStatementParser parser, ExternalGlueCatalog glue, ExternalMetadataWriter metadata,
+                             ExternalCatalogLocks catalogLocks, BiFunction<String, String, String> clusterRegion) {
         this(registry, new KinesisSchemaRegistry(AccountAwareStorageBackend.<KinesisSchemaBinding>inMemory("000000000000")),
-                materializer, parser, glue, glueAccess, metadata, catalogLocks, clusterRegion);
+                materializer, parser, glue, metadata, catalogLocks, clusterRegion);
     }
 
     SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
                              ExternalTableMaterializer materializer, ExternalStatementParser parser,
-                             GlueService glue, SpectrumGlueAccess glueAccess,
-                             ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
+                             ExternalGlueCatalog glue, ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
                              BiFunction<String, String, String> clusterRegion) {
         this(registry, kinesisSchemas,
                 new MskSchemaRegistry(AccountAwareStorageBackend.<MskSchemaBinding>inMemory("000000000000")),
-                inMemoryFunctions(), materializer, parser, glue, glueAccess, metadata, catalogLocks,
+                inMemoryFunctions(), materializer, parser, glue, metadata, catalogLocks,
                 KinesisStreamingViews.inMemory(), clusterRegion);
     }
 
     SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
                              ExternalTableMaterializer materializer, ExternalStatementParser parser,
-                             GlueService glue, SpectrumGlueAccess glueAccess,
-                             ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
+                             ExternalGlueCatalog glue, ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
                              KinesisStreamingViews views, BiFunction<String, String, String> clusterRegion) {
         this(registry, kinesisSchemas,
                 new MskSchemaRegistry(AccountAwareStorageBackend.<MskSchemaBinding>inMemory("000000000000")),
-                inMemoryFunctions(), materializer, parser, glue, glueAccess,
-                metadata, catalogLocks, views, clusterRegion);
+                inMemoryFunctions(), materializer, parser, glue, metadata, catalogLocks, views, clusterRegion);
     }
 
     SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
                              MskSchemaRegistry mskSchemas, FederatedSchemaRegistry federatedSchemas,
                              ExternalFunctionRegistry functions, ExternalTableMaterializer materializer,
-                             ExternalStatementParser parser, GlueService glue, SpectrumGlueAccess glueAccess,
-                             ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
-                             KinesisStreamingViews views, BiFunction<String, String, String> clusterRegion) {
+                             ExternalStatementParser parser, ExternalGlueCatalog glue, ExternalMetadataWriter metadata,
+                             ExternalCatalogLocks catalogLocks, KinesisStreamingViews views,
+                             BiFunction<String, String, String> clusterRegion) {
         this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions,
-                unconfiguredEvaluator(functions), materializer, parser, glue, glueAccess,
-                metadata, catalogLocks, views, MskStreamingViews.inMemory(), clusterRegion,
+                unconfiguredEvaluator(functions), materializer, parser, glue, metadata,
+                catalogLocks, views, MskStreamingViews.inMemory(), clusterRegion,
                 (statement, session, backend) -> {
                     throw new SpectrumSqlException("0A000", "CREATE DATABASE ... FROM INTEGRATION is not supported");
                 });
@@ -180,23 +173,21 @@ public class SpectrumQueryPreparation {
     SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
                              MskSchemaRegistry mskSchemas, ExternalFunctionRegistry functions,
                              ExternalTableMaterializer materializer, ExternalStatementParser parser,
-                             GlueService glue, SpectrumGlueAccess glueAccess,
-                             ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
+                             ExternalGlueCatalog glue, ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
                              KinesisStreamingViews views, BiFunction<String, String, String> clusterRegion) {
-        this(registry, kinesisSchemas, mskSchemas, functions, materializer, parser, glue, glueAccess,
-                metadata, catalogLocks, views, MskStreamingViews.inMemory(), clusterRegion);
+        this(registry, kinesisSchemas, mskSchemas, functions, materializer, parser, glue, metadata, catalogLocks,
+                views, MskStreamingViews.inMemory(), clusterRegion);
     }
 
     SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
                              MskSchemaRegistry mskSchemas, ExternalFunctionRegistry functions,
                              ExternalTableMaterializer materializer, ExternalStatementParser parser,
-                             GlueService glue, SpectrumGlueAccess glueAccess,
-                             ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
+                             ExternalGlueCatalog glue, ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
                              KinesisStreamingViews views, MskStreamingViews mskViews,
                              BiFunction<String, String, String> clusterRegion) {
         this(registry, kinesisSchemas, mskSchemas, functions,
                 unconfiguredEvaluator(functions),
-                materializer, parser, glue, glueAccess, metadata, catalogLocks, views, mskViews, clusterRegion);
+                materializer, parser, glue, metadata, catalogLocks, views, mskViews, clusterRegion);
     }
 
     private static LambdaUdfEvaluator unconfiguredEvaluator(ExternalFunctionRegistry functions) {
@@ -227,12 +218,11 @@ public class SpectrumQueryPreparation {
                              MskSchemaRegistry mskSchemas, ExternalFunctionRegistry functions,
                              LambdaUdfEvaluator udfEvaluator,
                              ExternalTableMaterializer materializer, ExternalStatementParser parser,
-                             GlueService glue, SpectrumGlueAccess glueAccess,
-                             ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
+                             ExternalGlueCatalog glue, ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
                              KinesisStreamingViews views, MskStreamingViews mskViews,
                              BiFunction<String, String, String> clusterRegion) {
         this(registry, kinesisSchemas, mskSchemas, inMemoryFederatedSchemas(), functions, udfEvaluator, materializer,
-                parser, glue, glueAccess, metadata, catalogLocks, views, mskViews, clusterRegion,
+                parser, glue, metadata, catalogLocks, views, mskViews, clusterRegion,
                 (statement, session, backend) -> {
                     throw new SpectrumSqlException("0A000", "CREATE DATABASE ... FROM INTEGRATION is not supported");
                 });
@@ -242,13 +232,12 @@ public class SpectrumQueryPreparation {
                              MskSchemaRegistry mskSchemas, FederatedSchemaRegistry federatedSchemas,
                              ExternalFunctionRegistry functions, LambdaUdfEvaluator udfEvaluator,
                              ExternalTableMaterializer materializer, ExternalStatementParser parser,
-                             GlueService glue, SpectrumGlueAccess glueAccess,
-                             ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
+                             ExternalGlueCatalog glue, ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
                              KinesisStreamingViews views, MskStreamingViews mskViews,
                              BiFunction<String, String, String> clusterRegion,
                              IntegrationDatabaseCreator integrationDatabases) {
         this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions, udfEvaluator, materializer,
-                FederatedMaterializer.unconfigured(), parser, glue, glueAccess, metadata, catalogLocks, views,
+                FederatedMaterializer.unconfigured(), parser, glue, metadata, catalogLocks, views,
                 mskViews, clusterRegion, integrationDatabases);
     }
 
@@ -258,14 +247,13 @@ public class SpectrumQueryPreparation {
                              ExternalTableMaterializer materializer,
                              FederatedMaterializer federatedMaterializer,
                              ExternalStatementParser parser,
-                             GlueService glue, SpectrumGlueAccess glueAccess,
-                             ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
+                             ExternalGlueCatalog glue, ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
                              KinesisStreamingViews views, MskStreamingViews mskViews,
                              BiFunction<String, String, String> clusterRegion,
                              IntegrationDatabaseCreator integrationDatabases) {
         this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions, udfEvaluator.models(), udfEvaluator,
-                materializer, federatedMaterializer, parser, glue, glueAccess, metadata, catalogLocks, views, mskViews,
-                clusterRegion, (accountId, clusterIdentifier) -> null, integrationDatabases);
+                materializer, federatedMaterializer, parser, glue, metadata, catalogLocks,
+                views, mskViews, clusterRegion, (accountId, clusterIdentifier) -> null, integrationDatabases);
     }
 
     SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
@@ -275,8 +263,7 @@ public class SpectrumQueryPreparation {
                              ExternalTableMaterializer materializer,
                              FederatedMaterializer federatedMaterializer,
                              ExternalStatementParser parser,
-                             GlueService glue, SpectrumGlueAccess glueAccess,
-                             ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
+                             ExternalGlueCatalog glue, ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
                              KinesisStreamingViews views, MskStreamingViews mskViews,
                              BiFunction<String, String, String> clusterRegion,
                              BiFunction<String, String, String> clusterDefaultIamRole,
@@ -298,7 +285,6 @@ public class SpectrumQueryPreparation {
                 "federatedMaterializer must not be null");
         this.parser = parser;
         this.glue = glue;
-        this.glueAccess = glueAccess;
         this.metadata = metadata;
         this.catalogLocks = catalogLocks;
     }
@@ -629,10 +615,8 @@ public class SpectrumQueryPreparation {
             ExternalSchemaBinding binding = bindings.get(table.schemaName());
             try (ExternalCatalogLocks.Guard ignored = catalogLocks.write(binding)) {
                 requireCurrentBinding(session, binding);
-                glueAccess.require(session, binding.iamRoleArn(),
-                        GlueRequest.createTable(binding.glueDatabase(), table.tableName()));
-                glue.createTable(binding.glueDatabase(), GlueTableBuilder.toGlueTable(table));
-                metadata.refresh(backend, session, binding, glueAccess);
+                glue.createTable(binding, session.roleCaller(), GlueTableBuilder.toGlueTable(table));
+                metadata.refresh(backend, session.roleCaller(), binding);
             }
             return true;
         }
@@ -687,7 +671,7 @@ public class SpectrumQueryPreparation {
                             + "." + reference.table() + "\" does not exist");
                 }
                 if (outcome == ExternalTableMaterializer.Outcome.LOADED && refreshed.add(binding.schemaName())) {
-                    metadata.refresh(backend, session, binding, glueAccess);
+                    metadata.refresh(backend, session.roleCaller(), binding);
                 }
             }
         }
@@ -821,19 +805,17 @@ public class SpectrumQueryPreparation {
 
     private void addPartitionsLocked(ExternalStatement.AddPartitions statement, ExternalSchemaBinding binding,
                                      SpectrumSession session, BackendSql backend) {
-        glueAccess.require(session, binding.iamRoleArn(),
-                GlueRequest.getTable(binding.glueDatabase(), statement.tableName()));
-        // It answers for each partition whether it already exists, so the look for duplicates below needs no more.
-        glueAccess.require(session, binding.iamRoleArn(),
-                GlueRequest.batchCreatePartition(binding.glueDatabase(), statement.tableName()));
-        Table table = glue.getTable(binding.glueDatabase(), statement.tableName());
+        Table table = glue.getTable(binding, session.roleCaller(), statement.tableName());
         if (table.getPartitionKeys() == null || table.getPartitionKeys().isEmpty()) {
             throw new SpectrumSqlException("22023", "External table has no partition keys");
         }
         List<Partition> requested = statement.partitions().stream()
                 .map(spec -> GlueTableBuilder.toGluePartition(table, spec)).toList();
+        glue.requireMayCreatePartitions(binding, session.roleCaller(), statement.tableName(), requested);
         Set<List<String>> values = new HashSet<>();
-        for (Partition partition : glue.getPartitions(binding.glueDatabase(), statement.tableName())) {
+        List<Partition> registered = glue.unchecked(binding,
+                catalog -> catalog.getPartitions(binding.glueDatabase(), statement.tableName()));
+        for (Partition partition : registered) {
             values.add(partition.getValues());
         }
         List<Partition> additions = new ArrayList<>();
@@ -848,14 +830,20 @@ public class SpectrumQueryPreparation {
         List<Partition> created = new ArrayList<>();
         try {
             for (Partition partition : additions) {
-                glue.createPartition(binding.glueDatabase(), statement.tableName(), partition);
+                glue.unchecked(binding, catalog -> {
+                    catalog.createPartition(binding.glueDatabase(), statement.tableName(), partition);
+                    return null;
+                });
                 created.add(partition);
             }
-            metadata.refresh(backend, session, binding, glueAccess);
+            metadata.refresh(backend, session.roleCaller(), binding);
         } catch (RuntimeException failure) {
             for (Partition partition : created.reversed()) {
                 try {
-                    glue.deletePartition(binding.glueDatabase(), statement.tableName(), partition.getValues());
+                    glue.unchecked(binding, catalog -> {
+                        catalog.deletePartition(binding.glueDatabase(), statement.tableName(), partition.getValues());
+                        return null;
+                    });
                 } catch (RuntimeException cleanupFailure) {
                     failure.addSuppressed(cleanupFailure);
                     LOG.warnv(cleanupFailure, "Unable to undo partition {0} of {1}.{2}",
@@ -878,12 +866,10 @@ public class SpectrumQueryPreparation {
 
     private void dropTableLocked(ExternalStatement.DropTable statement, ExternalSchemaBinding binding,
                                  SpectrumSession session, BackendSql backend) {
-        // Its answer tells whether the table exists, so the look below needs no more.
-        glueAccess.require(session, binding.iamRoleArn(),
-                GlueRequest.deleteTable(binding.glueDatabase(), statement.tableName()));
+        glue.requireMayDeleteTable(binding, session.roleCaller(), statement.tableName());
         boolean exists = true;
         try {
-            glue.getTable(binding.glueDatabase(), statement.tableName());
+            glue.unchecked(binding, catalog -> catalog.getTable(binding.glueDatabase(), statement.tableName()));
         } catch (AwsException exception) {
             if (!statement.ifExists() || !"EntityNotFoundException".equals(exception.getErrorCode())) {
                 throw exception;
@@ -896,9 +882,12 @@ public class SpectrumQueryPreparation {
                 + ExternalTableMaterializer.quote(statement.tableName()) + (statement.cascade() ? " CASCADE" : " RESTRICT"));
         materializer.forget(session.clusterKey(), session.databaseName(), binding.schemaName(), statement.tableName());
         if (exists) {
-            glue.deleteTable(binding.glueDatabase(), statement.tableName());
+            glue.unchecked(binding, catalog -> {
+                catalog.deleteTable(binding.glueDatabase(), statement.tableName());
+                return null;
+            });
         }
-        metadata.refresh(backend, session, binding, glueAccess);
+        metadata.refresh(backend, session.roleCaller(), binding);
     }
 
     private void dropSchema(ExternalStatement.DropSchema statement, ExternalSchemaBinding binding,
@@ -919,9 +908,8 @@ public class SpectrumQueryPreparation {
     }
 
     private boolean hasGlueTables(SpectrumSession session, ExternalSchemaBinding binding) {
-        glueAccess.require(session, binding.iamRoleArn(), GlueRequest.getTables(binding.glueDatabase()));
         try {
-            return !glue.getTables(binding.glueDatabase()).isEmpty();
+            return !glue.getTables(binding, session.roleCaller()).isEmpty();
         } catch (AwsException exception) {
             if (!"EntityNotFoundException".equals(exception.getErrorCode())) {
                 throw exception;
@@ -951,27 +939,40 @@ public class SpectrumQueryPreparation {
         if (schemaExists(session, schema.schemaName())) {
             return existingSchemaOutcome(schema.schemaName(), schema.ifNotExists());
         }
-        glueAccess.require(session, schema.iamRoleArn(), GlueRequest.getDatabase(schema.glueDatabase()));
+        requireRoleChain(schema.iamRoleArn());
+        if (schema.catalogRoleArn() != null) {
+            requireRoleChain(schema.catalogRoleArn());
+        }
+        ExternalSchemaBinding binding = new ExternalSchemaBinding(session.accountId(), session.clusterKey(),
+                session.databaseName(), schema.schemaName(), schema.glueDatabase(), schema.iamRoleArn(),
+                schema.catalogRoleArn());
         try {
-            glue.getDatabase(schema.glueDatabase());
+            glue.getDatabase(binding, session.roleCaller());
         } catch (AwsException exception) {
             if (!"EntityNotFoundException".equals(exception.getErrorCode())) {
                 throw exception;
             }
             if (!schema.createDatabaseIfNotExists()) {
+                if (schema.catalogRoleArn() != null || !binding.catalogAccountId().equals(session.accountId())) {
+                    throw new SpectrumSqlException("42P01", "Database " + schema.glueDatabase()
+                            + " does not exist in the Data Catalog of account " + binding.catalogAccountId());
+                }
                 // Preserve the legacy catalog path for schemas without a Glue database.
                 return false;
             }
-            glueAccess.require(session, schema.iamRoleArn(), GlueRequest.createDatabase(schema.glueDatabase()));
-            Database database = new Database();
-            database.setName(schema.glueDatabase());
-            glue.createDatabase(database);
+            glue.createDatabase(binding, session.roleCaller());
         }
-        ExternalSchemaBinding binding = new ExternalSchemaBinding(session.accountId(), session.clusterKey(),
-                session.databaseName(), schema.schemaName(), schema.glueDatabase(), schema.iamRoleArn());
         createBoundSchema(backend, schema.schemaName(), schema.ifNotExists(),
-                () -> metadata.refresh(backend, session, binding, glueAccess), () -> registry.bind(binding));
+                () -> metadata.refresh(backend, session.roleCaller(), binding), () -> registry.bind(binding));
         return true;
+    }
+
+    private static void requireRoleChain(String roles) {
+        try {
+            RedshiftRoleAccess.RoleChain.parse(roles);
+        } catch (S3CopySimulator.S3TransferException exception) {
+            throw new SpectrumSqlException(exception.sqlState(), exception.getMessage());
+        }
     }
 
     private boolean createKinesisSchema(ExternalStatement.CreateKinesisSchema schema, SpectrumSession session,

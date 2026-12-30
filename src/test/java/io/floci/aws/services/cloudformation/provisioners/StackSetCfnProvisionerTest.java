@@ -573,6 +573,24 @@ class StackSetCfnProvisionerTest {
                 any(), isNull(), eq("Other"), isNull());
     }
 
+    /** What the way back deploys again, it deploys as the roles the stack set had. */
+    @Test
+    void aRollbackRestoresTheRolesBeforeItDeploysAgain() {
+        when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
+        when(stackSets.updateStackSetResource(anyString(), anyString(), any(), any(), any(), any(), any(), any(),
+                any())).thenReturn(new StackSetOperation("op", "set", "UPDATE"));
+        StackResource resource = provisioned();
+        provisioner.provision(resource, properties().put("ExecutionRoleName", "Other"), ctx(SET_ID));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        InOrder order = inOrder(stackSets);
+        order.verify(stackSets).restoreRoles("set", null, null);
+        order.verify(stackSets).restoreParameterOverrides(eq("set"), any(), any(), eq(false));
+        order.verify(stackSets).updateStackSetResource(eq("set"), eq(TEMPLATE), any(), any(), any(), any(), any(),
+                any(), any());
+    }
+
     @Test
     void aBlankRoleWrittenIntoTheTemplateIsPassedOnForTheServiceToRefuse() {
         when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);

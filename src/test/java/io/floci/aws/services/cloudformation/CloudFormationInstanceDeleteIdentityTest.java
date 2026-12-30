@@ -64,7 +64,7 @@ class CloudFormationInstanceDeleteIdentityTest {
     void serviceWhoseAdministratorAndInstanceAreTwoIdentities() {
         when(authorizer.captureCaller(anyString(), anyString())).thenReturn(administrator);
         when(authorizer.stackSetInstanceIdentity(eq(TARGET), anyString(), anyString(), any(ExecutionIdentity.class),
-                eq(false))).thenReturn(instance);
+                any())).thenReturn(instance);
         when(authorizer.executionIdentity(any(), anyString(), anyString(), anyString(), any(ExecutionIdentity.class)))
                 .thenAnswer(call -> call.getArgument(4));
         service = CloudFormationServiceFixture.create(mock(CfnResourceDispatcher.class), mock(S3Service.class),

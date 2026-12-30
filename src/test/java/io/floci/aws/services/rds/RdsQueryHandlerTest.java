@@ -1215,6 +1215,9 @@ class RdsQueryHandlerTest {
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), anyBoolean(), any(), anyBoolean(), any(), isNull(), isNull()))
                 .thenReturn(cluster);
+        // Another cluster has the name since.
+        when(service.newClusterKeyArn(any(), any(), any(), any(), any())).thenReturn("key-arn");
+        when(service.setNewDbClusterKmsKeyId(any(), eq("mycluster"), any())).thenReturn(makeCluster("mycluster"));
         // Another request associated the role between the create and the roles being added.
         when(service.addRolesToNewDbCluster(any(), eq("mycluster"), anyList()))
                 .thenThrow(new AwsException("DBClusterRoleAlreadyExists", "already associated", 400));

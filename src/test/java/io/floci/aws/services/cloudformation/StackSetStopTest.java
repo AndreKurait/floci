@@ -20,7 +20,7 @@ import static io.floci.aws.services.cloudformation.StackSetRequests.value;
 import static io.floci.aws.services.cloudformation.StackSetRequests.values;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -57,7 +57,7 @@ class StackSetStopTest {
         assertEquals(List.of("SUCCEEDED", "CANCELLED"), values(results, "Status"));
         assertNull(value(results, "StatusReason"));
         verify(stackSets.stacks, never()).executeChangeSet(anyString(), anyString(), eq(OTHER), anyString(),
-                anyBoolean());
+                any());
     }
 
     @Test
@@ -90,7 +90,7 @@ class StackSetStopTest {
         MultivaluedMap<String, String> created = both();
         created.putSingle("OperationId", "create");
         stackSets.answer("CreateStackInstances", created);
-        when(stackSets.stacks.deleteStack(anyString(), eq(REGION), anyString(), anyBoolean())).thenAnswer(call -> {
+        when(stackSets.stacks.deleteStack(anyString(), eq(REGION), anyString(), any())).thenAnswer(call -> {
             stopFromAnotherThread();
             return CompletableFuture.completedFuture(null);
         });
@@ -101,7 +101,7 @@ class StackSetStopTest {
 
         assertEquals("STOPPED", status());
         assertEquals("us-west-2 CURRENT CANCELLED", instances());
-        verify(stackSets.stacks, never()).deleteStack(anyString(), eq(OTHER), anyString(), anyBoolean());
+        verify(stackSets.stacks, never()).deleteStack(anyString(), eq(OTHER), anyString(), any());
     }
 
     @ParameterizedTest
@@ -123,7 +123,7 @@ class StackSetStopTest {
     }
 
     private void stopsWhileItDeploysTo(String region) {
-        when(stackSets.stacks.executeChangeSet(anyString(), anyString(), eq(region), anyString(), anyBoolean()))
+        when(stackSets.stacks.executeChangeSet(anyString(), anyString(), eq(region), anyString(), any()))
                 .thenAnswer(call -> {
                     stopFromAnotherThread();
                     return CompletableFuture.completedFuture(null);

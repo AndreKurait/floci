@@ -44,7 +44,7 @@ class CodeDeployTimerTest {
         account.set("999999999999");
         assertTrue(scoped.listDeployments(REGION, null, null, null).isEmpty());
         assertThrows(AwsException.class, () -> scoped.getDeployment(REGION, id));
-        assertThrows(AwsException.class, () -> scoped.listDeploymentTargets(REGION, id, Map.of()));
+        assertThrows(AwsException.class, () -> scoped.listDeploymentTargets(REGION, id));
         assertThrows(AwsException.class, () -> scoped.getDeploymentTarget(REGION, id, "instance-1"));
         assertThrows(AwsException.class, () -> scoped.stopDeployment(REGION, id));
         account.set(ACCOUNT_ID);

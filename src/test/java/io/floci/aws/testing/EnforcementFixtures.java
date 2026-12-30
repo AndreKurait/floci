@@ -248,6 +248,25 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * Creates the default administration role of the self-managed StackSets of {@code account}, which CloudFormation
+     * assumes and which may assume the default execution role of every account, and returns its ARN.
+     */
+    public static String createStackSetAdministrationRole(PartitionCleanup cleanup, int port, String account) {
+        return createRole(cleanup, port, account, "/", "AWSCloudFormationStackSetAdministrationRole",
+                serviceTrust("cloudformation.amazonaws.com"), policyOf(statement("Allow", "sts:AssumeRole",
+                        "arn:*:iam::*:role/AWSCloudFormationStackSetExecutionRole")));
+    }
+
+    /**
+     * Creates the two default roles of self-managed StackSets for instances in the StackSets' own {@code account}, the
+     * execution role with what {@code policy} allows.
+     */
+    public static void createStackSetRoles(PartitionCleanup cleanup, int port, String account, String policy) {
+        createStackSetAdministrationRole(cleanup, port, account);
+        createRole(cleanup, port, account, "/", "AWSCloudFormationStackSetExecutionRole", policy);
+    }
+
+    /**
      * Creates, in {@code account}, a role Lambda can assume, as a function's execution role has to be under IAM
      * enforcement, registering its {@link #removeRole} with {@code cleanup}, and returns its ARN.
      */

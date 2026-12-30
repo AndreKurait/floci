@@ -69,6 +69,18 @@ class MultipartFormParserTest {
         assertTrue(form.file().isEmpty());
     }
 
+    /** "The file or content must be the last field in the form", and "The elements after this will be ignored". */
+    @Test
+    void parseIgnoresATextFieldAfterTheFile() {
+        byte[] body = multipart(field("key", "object.txt"), file("file", "object.txt", "text/plain", "content"),
+                field("key", "another.txt"), field("submit", "Upload"));
+
+        MultipartFormParser.ParsedForm form = MultipartFormParser.parse(body, BOUNDARY);
+
+        assertEquals(Map.of("key", "object.txt"), form.fields());
+        assertEquals("content", new String(form.file().orElseThrow().content(), StandardCharsets.UTF_8));
+    }
+
     @Test
     void parsePreservesBinaryContentThatContainsCrlfBytes() {
         byte[] binary = {0x50, 0x4B, 0x03, 0x04, '\r', '\n', 0x00, (byte) 0xFF};
@@ -87,7 +99,7 @@ class MultipartFormParserTest {
     @Test
     void parseKeepsABoundaryStringThatStartsNoLineAsContent() {
         String content = "a--" + BOUNDARY + "--b\r\nc --" + BOUNDARY + "\r\nd\r\n";
-        byte[] body = multipart(file("file", "object.txt", "text/plain", content), field("key", "object.txt"));
+        byte[] body = multipart(field("key", "object.txt"), file("file", "object.txt", "text/plain", content));
 
         MultipartFormParser.ParsedForm form = MultipartFormParser.parse(body, BOUNDARY);
 

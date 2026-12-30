@@ -157,8 +157,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
 
     @Test
     void theInstancesOfAStackSetArePutBackOnlyByWhoMay() {
-        EnforcementFixtures.createRole(cleanup, port(), account, "/", "AWSCloudFormationStackSetExecutionRole",
-                policyOf(ALL));
+        EnforcementFixtures.createStackSetRoles(cleanup, port(), account, policyOf(ALL));
         assertUndoneOnlyByWhoMay("cloudformation:CreateStackInstances", "cloudformation:DeleteStackInstances",
                 stackSet("[\"us-east-1\"]"), stackSet("[\"us-east-1\", \"eu-west-1\"]"));
     }
@@ -166,8 +165,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
     /** The instances alone are put back without an update of the stack set, and its tags are not. */
     @Test
     void aStackSetIsPutBackOnlyByWhoMayUpdateIt() {
-        EnforcementFixtures.createRole(cleanup, port(), account, "/", "AWSCloudFormationStackSetExecutionRole",
-                policyOf(ALL));
+        EnforcementFixtures.createStackSetRoles(cleanup, port(), account, policyOf(ALL));
         String update = "cloudformation:UpdateStackSet";
         String untag = "cloudformation:UntagResource";
         String one = stackSet("[\"us-east-1\"]");
@@ -866,8 +864,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
     /** The instance that the skipped undo would have deleted is not made anew, and nobody asks for the right to. */
     @Test
     void theUpdateAfterASkippedUndoLeavesTheInstanceOfAStackSet() {
-        EnforcementFixtures.createRole(cleanup, port(), account, "/", "AWSCloudFormationStackSetExecutionRole",
-                policyOf(ALL));
+        EnforcementFixtures.createStackSetRoles(cleanup, port(), account, policyOf(ALL));
         String delete = "cloudformation:DeleteStackInstances";
         deploy("CreateStack", root, stackSet("[\"us-east-1\"]"), "CREATE_COMPLETE");
         String both = stackSet("[\"us-east-1\", \"eu-west-1\"]");

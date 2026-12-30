@@ -146,6 +146,7 @@ class CloudFormationStackSetInstanceDeleteIamIntegrationTest {
     private void deployInstance() {
         key = EnforcementFixtures.createKmsKeyNamed(baseUri.getPort(), auth(target, REGION, "kms"),
                 "alias/" + stackSet);
+        EnforcementFixtures.createStackSetAdministrationRole(cleanup, baseUri.getPort(), ADMINISTRATOR);
         executionRole();
         String authorization = auth(ADMINISTRATOR, REGION, "cloudformation");
         CfnRequests.cfn("CreateStackSet", null).header("Authorization", authorization)

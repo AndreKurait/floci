@@ -17,7 +17,7 @@ import static io.floci.aws.services.cloudformation.StackSetRequests.params;
 import static io.floci.aws.services.cloudformation.StackSetRequests.value;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -67,7 +67,7 @@ class StackSetRepeatedRequestTest {
         assertEquals("create-1", operationOf("CreateStackInstances", create));
         assertEquals("create-1", operationOf("CreateStackInstances", create));
 
-        verify(stacks, times(1)).executeChangeSet(anyString(), anyString(), anyString(), anyString(), anyBoolean());
+        verify(stacks, times(1)).executeChangeSet(anyString(), anyString(), anyString(), anyString(), any());
         requests.assertRefused("CreateStackInstances",
                 instances("OperationId", "create-1", "Regions.member.2", "us-west-2"),
                 "OperationIdAlreadyExistsException", "Operation with Id create-1 already exists");
@@ -107,7 +107,7 @@ class StackSetRepeatedRequestTest {
         assertEquals("SUCCEEDED", ended.getStatus());
         assertEquals("delete-1", operationOf("DeleteStackInstances", delete));
 
-        verify(stacks, times(1)).deleteStack(anyString(), anyString(), anyString(), anyBoolean());
+        verify(stacks, times(1)).deleteStack(anyString(), anyString(), anyString(), any());
         requests.assertRefused("DeleteStackInstances", instances("RetainStacks", "true", "OperationId", "delete-1"),
                 "OperationIdAlreadyExistsException", "Operation with Id delete-1 already exists");
         requests.assertRefused("CreateStackInstances", instances("OperationId", "delete-1"),
@@ -120,7 +120,7 @@ class StackSetRepeatedRequestTest {
         createStackSet();
         operationOf("CreateStackInstances", instances("OperationId", "create-1"));
         MultivaluedMap<String, String> delete = instances("RetainStacks", "false", "OperationId", "delete-1");
-        when(stacks.deleteStack(anyString(), anyString(), anyString(), anyBoolean())).thenAnswer(call -> {
+        when(stacks.deleteStack(anyString(), anyString(), anyString(), any())).thenAnswer(call -> {
             assertEquals("RUNNING", service.describeStackSetOperation(SET, "delete-1").getStatus());
             assertEquals("delete-1", operationOf("DeleteStackInstances", delete));
             XmlPath refused = requests.refusal("UpdateStackSet",

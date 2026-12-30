@@ -339,18 +339,21 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
                 putResourcePolicy(namespace, resourcePolicy);
             }
         } else {
-            namespace = service.createNamespace(name, adminUsername, adminUserPassword,
+            Namespace made = service.createNamespace(name, adminUsername, adminUserPassword,
                     ctx.resolveOptional(props, "DbName"), kmsKeyId, defaultIamRoleArn, iamRoles, logExports,
                     tags, manageAdminPassword, adminPasswordSecretKmsKeyId, ctx.region(),
                     operationCaller.caller(ctx.region()));
             try {
+                service.requireCreated(made, ctx.region());
                 reconcileCopies(name, copyTargets, ctx.region());
-                putResourcePolicy(namespace, resourcePolicy);
+                putResourcePolicy(made, resourcePolicy);
+                service.requireCreated(made, ctx.region());
             } catch (RuntimeException failure) {
-                CfnRollback.removeCreated(r, ctx, name, failure, () -> service.deleteNamespace(name, ctx.region(),
+                CfnRollback.removeCreated(r, ctx, name, failure, () -> service.deleteCreated(made, ctx.region(),
                         operationCaller.caller(ctx.region())));
                 throw failure;
             }
+            namespace = made;
             r.getAttributes().remove(REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR);
         }
 
@@ -561,7 +564,7 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             workgroup = service.createWorkgroup(name, namespaceName, settings, tags, ctx.region());
         }
         if (restores) {
-            restoreNamespace(r, ctx, name, workgroup.getNamespaceName(), restoreSource, !inPlace);
+            restoreNamespace(r, ctx, workgroup, restoreSource, !inPlace);
         }
 
         r.setPhysicalId(name);
@@ -637,23 +640,31 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
      * Restores the workgroup's namespace from the snapshot. A workgroup this create made is removed again when the
      * restore is refused. The restore replaces the database contents, so a rolled-back update does not undo it.
      */
-    private void restoreNamespace(StackResource r, ProvisionContext ctx, String workgroupName, String namespaceName,
-                                  RestoreSource source, boolean fresh) {
+    private void restoreNamespace(StackResource r, ProvisionContext ctx, Workgroup workgroup, RestoreSource source,
+                                  boolean fresh) {
         String region = ctx.region();
+        if (!fresh) {
+            restoreFrom(source, workgroup, region);
+            return;
+        }
         try {
-            if (service.isOtherAccount(source.ownerAccount())) {
-                service.restoreFromSharedSnapshot(namespaceName, workgroupName, source.snapshotName(),
-                        source.ownerAccount(), null, null, region, operationCaller.caller(region));
-            } else {
-                service.restoreFromSnapshot(namespaceName, workgroupName, source.snapshotName(),
-                        source.ownerAccount(), null, null, region, operationCaller.caller(region));
-            }
+            service.restoreCreated(workgroup, region, () -> restoreFrom(source, workgroup, region));
         } catch (RuntimeException e) {
-            if (fresh) {
-                CfnRollback.removeCreated(r, ctx, workgroupName, e,
-                        () -> service.deleteWorkgroup(workgroupName, region));
-            }
+            CfnRollback.removeCreated(r, ctx, workgroup.getWorkgroupName(), e,
+                    () -> service.deleteCreated(workgroup, region));
             throw e;
+        }
+    }
+
+    private void restoreFrom(RestoreSource source, Workgroup workgroup, String region) {
+        String namespaceName = workgroup.getNamespaceName();
+        String workgroupName = workgroup.getWorkgroupName();
+        if (service.isOtherAccount(source.ownerAccount())) {
+            service.restoreFromSharedSnapshot(namespaceName, workgroupName, source.snapshotName(),
+                    source.ownerAccount(), null, null, region, operationCaller.caller(region));
+        } else {
+            service.restoreFromSnapshot(namespaceName, workgroupName, source.snapshotName(),
+                    source.ownerAccount(), null, null, region, operationCaller.caller(region));
         }
     }
 

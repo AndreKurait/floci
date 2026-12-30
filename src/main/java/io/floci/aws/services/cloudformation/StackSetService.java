@@ -1216,6 +1216,24 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         return instance;
     }
 
+    /**
+     * Deletes the stack of an instance, where it has one, as the roles of its stack set.
+     *
+     * @throws AwsException with the reason when CloudFormation cannot act as them, the stack left as it is
+     */
+    private boolean deleteStack(StackSet stackSet, StackInstance instance) {
+        String stackName = instance.getStackName();
+        String region = instance.getRegion();
+        String account = instance.getAccount();
+        StackSetRoles roles = roles(stackSet);
+        if (cfnService.stackStatus(stackName, region, account) != null) {
+            cfnService.stackSetRoleRefusal(account, region, roles).ifPresent(reason -> {
+                throw new AwsException("AccessDenied", reason, 403);
+            });
+        }
+        return await(cfnService.deleteStack(stackName, region, account, roles));
+    }
+
     /** An {@code INOPERABLE} instance stays one: a delete left its stack, which no update reaches. */
     private static void markOutdated(StackInstance instance) {
         if (!"INOPERABLE".equals(instance.getStatus())) {
@@ -1229,9 +1247,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         instance.setLastOperationId(operationId);
         try {
             // A cancelled operation leaves an instance without a stack.
-            if (!retainStacks && instance.getStackName() != null
-                    && !await(cfnService.deleteStack(instance.getStackName(), instance.getRegion(),
-                            instance.getAccount(), isServiceManaged(stackSet)))) {
+            if (!retainStacks && instance.getStackName() != null && !deleteStack(stackSet, instance)) {
                 instance.setStatus("INOPERABLE");
                 instance.setDetailedStatus("FAILED");
                 instance.setStatusReason("Stack instance deletion failed");
@@ -1791,14 +1807,13 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     private StackInstance deployInstance(StackSet ss, String account, String region, Map<String, String> overrides,
                                          String changeSetName, String changeSetType) {
         String stackName = resolveInstanceStackName(ss.getStackSetName(), account, region);
-        Map<String, String> parameters = ss.getParameters();
-        if (!overrides.isEmpty()) {
-            parameters = new LinkedHashMap<>(parameters);
-            parameters.putAll(overrides);
-        }
+        Map<String, String> parameters = new LinkedHashMap<>(ss.getParameters());
+        parameters.putAll(overrides);
         String updatedStack = "UPDATE".equals(changeSetType) ? stackName : null;
-        Optional<String> refusal = cfnService.instanceParameterRefusal(updatedStack, ss.getTemplateBody(), parameters,
-                region, account);
+        StackSetRoles roles = roles(ss);
+        Optional<String> refusal = cfnService.stackSetRoleRefusal(account, region, roles)
+                .or(() -> cfnService.instanceParameterRefusal(updatedStack, ss.getTemplateBody(), parameters,
+                        region, account));
         if (refusal.isPresent()) {
             Stack former = updatedStack == null ? null : deployedStack(updatedStack, region, account);
             StackInstance refused = newInstance(ss, account, region);
@@ -1812,8 +1827,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         // The change set is made in the target account, as the instance, so AWS::AccountId-based conditions
         // and the parameters it reads are those of the account the instance executes in.
         ChangeSet changeSet = cfnService.createChangeSet(stackName, changeSetName, changeSetType,
-                ss.getTemplateBody(), null, parameters, ss.getCapabilities(), ss.getTags(), region, account,
-                isServiceManaged(ss));
+                ss.getTemplateBody(), null, parameters, ss.getCapabilities(), ss.getTags(), region, account, roles);
         // An instance whose stack already has what the stack set describes is left as it is, as on
         // AWS: executing its change set, which has nothing to change, would update the stack anyway.
         // That change set is the engine's own and is not left behind.
@@ -1822,7 +1836,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         if (nothingToChange) {
             RequestScopes.runAs(account, region, () -> cfnService.deleteChangeSet(stackName, changeSetName, region));
         } else {
-            await(cfnService.executeChangeSet(stackName, changeSetName, region, account, isServiceManaged(ss)));
+            await(cfnService.executeChangeSet(stackName, changeSetName, region, account, roles));
         }
 
         StackInstance inst = newInstance(ss, account, region);
@@ -1860,6 +1874,11 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         instance.setAccount(account);
         instance.setRegion(region);
         return instance;
+    }
+
+    private StackSetRoles roles(StackSet stackSet) {
+        return new StackSetRoles(stackSetArn(stackSet, regionResolver.getRegion()), isServiceManaged(stackSet),
+                stackSet.getAdministrationRoleArn(), stackSet.getExecutionRoleName());
     }
 
     private static boolean isServiceManaged(StackSet stackSet) {

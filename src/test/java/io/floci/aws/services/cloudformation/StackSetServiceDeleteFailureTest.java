@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -54,7 +54,7 @@ class StackSetServiceDeleteFailureTest {
         cfnService = mock(CloudFormationService.class);
         // deployInstance drives the single-stack engine; stub it to a clean CREATE so the seeded
         // instance starts SUCCEEDED, isolating this test to the delete path.
-        when(cfnService.executeChangeSet(anyString(), anyString(), anyString(), anyString(), anyBoolean()))
+        when(cfnService.executeChangeSet(anyString(), anyString(), anyString(), anyString(), any()))
                 .thenReturn(CompletableFuture.completedFuture(null));
         Stack created = new Stack();
         created.setStackName("StackSet-" + SET + "-" + ACCOUNT);
@@ -69,7 +69,7 @@ class StackSetServiceDeleteFailureTest {
 
     @Test
     void nonRetainedDeleteFailureReportsFailedAndRetainsInstance() {
-        when(cfnService.deleteStack(anyString(), anyString(), anyString(), anyBoolean()))
+        when(cfnService.deleteStack(anyString(), anyString(), anyString(), any()))
                 .thenReturn(CompletableFuture.failedFuture(new RuntimeException("boom")));
 
         StackSetOperation op = service.deleteStackInstances(SET, List.of(ACCOUNT), List.of(REGION), false);
@@ -86,7 +86,7 @@ class StackSetServiceDeleteFailureTest {
 
     @Test
     void nonRetainedDeleteSuccessReportsSucceededAndRemovesInstance() {
-        when(cfnService.deleteStack(anyString(), anyString(), anyString(), anyBoolean()))
+        when(cfnService.deleteStack(anyString(), anyString(), anyString(), any()))
                 .thenReturn(CompletableFuture.completedFuture(null));
 
         StackSetOperation op = service.deleteStackInstances(SET, List.of(ACCOUNT), List.of(REGION), false);
@@ -105,12 +105,12 @@ class StackSetServiceDeleteFailureTest {
                 "RetainStacks detaches the instance from the StackSet");
         // RetainStacks=true must never invoke the underlying stack delete.
         Mockito.verify(cfnService, Mockito.never())
-                .deleteStack(anyString(), anyString(), anyString(), anyBoolean());
+                .deleteStack(anyString(), anyString(), anyString(), any());
     }
 
     @Test
     void anInstanceDeleteRecordsNothingForAStackSetDeletedOnceItsLastInstanceWent() {
-        when(cfnService.deleteStack(anyString(), anyString(), anyString(), anyBoolean()))
+        when(cfnService.deleteStack(anyString(), anyString(), anyString(), any()))
                 .thenReturn(CompletableFuture.completedFuture(null));
         AtomicReference<StackSetService> hooked = new AtomicReference<>();
         AtomicBoolean stackSetDeleted = new AtomicBoolean();
@@ -138,7 +138,7 @@ class StackSetServiceDeleteFailureTest {
         // whose provisioner calls back into this service; waiting for it under the service's lock never ends.
         ExecutorService stackDeletes = Executors.newSingleThreadExecutor();
         try {
-            when(cfnService.deleteStack(anyString(), anyString(), anyString(), anyBoolean())).thenAnswer(invocation ->
+            when(cfnService.deleteStack(anyString(), anyString(), anyString(), any())).thenAnswer(invocation ->
                     stackDeletes.submit(() -> service.deleteStackSetWithInstances("nested-set")));
 
             StackSetOperation op = assertTimeoutPreemptively(Duration.ofSeconds(10),
@@ -153,7 +153,7 @@ class StackSetServiceDeleteFailureTest {
 
     @Test
     void resourceDeleteFailureRetainsFailedInstanceAndStackSet() {
-        when(cfnService.deleteStack(anyString(), anyString(), anyString(), anyBoolean()))
+        when(cfnService.deleteStack(anyString(), anyString(), anyString(), any()))
                 .thenThrow(new IllegalStateException("Termination protection is enabled"));
 
         assertThrows(AwsException.class, () -> service.deleteStackSetWithInstances(SET));
@@ -167,7 +167,7 @@ class StackSetServiceDeleteFailureTest {
 
     @Test
     void resourceDeleteRemovesInstancesAndToleratesRepeatedDelete() {
-        when(cfnService.deleteStack(anyString(), anyString(), anyString(), anyBoolean()))
+        when(cfnService.deleteStack(anyString(), anyString(), anyString(), any()))
                 .thenReturn(CompletableFuture.completedFuture(null));
 
         service.deleteStackSetWithInstances(SET);

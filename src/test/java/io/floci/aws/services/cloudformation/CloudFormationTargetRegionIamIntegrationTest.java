@@ -42,9 +42,8 @@ class CloudFormationTargetRegionIamIntegrationTest extends CloudFormationEnforce
     private final String set = "set-" + suffix;
 
     @BeforeEach
-    void createExecutionRole() {
-        EnforcementFixtures.createRole(cleanup, port(), account, "/", "AWSCloudFormationStackSetExecutionRole",
-                policyOf(ALL));
+    void createStackSetRoles() {
+        EnforcementFixtures.createStackSetRoles(cleanup, port(), account, policyOf(ALL));
     }
 
     @Test

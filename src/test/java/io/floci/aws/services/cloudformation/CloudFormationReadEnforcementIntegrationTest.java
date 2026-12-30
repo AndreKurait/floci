@@ -258,6 +258,7 @@ class CloudFormationReadEnforcementIntegrationTest {
      */
     private StackSetRun deployStackSetInstance(String target, String base, Secret secret) {
         String stackSet = name("set-" + base);
+        EnforcementFixtures.createStackSetAdministrationRole(cleanup, baseUri.getPort(), ADMINISTRATOR);
         String authorization = auth(ADMINISTRATOR, REGION, "cloudformation");
         CfnRequests.cfn("CreateStackSet", null).header("Authorization", authorization)
                 .formParam("StackSetName", stackSet)
