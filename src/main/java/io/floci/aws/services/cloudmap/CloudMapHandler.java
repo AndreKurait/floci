@@ -291,6 +291,7 @@ public class CloudMapHandler {
     // ──────────────────────────── Discovery ────────────────────────────
 
     private Response handleDiscoverInstances(JsonNode request, String region) {
+        CloudMapRequestShapes.checkDiscovery("DiscoverInstances", request);
         Integer maxResults = request.has("MaxResults") ? JsonNodes.asInt(request.path("MaxResults"), 0) : null;
         CloudMapService.DiscoverResult result = service.discoverInstances(
                 text(request, "NamespaceName"), text(request, "ServiceName"),
@@ -312,6 +313,7 @@ public class CloudMapHandler {
     }
 
     private Response handleDiscoverInstancesRevision(JsonNode request, String region) {
+        CloudMapRequestShapes.checkDiscovery("DiscoverInstancesRevision", request);
         long revision = service.discoverInstancesRevision(
                 text(request, "NamespaceName"), text(request, "ServiceName"), region);
         ObjectNode response = objectMapper.createObjectNode();

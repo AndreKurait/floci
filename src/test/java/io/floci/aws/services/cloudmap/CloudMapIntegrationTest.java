@@ -9,6 +9,9 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -340,6 +343,78 @@ class CloudMapIntegrationTest {
 
         callIn("us-east-1", "DeleteService", "{\"Id\":\"" + svcId + "\"}").then().statusCode(200);
         callIn("us-east-1", "DeleteNamespace", "{\"Id\":\"" + nsId + "\"}").then().statusCode(200);
+    }
+
+    /** As aws-emulator-evaluation-suite discover-instances-reserved-aws-query-parameter-rejected records it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"QueryParameters", "OptionalParameters"})
+    void discoverInstancesRefusesAReservedAttributeFilter(String member) {
+        discover(member, "{\"tier\":\"web\",\"AWS_INSTANCE_PORT\":\"80\"}").then().statusCode(400)
+                .body("__type", equalTo("InvalidInput"))
+                .body("message", equalTo("Request " + member + " contains invalid attribute: [AWS_INSTANCE_PORT]. "
+                        + "[aws_] prefix is reserved for AWS attributes."));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"QueryParameters", "OptionalParameters"})
+    void discoverInstancesRefusesAnAttributeFilterOfTheWrongType(String member) {
+        discover(member, "[]").then().statusCode(400)
+                .body("__type", equalTo("SerializationException"))
+                .body("message", equalTo(member + " must be a map."));
+        discover(member, "{\"az\":1}").then().statusCode(400)
+                .body("__type", equalTo("SerializationException"))
+                .body("message", equalTo(member + ".az must be a string."));
+        discover(member, "null").then()
+                .body("__type", equalTo("NamespaceNotFound"));
+    }
+
+    /**
+     * As aws-emulator-evaluation-suite discover-instances-max-results-out-of-range-rejected and
+     * discover-instances-invalid-health-status-rejected record them.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', quoteCharacter = '`', textBlock = """
+            MaxResults; 1001; Value '1001' at 'maxResults' failed to satisfy constraint: \
+            Member must have value less than or equal to 1000
+            MaxResults; 0; Value '0' at 'maxResults' failed to satisfy constraint: \
+            Member must have value greater than or equal to 1
+            HealthStatus; "BOGUS"; Value 'BOGUS' at 'healthStatus' failed to satisfy constraint: \
+            Member must satisfy enum value set: [ALL, UNHEALTHY, HEALTHY_OR_ELSE_ALL, HEALTHY]
+            """)
+    void discoverInstancesRefusesAValueOutsideItsLimits(String member, String value, String violation) {
+        discover(member, value).then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("1 validation error detected: " + violation));
+    }
+
+    /** No recording has a filter over its limits. It is worded as Smithy words the keys and values of a map. */
+    @ParameterizedTest
+    @CsvSource({"QueryParameters, queryParameters", "OptionalParameters, optionalParameters"})
+    void discoverInstancesRefusesAnAttributeFilterOverItsLimits(String member, String path) {
+        String key = "k".repeat(256);
+        String value = "v".repeat(1025);
+        discover(member, "{\"" + key + "\":\"" + value + "\"}").then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", startsWith("2 validation errors detected: Value '{" + key + "=" + value + "}' at '"
+                        + path + "' failed to satisfy constraint: Map keys must satisfy constraint: "
+                        + "[Member must have length less than or equal to 255"));
+    }
+
+    /** As aws-emulator-evaluation-suite discover-instances-revision-invalid-service-name records it. */
+    @Test
+    void discoverInstancesRevisionRefusesAServiceNameThatBreaksItsPattern() {
+        call("DiscoverInstancesRevision", "{\"NamespaceName\":\"cm-no-such-ns\",\"ServiceName\":\"two words\"}")
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("1 validation error detected: Value 'two words' at 'serviceName' failed to "
+                        + "satisfy constraint: Member must satisfy regular expression pattern: ((?=^.{1,127}$)^"
+                        + "([a-zA-Z0-9_][a-zA-Z0-9-_]{0,61}[a-zA-Z0-9_]|[a-zA-Z0-9])"
+                        + "(\\.([a-zA-Z0-9_][a-zA-Z0-9-_]{0,61}[a-zA-Z0-9_]|[a-zA-Z0-9]))*$)|(^\\.$)"));
+    }
+
+    private static Response discover(String member, String filter) {
+        return call("DiscoverInstances", "{\"NamespaceName\":\"cm-no-such-ns\",\"ServiceName\":\"svc\",\""
+                + member + "\":" + filter + "}");
     }
 
     private static Response discoverOptional(String queryParameters, String optionalParameters) {

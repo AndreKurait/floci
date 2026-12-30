@@ -20,6 +20,8 @@ MODEL = Path("servicediscovery/2017-03-14")
 
 OPERATIONS = (
     "DeleteServiceAttributes",
+    "DiscoverInstances",
+    "DiscoverInstancesRevision",
     "GetServiceAttributes",
     "UpdateHttpNamespace",
     "UpdateInstanceCustomHealthStatus",
@@ -28,11 +30,19 @@ OPERATIONS = (
     "UpdateService",
     "UpdateServiceAttributes",
 )
+# The order AWS lists the values of HealthStatus in, which the model does not:
+# github.com/aws/aws-emulator-evaluation-suite, discover-instances-invalid-health-status-rejected.
+ENUM_ORDER = {"HealthStatusFilter": ["ALL", "UNHEALTHY", "HEALTHY_OR_ELSE_ALL", "HEALTHY"]}
+
+
+def prepare(model: dict) -> dict:
+    request_shapes.order_enum_values(model, ENUM_ORDER, ENUM_ORDER)
+    return model
 
 
 def main(argv: list[str] | None = None) -> int:
     return request_shapes.main(argv, script=__file__, model=MODEL, output=OUTPUT,
-                               description=__doc__, operations=OPERATIONS)
+                               description=__doc__, operations=OPERATIONS, prepare=prepare)
 
 
 if __name__ == "__main__":
