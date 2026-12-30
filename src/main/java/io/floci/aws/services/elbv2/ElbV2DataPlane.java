@@ -290,6 +290,8 @@ public class ElbV2DataPlane implements Resettable {
     private final ConcurrentMap<String, ListenerBinding> listenerBindings;
     private final Map<String, AtomicReference<List<CompiledRule>>> ruleChains = new ConcurrentHashMap<>();
     private final Map<String, AtomicInteger> rrCounters = new ConcurrentHashMap<>();
+    private final ElbV2LoadBalancerActivity activity = new ElbV2LoadBalancerActivity();
+    private volatile boolean countActivity;
     private final Map<String, String> listenerRegions = new ConcurrentHashMap<>();
     private final ElbV2StickyCookie stickyCookie = new ElbV2StickyCookie();
 
@@ -375,6 +377,7 @@ public class ElbV2DataPlane implements Resettable {
         listenerBindings.clear();
         ruleChains.clear();
         rrCounters.clear();
+        activity.drain();
         listenerRegions.clear();
     }
 
@@ -1420,14 +1423,47 @@ public class ElbV2DataPlane implements Resettable {
 
     private void routeRequest(HttpServerRequest req, RoutedListener listener, SocketAddress client) {
         ElbV2AccessLogEntry accessLog = accessLogEntry(req, listener, client);
+        ListenerBinding binding = listenerBindings.get(listener.arn());
+        String balancerArn = binding == null ? null : binding.loadBalancerArn();
+        int evaluated = 0;
         for (CompiledRule compiled : listener.chain()) {
+            evaluated++;
             if (compiled.matches(req)) {
+                recordActivity(req, balancerArn, evaluated);
                 accessLog.matched(compiled.rule.isDefault(), compiled.rule.getPriority());
                 executeAction(req, client, compiled.action, listener.region(), listener.arn(), accessLog);
                 return;
             }
         }
+        recordActivity(req, balancerArn, evaluated);
         req.response().setStatusCode(502).end("No matching rule");
+    }
+
+    /** Counts the request toward its load balancer's capacity units, and its bytes once the body ends. */
+    private void recordActivity(HttpServerRequest req, String balancerArn, int ruleEvaluations) {
+        if (balancerArn != null && countActivity) {
+            activity.request(balancerArn, req.connection(), ruleEvaluations);
+            // shortcut: a response has one body-end handler, so one a router installed earlier on the router-served
+            // paths would be replaced; none exists today. Upgrade when one is added.
+            req.response().bodyEndHandler(ignored ->
+                    activity.bytes(balancerArn, req.bytesRead() + req.response().bytesWritten()));
+        }
+    }
+
+    /**
+     * Whether traffic is counted. The metrics publisher turns it on only when it will drain the counts, since nothing
+     * else does and a window keeps its connections until it is drained.
+     */
+    void countActivity(boolean enabled) {
+        countActivity = enabled;
+        if (!enabled) {
+            activity.drain();
+        }
+    }
+
+    /** Takes the counts each load balancer's traffic added since the last call, keyed by load balancer ARN. */
+    Map<String, ElbV2LoadBalancerActivity.Snapshot> drainActivity() {
+        return activity.drain();
     }
 
     /**

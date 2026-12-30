@@ -322,6 +322,28 @@ Differences from AWS:
 - Floci does not deliver Network Load Balancer access logs, including for TLS listeners. Their attributes are checked and get the test file as an Application Load
   Balancer's do. Connection logs (`connection_logs.s3.*`) are stored but not delivered.
 
+## CloudWatch Capacity Metrics
+
+Each Application Load Balancer publishes `ConsumedLCUs` and `ConsumedLBCapacityUnits` to the `AWS/ApplicationELB`
+namespace once a minute, in its own account and Region, with the dimension `LoadBalancer` set to
+`app/<name>/<id>`. The unit is `Count`, and a sample is the capacity units that minute consumed, so a `Sum` over a
+60-second period is that value. A load balancer that served nothing reports `0` for the minute; a deleted load
+balancer and a Network Load Balancer report nothing. Both metrics carry the same value.
+
+The value is the largest of four measures, each divided by what one load balancer capacity unit covers on AWS: new
+connections per second (25), active connections per minute (3,000), processed bytes as GB per hour (1) and rule
+evaluations per second beyond the 10 free per request (1,000). Traffic is counted where a listener hands a request to
+its rules, and its bytes once the response body has ended.
+
+- AWS documents `ConsumedLCUs` but not `ConsumedLBCapacityUnits`; Floci reports the second with the first's value.
+- Every processed byte is priced as an EC2 target's. AWS prices a Lambda target's at 0.4 of that.
+- A WebSocket's bytes are not counted, because its response body does not end while it is open. Bytes are request and
+  response body bytes, not headers, and a response that aborts before its body ends adds none.
+- The load balancer's tags are not copied onto its metrics, and only `ConsumedLCUs` is republished by CloudWatch
+  OTel enrichment.
+- A connection is new the first time Floci sees it, and active in each minute it carries a request.
+- Only these two metrics are published; `RequestCount` and the other `AWS/ApplicationELB` metrics are not.
+
 ## ARN Format
 
 ```
@@ -398,6 +420,7 @@ aws elbv2 delete-target-group \
 | `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE` | `true` | Reuse backend connections for ordinary HTTP forwarding. Set to `false` to open a fresh connection per request. |
 | `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` | `60` | Default timeout for unused backend HTTP/1.x connections in the pool, in seconds. Non-negative; `0` disables expiry. A target's `Keep-Alive: timeout=...` overrides this value. |
 | `FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC` | `false` | Give each Application and Network Load Balancer an address in each of its subnets, serving every listener, and resolve its DNS name to them. See [Addresses in a VPC](#addresses-in-a-vpc). |
+| `FLOCI_SERVICES_ELBV2_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/ApplicationELB` capacity metrics of Application Load Balancers once a minute. See [CloudWatch Capacity Metrics](#cloudwatch-capacity-metrics). |
 | `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED` | `true` | Deliver the access logs of Application Load Balancers whose `access_logs.s3.*` attributes enable them. See [Access Logs](#access-logs). |
 | `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS` | `60` | How often waiting access log entries are delivered to their buckets |
 
