@@ -45,19 +45,35 @@ final class VpcRoutingCommands {
      * {@code ip -batch} that make the difference, {@code $closed} their destinations, each followed by a comma. The
      * shell splits both lists itself: BusyBox's {@code read} forgets the part of a line that it has when a child ends
      * while it waits for the rest, and what is left of an address can be another one. A list with anything but a whole
-     * address in front of a route ends the script before it changes anything.
+     * address or range in front of a route ends the script before it changes anything.
+     *
+     * <p>{@code $ranges} has a rule of its own for each range to close: nft refuses a set in which one element holds
+     * another, and a namespace may give up the routes to single addresses for one to their range. That one comes before
+     * the others go, and goes after they have come, so a destination that keeps its way is never without a route.
      */
     private static final String ROUTE_CHANGES = """
             line='
             '
-            kept=' ' closed= changes=
+            kept=' ' closed= ranges= changes= last=
             whole() {
-              case "$destination" in
+              address=${destination%%/*} size=32
+              case "$destination" in */*) size=${destination#*/} ;; esac
+              case "$size" in [0-9]|[12][0-9]|3[0-2]) ;; *) address= ;; esac
+              [ "$way" != "$route" ] || address=
+              case "$address" in
                 *[!0-9.]*|.*|*.|*..*|*.*.*.*.*) ;;
                 *.*.*.*) return 0 ;;
               esac
               printf 'A route without a whole address: %s\\n' "$route" >&2
               exit 1
+            }
+            close() {
+              if [ "$size" != 32 ]; then
+                rule="insert rule $exit ip daddr $destination counter drop$line"
+                case "$line$ranges" in *"$line$rule"*) ;; *) ranges="$ranges$rule" ;; esac
+                return 0
+              fi
+              case " $closed" in *" $destination, "*) ;; *) closed="$closed$destination, " ;; esac
             }
             found=$(ip -4 route show table main proto 186)
             set -f
@@ -70,17 +86,20 @@ final class VpcRoutingCommands {
               case "$wanted" in
                 *"$line$destination $way$line"*) kept="$kept$destination "; continue ;;
                 *"$line$destination "*) ;;
-                *) changes="${changes}route del $destination/32 proto 186$line" ;;
+                *) if [ "$size" = 32 ]; then changes="${changes}route del $address/32 proto 186$line"
+                   else last="${last}route del $destination proto 186$line"; fi ;;
               esac
-              closed="$closed$destination, "
+              close
             done
             for route in $wanted; do
               destination=${route%% *} way=${route#* }
               whole
               case "$kept" in *" $destination "*) continue ;; esac
-              changes="${changes}route replace $destination/32 $way proto 186$line"
-              case " $closed" in *" $destination, "*) ;; *) closed="$closed$destination, " ;; esac
+              if [ "$size" = 32 ]; then changes="${changes}route replace $address/32 $way proto 186$line"
+              else changes="route replace $destination $way proto 186$line$changes"; fi
+              close
             done
+            changes="$changes$last"
             unset IFS
             set +f
             """;
@@ -112,9 +131,14 @@ final class VpcRoutingCommands {
 
     record Hop(String destination, String gateway, String device, boolean replyOnly) {
         Hop {
-            destination = VpcRouteSelection.ipv4(destination);
+            destination = destination.contains("/") ? VpcRouteSelection.cidr(destination).toString()
+                    : VpcRouteSelection.ipv4(destination);
             gateway = VpcRouteSelection.ipv4(gateway);
             device = VpcRoutingCommands.device(device);
+        }
+
+        boolean toRange() {
+            return destination.contains("/");
         }
     }
 
@@ -218,7 +242,7 @@ final class VpcRoutingCommands {
                                  List<String> commands, String rules) {
         StringBuilder script = new StringBuilder("set -eu\nwanted='\n");
         routes.forEach((destination, way) -> script.append(destination).append(' ').append(way).append('\n'));
-        script.append("'\n").append(ROUTE_CHANGES)
+        script.append("'\nexit='").append(exit).append("'\n").append(ROUTE_CHANGES)
                 // No pipe feeds nft: a shell takes no notice when what writes into one fails, and nft accepts nothing at all.
                 .append("guard='").append(chains).append("flush table ").append(exit, 0, exit.lastIndexOf(' '))
                 .append("\n'\nrules='").append(chains).append(rules).append("'\n")
@@ -228,6 +252,7 @@ final class VpcRoutingCommands {
                 // Inserted last, so ahead of every rule that accepts.
                 .append("drop=\n[ -n \"$shut\" ] || [ -z \"$closed\" ] || drop=\"insert rule ").append(exit)
                 .append(" ip daddr { ${closed%, } } counter drop\"\n")
+                .append("[ -n \"$shut\" ] || drop=\"$ranges$drop\"\n")
                 .append("nft -f - <<FLOCI_RULES\n$first$drop\nFLOCI_RULES\n")
                 .append(forgetNeighbors(neighbors));
         if (commands.isEmpty()) {
@@ -236,7 +261,7 @@ final class VpcRoutingCommands {
         script.append("ip -4 -batch - <<FLOCI_ROUTES\n");
         commands.forEach(command -> script.append(command).append('\n'));
         return script.append("$changes\nFLOCI_ROUTES\n")
-                .append("[ -z \"$closed$shut\" ] || nft -f - <<FLOCI_RULES\n$rules\nFLOCI_RULES\n").toString();
+                .append("[ -z \"$closed$ranges$shut\" ] || nft -f - <<FLOCI_RULES\n$rules\nFLOCI_RULES\n").toString();
     }
 
     private static void appendResolverEgress(StringBuilder rules, List<String> resolvers) {
@@ -432,18 +457,13 @@ final class VpcRoutingCommands {
                     .append(listener.controllerAddress()).append(" ct original proto-dst ")
                     .append(listener.port()).append(" counter accept\n");
         }
-        for (Hop hop : hops) {
-            rules.append("add rule inet floci_vpc_routes egress ip daddr ").append(hop.destination())
-                    .append(" oifname \"").append(hop.device()).append("\" ");
-            if (hop.replyOnly()) {
-                rules.append("ct state established,related ");
-            }
-            rules.append("counter accept\n");
-        }
+        hops.stream().filter(hop -> !hop.toRange()).forEach(hop -> appendHop(rules, hop));
         for (String destination : deniedDestinations) {
             rules.append("add rule inet floci_vpc_routes egress ip daddr ")
                     .append(VpcRouteSelection.ipv4(destination)).append(" counter drop\n");
         }
+        // Behind the denied addresses, which may lie in the range.
+        hops.stream().filter(Hop::toRange).forEach(hop -> appendHop(rules, hop));
         for (LocalRoute route : localRoutes) {
             rules.append("add rule inet floci_vpc_routes egress ip daddr ").append(route.destination())
                     .append(route.allowed() ? " counter accept\n" : " counter drop\n");
@@ -458,6 +478,15 @@ final class VpcRoutingCommands {
         }
         rules.append("add rule inet floci_vpc_routes egress counter drop\n");
         return change(ENDPOINT_CHAINS, "inet floci_vpc_routes egress", routes, refresh, List.of(), rules + translations);
+    }
+
+    private static void appendHop(StringBuilder rules, Hop hop) {
+        rules.append("add rule inet floci_vpc_routes egress ip daddr ").append(hop.destination())
+                .append(" oifname \"").append(hop.device()).append("\" ");
+        if (hop.replyOnly()) {
+            rules.append("ct state established,related ");
+        }
+        rules.append("counter accept\n");
     }
 
     /** The rest of a route that leaves by {@code device} without a gateway. */
