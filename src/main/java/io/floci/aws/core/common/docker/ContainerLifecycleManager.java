@@ -2601,8 +2601,12 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                     + " whether this deployment created it. Remove it (docker rm " + name + ") if it is a leftover of"
                     + " this deployment, or set floci.docker.resource-namespace so this Floci uses its own names";
         }
-        return message + "; it carries the owner label " + owner + ". Set floci.docker.resource-namespace so this"
-                + " Floci uses its own names";
+        String state = labels.get(ContainerStorageHelper.STATE_LABEL);
+        String usedAgain = state == null ? "" : ". A Floci started on the state directory with the ID "
+                + state.substring(state.lastIndexOf('/') + 1) + " uses it again, so remove it (docker rm -f -v " + name
+                + ") only if that directory is gone";
+        return message + "; it carries the owner label " + owner + usedAgain + ". Set floci.docker.resource-namespace"
+                + " so this Floci uses its own names";
     }
 
     /**

@@ -135,6 +135,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private final Set<String> unavailableNamespaces = ConcurrentHashMap.newKeySet();
     /** By helper, for each namespace that has any. */
     private final Map<String, ClosedDevices> closedDevices = new ConcurrentHashMap<>();
+    /** TEST-NET-2, from which every public frontend address comes. */
+    private static final Cidr4 FRONTEND_ADDRESSES = VpcRouteSelection.cidr("198.51.100.0/24");
     private static final List<String> TRANSPORT_SUBNETS = List.of("198.18.0.0/16", "198.19.0.0/16");
     /** Changed with the monitor held. It stays while a gateway is in {@link #natStarts} or {@link #nats}. */
     private volatile String publicNetwork;
@@ -2158,6 +2160,31 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 nat.publicDevice, destinations);
     }
 
+    /**
+     * The NAT gateway that the namespace reaches every frontend through, if there is one: it then has one route to all
+     * their addresses, and one that comes or goes changes nothing in it. The gateway has a route and a rule for each
+     * and refuses all others, those of closed namespaces too. {@code null} where a frontend's address may lead
+     * elsewhere, or the gateway does not have its own routes: each address then has its own route or refusal here.
+     */
+    private NatRuntime gatewayToFrontends(Endpoint endpoint, Topology topology) {
+        SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
+        String vpc = identity.vpcId();
+        if (endpoint.publicAddress != null || publicAddresses.containsKey(key(identity))) {
+            return null;
+        }
+        Route route = VpcRouteSelection.onlyWayOut(FRONTEND_ADDRESSES, vpc, endpoint.subnet, topology.tables)
+                .orElse(null);
+        NatRuntime nat = VpcRouteSelection.nat(route, vpc, topology.nats).map(gateway -> nats.get(
+                key(identity.accountId(), identity.region(), gateway.getNatGatewayId()))).orElse(null);
+        if (nat == null || nat.retiring || nat.applied == null || nat.namespace == null || nat.transport == null
+                || unavailableNamespaces.contains(nat.namespace.id())) {
+            return null;
+        }
+        Route onward = VpcRouteSelection.onlyWayOut(FRONTEND_ADDRESSES, nat.vpc, nat.subnet, topology.tables)
+                .orElse(null);
+        return VpcRouteSelection.internet(onward, nat.vpc, topology.gateways) ? nat : null;
+    }
+
     private EndpointPolicy planEndpoint(Endpoint endpoint, PassReads reads) {
         SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
         String account = identity.accountId();
@@ -2173,7 +2200,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         List<VpcRoutingCommands.Hop> hops = new ArrayList<>();
         List<String> denied = new ArrayList<>();
         NativePublicAddress nativeAddress = endpoint.publicAddress;
-        for (PublicAddress destination : publicAddresses.values()) {
+        NatRuntime toFrontends = gatewayToFrontends(endpoint, topology);
+        if (toFrontends != null) {
+            hops.add(new VpcRoutingCommands.Hop(FRONTEND_ADDRESSES.toString(), toFrontends.privateIp,
+                    endpoint.privateDevice, false));
+        }
+        for (PublicAddress destination : toFrontends == null ? publicAddresses.values() : List.<PublicAddress>of()) {
             if (unavailableNamespaces.contains(destination.namespace.id())) {
                 denied.add(destination.address);
                 continue;
@@ -2713,7 +2745,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         Set<String> allocated = publicAddresses.values().stream().map(address -> address.address)
                 .collect(Collectors.toSet());
         for (int host = 1; host <= 254; host++) {
-            String candidate = "198.51.100." + host;
+            String candidate = FRONTEND_ADDRESSES.addressAt(host).orElseThrow();
             if (!allocated.contains(candidate)) {
                 return candidate;
             }

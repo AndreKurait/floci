@@ -43,7 +43,6 @@ public class WebsiteConfiguration {
     public RedirectAllRequestsTo getRedirectAllRequestsTo() { return redirectAllRequestsTo; }
     public void setRedirectAllRequestsTo(RedirectAllRequestsTo redirectAllRequestsTo) { this.redirectAllRequestsTo = redirectAllRequestsTo; }
 
-    /** The rules in the order they apply, null when the configuration has none. */
     public List<WebsiteRoutingRule> getRoutingRules() { return routingRules; }
     public void setRoutingRules(List<WebsiteRoutingRule> routingRules) { this.routingRules = routingRules; }
 }

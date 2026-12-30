@@ -596,7 +596,7 @@ def test_build_constraints_output_is_stable():
      {"sensitive": True, "extend": regen_sts_shapes.readings}),
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),
     (regen_cognito_shapes, "cognito-idp/2016-04-18", "cognito-request-shapes.json",
-     {"prepare": regen_cognito_shapes.prepare}),
+     {"prepare": regen_cognito_shapes.prepare, "sensitive": True}),
     (regen_acm_shapes, "acm/2015-12-08", "acm-request-shapes.json", {"prepare": regen_acm_shapes.prepare}),
     (regen_bcm_data_exports_shapes, "bcm-data-exports/2023-11-26", "bcm-data-exports-request-shapes.json", {}),
     (regen_translate_shapes, "translate/2017-07-01", "translate-request-shapes.json",

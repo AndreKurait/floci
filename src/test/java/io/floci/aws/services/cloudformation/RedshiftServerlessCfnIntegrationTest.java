@@ -20,6 +20,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -27,12 +32,14 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
 
 /**
@@ -118,6 +125,17 @@ class RedshiftServerlessCfnIntegrationTest {
                 "FinalSnapshotName": "%s",
                 "FinalSnapshotRetentionPeriod": 5
               }
+            }
+          }
+        }
+        """;
+
+    private static final String WORKGROUP_TEMPLATE = """
+        {
+          "Resources": {
+            "Wg": {
+              "Type": "AWS::RedshiftServerless::Workgroup",
+              "Properties": {"WorkgroupName": "%s", "NamespaceName": "%s"}
             }
           }
         }
@@ -323,6 +341,38 @@ class RedshiftServerlessCfnIntegrationTest {
                 .statusCode(200)
                 .body("snapshot.namespaceName", equalTo(namespace));
         call("DeleteSnapshot", "{\"snapshotName\":\"" + finalSnapshot + "\"}").statusCode(200);
+    }
+
+    @Test
+    void theStacksOfANamespaceAndItsWorkgroupEndInEitherOrderAndTheFinalSnapshotHasTheData() throws IOException {
+        String namespace = "rs-cfn-data-ns";
+        String finalSnapshot = "rs-cfn-data-final";
+        List<Path> saved = new ArrayList<>();
+        doAnswer(call -> {
+            Path data = call.getArgument(5);
+            saved.add(data);
+            Files.createDirectories(data.getParent());
+            return Files.writeString(data, "CREATE TABLE people (id int);");
+        }).when(runtime).saveDatabase(any(), any(), any(), any(), any(), any());
+        submit("rs-cfn-data-ns-it", "CreateStack", SETTINGS_TEMPLATE.formatted(namespace, "us-west-2", 7,
+                finalSnapshot));
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal("rs-cfn-data-ns-it", CFN_AUTH).status());
+        submit("rs-cfn-data-wg-it", "CreateStack", WORKGROUP_TEMPLATE.formatted("rs-cfn-data-wg", namespace));
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal("rs-cfn-data-wg-it", CFN_AUTH).status());
+
+        submit("rs-cfn-data-ns-it", "DeleteStack", null);
+        assertEquals("DELETE_FAILED", CfnStackWaits.awaitTerminal("rs-cfn-data-ns-it", CFN_AUTH).status());
+        submit("rs-cfn-data-wg-it", "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted("rs-cfn-data-wg-it");
+        assertTrue(Files.exists(saved.getFirst()));
+        submit("rs-cfn-data-ns-it", "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted("rs-cfn-data-ns-it");
+        assertFalse(Files.exists(saved.getFirst()));
+
+        Path dump = Path.of(serverless.getSnapshot(finalSnapshot, "us-east-1").getSqlDump());
+        assertEquals("CREATE TABLE people (id int);", Files.readString(dump));
+        call("DeleteSnapshot", "{\"snapshotName\":\"" + finalSnapshot + "\"}").statusCode(200);
+        assertFalse(Files.exists(dump));
     }
 
     @Test

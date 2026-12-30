@@ -186,6 +186,22 @@ class PostgresDatabaseRestoreTest {
         assertInOrder(script, "GRANT SELECT ON TABLE pg_catalog.pg_proc TO PUBLIC;", "SELECT 'after the grants';");
     }
 
+    /** A sequence of the dump's would count again what those rows have already. */
+    @Test
+    void aBackendInUseKeepsItsRowsInFlocisOwnSchema() {
+        String script = script("""
+                COPY floci_internal.log (a) FROM stdin;
+                7
+                \\.
+                SELECT pg_catalog.setval('floci_internal.q', 3, true);
+                CREATE TABLE public.t (a integer);
+                """, "", "admin", false);
+
+        assertFalse(script.contains("floci_internal.log"), script);
+        assertFalse(script.contains("floci_internal.q"), script);
+        assertTrue(script.contains("CREATE TABLE public.t (a integer);"), script);
+    }
+
     @Test
     void anEventTriggerWhoseOwnerIsNoSuperuserHereStaysTheSuperusers() {
         assertTrue(script(DUMP, "", "admin", false).contains("BEGIN ALTER EVENT TRIGGER e OWNER TO alice;"

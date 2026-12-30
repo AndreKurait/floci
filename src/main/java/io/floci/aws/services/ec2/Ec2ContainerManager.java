@@ -1179,6 +1179,9 @@ public class Ec2ContainerManager {
         try {
             executor.execute(new WorkerTask(() -> RequestScopes.runAs(accountId, region, () -> {
                 try {
+                    if (isLaunchCancelled(instance)) {
+                        return;
+                    }
                     String instanceId = instance.getInstanceId();
                 // IMDS endpoint that this container should use
                 String flociHost = dockerHostResolver.resolve();
@@ -3992,9 +3995,14 @@ public class Ec2ContainerManager {
                     if (firewallManager != null && firewallManager.enabled() && !namespace.securityGroupsEnforced()) {
                         throw new IllegalStateException("Recreate the EC2 instance to enable security-group enforcement");
                     }
-                    registerProtectedStartAddress(instance, namespace.privateAddress(), addedMetadataAddresses);
-                    if (!Objects.equals(namespace.privateAddress(), namespace.transportAddress())) {
-                        registerProtectedStartAddress(instance, namespace.transportAddress(), addedMetadataAddresses);
+                    Set<String> addresses = new LinkedHashSet<>();
+                    addresses.add(namespace.privateAddress());
+                    addresses.add(namespace.transportAddress());
+                    // The helper asks for metadata from its address on the EC2 control network where it is on that one,
+                    // which a Floci started since the launch does not know.
+                    attachments(namespace.helperId()).values().forEach(network -> addresses.add(network.getIpAddress()));
+                    for (String address : addresses) {
+                        registerProtectedStartAddress(instance, address, addedMetadataAddresses);
                     }
                     configureLinkLocalMetadataEndpoint(namespace.helperId(), instance,
                             metadataHost(instance, namespace.helperId(), true), config.services().ec2().imdsPort(),
@@ -4305,6 +4313,9 @@ public class Ec2ContainerManager {
                 String nbdInstance = labels.get(Ec2GuestVmVolumes.NBD_INSTANCE_LABEL);
                 if (nbdInstance != null && !nbdInstance.isBlank() && region != null && !region.isBlank()
                         && stillDeclared.test(region, nbdInstance)) {
+                    continue;
+                }
+                if (FlociOwnership.keptByAnotherState(config, labels)) {
                     continue;
                 }
                 try {
