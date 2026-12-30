@@ -40,12 +40,12 @@ public class LoginProfile {
 
     public LoginProfile() {}
 
-    public LoginProfile(String userName, String password, boolean passwordResetRequired) {
+    public LoginProfile(String userName, String password, boolean passwordResetRequired, Instant createDate) {
         this.userName = userName;
         this.password = password;
         this.passwordResetRequired = passwordResetRequired;
-        this.createDate = Instant.now();
-        this.passwordLastChanged = this.createDate;
+        this.createDate = createDate;
+        this.passwordLastChanged = createDate;
     }
 
     public String getUserName() { return userName; }

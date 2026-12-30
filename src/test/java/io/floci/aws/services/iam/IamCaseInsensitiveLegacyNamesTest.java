@@ -19,6 +19,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Instant;
 import java.util.Map;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
@@ -114,7 +115,7 @@ class IamCaseInsensitiveLegacyNamesTest {
         String managedArn = AwsManagedPolicies.arnPrefix("aws") + "/AdministratorAccess";
         String mirrorKey = accountPrefixed ? DEFAULT_ACCOUNT + "/" + managedArn : managedArn;
         IamPolicy mirror = new IamPolicy("ANPALEGACYAWS", "AdministratorAccess", "/", managedArn,
-                null, "{}");
+                null, "{}", Instant.EPOCH);
         policies.put(mirrorKey, mirror);
         IamService service = serviceFor(DEFAULT_ACCOUNT);
 

@@ -39,13 +39,9 @@ public class IamPolicy {
     public IamPolicy() {}
 
     public IamPolicy(String policyId, String policyName, String path, String arn,
-                     String description, String document) {
-        this(policyId, policyName, path, arn, description, new PolicyVersion("v1", document, true));
-    }
-
-    private IamPolicy(String policyId, String policyName, String path, String arn,
-                      String description, PolicyVersion v1) {
-        this(policyId, policyName, path, arn, description, v1, v1.getCreateDate(), v1.getCreateDate());
+                     String description, String document, Instant createDate) {
+        this(policyId, policyName, path, arn, description, new PolicyVersion("v1", document, true, createDate),
+                createDate, createDate);
     }
 
     /**

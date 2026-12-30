@@ -2340,7 +2340,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                 + " already exists. Duplicate names are not allowed.", 409);
             }
             String policyId = "ANPA" + randomId(16);
-            IamPolicy policy = new IamPolicy(policyId, policyName, normalizedPath, arn, description, document);
+            IamPolicy policy = new IamPolicy(policyId, policyName, normalizedPath, arn, description, document,
+                    clock.instant());
             if (tags != null) policy.getTags().putAll(tags);
             policies.put(arn, policy);
             LOG.infov("Created IAM policy: {0}", arn);
@@ -2872,6 +2873,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             rejectIfAwsManaged(policyArn);
             IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
             Map<String, PolicyVersion> versions = policy.getVersions();
+            Instant now = clock.instant();
             PolicyVersion version;
             synchronized (versions) {
                 if (versions.size() >= 5) {
@@ -2898,7 +2900,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     nextVersionNum = Math.max(policy.getNextVersionNumber(), highestSurviving + 1);
                 }
                 String versionId = "v" + nextVersionNum;
-                version = new PolicyVersion(versionId, document, setAsDefault);
+                version = new PolicyVersion(versionId, document, setAsDefault, now);
                 if (setAsDefault) {
                     versions.values().forEach(v -> v.setDefaultVersion(false));
                     policy.setDefaultVersionId(versionId);
@@ -2906,7 +2908,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 versions.put(versionId, version);
                 policy.setNextVersionNumber(nextVersionNum + 1);
             }
-            policy.setUpdateDate(Instant.now());
+            policy.setUpdateDate(now);
             policies.put(policyArn, policy);
             return version;
         }
@@ -3984,12 +3986,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             // No profile to pass: a password being set for the first time replaces nothing, and a
             // profile deleted and recreated takes its history with it.
             checkPasswordPolicy(password, null);
-            profile = new LoginProfile(userName, password, passwordResetRequired);
             // Stamped from the service's clock, as every later password change is, so the
             // credential report compares times read from one timeline.
-            Instant now = clock.instant();
-            profile.setCreateDate(now);
-            profile.setPasswordLastChanged(now);
+            profile = new LoginProfile(userName, password, passwordResetRequired, clock.instant());
             loginProfiles.put(userName, profile);
         }
         LOG.infov("Created IAM login profile for user: {0}", userName);
@@ -4900,7 +4899,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             stored.setCertificateId(randomId(SIGNING_CERTIFICATE_ID_LENGTH));
             stored.setCertificateBody(certificateBody);
             stored.setStatus(CREDENTIAL_STATUS_ACTIVE);
-            stored.setUploadDate(Instant.now());
+            stored.setUploadDate(clock.instant());
             signingCertificates.put(stored.getCertificateId(), stored);
             LOG.infov("Uploaded signing certificate {0} for user {1}",
                     stored.getCertificateId(), userName);
@@ -5031,7 +5030,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             stored.setFingerprint(fingerprint);
             stored.setSshPublicKeyBody(body);
             stored.setStatus(CREDENTIAL_STATUS_ACTIVE);
-            stored.setUploadDate(Instant.now());
+            stored.setUploadDate(clock.instant());
             sshPublicKeys.put(stored.getSshPublicKeyId(), stored);
             LOG.infov("Uploaded SSH public key {0} for user {1}",
                     stored.getSshPublicKeyId(), userName);
@@ -5592,7 +5591,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             // does not depend on the caller having got the codes right.
             requireConsecutiveCodes(device, code1, code2, ENABLE_DRIFT_STEPS);
             device.setUserName(userName);
-            device.setEnableDate(Instant.now());
+            device.setEnableDate(clock.instant());
             virtualMfaDevices.put(serialNumber, device);
         }
         LOG.infov("Enabled MFA device {0} for user {1}", serialNumber, userName);
@@ -6079,7 +6078,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         provider.setUrl(normalizedUrl);
         provider.setClientIdList(clientIdList == null ? new ArrayList<>() : new ArrayList<>(clientIdList));
         provider.setThumbprintList(thumbprintList == null ? new ArrayList<>() : new ArrayList<>(thumbprintList));
-        provider.setCreateDate(Instant.now());
+        provider.setCreateDate(clock.instant());
         if (providerTags != null && !providerTags.isEmpty()) {
             provider.setTags(providerTags);
         }

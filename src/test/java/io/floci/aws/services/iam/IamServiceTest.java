@@ -4,8 +4,11 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.core.common.Totp;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.acm.CertificateGenerator;
+import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.AccountPasswordPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
@@ -36,6 +39,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPairGenerator;
+import java.security.interfaces.RSAPublicKey;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -2529,8 +2534,7 @@ class IamServiceTest {
         String arn = policy.getArn();
         for (int i = 2; i <= 4; i++) {
             policy.getVersions().put("v" + i,
-                    new io.floci.aws.services.iam.model.PolicyVersion(
-                            "v" + i, policyDocument(i), false));
+                    new PolicyVersion("v" + i, policyDocument(i), false, Instant.EPOCH));
         }
         policy.setNextVersionNumber(null); // Jackson leaves this null when absent from old JSON
         PolicyVersion next = iamService.createPolicyVersion(arn, policyDocument("next"), false);
@@ -4551,6 +4555,62 @@ class IamServiceTest {
         LoginProfile changed = service.getLoginProfile("cred-report-changed-user");
         assertEquals(Instant.parse("2026-03-31T00:00:00Z"), changed.getPasswordLastChanged());
         assertEquals(Instant.parse("2026-03-01T00:00:00Z"), changed.getCreateDate());
+    }
+
+    @Test
+    void aPolicyAndItsVersionsAreDatedByTheServicesClock() {
+        ManualClock clock = new ManualClock(Instant.parse("2026-03-01T00:00:00Z"));
+        IamService service = iamServiceOn(clock);
+        String arn = service.createPolicy("dated-policy", "/", null, IDENTITY_POLICY, Map.of()).getArn();
+        assertPolicyDates(service.getPolicy(arn), "2026-03-01T00:00:00Z", "2026-03-01T00:00:00Z", "v1");
+
+        clock.advance(Duration.ofDays(30));
+        service.createPolicyVersion(arn, IDENTITY_POLICY, true);
+
+        assertPolicyDates(service.getPolicy(arn), "2026-03-01T00:00:00Z", "2026-03-31T00:00:00Z", "v2");
+    }
+
+    private static void assertPolicyDates(IamPolicy policy, String created, String updated, String newestVersion) {
+        assertEquals(List.of(Instant.parse(created), Instant.parse(updated), Instant.parse(updated)),
+                List.of(policy.getCreateDate(), policy.getUpdateDate(),
+                        policy.getVersions().get(newestVersion).getCreateDate()));
+    }
+
+    @Test
+    void aUsersUploadedCredentialsAreDatedByTheServicesClock() throws Exception {
+        ManualClock clock = new ManualClock(Instant.parse("2026-03-01T00:00:00Z"));
+        IamService service = iamServiceOn(clock);
+        service.createUser("dated-user", "/");
+        String certificate = new CertificateGenerator().generateSelfSignedCertificate("dated.test.local", List.of(),
+                KeyAlgorithm.EC_prime256v1).certificatePem();
+        KeyPairGenerator keys = KeyPairGenerator.getInstance("RSA");
+        keys.initialize(2048);
+        String publicKey = SshPublicKeys.toOpenSsh((RSAPublicKey) keys.generateKeyPair().getPublic());
+
+        assertEquals(clock.instant(), service.uploadSigningCertificate("dated-user", certificate).getUploadDate());
+        assertEquals(clock.instant(), service.uploadSshPublicKey("dated-user", publicKey).getUploadDate());
+    }
+
+    /** The codes come from a device that keeps time of its own, so they are those of the wall clock all the same. */
+    @Test
+    void anMfaDeviceIsEnabledAtTheTimeOfTheServicesClock() {
+        ManualClock clock = new ManualClock(Instant.parse("2026-03-01T00:00:00Z"));
+        IamService service = iamServiceOn(clock);
+        service.createUser("dated-mfa-user", "/");
+        VirtualMfaDevice device = service.createVirtualMfaDevice("dated-device", "/", Map.of());
+        String[] codes = consecutiveCodes(device.getBase32Seed());
+
+        service.enableMfaDevice("dated-mfa-user", device.getSerialNumber(), codes[0], codes[1]);
+
+        assertEquals(clock.instant(), service.getVirtualMfaDevice(device.getSerialNumber()).getEnableDate());
+    }
+
+    @Test
+    void anOpenIdConnectProviderIsDatedByTheServicesClock() {
+        ManualClock clock = new ManualClock(Instant.parse("2026-03-01T00:00:00Z"));
+
+        assertEquals(clock.instant(), iamServiceOn(clock).createOpenIDConnectProvider(OIDC_URL,
+                List.of("sts.amazonaws.com"), List.of(THUMBPRINT), Map.of()).getCreateDate());
     }
 
     /** Toggling only passwordResetRequired is not a password change, so the timestamp must not move. */
