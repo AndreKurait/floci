@@ -22662,7 +22662,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return allocateIpv6(region, subnet, wanted);
     }
 
-    static void requireIpv6Source(String namedParameter, Integer count) {
+    /** Refuses a count of IPv6 addresses that is negative or stands beside {@code namedParameter}, null for none. */
+    public static void requireIpv6Source(String namedParameter, Integer count) {
         if (count != null && count < 0) {
             throw new AwsException("InvalidParameterValue", "Ipv6AddressCount must not be negative", 400);
         }
@@ -23013,27 +23014,50 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     public NetworkInterfaceAttachment attachNetworkInterface(String region, String networkInterfaceId,
                                                               String instanceId, int deviceIndex) {
+        return attachNetworkInterface(region, networkInterfaceId, instanceId, deviceIndex, false, null);
+    }
+
+    /**
+     * The same with a DeleteOnTermination of its own, in the place of the attachment {@code replacedId} when that is
+     * not null: it ends only once this one can be made, and neither its interface nor its device index is in the way.
+     */
+    public NetworkInterfaceAttachment attachNetworkInterface(String region, String networkInterfaceId,
+                                                              String instanceId, int deviceIndex,
+                                                              boolean deleteOnTermination, String replacedId) {
         // Under the topology lock, so the standalone record and the instance's copy change together for anything
         // that reads both, ModifyNetworkInterfaceAttribute among them.
         synchronized (attachmentTopologyLock(region)) {
-            return attachNetworkInterfaceLocked(region, networkInterfaceId, instanceId, deviceIndex);
+            return attachNetworkInterfaceLocked(region, networkInterfaceId, instanceId, deviceIndex,
+                    deleteOnTermination, replacedId);
         }
     }
 
     private NetworkInterfaceAttachment attachNetworkInterfaceLocked(String region, String networkInterfaceId,
-                                                                    String instanceId, int deviceIndex) {
+                                                                    String instanceId, int deviceIndex,
+                                                                    boolean deleteOnTermination, String replacedId) {
+        NetworkInterface replaced = interfaceAttachedAs(region, replacedId);
         NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
-        requireNotTaken(ni);
+        boolean again = replaced != null && networkInterfaceId.equals(replaced.getNetworkInterfaceId());
+        if (!again) {
+            requireNotTaken(ni);
+        }
         Instance inst = getRequiredInstance(region, instanceId);
         if (!List.of("running", "stopped").contains(inst.getState().getName())) {
             throw new AwsException("IncorrectInstanceState",
                     "The instance '" + instanceId + "' is not in a state from which an interface can be attached", 400);
         }
         boolean indexTaken = inst.getNetworkInterfaces().stream()
-                .anyMatch(eni -> eni.getDeviceIndex() == deviceIndex);
+                .anyMatch(eni -> eni.getDeviceIndex() == deviceIndex && (replaced == null
+                        || !eni.getNetworkInterfaceId().equals(replaced.getNetworkInterfaceId())));
         if (indexTaken) {
             throw new AwsException("InvalidParameterValue",
                     "Device index " + deviceIndex + " is already in use on instance '" + instanceId + "'", 400);
+        }
+        if (replaced != null) {
+            detachNetworkInterfaceLocked(region, replacedId);
+            // The detach stored the interface and the instance again.
+            ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
+            inst = getRequiredInstance(region, instanceId);
         }
 
         NetworkInterfaceAttachment attachment = new NetworkInterfaceAttachment();
@@ -23043,7 +23067,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         attachment.setInstanceId(instanceId);
         attachment.setInstanceOwnerId(callerAccountId());
         attachment.setAttachTime(ISO_FMT.format(clock.instant()));
-        attachment.setDeleteOnTermination(false);
+        attachment.setDeleteOnTermination(deleteOnTermination);
 
         ni.setAttachment(attachment);
         ni.setStatus("in-use");
@@ -23068,6 +23092,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         attached.setAttachmentId(attachment.getAttachmentId());
         attached.setDeviceIndex(deviceIndex);
         attached.setAttachTime(attachment.getAttachTime());
+        attached.setDeleteOnTermination(deleteOnTermination);
         inst.getNetworkInterfaces().add(attached);
         storeInstance(region, inst);
         // A route to this interface now goes through the instance.
@@ -23111,12 +23136,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    /** The standalone interface that the attachment {@code attachmentId} holds, or null. */
+    public NetworkInterface interfaceAttachedAs(String region, String attachmentId) {
+        return attachmentId == null ? null : networkInterfaces.scan(k -> k.startsWith(region + "::")).stream()
+                .filter(ni -> ni.getAttachment() != null && attachmentId.equals(ni.getAttachment().getAttachmentId()))
+                .findFirst().orElse(null);
+    }
+
     private NetworkInterfaceAttachment detachNetworkInterfaceLocked(String region, String attachmentId) {
-        NetworkInterface ni = networkInterfaces.scan(k -> k.startsWith(region + "::")).stream()
-                .filter(n -> n.getAttachment() != null && attachmentId.equals(n.getAttachment().getAttachmentId()))
-                .findFirst()
-                .orElseThrow(() -> new AwsException("InvalidAttachmentID.NotFound",
-                        "The attachment ID '" + attachmentId + "' does not exist", 400));
+        NetworkInterface ni = interfaceAttachedAs(region, attachmentId);
+        if (ni == null) {
+            throw new AwsException("InvalidAttachmentID.NotFound",
+                    "The attachment ID '" + attachmentId + "' does not exist", 400);
+        }
         NetworkInterfaceAttachment detached = ni.getAttachment();
         ni.setAttachment(null);
         ni.setStatus("available");

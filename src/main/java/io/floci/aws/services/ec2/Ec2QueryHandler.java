@@ -6205,34 +6205,14 @@ public class Ec2QueryHandler {
     private Response handleCreateNetworkInterface(MultivaluedMap<String, String> p, String region) {
         String subnetId = p.getFirst("SubnetId");
         String description = p.getFirst("Description");
-        String privateIpAddress = p.getFirst("PrivateIpAddress");
-        List<String> privateIpAddresses = new ArrayList<>();
-        String primaryFromList = null;
-        for (int i = 1; ; i++) {
-            String entry = "PrivateIpAddresses." + i;
-            String addr = p.getFirst(entry + ".PrivateIpAddress");
-            if (addr == null) {
-                break;
-            }
-            if (Boolean.parseBoolean(p.getFirst(entry + ".Primary"))) {
-                if (primaryFromList != null) {
-                    throw new AwsException("InvalidParameterValue",
-                            "Only one private IP address can be designated as primary", 400);
-                }
-                primaryFromList = addr;
-            } else {
-                privateIpAddresses.add(addr);
-            }
+        List<NetworkInterfacePrivateIpAddress> listed = new ArrayList<>();
+        for (int i = 1; p.getFirst("PrivateIpAddresses." + i + ".PrivateIpAddress") != null; i++) {
+            NetworkInterfacePrivateIpAddress address = new NetworkInterfacePrivateIpAddress();
+            address.setPrivateIpAddress(p.getFirst("PrivateIpAddresses." + i + ".PrivateIpAddress"));
+            address.setPrimary(Boolean.parseBoolean(p.getFirst("PrivateIpAddresses." + i + ".Primary")));
+            listed.add(address);
         }
-        // AWS: "If you specify an IP address, you cannot indicate any IP addresses specified in
-        // privateIpAddresses as primary (only one IP address can be designated as primary)."
-        if (primaryFromList != null) {
-            if (privateIpAddress != null && !privateIpAddress.isBlank()) {
-                throw new AwsException("InvalidParameterCombination",
-                        "PrivateIpAddress cannot be combined with a PrivateIpAddresses entry marked Primary", 400);
-            }
-            privateIpAddress = primaryFromList;
-        }
+        PrivateAddresses addresses = PrivateAddresses.of(p.getFirst("PrivateIpAddress"), listed);
         List<String> securityGroupIds = getList(p, "SecurityGroupId");
         if (securityGroupIds.isEmpty()) {
             securityGroupIds = getList(p, "Groups.SecurityGroupId");
@@ -6250,8 +6230,8 @@ public class Ec2QueryHandler {
         checkDryRun(p, "SubnetId");
 
         NetworkInterface ni = service.createNetworkInterface(region, subnetId, description,
-                privateIpAddress, privateIpAddresses, ipv6Addresses, ipv6AddressCount, securityGroupIds, tagList,
-                intParam(p, "SecondaryPrivateIpAddressCount"));
+                addresses.primary(), addresses.secondaries(), ipv6Addresses, ipv6AddressCount, securityGroupIds,
+                tagList, intParam(p, "SecondaryPrivateIpAddressCount"));
 
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateNetworkInterfaceResponse", AwsNamespaces.EC2)

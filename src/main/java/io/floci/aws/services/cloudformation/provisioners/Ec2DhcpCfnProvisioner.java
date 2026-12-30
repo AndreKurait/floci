@@ -138,9 +138,7 @@ public class Ec2DhcpCfnProvisioner implements CfnSnapshotUndo {
     /** Deleting the association that replaced one leaves its VPC without a set, so the first is made again. */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        ReplacementCleanup.rollback(resource, this::delete);
-        restoreSnapshot(resource);
-        return true;
+        return undoReplacementFromSnapshot(resource);
     }
 
     /** The tags of a set that stayed, or the association that the resource names again. */

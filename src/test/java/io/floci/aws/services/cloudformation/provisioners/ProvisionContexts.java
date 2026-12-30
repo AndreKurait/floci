@@ -75,6 +75,21 @@ public final class ProvisionContexts {
                 MAPPER, null), "us-east-1", "000000000000", "my-stack", priorPhysicalId, event -> {}, priorProperties);
     }
 
+    /** A resource of {@code type} that {@code owner} has made in {@link #standalone} from {@code properties}. */
+    static StackResource provisioned(CfnResourceProvisioner owner, String type, String properties) {
+        StackResource r = new StackResource();
+        r.setLogicalId("Made");
+        r.setResourceType(type);
+        owner.provision(r, json(properties), standalone(null, null));
+        return r;
+    }
+
+    /** {@code current} after the update of its template from {@code before} to {@code properties}. */
+    static StackResource updated(CfnResourceProvisioner owner, StackResource current, String before,
+                                 String properties) {
+        return provisionUpdate(owner, current, json(properties), standalone(current.getPhysicalId(), json(before)));
+    }
+
     /** Tags in the order given, as key and value pairs: {@code tags("team", "data", "stage", "prod")}. */
     public static Map<String, String> tags(String... keysAndValues) {
         Map<String, String> tags = new LinkedHashMap<>();

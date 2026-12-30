@@ -408,6 +408,13 @@
     "IpamPoolId",
     "Address"
   ],
+  "AWS::EC2::EIPAssociation": [
+    "AllocationId",
+    "NetworkInterfaceId",
+    "InstanceId",
+    "PrivateIpAddress",
+    "EIP"
+  ],
   "AWS::EC2::EgressOnlyInternetGateway": [
     "VpcId"
   ],
@@ -472,6 +479,16 @@
     "Egress",
     "RuleNumber",
     "NetworkAclId"
+  ],
+  "AWS::EC2::NetworkInterface": [
+    "PrivateIpAddress",
+    "InterfaceType",
+    "SubnetId"
+  ],
+  "AWS::EC2::NetworkInterfaceAttachment": [
+    "DeviceIndex",
+    "InstanceId",
+    "NetworkInterfaceId"
   ],
   "AWS::EC2::PrefixList": [],
   "AWS::EC2::Route": [

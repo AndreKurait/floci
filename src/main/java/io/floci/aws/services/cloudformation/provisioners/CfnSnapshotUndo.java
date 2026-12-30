@@ -42,6 +42,13 @@ interface CfnSnapshotUndo extends CfnResourceProvisioner {
         return true;
     }
 
+    /** The same where deleting the resource that replaced one does not bring the former back: the snapshot does. */
+    default boolean undoReplacementFromSnapshot(StackResource resource) {
+        ReplacementCleanup.rollback(resource, this::delete);
+        restoreSnapshot(resource);
+        return true;
+    }
+
     /** The snapshot is spent only once it was written back, so that a restore that fails can be tried again. */
     default void restoreSnapshot(StackResource resource) {
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, snapshotAttribute());

@@ -198,6 +198,16 @@ AWS::EC2::NatGateway	AvailabilityZoneAddresses	accepted and ignored
 AWS::EC2::NatGateway	MaxDrainDurationSeconds	accepted and ignored
 AWS::EC2::NatGateway	VpcId	accepted and ignored
 AWS::EC2::NetworkAcl	Tags	accepted and ignored
+AWS::EC2::NetworkInterface	ConnectionTrackingSpecification	accepted and ignored
+AWS::EC2::NetworkInterface	EnablePrimaryIpv6	accepted and ignored
+AWS::EC2::NetworkInterface	InterfaceType	accepted and ignored
+AWS::EC2::NetworkInterface	Ipv4PrefixCount	accepted and ignored
+AWS::EC2::NetworkInterface	Ipv4Prefixes	accepted and ignored
+AWS::EC2::NetworkInterface	Ipv6PrefixCount	accepted and ignored
+AWS::EC2::NetworkInterface	Ipv6Prefixes	accepted and ignored
+AWS::EC2::NetworkInterface	PublicIpDnsHostnameTypeSpecification	accepted and ignored
+AWS::EC2::NetworkInterfaceAttachment	EnaQueueCount	accepted and ignored
+AWS::EC2::NetworkInterfaceAttachment	EnaSrdSpecification	accepted and ignored
 AWS::EC2::Route	CarrierGatewayId	accepted and ignored
 AWS::EC2::Route	CoreNetworkArn	accepted and ignored
 AWS::EC2::Route	LocalGatewayId	accepted and ignored

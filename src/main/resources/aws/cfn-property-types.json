@@ -27,8 +27,11 @@
     "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
     "AWS::DSQL::Cluster": "AWS::DSQL::Cluster",
     "AWS::EC2::DHCPOptions": "AWS::EC2::DHCPOptions",
+    "AWS::EC2::EIPAssociation": "AWS::EC2::EIPAssociation",
     "AWS::EC2::Instance": "AWS::EC2::Instance",
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
+    "AWS::EC2::NetworkInterface": "AWS::EC2::NetworkInterface",
+    "AWS::EC2::NetworkInterfaceAttachment": "AWS::EC2::NetworkInterfaceAttachment",
     "AWS::EC2::VPCDHCPOptionsAssociation": "AWS::EC2::VPCDHCPOptionsAssociation",
     "AWS::ECS::TaskDefinition": "AWS::ECS::TaskDefinition",
     "AWS::EKS::Cluster": "AWS::EKS::Cluster",
@@ -2905,6 +2908,17 @@
       "minLength": 0,
       "maxLength": 256
     },
+    "AWS::EC2::EIPAssociation": {
+      "type": "structure",
+      "members": {
+        "PrivateIpAddress": "String",
+        "InstanceId": "String",
+        "AllocationId": "String",
+        "Id": "String",
+        "NetworkInterfaceId": "String",
+        "EIP": "String"
+      }
+    },
     "AWS::EC2::Instance": {
       "type": "structure",
       "members": {
@@ -3766,6 +3780,169 @@
       "members": {
         "Min": "Integer",
         "Max": "Integer"
+      }
+    },
+    "AWS::EC2::NetworkInterface": {
+      "type": "structure",
+      "members": {
+        "Description": "String",
+        "PrivateIpAddress": "String",
+        "PrivateIpAddresses": "AWS::EC2::NetworkInterface.PrivateIpAddresses",
+        "SecondaryPrivateIpAddressCount": "Integer",
+        "PrimaryPrivateIpAddress": "String",
+        "Ipv4Prefixes": "AWS::EC2::NetworkInterface.Ipv4Prefixes",
+        "Ipv4PrefixCount": "Integer",
+        "GroupSet": "AWS::EC2::NetworkInterface.GroupSet",
+        "Ipv6Addresses": "AWS::EC2::NetworkInterface.Ipv6Addresses",
+        "Ipv6Prefixes": "AWS::EC2::NetworkInterface.Ipv6Prefixes",
+        "Ipv6PrefixCount": "Integer",
+        "SubnetId": "String",
+        "SourceDestCheck": "Boolean",
+        "InterfaceType": "String",
+        "SecondaryPrivateIpAddresses": "AWS::EC2::NetworkInterface.SecondaryPrivateIpAddresses",
+        "Ipv6AddressCount": "Integer",
+        "EnablePrimaryIpv6": "Boolean",
+        "PrimaryIpv6Address": "String",
+        "ConnectionTrackingSpecification": "AWS::EC2::NetworkInterface/ConnectionTrackingSpecification",
+        "Id": "String",
+        "Tags": "AWS::EC2::NetworkInterface.Tags",
+        "VpcId": "String",
+        "PublicIpDnsHostnameTypeSpecification": "String",
+        "PublicIpDnsNameOptions": "AWS::EC2::NetworkInterface/PublicIpDnsNameOptions"
+      },
+      "required": [
+        "SubnetId"
+      ]
+    },
+    "AWS::EC2::NetworkInterface.GroupSet": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EC2::NetworkInterface.Ipv4Prefixes": {
+      "type": "list",
+      "member": "AWS::EC2::NetworkInterface/Ipv4PrefixSpecification",
+      "uniqueItems": false
+    },
+    "AWS::EC2::NetworkInterface.Ipv6Addresses": {
+      "type": "list",
+      "member": "AWS::EC2::NetworkInterface/InstanceIpv6Address",
+      "uniqueItems": true
+    },
+    "AWS::EC2::NetworkInterface.Ipv6Prefixes": {
+      "type": "list",
+      "member": "AWS::EC2::NetworkInterface/Ipv6PrefixSpecification",
+      "uniqueItems": false
+    },
+    "AWS::EC2::NetworkInterface.PrivateIpAddresses": {
+      "type": "list",
+      "member": "AWS::EC2::NetworkInterface/PrivateIpAddressSpecification",
+      "uniqueItems": false
+    },
+    "AWS::EC2::NetworkInterface.SecondaryPrivateIpAddresses": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::EC2::NetworkInterface.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::NetworkInterface/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::NetworkInterface/ConnectionTrackingSpecification": {
+      "type": "structure",
+      "members": {
+        "TcpEstablishedTimeout": "Integer",
+        "UdpStreamTimeout": "Integer",
+        "UdpTimeout": "Integer"
+      }
+    },
+    "AWS::EC2::NetworkInterface/InstanceIpv6Address": {
+      "type": "structure",
+      "members": {
+        "Ipv6Address": "String"
+      },
+      "required": [
+        "Ipv6Address"
+      ]
+    },
+    "AWS::EC2::NetworkInterface/Ipv4PrefixSpecification": {
+      "type": "structure",
+      "members": {
+        "Ipv4Prefix": "String"
+      },
+      "required": [
+        "Ipv4Prefix"
+      ]
+    },
+    "AWS::EC2::NetworkInterface/Ipv6PrefixSpecification": {
+      "type": "structure",
+      "members": {
+        "Ipv6Prefix": "String"
+      },
+      "required": [
+        "Ipv6Prefix"
+      ]
+    },
+    "AWS::EC2::NetworkInterface/PrivateIpAddressSpecification": {
+      "type": "structure",
+      "members": {
+        "PrivateIpAddress": "String",
+        "Primary": "Boolean"
+      },
+      "required": [
+        "PrivateIpAddress",
+        "Primary"
+      ]
+    },
+    "AWS::EC2::NetworkInterface/PublicIpDnsNameOptions": {
+      "type": "structure",
+      "members": {
+        "DnsHostnameType": "String",
+        "PublicIpv4DnsName": "String",
+        "PublicIpv6DnsName": "String",
+        "PublicDualStackDnsName": "String"
+      }
+    },
+    "AWS::EC2::NetworkInterface/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::NetworkInterfaceAttachment": {
+      "type": "structure",
+      "members": {
+        "AttachmentId": "String",
+        "DeleteOnTermination": "Boolean",
+        "DeviceIndex": "String",
+        "InstanceId": "String",
+        "NetworkInterfaceId": "String",
+        "EnaSrdSpecification": "AWS::EC2::NetworkInterfaceAttachment/EnaSrdSpecification",
+        "EnaQueueCount": "Integer"
+      },
+      "required": [
+        "DeviceIndex",
+        "InstanceId",
+        "NetworkInterfaceId"
+      ]
+    },
+    "AWS::EC2::NetworkInterfaceAttachment/EnaSrdSpecification": {
+      "type": "structure",
+      "members": {
+        "EnaSrdEnabled": "Boolean",
+        "EnaSrdUdpSpecification": "AWS::EC2::NetworkInterfaceAttachment/EnaSrdSpecification.EnaSrdUdpSpecification"
+      }
+    },
+    "AWS::EC2::NetworkInterfaceAttachment/EnaSrdSpecification.EnaSrdUdpSpecification": {
+      "type": "structure",
+      "members": {
+        "EnaSrdUdpEnabled": "Boolean"
       }
     },
     "AWS::EC2::VPCDHCPOptionsAssociation": {
