@@ -68,7 +68,8 @@ Existing deployments keep their original version number.
 feature flags are resolved as on the [data plane](#data-plane), including Ion for a caller that accepts it.
 An exact resource ID takes precedence over another resource's name. If multiple resources in the
 selected scope share a name, name lookup returns `BadRequestException`; use the intended resource's ID.
-This also applies to the management operations and `StartConfigurationSession` that use these lookups.
+This also applies to `StartConfigurationSession` and to the management operations, so a delete by such a name
+deletes nothing.
 A `client_configuration_version` equal to the deployed version returns HTTP 204 with an empty body
 and `Configuration-Version`, without `Content-Type` or `Content-Length`. An empty configuration
 that the caller has not received still returns HTTP 200 and its stored content type.

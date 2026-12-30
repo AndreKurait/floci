@@ -157,9 +157,7 @@ public class AppConfigService {
     }
 
     public synchronized void deleteApplication(String idOrName) {
-        applicationStore.get(idOrName)
-                .or(() -> listApplications().stream().filter(a -> idOrName.equals(a.getName())).findFirst())
-                .ifPresent(application -> applicationStore.delete(application.getId()));
+        application(idOrName).ifPresent(application -> applicationStore.delete(application.getId()));
     }
 
     /**
@@ -473,11 +471,14 @@ public class AppConfigService {
 
     /** The configuration profile of {@code appId} whose ID or name is {@code idOrName}. */
     public ConfigurationProfile resolveConfigurationProfile(String appId, String idOrName) {
+        return configurationProfile(appId, idOrName).orElseThrow(() -> profileNotFound(appId, idOrName));
+    }
+
+    private Optional<ConfigurationProfile> configurationProfile(String appId, String idOrName) {
         return profileStore.get(idOrName)
                 .filter(p -> appId.equals(p.getApplicationId()))
                 .or(() -> uniqueNamed(listConfigurationProfiles(appId).stream()
-                        .filter(p -> idOrName.equals(p.getName())).toList(), "Configuration profile"))
-                .orElseThrow(() -> profileNotFound(appId, idOrName));
+                        .filter(p -> idOrName.equals(p.getName())).toList(), "Configuration profile"));
     }
 
     private static <T> Optional<T> uniqueNamed(List<T> matches, String resourceType) {
@@ -601,18 +602,12 @@ public class AppConfigService {
         // profile just because its bare profileId is guessed/known. A profileId that doesn't
         // exist at all is still an idempotent no-op, matching deleteApplication's convention;
         // only an existing-but-wrongly-scoped one is rejected.
-        ConfigurationProfile exactProfile = profileStore.get(profileIdentifier).orElse(null);
-        ConfigurationProfile profile = exactProfile != null && appId.equals(exactProfile.getApplicationId())
-                ? exactProfile
-                : listConfigurationProfiles(appId).stream()
-                    .filter(candidate -> profileIdentifier.equals(candidate.getName()))
-                    .findFirst()
-                    .orElse(null);
-        if (profile == null && exactProfile != null) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Configuration profile not found in this application", 404);
-        }
+        ConfigurationProfile profile = configurationProfile(appId, profileIdentifier).orElse(null);
         if (profile == null) {
+            if (profileStore.get(profileIdentifier).isPresent()) {
+                throw new AwsException("ResourceNotFoundException",
+                        "Configuration profile not found in this application", 404);
+            }
             return;
         }
         String versions = appId + "::" + profile.getId() + "::";
