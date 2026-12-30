@@ -1338,21 +1338,21 @@ public class AutoScalingQueryHandler {
     // ── Scaling policies ───────────────────────────────────────────────────────
 
     private Response handlePutScalingPolicy(MultivaluedMap<String, String> p, String region) {
-        service.requireAdjustmentType(region, p.getFirst("AutoScalingGroupName"), p.getFirst("PolicyName"),
-                p.getFirst("AdjustmentType"));
-        ScalingPolicy policy = service.putScalingPolicy(region,
-                p.getFirst("AutoScalingGroupName"),
-                p.getFirst("PolicyName"),
-                p.getFirst("PolicyType"),
-                p.getFirst("AdjustmentType"),
-                parseOptionalInt(p.getFirst("ScalingAdjustment"), "ScalingAdjustment"),
-                parseOptionalInt(p.getFirst("Cooldown"), "Cooldown"),
-                nullableIntParam(p, "EstimatedInstanceWarmup"),
-                parseTargetTrackingConfiguration(p),
-                new ScalingPolicy.Steps(parseStepAdjustments(p),
-                        parseOptionalInt(p.getFirst("MinAdjustmentMagnitude"), "MinAdjustmentMagnitude"),
-                        p.getFirst("MetricAggregationType"), nullableBoolParam(p, "Enabled")),
-                parsePredictiveScalingConfiguration(p));
+        String group = p.getFirst("AutoScalingGroupName");
+        String name = p.getFirst("PolicyName");
+        String adjustmentType = p.getFirst("AdjustmentType");
+        // Every member is read before the service is asked anything, so a value that cannot be read is refused first.
+        Integer scalingAdjustment = parseOptionalInt(p.getFirst("ScalingAdjustment"), "ScalingAdjustment");
+        Integer cooldown = parseOptionalInt(p.getFirst("Cooldown"), "Cooldown");
+        Integer warmup = nullableIntParam(p, "EstimatedInstanceWarmup");
+        ScalingPolicy.TargetTrackingConfiguration targetTracking = parseTargetTrackingConfiguration(p);
+        ScalingPolicy.Steps steps = new ScalingPolicy.Steps(parseStepAdjustments(p),
+                parseOptionalInt(p.getFirst("MinAdjustmentMagnitude"), "MinAdjustmentMagnitude"),
+                p.getFirst("MetricAggregationType"), nullableBoolParam(p, "Enabled"));
+        ScalingPolicy.PredictiveScalingConfiguration predictive = parsePredictiveScalingConfiguration(p);
+        service.requireAdjustmentType(region, group, name, adjustmentType);
+        ScalingPolicy policy = service.putScalingPolicy(region, group, name, p.getFirst("PolicyType"), adjustmentType,
+                scalingAdjustment, cooldown, warmup, targetTracking, steps, predictive);
         return ok(new XmlBuilder()
                 .start("PutScalingPolicyResponse", NS)
                   .start("PutScalingPolicyResult")
