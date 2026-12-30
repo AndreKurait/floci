@@ -15,7 +15,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -195,7 +194,7 @@ class EcrRegistryCfnProvisionerTest {
         provisioner.delete(type, ACCOUNT, REGION);
         StackResource made = updated(stub, properties);
         assertEquals(ACCOUNT, made.getPhysicalId());
-        assertEquals(Map.of("RegistryId", ACCOUNT), publicAttributes(made));
+        assertEquals(Map.of("RegistryId", ACCOUNT), ProvisionContexts.publicAttributes(made));
         provisioner.delete(made, REGION);
         provisioner.delete(made, REGION);
         assertRegistry(SCANNING.equals(type) ? "BASIC" : "ENHANCED", REPLICATION.equals(type) ? 0 : 1);
@@ -208,12 +207,6 @@ class EcrRegistryCfnProvisionerTest {
 
     private List<String> principals() {
         return registry.listPullTimeUpdateExclusions(null, null, REGION).items();
-    }
-
-    private static Map<String, String> publicAttributes(StackResource r) {
-        Map<String, String> attributes = new HashMap<>(r.getAttributes());
-        attributes.keySet().removeIf(name -> name.startsWith("__Floci"));
-        return attributes;
     }
 
     private static String exclusion(String principal) {

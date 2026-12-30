@@ -14,7 +14,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 class Ec2StartupServiceTest {
 
     private final Ec2Service service = mock(Ec2Service.class);
-    private final Ec2StartupHook hook = new Ec2StartupHook(service);
+    private final Ec2StartupHook hook = new Ec2StartupHook(service, mock(Ec2IpamService.class));
 
     /**
      * The first ELBv2 health check of an instance target calls the service under a deadline that interrupts it. The

@@ -391,11 +391,45 @@
     "TableName",
     "ImportSourceSpecification"
   ],
+  "AWS::EC2::CapacityReservation": [
+    "Tenancy",
+    "InstancePlatform",
+    "InstanceType",
+    "AvailabilityZone",
+    "OutPostArn",
+    "EphemeralStorage",
+    "EbsOptimized",
+    "PlacementGroupArn",
+    "AvailabilityZoneId"
+  ],
+  "AWS::EC2::CustomerGateway": [
+    "CertificateArn",
+    "BgpAsn",
+    "BgpAsnExtended",
+    "Type",
+    "IpAddress",
+    "DeviceName"
+  ],
+  "AWS::EC2::DHCPOptions": [
+    "NetbiosNameServers",
+    "NetbiosNodeType",
+    "NtpServers",
+    "DomainName",
+    "DomainNameServers",
+    "Ipv6AddressPreferredLeaseTime"
+  ],
   "AWS::EC2::EIP": [
     "NetworkBorderGroup",
     "TransferAddress",
     "IpamPoolId",
     "Address"
+  ],
+  "AWS::EC2::EIPAssociation": [
+    "AllocationId",
+    "NetworkInterfaceId",
+    "InstanceId",
+    "PrivateIpAddress",
+    "EIP"
   ],
   "AWS::EC2::EgressOnlyInternetGateway": [
     "VpcId"
@@ -413,6 +447,35 @@
     "MaxAggregationInterval",
     "DestinationOptions",
     "TagFieldSpecifications"
+  ],
+  "AWS::EC2::Host": [
+    "AvailabilityZone",
+    "InstanceType",
+    "InstanceFamily",
+    "OutpostArn",
+    "AssetId"
+  ],
+  "AWS::EC2::IPAM": [],
+  "AWS::EC2::IPAMAllocation": [
+    "IpamPoolId",
+    "Cidr",
+    "Description",
+    "NetmaskLength"
+  ],
+  "AWS::EC2::IPAMPool": [
+    "IpamScopeId",
+    "SourceIpamPoolId",
+    "Locale",
+    "AddressFamily",
+    "PubliclyAdvertisable",
+    "PublicIpSource",
+    "AwsService",
+    "SourceResource"
+  ],
+  "AWS::EC2::IPAMPoolCidr": [
+    "IpamPoolId",
+    "Cidr",
+    "NetmaskLength"
   ],
   "AWS::EC2::Instance": [
     "AvailabilityZone",
@@ -461,6 +524,16 @@
     "Egress",
     "RuleNumber",
     "NetworkAclId"
+  ],
+  "AWS::EC2::NetworkInterface": [
+    "PrivateIpAddress",
+    "InterfaceType",
+    "SubnetId"
+  ],
+  "AWS::EC2::NetworkInterfaceAttachment": [
+    "DeviceIndex",
+    "InstanceId",
+    "NetworkInterfaceId"
   ],
   "AWS::EC2::PrefixList": [],
   "AWS::EC2::Route": [
@@ -520,11 +593,34 @@
     "SubnetId",
     "RouteTableId"
   ],
+  "AWS::EC2::TransitGateway": [
+    "AmazonSideAsn",
+    "MulticastSupport"
+  ],
+  "AWS::EC2::TransitGatewayRouteTable": [
+    "TransitGatewayId"
+  ],
   "AWS::EC2::VPC": [
     "CidrBlock",
     "Ipv4IpamPoolId",
     "Ipv4NetmaskLength",
     "VpcEncryptionControl"
+  ],
+  "AWS::EC2::VPCCidrBlock": [
+    "Ipv6Pool",
+    "VpcId",
+    "AmazonProvidedIpv6CidrBlock",
+    "Ipv6CidrBlock",
+    "CidrBlock",
+    "Ipv4IpamPoolId",
+    "Ipv4NetmaskLength",
+    "Ipv6IpamPoolId",
+    "Ipv6NetmaskLength",
+    "Ipv6CidrBlockNetworkBorderGroup"
+  ],
+  "AWS::EC2::VPCDHCPOptionsAssociation": [
+    "DhcpOptionsId",
+    "VpcId"
   ],
   "AWS::EC2::VPCEndpoint": [
     "ServiceName",

@@ -6,6 +6,7 @@ import io.floci.aws.services.ec2.AmiImageResolver;
 import io.floci.aws.services.ec2.Ec2ContainerManager;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
+import io.floci.aws.services.ec2.Ec2IpamService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Tag;
@@ -104,6 +105,11 @@ public final class Ec2ServiceFixtures {
         return new Ec2Service(mockModeConfig(), mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
                 mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
                 new InMemoryStorageFactory(ACCOUNT), clock);
+    }
+
+    /** The IPAM service over in-memory storage for account 000000000000. The tags are {@code ec2}'s. */
+    public static Ec2IpamService ipams(Ec2Service ec2) {
+        return new Ec2IpamService(mockModeConfig(), new InMemoryStorageFactory(ACCOUNT), ec2, null);
     }
 
     private static EmulatorConfig mockModeConfig() {

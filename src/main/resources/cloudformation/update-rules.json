@@ -637,11 +637,34 @@
     "required": ["KeySchema"],
     "types": {"Arn": "string", "AttributeDefinitions": "array", "BillingMode": "string", "ContributorInsightsSpecification": "object", "DeletionProtectionEnabled": "boolean", "GlobalSecondaryIndexes": "array", "ImportSourceSpecification": "object", "KinesisStreamSpecification": "object", "LocalSecondaryIndexes": "array", "OnDemandThroughput": "object", "PointInTimeRecoverySpecification": "object", "ProvisionedThroughput": "object", "ResourcePolicy": "object", "SSESpecification": "object", "StreamArn": "string", "StreamSpecification": "object", "TableClass": "string", "TableName": "string", "Tags": "array", "TimeToLiveSpecification": "object", "VectorIndexes": "array", "WarmThroughput": "object"}
   },
+  "AWS::EC2::CapacityReservation": {
+    "primaryIdentifier": ["Id"],
+    "readOnly": ["Id", "AvailableInstanceCount", "TotalInstanceCount", "StartDate", "CapacityReservationArn", "CreateDate", "State", "OwnerId", "ReservationType", "CapacityAllocationSet", "CommitmentInfo", "DeliveryPreference", "CapacityReservationFleetId"],
+    "writeOnly": ["UnusedReservationBillingOwnerId"],
+    "required": ["InstanceCount", "InstancePlatform", "InstanceType"],
+    "types": {"AvailabilityZone": "string", "AvailabilityZoneId": "string", "AvailableInstanceCount": "integer", "CapacityAllocationSet": "array", "CapacityReservationArn": "string", "CapacityReservationFleetId": "string", "CommitmentInfo": "object", "CreateDate": "string", "DeliveryPreference": "string", "EbsOptimized": "boolean", "EndDate": "string", "EndDateType": "string", "EphemeralStorage": "boolean", "Id": "string", "InstanceCount": "integer", "InstanceMatchCriteria": "string", "InstancePlatform": "string", "InstanceType": "string", "OutPostArn": "string", "OwnerId": "string", "PlacementGroupArn": "string", "ReservationType": "string", "StartDate": "string", "State": "string", "TagSpecifications": "array", "Tenancy": "string", "TotalInstanceCount": "integer", "UnusedReservationBillingOwnerId": "string"}
+  },
+  "AWS::EC2::CustomerGateway": {
+    "primaryIdentifier": ["CustomerGatewayId"],
+    "readOnly": ["CustomerGatewayId"],
+    "required": ["IpAddress", "Type"],
+    "types": {"BgpAsn": "integer", "BgpAsnExtended": "number", "CertificateArn": "string", "CustomerGatewayId": "string", "DeviceName": "string", "IpAddress": "string", "Tags": "array", "Type": "string"}
+  },
+  "AWS::EC2::DHCPOptions": {
+    "primaryIdentifier": ["DhcpOptionsId"],
+    "readOnly": ["DhcpOptionsId"],
+    "types": {"DhcpOptionsId": "string", "DomainName": "string", "DomainNameServers": "array", "Ipv6AddressPreferredLeaseTime": "integer", "NetbiosNameServers": "array", "NetbiosNodeType": "integer", "NtpServers": "array", "Tags": "array"}
+  },
   "AWS::EC2::EIP": {
     "primaryIdentifier": ["PublicIp", "AllocationId"],
     "readOnly": ["PublicIp", "AllocationId"],
     "writeOnly": ["TransferAddress", "IpamPoolId", "Address"],
     "types": {"Address": "string", "AllocationId": "string", "Domain": "string", "InstanceId": "string", "IpamPoolId": "string", "NetworkBorderGroup": "string", "PublicIp": "string", "PublicIpv4Pool": "string", "Tags": "array", "TransferAddress": "string"}
+  },
+  "AWS::EC2::EIPAssociation": {
+    "primaryIdentifier": ["Id"],
+    "readOnly": ["Id"],
+    "types": {"AllocationId": "string", "EIP": "string", "Id": "string", "InstanceId": "string", "NetworkInterfaceId": "string", "PrivateIpAddress": "string"}
   },
   "AWS::EC2::EgressOnlyInternetGateway": {
     "primaryIdentifier": ["Id"],
@@ -654,6 +677,36 @@
     "readOnly": ["Id"],
     "required": ["ResourceType", "ResourceId"],
     "types": {"DeliverCrossAccountRole": "string", "DeliverLogsPermissionArn": "string", "DestinationOptions": "object", "Id": "string", "LogDestination": "string", "LogDestinationType": "string", "LogFormat": "string", "LogGroupName": "string", "MaxAggregationInterval": "integer", "ResourceId": "string", "ResourceType": "string", "TagFieldSpecifications": "array", "Tags": "array", "TrafficType": "string"}
+  },
+  "AWS::EC2::Host": {
+    "primaryIdentifier": ["HostId"],
+    "readOnly": ["HostId"],
+    "required": ["AvailabilityZone"],
+    "types": {"AssetId": "string", "AutoPlacement": "string", "AvailabilityZone": "string", "HostId": "string", "HostMaintenance": "string", "HostRecovery": "string", "InstanceFamily": "string", "InstanceType": "string", "OutpostArn": "string", "Tags": "array"}
+  },
+  "AWS::EC2::IPAM": {
+    "primaryIdentifier": ["IpamId"],
+    "readOnly": ["IpamId", "Arn", "PublicDefaultScopeId", "PrivateDefaultScopeId", "ScopeCount", "ResourceDiscoveryAssociationCount", "DefaultResourceDiscoveryId", "DefaultResourceDiscoveryAssociationId"],
+    "types": {"Arn": "string", "DefaultResourceDiscoveryAssociationId": "string", "DefaultResourceDiscoveryId": "string", "DefaultResourceDiscoveryOrganizationalUnitExclusions": "array", "Description": "string", "EnablePrivateGua": "boolean", "IpamId": "string", "MeteredAccount": "string", "OperatingRegions": "array", "PrivateDefaultScopeId": "string", "PublicDefaultScopeId": "string", "ResourceDiscoveryAssociationCount": "integer", "ScopeCount": "integer", "Tags": "array", "Tier": "string"}
+  },
+  "AWS::EC2::IPAMAllocation": {
+    "primaryIdentifier": ["IpamPoolId", "IpamPoolAllocationId", "Cidr"],
+    "readOnly": ["IpamPoolAllocationId"],
+    "writeOnly": ["NetmaskLength"],
+    "required": ["IpamPoolId"],
+    "types": {"Cidr": "string", "Description": "string", "IpamPoolAllocationId": "string", "IpamPoolId": "string", "NetmaskLength": "integer"}
+  },
+  "AWS::EC2::IPAMPool": {
+    "primaryIdentifier": ["IpamPoolId"],
+    "readOnly": ["IpamPoolId", "Arn", "IpamScopeArn", "IpamScopeType", "IpamArn", "PoolDepth", "State", "StateMessage"],
+    "required": ["IpamScopeId", "AddressFamily"],
+    "types": {"AddressFamily": "string", "AllocationDefaultNetmaskLength": "integer", "AllocationMaxNetmaskLength": "integer", "AllocationMinNetmaskLength": "integer", "AllocationResourceTags": "array", "Arn": "string", "AutoImport": "boolean", "AwsService": "string", "Description": "string", "IpamArn": "string", "IpamPoolId": "string", "IpamScopeArn": "string", "IpamScopeId": "string", "IpamScopeType": "string", "Locale": "string", "PoolDepth": "integer", "ProvisionedCidrs": "array", "PublicIpSource": "string", "PubliclyAdvertisable": "boolean", "SourceIpamPoolId": "string", "SourceResource": "object", "State": "string", "StateMessage": "string", "Tags": "array"}
+  },
+  "AWS::EC2::IPAMPoolCidr": {
+    "primaryIdentifier": ["IpamPoolId", "IpamPoolCidrId"],
+    "readOnly": ["IpamPoolCidrId", "State"],
+    "required": ["IpamPoolId"],
+    "types": {"Cidr": "string", "IpamPoolCidrId": "string", "IpamPoolId": "string", "NetmaskLength": "integer", "State": "string"}
   },
   "AWS::EC2::Instance": {
     "primaryIdentifier": ["InstanceId"],
@@ -697,6 +750,19 @@
     "readOnly": ["Id"],
     "required": ["NetworkAclId", "RuleAction", "RuleNumber", "Protocol"],
     "types": {"CidrBlock": "string", "Egress": "boolean", "Icmp": "object", "Id": "string", "Ipv6CidrBlock": "string", "NetworkAclId": "string", "PortRange": "object", "Protocol": "integer", "RuleAction": "string", "RuleNumber": "integer"}
+  },
+  "AWS::EC2::NetworkInterface": {
+    "primaryIdentifier": ["Id"],
+    "readOnly": ["Id", "SecondaryPrivateIpAddresses", "PrimaryPrivateIpAddress", "PrimaryIpv6Address", "VpcId", "PublicIpDnsNameOptions"],
+    "writeOnly": ["PublicIpDnsHostnameTypeSpecification"],
+    "required": ["SubnetId"],
+    "types": {"ConnectionTrackingSpecification": "object", "Description": "string", "EnablePrimaryIpv6": "boolean", "GroupSet": "array", "Id": "string", "InterfaceType": "string", "Ipv4PrefixCount": "integer", "Ipv4Prefixes": "array", "Ipv6AddressCount": "integer", "Ipv6Addresses": "array", "Ipv6PrefixCount": "integer", "Ipv6Prefixes": "array", "PrimaryIpv6Address": "string", "PrimaryPrivateIpAddress": "string", "PrivateIpAddress": "string", "PrivateIpAddresses": "array", "PublicIpDnsHostnameTypeSpecification": "string", "PublicIpDnsNameOptions": "object", "SecondaryPrivateIpAddressCount": "integer", "SecondaryPrivateIpAddresses": "array", "SourceDestCheck": "boolean", "SubnetId": "string", "Tags": "array", "VpcId": "string"}
+  },
+  "AWS::EC2::NetworkInterfaceAttachment": {
+    "primaryIdentifier": ["AttachmentId"],
+    "readOnly": ["AttachmentId"],
+    "required": ["DeviceIndex", "InstanceId", "NetworkInterfaceId"],
+    "types": {"AttachmentId": "string", "DeleteOnTermination": "boolean", "DeviceIndex": "string", "EnaQueueCount": "integer", "EnaSrdSpecification": "object", "InstanceId": "string", "NetworkInterfaceId": "string"}
   },
   "AWS::EC2::PrefixList": {
     "primaryIdentifier": ["PrefixListId"],
@@ -754,11 +820,35 @@
     "required": ["RouteTableId", "SubnetId"],
     "types": {"Id": "string", "RouteTableId": "string", "SubnetId": "string"}
   },
+  "AWS::EC2::TransitGateway": {
+    "primaryIdentifier": ["Id"],
+    "readOnly": ["Id", "TransitGatewayArn", "EncryptionSupportState"],
+    "writeOnly": ["EncryptionSupport"],
+    "types": {"AmazonSideAsn": "integer", "AssociationDefaultRouteTableId": "string", "AutoAcceptSharedAttachments": "string", "DefaultRouteTableAssociation": "string", "DefaultRouteTablePropagation": "string", "Description": "string", "DnsSupport": "string", "EncryptionSupport": "string", "EncryptionSupportState": "string", "Id": "string", "MulticastSupport": "string", "PropagationDefaultRouteTableId": "string", "SecurityGroupReferencingSupport": "string", "Tags": "array", "TransitGatewayArn": "string", "TransitGatewayCidrBlocks": "array", "VpnEcmpSupport": "string"}
+  },
+  "AWS::EC2::TransitGatewayRouteTable": {
+    "primaryIdentifier": ["TransitGatewayRouteTableId"],
+    "readOnly": ["TransitGatewayRouteTableId"],
+    "required": ["TransitGatewayId"],
+    "types": {"Tags": "array", "TransitGatewayId": "string", "TransitGatewayRouteTableId": "string"}
+  },
   "AWS::EC2::VPC": {
     "primaryIdentifier": ["VpcId"],
     "readOnly": ["CidrBlockAssociations", "DefaultNetworkAcl", "DefaultSecurityGroup", "Ipv6CidrBlocks", "VpcId", "VpcEncryptionControl/VpcId", "VpcEncryptionControl/VpcEncryptionControlId", "VpcEncryptionControl/State", "VpcEncryptionControl/StateMessage", "VpcEncryptionControl/ResourceExclusions", "VpcEncryptionControl/ResourceExclusions/InternetGateway", "VpcEncryptionControl/ResourceExclusions/InternetGateway/State", "VpcEncryptionControl/ResourceExclusions/InternetGateway/StateMessage", "VpcEncryptionControl/ResourceExclusions/EgressOnlyInternetGateway", "VpcEncryptionControl/ResourceExclusions/EgressOnlyInternetGateway/State", "VpcEncryptionControl/ResourceExclusions/EgressOnlyInternetGateway/StateMessage", "VpcEncryptionControl/ResourceExclusions/NatGateway", "VpcEncryptionControl/ResourceExclusions/NatGateway/State", "VpcEncryptionControl/ResourceExclusions/NatGateway/StateMessage", "VpcEncryptionControl/ResourceExclusions/VirtualPrivateGateway", "VpcEncryptionControl/ResourceExclusions/VirtualPrivateGateway/State", "VpcEncryptionControl/ResourceExclusions/VirtualPrivateGateway/StateMessage", "VpcEncryptionControl/ResourceExclusions/VpcPeering", "VpcEncryptionControl/ResourceExclusions/VpcPeering/State", "VpcEncryptionControl/ResourceExclusions/VpcPeering/StateMessage", "VpcEncryptionControl/ResourceExclusions/Lambda", "VpcEncryptionControl/ResourceExclusions/Lambda/State", "VpcEncryptionControl/ResourceExclusions/Lambda/StateMessage", "VpcEncryptionControl/ResourceExclusions/VpcLattice", "VpcEncryptionControl/ResourceExclusions/VpcLattice/State", "VpcEncryptionControl/ResourceExclusions/VpcLattice/StateMessage", "VpcEncryptionControl/ResourceExclusions/ElasticFileSystem", "VpcEncryptionControl/ResourceExclusions/ElasticFileSystem/State", "VpcEncryptionControl/ResourceExclusions/ElasticFileSystem/StateMessage"],
     "writeOnly": ["Ipv4IpamPoolId", "Ipv4NetmaskLength", "VpcEncryptionControl/InternetGatewayExclusion", "VpcEncryptionControl/EgressOnlyInternetGatewayExclusion", "VpcEncryptionControl/NatGatewayExclusion", "VpcEncryptionControl/VirtualPrivateGatewayExclusion", "VpcEncryptionControl/VpcPeeringExclusion", "VpcEncryptionControl/LambdaExclusion", "VpcEncryptionControl/VpcLatticeExclusion", "VpcEncryptionControl/ElasticFileSystemExclusion"],
     "types": {"CidrBlock": "string", "CidrBlockAssociations": "array", "DefaultNetworkAcl": "string", "DefaultSecurityGroup": "string", "EnableDnsHostnames": "boolean", "EnableDnsSupport": "boolean", "InstanceTenancy": "string", "Ipv4IpamPoolId": "string", "Ipv4NetmaskLength": "integer", "Ipv6CidrBlocks": "array", "Tags": "array", "VpcEncryptionControl": "object", "VpcId": "string"}
+  },
+  "AWS::EC2::VPCCidrBlock": {
+    "primaryIdentifier": ["Id", "VpcId"],
+    "readOnly": ["Id", "Ipv6AddressAttribute", "IpSource"],
+    "writeOnly": ["Ipv4IpamPoolId", "Ipv4NetmaskLength", "Ipv6IpamPoolId", "Ipv6NetmaskLength"],
+    "required": ["VpcId"],
+    "types": {"AmazonProvidedIpv6CidrBlock": "boolean", "CidrBlock": "string", "Id": "string", "IpSource": "string", "Ipv4IpamPoolId": "string", "Ipv4NetmaskLength": "integer", "Ipv6AddressAttribute": "string", "Ipv6CidrBlock": "string", "Ipv6CidrBlockNetworkBorderGroup": "string", "Ipv6IpamPoolId": "string", "Ipv6NetmaskLength": "integer", "Ipv6Pool": "string", "VpcId": "string"}
+  },
+  "AWS::EC2::VPCDHCPOptionsAssociation": {
+    "primaryIdentifier": ["DhcpOptionsId", "VpcId"],
+    "required": ["VpcId", "DhcpOptionsId"],
+    "types": {"DhcpOptionsId": "string", "VpcId": "string"}
   },
   "AWS::EC2::VPCEndpoint": {
     "primaryIdentifier": ["Id"],

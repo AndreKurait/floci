@@ -153,6 +153,7 @@ AWS::DynamoDB::Table	ImportSourceSpecification	accepted and ignored
 AWS::DynamoDB::Table	OnDemandThroughput	accepted and ignored
 AWS::DynamoDB::Table	TableClass	accepted and ignored
 AWS::DynamoDB::Table	VectorIndexes	accepted and ignored
+AWS::EC2::CapacityReservation	UnusedReservationBillingOwnerId	rejected with a ValidationError, not supported by Floci
 AWS::EC2::EIP	Address	accepted and ignored
 AWS::EC2::EIP	Domain	accepted and ignored
 AWS::EC2::EIP	InstanceId	accepted and ignored
@@ -162,6 +163,11 @@ AWS::EC2::EIP	PublicIpv4Pool	accepted and ignored
 AWS::EC2::EIP	TransferAddress	accepted and ignored
 AWS::EC2::FlowLog	DeliverCrossAccountRole	accepted and ignored
 AWS::EC2::FlowLog	TagFieldSpecifications	accepted and ignored
+AWS::EC2::IPAM	DefaultResourceDiscoveryOrganizationalUnitExclusions	rejected with a ValidationError, not supported by Floci
+AWS::EC2::IPAMPool	AwsService	rejected with a ValidationError, not supported by Floci
+AWS::EC2::IPAMPool	PublicIpSource	rejected with a ValidationError, not supported by Floci
+AWS::EC2::IPAMPool	PubliclyAdvertisable	rejected with a ValidationError, not supported by Floci
+AWS::EC2::IPAMPool	SourceResource	rejected with a ValidationError, not supported by Floci
 AWS::EC2::Instance	AdditionalInfo	accepted and ignored
 AWS::EC2::Instance	Affinity	accepted and ignored
 AWS::EC2::Instance	AvailabilityZoneId	accepted and ignored
@@ -194,6 +200,16 @@ AWS::EC2::NatGateway	AvailabilityZoneAddresses	accepted and ignored
 AWS::EC2::NatGateway	MaxDrainDurationSeconds	accepted and ignored
 AWS::EC2::NatGateway	VpcId	accepted and ignored
 AWS::EC2::NetworkAcl	Tags	accepted and ignored
+AWS::EC2::NetworkInterface	ConnectionTrackingSpecification	accepted and ignored
+AWS::EC2::NetworkInterface	EnablePrimaryIpv6	accepted and ignored
+AWS::EC2::NetworkInterface	InterfaceType	accepted and ignored
+AWS::EC2::NetworkInterface	Ipv4PrefixCount	accepted and ignored
+AWS::EC2::NetworkInterface	Ipv4Prefixes	accepted and ignored
+AWS::EC2::NetworkInterface	Ipv6PrefixCount	accepted and ignored
+AWS::EC2::NetworkInterface	Ipv6Prefixes	accepted and ignored
+AWS::EC2::NetworkInterface	PublicIpDnsHostnameTypeSpecification	accepted and ignored
+AWS::EC2::NetworkInterfaceAttachment	EnaQueueCount	accepted and ignored
+AWS::EC2::NetworkInterfaceAttachment	EnaSrdSpecification	accepted and ignored
 AWS::EC2::Route	CarrierGatewayId	accepted and ignored
 AWS::EC2::Route	CoreNetworkArn	accepted and ignored
 AWS::EC2::Route	LocalGatewayId	accepted and ignored
@@ -211,9 +227,17 @@ AWS::EC2::Subnet	Ipv6Native	accepted and ignored
 AWS::EC2::Subnet	Ipv6NetmaskLength	accepted and ignored
 AWS::EC2::Subnet	OutpostArn	accepted and ignored
 AWS::EC2::Subnet	PrivateDnsNameOptionsOnLaunch	accepted and ignored
+AWS::EC2::TransitGateway	EncryptionSupport	accepted and ignored
 AWS::EC2::VPC	Ipv4IpamPoolId	accepted and ignored
 AWS::EC2::VPC	Ipv4NetmaskLength	accepted and ignored
 AWS::EC2::VPC	VpcEncryptionControl	accepted and ignored
+AWS::EC2::VPCCidrBlock	Ipv4IpamPoolId	rejected with a ValidationError, not supported by Floci
+AWS::EC2::VPCCidrBlock	Ipv4NetmaskLength	rejected with a ValidationError, not supported by Floci
+AWS::EC2::VPCCidrBlock	Ipv6CidrBlock	rejected with a ValidationError, not supported by Floci
+AWS::EC2::VPCCidrBlock	Ipv6CidrBlockNetworkBorderGroup	accepted and ignored
+AWS::EC2::VPCCidrBlock	Ipv6IpamPoolId	rejected with a ValidationError, not supported by Floci
+AWS::EC2::VPCCidrBlock	Ipv6NetmaskLength	rejected with a ValidationError, not supported by Floci
+AWS::EC2::VPCCidrBlock	Ipv6Pool	rejected with a ValidationError, not supported by Floci
 AWS::EC2::VPCEndpoint	DnsOptions	accepted and ignored
 AWS::EC2::VPCEndpoint	ResourceConfigurationArn	accepted and ignored
 AWS::EC2::VPCEndpoint	ServiceNetworkArn	accepted and ignored

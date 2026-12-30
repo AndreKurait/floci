@@ -717,7 +717,7 @@ naming different VPCs find nothing.
 | DescribeVpnGateways | Validates filters and returns empty discovery results; explicit IDs return not-found errors. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | CreateDefaultVpc | Creates or returns the default VPC for the region. |
 | AssociateVpcCidrBlock | Adds a secondary CIDR block association to a VPC. |
-| DisassociateVpcCidrBlock | Removes a secondary CIDR block association from a VPC. |
+| DisassociateVpcCidrBlock | Removes a secondary CIDR block association from a VPC. The primary block is refused with `OperationNotPermitted`, a block a subnet lies in with `InvalidCidrBlock.InUse`. |
 
 `DescribeVpnGateways` provides discovery compatibility when no resources exist; virtual
 private gateway lifecycles are not modelled.
@@ -1980,16 +1980,17 @@ All three actions honor `DryRun`. A request that would otherwise succeed returns
 |--------|-------------|
 | EnableIpamOrganizationAdminAccount | Delegates IPAM administration to a member account. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `DelegatedAdminAccountId` is given, as AWS answers it. |
 | DisableIpamOrganizationAdminAccount | Removes the IPAM delegated administrator. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `DelegatedAdminAccountId` is given, as AWS answers it. |
-| CreateIpam | Creates an IPAM with its default private and public scopes. |
+| CreateIpam | Creates an IPAM with its default private and public scopes. An `ipam` `TagSpecification` tags it; `CreateTags` and `DeleteTags` change these tags. |
 | DescribeIpams | Lists or returns stored IPAMs. |
 | ModifyIpam | Updates an IPAM's description, tier, metered account and operating regions. |
-| DeleteIpam | Deletes an IPAM and, leniently, the pools that belong to it. |
-| CreateIpamPool | Creates a pool under a scope, optionally sourced from a parent pool. An `ipam-pool` `TagSpecification` tags it. |
+| DeleteIpam | Deletes an IPAM. One that still has pools is refused with `DependencyViolation`; `Cascade=true` deletes its pools with it, but not while there is one in the public scope. |
+| CreateIpamPool | Creates a pool under a scope, optionally sourced from a parent pool, with its auto-import flag, netmask-length bounds, default netmask length and required resource tags. An `ipam-pool` `TagSpecification` tags it. `PubliclyAdvertisable`, `PublicIpSource` and `AwsService` are accepted and not kept. |
 | DescribeIpamPools | Lists or returns stored pools. |
-| ModifyIpamPool | Updates a pool's description, auto-import flag and netmask-length bounds. |
-| DeleteIpamPool | Deletes a pool. |
-| ProvisionIpamPoolCidr | Provisions a CIDR onto a pool, validated against its source pool. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `IpamPoolId` is given; as on AWS, the pool isn't looked up first. |
-| GetIpamPoolCidrs | Returns a pool's provisioned CIDRs. `DryRun=true` is answered with `DryRunOperation` once `IpamPoolId` is given, before anything is looked up, as AWS answers it. |
+| ModifyIpamPool | Updates a pool's description, auto-import flag, netmask-length bounds, default netmask length and required resource tags. |
+| DeleteIpamPool | Deletes a pool. One that still has CIDRs, allocations or pools it is the source of is refused with `DependencyViolation`; `Cascade=true` deletes them with it, for a pool in the private scope. |
+| ProvisionIpamPoolCidr | Provisions a CIDR onto a pool, or for a pool with a source pool the first free block of `NetmaskLength`. What the source pool has not free is listed as `failed-provision` with a reason, as on AWS, and gives the pool no space. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `IpamPoolId` is given and `NetmaskLength` parses; as on AWS, the pool isn't looked up first. |
+| DeprovisionIpamPoolCidr | Takes a CIDR out of a pool, giving the space back to its source pool. A pool with allocations keeps it: the CIDR is then `failed-deprovision`. `DryRun=true` is answered as for `ProvisionIpamPoolCidr`. |
+| GetIpamPoolCidrs | Returns a pool's CIDRs, also the `deprovisioned` ones. The filters `cidr`, `ipam-pool-cidr-id` and `state` are read, any other is refused. `DryRun=true` is answered with `DryRunOperation` once `IpamPoolId` is given, before anything is looked up, as AWS answers it. |
 | AllocateIpamPoolCidr | Allocates a CIDR from a pool, by explicit CIDR or by netmask length. An `ipam-pool-allocation` `TagSpecification` tags the allocation. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `IpamPoolId` is given and `NetmaskLength` parses; as on AWS, the pool isn't looked up first. |
 | ReleaseIpamPoolAllocation | Releases an allocation, returning its space to the pool. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `IpamPoolId`, `Cidr` and `IpamPoolAllocationId` are given; as on AWS, the allocation isn't looked up first. |
 | GetIpamPoolAllocations | Returns a pool's live allocations. `DryRun=true` is answered with `DryRunOperation` once `IpamPoolId` is given, before anything is looked up, as AWS answers it. |
@@ -1999,7 +2000,7 @@ All three actions honor `DryRun`. A request that would otherwise succeed returns
 
 This is what LZA needs end to end: the Organization stage delegates the IPAM admin through `Custom::EnableIpamOrganizationAdminAccount`, the Network stages build the IPAM and pool hierarchy through CloudFormation, and the `get-ipam-subnet-cidr` custom-resource Lambda allocates subnet CIDRs from pools at Deploy time.
 
-Allocation is real rather than recorded. `AllocateIpamPoolCidr` by netmask length hands out the first free block that fits, skipping both live allocations and any space already provisioned onward to child pools, and reports `InsufficientCidrBlocks` when nothing fits. An explicit `Cidr` must fall inside a provisioned CIDR and must not overlap an existing allocation. `ProvisionIpamPoolCidr` on a pool with a source pool requires the CIDR to sit inside one of the parent's provisioned CIDRs. Releasing an allocation returns its space, so the next allocation of the same size reuses it.
+Allocation is real rather than recorded. `AllocateIpamPoolCidr` by netmask length hands out the first free block that fits, skipping both live allocations and any space already provisioned onward to child pools, and reports `InsufficientCidrBlocks` when nothing fits. An explicit `Cidr` must fall inside a provisioned CIDR and must not overlap an existing allocation. `ProvisionIpamPoolCidr` on a pool with a source pool takes its space from the parent's in the same way. Without a CIDR and a netmask length `AllocateIpamPoolCidr` uses the pool's default netmask length; the pool's other rules are for resources that take space from it, not for the allocations of this operation. Releasing an allocation returns its space, so the next allocation of the same size reuses it.
 
 Pool and allocation tags are kept with the other EC2 tags, in the pool's own region even when an IPAM action is called from another region, so `CreateTags`, `DeleteTags` and `DescribeTags` in the pool's region work on them. `DescribeIpamPools` returns a pool's tags and its `tag:<key>` and `tag-key` filters match them; `AllocateIpamPoolCidr` and `GetIpamPoolAllocations` return an allocation's. Releasing an allocation removes its tags, and deleting a pool, directly or through `DeleteIpam`, removes the pool's tags and those of the allocations it still held. Tags are per account, as for every EC2 resource: the tags another account gives an allocation it makes from a shared pool stay in that account, so the owner's `GetIpamPoolAllocations` does not show them. The allocation records that account as its `resourceOwner`, and releasing the allocation or deleting its pool removes its tags both there and in the pool owner's account.
 
@@ -2011,7 +2012,7 @@ The delegated administrator is stored organization-wide rather than per account,
 
 Omitting a required identifier is a modeled `MissingParameter` rather than a not-found: this covers `IpamPoolId` on every pool operation, and `IpamScopeId` on `CreateIpamPool`. A `CreateIpamPool` naming a scope no IPAM owns is rejected with `InvalidIpamScopeId.NotFound` instead of storing a pool with a null `ipamId`.
 
-State is reported settled rather than transitional, as elsewhere in this service: IPAMs and pools come back `create-complete` immediately and `delete-complete` on deletion, with no intermediate states. `DeleteIpam` cascades to the IPAM's pools, which real AWS requires `--cascade` to do. BYOASN associations are stored and echoed but nothing validates the ASN or advertises it.
+State is reported settled rather than transitional, as elsewhere in this service: IPAMs and pools come back `create-complete` immediately and `delete-complete` on deletion, with no intermediate states. BYOASN associations are stored and echoed but nothing validates the ASN or advertises it.
 
 ## Configuration
 

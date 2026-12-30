@@ -62,11 +62,19 @@ public class Ec2CustomerGatewayService implements Ec2TaggableResourceProvider {
         }
     }
 
+    /** The gateway that a create is answered with, and whether that create made it. */
+    public record CreateResult(CustomerGateway gateway, boolean made) {
+    }
+
+    public CustomerGateway create(String region, CreateRequest request, List<Tag> tags) {
+        return createOrFind(region, request, tags).gateway();
+    }
+
     /**
      * Creates a gateway, or returns the one an identical request created: AWS creates a second gateway
      * with the same type, address and ASN only when the device name differs.
      */
-    public synchronized CustomerGateway create(String region, CreateRequest request, List<Tag> tags) {
+    public synchronized CreateResult createOrFind(String region, CreateRequest request, List<Tag> tags) {
         if (request.type() == null || request.type().isBlank()) {
             throw new AwsException("MissingParameter", "The request must contain the parameter Type", 400);
         }
@@ -108,7 +116,7 @@ public class Ec2CustomerGatewayService implements Ec2TaggableResourceProvider {
                         && Objects.equals(gateway.deviceName(), request.deviceName()))
                 .findFirst();
         if (identical.isPresent()) {
-            return identical.get();
+            return new CreateResult(identical.get(), false);
         }
 
         CustomerGateway created = new CustomerGateway(ID_PREFIX + randomHex(17), CustomerGateway.AVAILABLE, request.type(),
@@ -125,7 +133,7 @@ public class Ec2CustomerGatewayService implements Ec2TaggableResourceProvider {
                 throw refused;
             }
         }
-        return created;
+        return new CreateResult(created, true);
     }
 
     @Override
