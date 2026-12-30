@@ -1,7 +1,6 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -24,22 +23,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 class Ec2SecurityGroupArnIntegrationTest {
 
-    private static final String ACCOUNT = "555566668264";
-
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
     @Test
     void aGroupIsAnsweredWithItsArnAndTags() {
-        Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.CN_NORTH_1);
+        Ec2Client ec2 = account.client(Ec2Client.builder(), Region.CN_NORTH_1);
         String vpc = ec2.createVpc(request -> request.cidrBlock("10.97.0.0/16")).vpc().vpcId();
-        cleanup.register(() -> ec2.deleteVpc(request -> request.vpcId(vpc)));
         CreateSecurityGroupResponse created = ec2.createSecurityGroup(request -> request.vpcId(vpc).groupName("web")
                 .description("web").tagSpecifications(tags -> tags.resourceType(ResourceType.SECURITY_GROUP)
                         .tags(tag -> tag.key("team").value("red"))));
-        cleanup.register(() -> ec2.deleteSecurityGroup(request -> request.groupId(created.groupId())));
 
-        String arn = "arn:aws-cn:ec2:cn-north-1:" + ACCOUNT + ":security-group/" + created.groupId();
+        String arn = "arn:aws-cn:ec2:cn-north-1:" + account.id() + ":security-group/" + created.groupId();
         assertEquals(arn, created.securityGroupArn());
         assertEquals(List.of(Tag.builder().key("team").value("red").build()), created.tags());
         SecurityGroup described = ec2.describeSecurityGroups(request -> request.groupIds(created.groupId()))
