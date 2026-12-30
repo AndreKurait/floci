@@ -236,6 +236,7 @@ public class CodeDeployService {
     private static final Set<String> COMPUTE_PLATFORMS = Set.of("Server", "Lambda", "ECS", "Kubernetes");
     private static final String TARGET_STATUS_FILTER = "TargetStatus";
     private static final String SERVER_INSTANCE_LABEL_FILTER = "ServerInstanceLabel";
+    private static final String INSTANCE_LABEL = "instanceLabel";
     private static final Set<String> TARGET_STATUSES =
             Set.of("Pending", "InProgress", "Succeeded", "Failed", "Skipped", "Unknown", "Ready");
 
@@ -1815,45 +1816,68 @@ public class CodeDeployService {
                 .collect(Collectors.toList());
     }
 
-    /** {@code targetFilters} keeps the targets that match every key, a key matching any of its values. */
-    public List<String> listDeploymentTargets(String region, String deploymentId,
-                                              Map<String, List<String>> targetFilters) {
-        Deployment deployment = getDeployment(region, deploymentId);
-        requireValidTargetFilters(deployment, targetFilters);
-        Map<String, Map<String, Object>> targets = deploymentTargetsFor(region).get(deploymentId);
-        if (targets == null) {
-            return List.of();
-        }
-        return targets.entrySet().stream()
-                .filter(target -> matchesTargetFilters(target.getValue(), targetFilters))
-                .map(Map.Entry::getKey)
-                .collect(Collectors.toList());
+    public List<String> listDeploymentTargets(String region, String deploymentId) {
+        return listDeploymentTargets(region, requireTargetDeployment(region, deploymentId), Map.of());
     }
 
-    private static void requireValidTargetFilters(Deployment deployment, Map<String, List<String>> targetFilters) {
-        for (Map.Entry<String, List<String>> filter : targetFilters.entrySet()) {
-            switch (filter.getKey()) {
-                case TARGET_STATUS_FILTER -> filter.getValue().forEach(status -> {
-                    if (!TARGET_STATUSES.contains(status)) {
-                        throw new AwsException("InvalidInstanceStatusException", "Invalid instance status: " + status, 400);
-                    }
-                });
-                case SERVER_INSTANCE_LABEL_FILTER -> {
-                    if ("Lambda".equals(deployment.getComputePlatform())) {
-                        throw new AwsException("InvalidDeploymentInstanceTypeException",
-                                "Instance type filter is not supported for LAMBDA deployment.", 400);
-                    }
-                }
-                default -> throw new AwsException("InvalidTargetFilterNameException",
-                        filter.getKey() + " is not a valid target filter name.", 400);
+    Deployment requireTargetDeployment(String region, String deploymentId) {
+        if (deploymentId == null || deploymentId.isEmpty()) {
+            throw new AwsException("DeploymentIdRequiredException", "At least one deployment ID must be specified.", 400);
+        }
+        return getDeployment(region, deploymentId);
+    }
+
+    /** {@code filters} keeps the targets that match every key, a key matching any of its values. */
+    List<String> listDeploymentTargets(String region, Deployment deployment, Map<String, Set<String>> filters) {
+        Map<String, Map<String, Object>> targets = deploymentTargetsFor(region).get(deployment.getDeploymentId());
+        if (targets == null) {
+            targets = Map.of();
+        }
+        requireValidTargetFilters(deployment, targets.values(), filters);
+        return targets.entrySet().stream()
+                .filter(target -> matchesTargetFilters(target.getValue(), filters))
+                .map(Map.Entry::getKey)
+                .toList();
+    }
+
+    private static void requireValidTargetFilters(Deployment deployment, Collection<Map<String, Object>> targets,
+                                                  Map<String, Set<String>> filters) {
+        for (String name : filters.keySet()) {
+            if (!TARGET_STATUS_FILTER.equals(name) && !SERVER_INSTANCE_LABEL_FILTER.equals(name)) {
+                throw new AwsException("InvalidTargetFilterNameException",
+                        name + " is not a valid target filter name.", 400);
             }
         }
+        for (String status : filters.getOrDefault(TARGET_STATUS_FILTER, Set.of())) {
+            if (!TARGET_STATUSES.contains(status)) {
+                throw new AwsException("InvalidInstanceStatusException", "Invalid instance status: " + status, 400);
+            }
+        }
+        Set<String> labels = filters.get(SERVER_INSTANCE_LABEL_FILTER);
+        if (labels == null) {
+            return;
+        }
+        if ("Lambda".equals(deployment.getComputePlatform())) {
+            throw new AwsException("InvalidDeploymentInstanceTypeException",
+                    "Instance type filter is not supported for LAMBDA deployment.", 400);
+        }
+        if (!Set.of("Blue", "Green").containsAll(labels)) {
+            throw new AwsException("InvalidInstanceTypeException",
+                    "An invalid instance type was specified for instances in a blue/green deployment. "
+                            + "Valid values include \"Blue\" for an original environment and \"Green\" for a replacement "
+                            + "environment.", 400);
+        }
+        if (!labels.isEmpty() && targets.stream().allMatch(target -> targetDetail(target, INSTANCE_LABEL) == null)) {
+            throw new AwsException("InvalidDeploymentInstanceTypeException",
+                    "An instance type was specified for an in-place deployment. "
+                            + "Instance types are supported for blue/green deployments only.", 400);
+        }
     }
 
-    private static boolean matchesTargetFilters(Map<String, Object> target, Map<String, List<String>> targetFilters) {
-        return targetFilters.entrySet().stream().allMatch(filter -> {
-            String detail = targetDetail(target, TARGET_STATUS_FILTER.equals(filter.getKey()) ? "status" : "instanceLabel");
-            return detail != null && filter.getValue().contains(detail);
+    private static boolean matchesTargetFilters(Map<String, Object> target, Map<String, Set<String>> filters) {
+        return filters.entrySet().stream().allMatch(filter -> {
+            String detail = targetDetail(target, TARGET_STATUS_FILTER.equals(filter.getKey()) ? "status" : INSTANCE_LABEL);
+            return filter.getValue().isEmpty() || detail != null && filter.getValue().contains(detail);
         });
     }
 
@@ -1883,10 +1907,7 @@ public class CodeDeployService {
     }
 
     public Map<String, Object> getDeploymentTarget(String region, String deploymentId, String targetId) {
-        if (deploymentId == null || deploymentId.isEmpty()) {
-            throw new AwsException("DeploymentIdRequiredException", "At least one deployment ID must be specified.", 400);
-        }
-        getDeployment(region, deploymentId);
+        requireTargetDeployment(region, deploymentId);
         if (targetId == null || targetId.isEmpty()) {
             throw new AwsException("DeploymentTargetIdRequiredException", "A deployment target ID was not provided.", 400);
         }
