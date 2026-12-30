@@ -8,6 +8,7 @@ import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Ports;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.TestInstance;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -80,6 +82,7 @@ class RdsContainerManagerPostgresTest {
     private String untrustedContainerId;
     private String definerContainerId;
     private String rotationContainerId;
+    private String triggersContainerId;
 
     @BeforeAll
     void setUp() {
@@ -106,6 +109,7 @@ class RdsContainerManagerPostgresTest {
         removeContainer(untrustedContainerId);
         removeContainer(definerContainerId);
         removeContainer(rotationContainerId);
+        removeContainer(triggersContainerId);
         if (dockerClient != null) {
             try {
                 dockerClient.close();
@@ -460,6 +464,61 @@ class RdsContainerManagerPostgresTest {
                 List.of("PGPASSWORD=" + MASTER_PASSWORD), 30).exitCode(), "The old password still logs in");
     }
 
+    /**
+     * A restore makes the bootstrap superuser of an earlier backend an RDS master, who keeps his event triggers. One
+     * enabled for every session fires in those that ask for none too, from version 17 on at the sign-in.
+     */
+    @Test
+    void theEventTriggersOfAFormerSuperuserFireInTheSessionsOfUsersAlone() throws Exception {
+        String image = "postgres:17-alpine";
+        dockerClient.pullImageCmd(image).start().awaitCompletion(120, TimeUnit.SECONDS);
+        triggersContainerId = startPostgresContainer("floci-test-pg-triggers", image);
+        waitForPostgresReady(triggersContainerId, MASTER_USER, DB_NAME, 60);
+        execPsql(triggersContainerId, MASTER_USER, DB_NAME, "CREATE ROLE former SUPERUSER LOGIN;"
+                + "ALTER DATABASE " + DB_NAME + " SET default_transaction_isolation = 'repeatable read';"
+                + "GRANT CREATE ON SCHEMA public TO former; CREATE TABLE fired(by text, event text);"
+                + "GRANT ALL ON fired TO PUBLIC");
+        execPsql(triggersContainerId, "former", DB_NAME, "CREATE FUNCTION watch() RETURNS event_trigger"
+                + " LANGUAGE plpgsql AS $$ BEGIN INSERT INTO public.fired VALUES (current_user, tg_event); END $$;"
+                + "CREATE EVENT TRIGGER plain ON ddl_command_end EXECUTE FUNCTION watch();"
+                + "CREATE EVENT TRIGGER replica ON ddl_command_end EXECUTE FUNCTION watch();"
+                + "CREATE EVENT TRIGGER signin ON login EXECUTE FUNCTION watch();"
+                + "ALTER EVENT TRIGGER replica ENABLE REPLICA; ALTER EVENT TRIGGER signin ENABLE ALWAYS");
+        execPsql(triggersContainerId, MASTER_USER, DB_NAME, "ALTER ROLE former NOSUPERUSER");
+        assertEquals("login\n", queryPsql(triggersContainerId, "former", DB_NAME,
+                "SELECT DISTINCT event FROM fired WHERE by = '" + MASTER_USER + "'"), "what must not go on");
+        execPsql(triggersContainerId, "former", DB_NAME, "DELETE FROM fired");
+
+        for (int run = 0; run < 2; run++) {
+            asFloci(" -c event_triggers=off", "sh", "-c", RdsContainerManager.postgresDatabaseFunctionsScript(), "sh",
+                    MASTER_USER);
+        }
+        asFloci("", "psql", "-v", "ON_ERROR_STOP=1", "-U", MASTER_USER, "-d", DB_NAME, "-c",
+                "CREATE TABLE public.of_floci(a int)");
+
+        assertEquals("plain:admin:O|replica:admin:D|signin:admin:O", asFloci("", "psql", "-U", MASTER_USER, "-d",
+                DB_NAME, "-tAc", "SELECT string_agg(evtname || ':' || evtowner::regrole || ':' || evtenabled::text, '|'"
+                        + " ORDER BY evtname) FROM pg_event_trigger WHERE evtname !~ '^floci_'").trim());
+        execPsql(triggersContainerId, "former", DB_NAME, "CREATE TABLE of_former(a int)");
+        assertEquals("former:ddl_command_end|former:login", queryPsql(triggersContainerId, "former", DB_NAME,
+                "SELECT string_agg(DISTINCT by || ':' || event, '|') FROM fired").trim());
+        assertRefused(triggersContainerId, "former", DB_NAME, "ALTER EVENT TRIGGER plain DISABLE",
+                "ERROR:  must be owner of event trigger plain");
+        execPsql(triggersContainerId, "former", DB_NAME, "DROP FUNCTION watch() CASCADE");
+        assertEquals("0", queryPsql(triggersContainerId, "former", DB_NAME,
+                "SELECT count(*) FROM pg_event_trigger WHERE evtname !~ '^floci_'").trim());
+    }
+
+    /** Runs {@code cmd} in the container of the event triggers with the settings of Floci's superuser sessions. */
+    private String asFloci(String options, String... cmd) {
+        List<String> command = new ArrayList<>(List.of("env",
+                PostgresSuperuserSession.ENVIRONMENT_WITHOUT_TRIGGERS + options));
+        command.addAll(List.of(cmd));
+        ContainerExec.Result result = exec(triggersContainerId, command.toArray(String[]::new), 60);
+        assertEquals(0, result.exitCode(), result.stderr());
+        return result.stdout();
+    }
+
     private void assertRefused(String user, String sql, String error) {
         assertRefused(slotContainerId, user, DB_NAME, sql, error);
     }
@@ -472,10 +531,14 @@ class RdsContainerManagerPostgresTest {
     }
 
     private String startPostgresContainer(String name) {
+        return startPostgresContainer(name, IMAGE);
+    }
+
+    private String startPostgresContainer(String name, String image) {
         removeContainerByName(name);
 
         ExposedPort pgPort = ExposedPort.tcp(PG_PORT);
-        CreateContainerResponse container = dockerClient.createContainerCmd(IMAGE)
+        CreateContainerResponse container = dockerClient.createContainerCmd(image)
                 .withName(name)
                 .withExposedPorts(pgPort)
                 .withHostConfig(HostConfig.newHostConfig()
