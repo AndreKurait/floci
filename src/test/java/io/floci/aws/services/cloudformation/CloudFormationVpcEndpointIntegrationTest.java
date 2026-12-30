@@ -224,7 +224,7 @@ class CloudFormationVpcEndpointIntegrationTest {
                     }
                   },
                   "Outputs": {
-                    "Entries": {"Value": {"Fn::GetAtt": ["Endpoint", "DnsEntries"]}}
+                    "Entries": {"Value": {"Fn::Join": [";", {"Fn::GetAtt": ["Endpoint", "DnsEntries"]}]}}
                   }
                 }
                 """;
@@ -254,7 +254,7 @@ class CloudFormationVpcEndpointIntegrationTest {
 
         String entries = XmlParser.extractFirst(stackDescription, "OutputValue", null);
         assertNotNull(entries);
-        String[] pairs = entries.split(",");
+        String[] pairs = entries.split(";");
         assertEquals(3, pairs.length, "regional, one zone, then private DNS, got " + entries);
         assertTrue(pairs[0].matches("Z[0-9A-Z]+:vpce-[0-9a-f]+-[0-9a-f]+\\.api\\.ecr\\.us-east-1\\.vpce\\.amazonaws\\.com"),
                 "first entry should be hostedZoneId:regionalName, got " + pairs[0]);

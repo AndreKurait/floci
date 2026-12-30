@@ -13,6 +13,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -41,6 +42,11 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Set<String> resourceTypes() {
         return Set.of("AWS::EC2::VPCEndpoint");
+    }
+
+    @Override
+    public Map<String, Set<String>> listAttributes() {
+        return Map.of("AWS::EC2::VPCEndpoint", Set.of("DnsEntries"));
     }
 
     @Override

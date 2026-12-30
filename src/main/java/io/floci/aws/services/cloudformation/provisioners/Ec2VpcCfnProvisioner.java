@@ -31,7 +31,7 @@ import java.util.stream.Collectors;
  * other change replaces; {@code EnableDnsSupport}, {@code EnableDnsHostnames} and {@code Tags} are
  * applied in place on every provision. {@code Ref} is the VPC id; {@code Fn::GetAtt} exposes
  * VpcId, CidrBlock, CidrBlockAssociations, DefaultNetworkAcl, DefaultSecurityGroup and
- * Ipv6CidrBlocks. List-valued attributes are comma-joined like the other provisioners' lists.
+ * Ipv6CidrBlocks.
  *
  * <p>Tags are reconciled to the template's {@code Tags} the way {@link Ec2Tags} does for the
  * instance and security-group provisioners: a key the last deployment wrote that the template
@@ -72,6 +72,11 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Set<String> resourceTypes() {
         return Set.of("AWS::EC2::VPC");
+    }
+
+    @Override
+    public Map<String, Set<String>> listAttributes() {
+        return Map.of("AWS::EC2::VPC", Set.of("CidrBlockAssociations", "Ipv6CidrBlocks"));
     }
 
     @Override

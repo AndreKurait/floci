@@ -73,6 +73,17 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
     }
 
     @Override
+    public Map<String, Set<String>> listAttributes() {
+        return Map.of(NAMESPACE, Set.of("Namespace.IamRoles", "Namespace.LogExports"),
+                WORKGROUP, Set.of("Workgroup.SecurityGroupIds", "Workgroup.SubnetIds"));
+    }
+
+    @Override
+    public Map<String, Set<String>> jsonAttributes() {
+        return Map.of(WORKGROUP, Set.of("Workgroup.ConfigParameters"));
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         boolean priorIsStub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
