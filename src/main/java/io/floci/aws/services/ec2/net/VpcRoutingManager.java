@@ -1412,6 +1412,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             if (runtime.retiring) {
                 throw new IllegalStateException("NAT declaration is being deleted");
             }
+            removeLeftoverNats(runtime.account, runtime.region, id);
             ContainerSpec spec = containers.newContainer(image)
                     .withName(ContainerStorageHelper.resourceName(config, NAT_SERVICE, null, id + "-" + UUID.randomUUID()))
                     .withDockerNetwork(Optional.of(network)).withCapAdd("NET_ADMIN")
@@ -1517,6 +1518,14 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
         if (runtime != null) {
             retireNat(runtime);
+        } else if (enabled() && vpcs.enabled()) {
+            try {
+                removeLeftoverNats(account, region, id);
+            } catch (RuntimeException failure) {
+                // The gateway stays declared, so the next namespace that is routed to it must be able to make it.
+                deletingNats.remove(key);
+                throw failure;
+            }
         }
     }
 
@@ -2814,12 +2823,32 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 run(runtime.namespace.id(), VpcRoutingCommands.natGuard());
             }
             runtime.applied = null;
-            runtime.namespace.requireUnused(docker);
-            // Docker would delete them in the queue in which it attaches those of whatever starts meanwhile.
-            NamespaceLinks.delete(docker, runtime.namespace.id());
-            lifecycle.removeIfExistsStrict(runtime.namespace.id());
+            removeNatNamespace(runtime.namespace);
         }
         // The native owner releases the address only after this retirement succeeds.
+    }
+
+    private void removeNatNamespace(NetworkNamespaceLease namespace) {
+        namespace.requireUnused(docker);
+        // Docker would delete them in the queue in which it attaches those of whatever starts meanwhile.
+        NamespaceLinks.delete(docker, namespace.id());
+        lifecycle.removeIfExistsStrict(namespace.id());
+    }
+
+    /**
+     * Removes what a Floci that was killed left of this gateway, which has no runtime: its container still holds the
+     * private address. Only the labels decide, never the address: a container that names another owner, state directory
+     * or gateway stays, and the gateway then fails to start as long as that one holds its address.
+     */
+    private void removeLeftoverNats(String account, String region, String id) {
+        for (Container left : FlociOwnership.listContainers(config, docker,
+                ContainerStorageHelper.resourceIdentityLabels(NAT_SERVICE, id, account, region))) {
+            if (FlociOwnership.ofAnotherState(config, left.getLabels())) {
+                continue;
+            }
+            LOG.infov("Removing container {0}, which an earlier run left of NAT gateway {1}", left.getId(), id);
+            removeNatNamespace(new NetworkNamespaceLease(left.getId(), left.getNames()[0]));
+        }
     }
 
     private boolean exists(String id) {

@@ -138,6 +138,7 @@ class VpcRoutingRetirementTest {
         when(ec2.describeNatGateways(REGION, List.of(gateway.getNatGatewayId()), Map.of()))
                 .thenReturn(List.of(gateway));
         manager.prepareNatDeletion(ACCOUNT, REGION, gateway.getNatGatewayId());
+        clearInvocations(docker); // the deletion looks for what a killed run left
         assertRuntimeSetupFenced(gateway);
     }
 
@@ -146,7 +147,26 @@ class VpcRoutingRetirementTest {
         NatGateway gateway = nativeGateway();
         manager.prepareNatDeletion(ACCOUNT, REGION, gateway.getNatGatewayId());
         manager.natDeleted(ACCOUNT, REGION, gateway.getNatGatewayId());
+        clearInvocations(docker); // the deletion looks for what a killed run left
         assertRuntimeSetupFenced(gateway);
+    }
+
+    @Test
+    void withoutPacketRoutingAGatewaysDeletionAsksDockerNothing() {
+        when(config.network().vpcRouting().enabled()).thenReturn(false);
+
+        manager.prepareNatDeletion(ACCOUNT, REGION, "nat-late");
+
+        verifyNoInteractions(docker);
+    }
+
+    @Test
+    void withoutVpcNetworksAGatewaysDeletionAsksDockerNothing() {
+        when(vpcs.enabled()).thenReturn(false);
+
+        manager.prepareNatDeletion(ACCOUNT, REGION, "nat-late");
+
+        verifyNoInteractions(docker);
     }
 
     @Test

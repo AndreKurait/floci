@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.net.Ec2ControlNetwork;
@@ -35,7 +36,10 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
@@ -49,8 +53,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Floci is killed while an EC2 instance runs on its control network, and started again: the instance, which kept
  * running, reaches its metadata, the AWS endpoint and DNS as before, without a launch to open them, and new instances
- * still start next to it. And a stopped instance outlives a run in memory on the same port and directory, a state reset
- * in it included.
+ * still start next to it. A NAT gateway, whose container the killed Floci left on its address, starts again as well.
+ * And a stopped instance outlives a run in memory on the same port and directory, a state reset in it included.
  *
  * <p>Floci runs here as a user runs it natively, as a process of its own that starts from what the one before it left
  * on disk and in Docker: the packaged application, which {@code ./mvnw package -DskipTests} makes. In one process a
@@ -80,6 +84,15 @@ class Ec2ControlNetworkRestartDockerNightlyIntegrationTest {
             print("dns " + socket.gethostbyname("probe.localhost.floci.io"))
             """;
 
+    /** Security groups and routes as packets see them, which NAT gateways need, on VPC networks with a way out. */
+    private static final List<String> PACKET_ROUTING = List.of(
+            "-Dfloci.network.security-group-enforcement.enabled=true",
+            "-Dfloci.network.vpc-routing.enabled=true",
+            "-Dfloci.network.vpc-routing.public-aws-api=false",
+            "-Dfloci.services.ec2.aws-faithful-private-ip=true",
+            "-Dfloci.services.ec2.container-ips-routable=true",
+            "-Dfloci.services.ec2.vpc-networks.internal=false");
+
     @TempDir
     Path directory;
 
@@ -91,6 +104,8 @@ class Ec2ControlNetworkRestartDockerNightlyIntegrationTest {
     private int imdsPort;
     private Path log;
     private Process floci;
+    /** What a check sets beside the settings of all; of a setting given twice, the later one counts. */
+    private List<String> settings = List.of();
 
     @BeforeEach
     void prepare() throws InterruptedException, IOException {
@@ -219,9 +234,104 @@ class Ec2ControlNetworkRestartDockerNightlyIntegrationTest {
         assertTrue(floci.waitFor(90, TimeUnit.SECONDS), () -> "Floci did not stop" + newestLogLines());
     }
 
+    // Catches: a restarted Floci whose NAT gateway can't take its address, which the killed one's container still holds,
+    // and which stops the gateway's instances for it.
+    @Test
+    void aNatGatewayStartsAgainOnceAKilledFlociIsBack() throws InterruptedException {
+        settings = PACKET_ROUTING;
+        startFloci("persistent");
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, REGION, endpoint())) {
+            NatVpc vpc = natVpc(ec2);
+            InspectContainerResponse before = guestOf(vpc.instance());
+            String left = natContainers(vpc.nat()).getFirst().getId();
+
+            floci.destroyForcibly().waitFor();
+
+            assertEquals(List.of(left), natContainers(vpc.nat()).stream().map(Container::getId).toList());
+            startFloci("persistent");
+            awaitOrLog("the gateway to run in a container of its own again", Duration.ofSeconds(90), () -> {
+                List<Container> now = natContainers(vpc.nat());
+                return now.size() == 1 && !left.equals(now.getFirst().getId())
+                        && holds(now.getFirst(), vpc.natAddress());
+            });
+            assertEquals("running", state(ec2, vpc.instance()));
+            assertEquals(before.getState().getStartedAt(), guestOf(vpc.instance()).getState().getStartedAt(),
+                    "it ran all along");
+        }
+    }
+
+    // Catches: a restarted Floci that removes a container for the address it holds, or for the gateway it names alone.
+    @Test
+    void anotherOwnersContainerOnTheNatGatewaysAddressStays() throws InterruptedException {
+        settings = PACKET_ROUTING;
+        startFloci("persistent");
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, REGION, endpoint())) {
+            NatVpc vpc = natVpc(ec2);
+            Container left = natContainers(vpc.nat()).getFirst();
+            String network = left.getNetworkSettings().getNetworks().values().stream()
+                    .filter(joined -> vpc.natAddress().equals(joined.getIpAddress())).findFirst().orElseThrow()
+                    .getNetworkID();
+            floci.destroyForcibly().waitFor();
+            docker.removeContainerCmd(left.getId()).withForce(true).exec();
+            Map<String, String> labels = new HashMap<>(left.getLabels());
+            labels.replaceAll((label, value) -> label.equals(ContainerStorageHelper.OWNER_LABEL)
+                    || label.equals(ContainerStorageHelper.STATE_LABEL) ? "elsewhere/1" : value);
+            String foreign = docker.createContainerCmd(TestImages.PYTHON_ALPINE).withName(namespace + "-foreign")
+                    .withCmd("sleep", "600").withLabels(labels).withIpv4Address(vpc.natAddress())
+                    .withHostConfig(HostConfig.newHostConfig().withNetworkMode(network)).exec().getId();
+            docker.startContainerCmd(foreign).exec();
+
+            startFloci("persistent");
+
+            awaitOrLog("Floci to try the gateway's address", Duration.ofSeconds(90), () -> Files.readString(log)
+                    .contains("Could not restore EC2 firewall for " + vpc.instance()));
+            List<Container> now = natContainers(vpc.nat());
+            assertEquals(List.of(foreign), now.stream().map(Container::getId).toList());
+            assertEquals("running", now.getFirst().getState());
+            assertTrue(holds(now.getFirst(), vpc.natAddress()));
+        }
+    }
+
+    private record NatVpc(String nat, String natAddress, String instance) {
+    }
+
+    /** A running instance in a private subnet whose way out is a NAT gateway in a public one. */
+    private NatVpc natVpc(Ec2Client ec2) {
+        String vpc = ec2.createVpc(r -> r.cidrBlock("10.195.0.0/16")).vpc().vpcId();
+        String internet = ec2.createInternetGateway().internetGateway().internetGatewayId();
+        ec2.attachInternetGateway(r -> r.vpcId(vpc).internetGatewayId(internet));
+        String main = ec2.describeRouteTables(r -> r.filters(f -> f.name("vpc-id").values(vpc))).routeTables()
+                .getFirst().routeTableId();
+        ec2.createRoute(r -> r.routeTableId(main).destinationCidrBlock("0.0.0.0/0").gatewayId(internet));
+        String open = ec2.createSubnet(r -> r.vpcId(vpc).cidrBlock("10.195.1.0/24")).subnet().subnetId();
+        String closed = ec2.createSubnet(r -> r.vpcId(vpc).cidrBlock("10.195.2.0/24")).subnet().subnetId();
+        String address = ec2.allocateAddress(r -> r.domain("vpc")).allocationId();
+        String nat = ec2.createNatGateway(r -> r.subnetId(open).allocationId(address)).natGateway().natGatewayId();
+        awaitOrLog("the gateway to be available", Duration.ofSeconds(90), () -> "available".equals(
+                ec2.describeNatGateways(r -> r.natGatewayIds(nat)).natGateways().getFirst().stateAsString()));
+        String table = ec2.createRouteTable(r -> r.vpcId(vpc)).routeTable().routeTableId();
+        ec2.associateRouteTable(r -> r.routeTableId(table).subnetId(closed));
+        ec2.createRoute(r -> r.routeTableId(table).destinationCidrBlock("0.0.0.0/0").natGatewayId(nat));
+        String instance = launch(ec2, closed);
+        assertEquals(1, natContainers(nat).size());
+        return new NatVpc(nat, ec2.describeNatGateways(r -> r.natGatewayIds(nat)).natGateways().getFirst()
+                .natGatewayAddresses().getFirst().privateIp(), instance);
+    }
+
+    /** The containers that name the gateway, whoever made them. */
+    private List<Container> natContainers(String nat) {
+        return docker.listContainersCmd().withShowAll(true).withLabelFilter(
+                ContainerStorageHelper.resourceIdentityLabels("vpc-nat", nat, ACCOUNT, REGION.id())).exec();
+    }
+
+    private static boolean holds(Container container, String address) {
+        return container.getNetworkSettings().getNetworks().values().stream()
+                .anyMatch(joined -> address.equals(joined.getIpAddress()));
+    }
+
     /** Starts the packaged Floci on what the one before it stored, with its API on loopback, the default. */
     private void startFloci(String storageMode) {
-        ProcessBuilder command = new ProcessBuilder(
+        List<String> words = new ArrayList<>(List.of(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "--enable-native-access=ALL-UNNAMED",
                 "-Dfloci.port=" + port,
@@ -233,8 +343,10 @@ class Ec2ControlNetworkRestartDockerNightlyIntegrationTest {
                 "-Dfloci.services.ec2.imds-port=" + imdsPort,
                 "-Dfloci.services.ec2.image-catalog-path=" + directory.resolve("images.yaml"),
                 "-Dfloci.services.ec2.vpc-networks.enabled=true",
-                "-Dfloci.services.ec2.vpc-networks.internal=true",
-                "-jar", APPLICATION.toString())
+                "-Dfloci.services.ec2.vpc-networks.internal=true"));
+        words.addAll(settings);
+        words.addAll(List.of("-jar", APPLICATION.toString()));
+        ProcessBuilder command = new ProcessBuilder(words)
                 .directory(directory.toFile())
                 .redirectErrorStream(true)
                 .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
