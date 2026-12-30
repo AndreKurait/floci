@@ -228,7 +228,12 @@ runs as the master user: a table gets its rows, indexes and foreign keys, and a 
 rights of its owner. For the master user, this excludes the functions of other users. An index is left out, and a
 materialized view stays empty, if it needs a function that its owner cannot run, with a warning in Floci's log. The
 restore fails if a generated column of a master user's table needs another user's function, because the rows cannot be
-created without it. No other user can connect to the database until the restore has ended.
+created without it. The new cluster takes no connections until the restore has ended.
+
+A cluster whose creation or restore Floci could not finish, because Floci itself was stopped, is `failed` after the next
+start. It may have only a part of its data, so `RebootCluster` and `CreateClusterSnapshot` are refused with
+`InvalidClusterState`, which AWS returns for every cluster that is not `available`. Delete it and restore the snapshot
+again.
 
 ### Final snapshots on cluster deletion
 

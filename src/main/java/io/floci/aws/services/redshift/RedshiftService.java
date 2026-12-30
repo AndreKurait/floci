@@ -508,6 +508,14 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
                 usedPorts.add(entry.value().getProxyPort());
             }
         }
+        for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : persistedClusters) {
+            if ("creating".equals(entry.value().getClusterStatus())) {
+                withLockUnchecked(clusterKey(entry), () -> {
+                    failInterruptedCreation(entry);
+                    return null;
+                });
+            }
+        }
         List<AccountAwareStorageBackend.AccountEntry<Cluster>> availableClusters =
                 persistedClusters.stream()
                         .filter(entry -> "available".equals(entry.value().getClusterStatus()))
@@ -524,6 +532,18 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             });
         }
         clusters.flush();
+    }
+
+    /** Nobody goes on with a creation that the end of Floci interrupted, and what a snapshot gave it may be a part. */
+    private void failInterruptedCreation(AccountAwareStorageBackend.AccountEntry<Cluster> entry) {
+        if (purgedAccounts.contains(entry.accountId())
+                || AccountAwareStorageBackend.readInAccount(clusters, entry.accountId(), entry.key()).isEmpty()) {
+            return;
+        }
+        LOG.warnv("Floci stopped while cluster {0} was made. It is failed now: delete it and make it again",
+                entry.value().getClusterIdentifier());
+        entry.value().setClusterStatus("failed");
+        clusters.putForAccount(entry.accountId(), entry.key(), entry.value());
     }
 
     private void recoverCluster(AccountAwareStorageBackend.AccountEntry<Cluster> entry) {
@@ -2235,6 +2255,14 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         return cluster;
     }
 
+    /** One that a stop of Floci interrupted, or that could not be made, may have only a part of its snapshot. */
+    private static void rejectUnfinishedCluster(Cluster cluster) {
+        if ("creating".equals(cluster.getClusterStatus()) || "failed".equals(cluster.getClusterStatus())) {
+            throw new AwsException("InvalidClusterState", "Cluster " + cluster.getClusterIdentifier()
+                    + " is " + cluster.getClusterStatus() + " and may not have all its data", 400);
+        }
+    }
+
     private static void rejectPausedCluster(Cluster cluster) {
         if ("paused".equals(cluster.getClusterStatus())) {
             throw new AwsException("InvalidClusterState", "Cluster " + cluster.getClusterIdentifier()
@@ -2269,6 +2297,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     private Cluster rebootClusterLocked(String clusterIdentifier) {
         Cluster cluster = requireCluster(clusterIdentifier);
         rejectPausedCluster(cluster);
+        rejectUnfinishedCluster(cluster);
         String accountId = clusters.accountId();
         try {
             proxyManager.stopProxy(relayKey(accountId, clusterIdentifier));
@@ -2356,6 +2385,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
                                      Integer retentionPeriod, Instant now, Instant scheduledTime,
                                      Map<String, String> tags) {
         rejectPausedCluster(cluster);
+        rejectUnfinishedCluster(cluster);
         validateSnapshotIdentifier(snapshotIdentifier);
         String clusterIdentifier = cluster.getClusterIdentifier();
         boolean shadowedByCopy = scheduledTime == null
@@ -3181,6 +3211,10 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             proxyPort = allocateProxyPort();
             Endpoint endpoint = proxyEndpoint(proxyPort);
             cluster.setProxyPort(proxyPort);
+            if (hasDump) {
+                // Before the proxy, so the master user cannot sign in to a half filled database either.
+                containerManager.restoreSnapshot(accountId, clusterIdentifier, username, Paths.get(sqlDump));
+            }
             proxyManager.startProxy(relayKey(accountId, clusterIdentifier), proxyPort,
                     handle.getHost(), handle.getPort(), endpoint.getAddress(),
                     username, password, CLUSTER_DB_NAME,
@@ -3189,11 +3223,6 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             cluster.setContainerHost(handle.getHost());
             cluster.setContainerPort(handle.getPort());
             cluster.setEndpoint(endpoint);
-
-            if (hasDump) {
-                containerManager.restoreSnapshot(clusters.accountId(), clusterIdentifier, username, Paths.get(sqlDump));
-            }
-
             cluster.setClusterStatus("available");
         } catch (AwsException e) {
             rollbackSnapshotRestore(cluster, proxyPort);
