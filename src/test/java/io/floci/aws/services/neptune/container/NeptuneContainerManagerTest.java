@@ -601,8 +601,8 @@ class NeptuneContainerManagerTest {
         SharedDaemon.assertLeavesAlone(docker, name, () -> manager.removeCluster(IDENTITY, cluster(null)));
         SharedDaemon.assertLeavesAlone(docker, name, () -> manager.removeClusterForReset(IDENTITY, cluster(null)));
 
-        // Each went on to the cluster's volume.
-        verify(docker, times(2)).inspectVolumeCmd("floci-aws-neptune-vol-1");
+        // Each went on to the cluster's volume, asking once whether it stays and once at its removal.
+        verify(docker, times(4)).inspectVolumeCmd("floci-aws-neptune-vol-1");
     }
 
     // Catches: a container of this process given up for want of Docker, or a reset that fails for one that is not.

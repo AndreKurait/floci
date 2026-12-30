@@ -2874,6 +2874,21 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     }
 
     /**
+     * The labels on a named volume, none when it does not exist. Throws when the runtime does not say, so that a caller
+     * which would remove the volume keeps it.
+     */
+    public Map<String, String> volumeLabelsStrict(String name) {
+        try {
+            Map<String, String> labels = dockerClient.inspectVolumeCmd(name).exec().getLabels();
+            return labels == null ? Map.of() : labels;
+        } catch (NotFoundException missing) {
+            return Map.of();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("Failed to read the labels of volume " + name + "; it is kept", e);
+        }
+    }
+
+    /**
      * Whether a named volume exists, asked of that one name: {@code false} only when the runtime answers that it does
      * not, and empty when the runtime cannot be queried, so a caller acting on absence fails closed. It reads nothing
      * about any other volume on the daemon.
