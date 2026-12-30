@@ -1227,7 +1227,9 @@ class LambdaWebServiceTest {
         LambdaWebCode memory = new LambdaWebCode(storageDir, true);
 
         memory.retainOnly(List.of());
-        assertFalse(Files.exists(storageDir.resolve("@memory")), "a start without functions leaves nothing behind");
+        memory.clear();
+        memory.deleteAccount(ACCOUNT_ID);
+        assertFalse(Files.exists(storageDir.resolve("@memory")), "a run without functions leaves nothing behind");
         memory.store(ACCOUNT_ID, REGION, "app", "rev-memory", new ByteArrayInputStream(new byte[] {2}));
         memory.retainOnly(List.of());
         assertFalse(Files.exists(memory.file(ACCOUNT_ID, REGION, "app", "rev-memory")));

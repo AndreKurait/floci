@@ -2077,7 +2077,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         namespaces.clear();
         workgroups.clear();
         snapshots.clear();
-        SnapshotDumpDirectories.deleteAllForReset(dumpRoot(inMemory()));
+        SnapshotDumpDirectories.deleteAllForReset(config, DUMPS, inMemory());
         purgedAccounts.clear();
     }
 
@@ -2096,7 +2096,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         purgedAccounts.add(accountId);
         List<Runnable> owned = new ArrayList<>(workgroupPurges(accountId::equals));
         owned.add(() -> runtime.stopAll(accountId));
-        owned.add(() -> SnapshotDumpDirectories.deleteOfAccount(dumpRoot(inMemory()), accountId));
+        owned.add(() -> SnapshotDumpDirectories.deleteOfAccount(config, DUMPS, inMemory(), accountId));
         AccountPurgeable.purgeEach(owned, Runnable::run);
     }
 

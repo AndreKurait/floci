@@ -431,7 +431,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     /** Deletes the dumps, which no record names any more, and lets an account that was closed have clusters again. */
     @Override
     public void clear() {
-        SnapshotDumpDirectories.deleteAllForReset(dumpRoot(inMemory()));
+        SnapshotDumpDirectories.deleteAllForReset(config, DUMPS, inMemory());
         purgedAccounts.clear();
     }
 
@@ -455,7 +455,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         }
         List<Runnable> owned = new ArrayList<>(clusterPurges(accountId::equals, containerManager::stop));
         owned.add(() -> purgeUnrecordedBackends(accountId));
-        owned.add(() -> SnapshotDumpDirectories.deleteOfAccount(dumpRoot(inMemory()), accountId));
+        owned.add(() -> SnapshotDumpDirectories.deleteOfAccount(config, DUMPS, inMemory(), accountId));
         AccountPurgeable.purgeEach(owned, Runnable::run);
     }
 

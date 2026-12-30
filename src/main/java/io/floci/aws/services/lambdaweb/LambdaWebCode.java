@@ -21,6 +21,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.stream.Stream;
@@ -62,6 +63,11 @@ public class LambdaWebCode {
 
     private Path baseDir() {
         return MemoryRunDirectory.of(codePath, inMemory).resolve(ROOT);
+    }
+
+    /** {@link #baseDir}, but empty for a run in memory while none has put anything there. */
+    private Optional<Path> existingDir() {
+        return MemoryRunDirectory.existing(codePath, inMemory).map(directory -> directory.resolve(ROOT));
     }
 
     /** Returns the number of bytes kept. */
@@ -107,13 +113,17 @@ public class LambdaWebCode {
     }
 
     void clear() {
-        deleteTree(baseDir());
+        existingDir().ifPresent(LambdaWebCode::deleteTree);
     }
 
     /** Removes every copy of the account, or throws when one stays. */
     void deleteAccount(String accountId) {
+        Path baseDir = existingDir().orElse(null);
+        if (baseDir == null) {
+            return;
+        }
         try {
-            FileTrees.delete(baseDir().resolve(segment(accountId)));
+            FileTrees.delete(baseDir.resolve(segment(accountId)));
         } catch (IOException e) {
             throw new UncheckedIOException("Could not delete the web function code of account " + accountId, e);
         }
@@ -124,7 +134,7 @@ public class LambdaWebCode {
      * any a failed delete left behind.
      */
     void retainOnly(List<WebFunction> functions) {
-        Path baseDir = MemoryRunDirectory.existing(codePath, inMemory).map(own -> own.resolve(ROOT)).orElse(null);
+        Path baseDir = existingDir().orElse(null);
         if (baseDir == null || !Files.isDirectory(baseDir)) {
             return;
         }

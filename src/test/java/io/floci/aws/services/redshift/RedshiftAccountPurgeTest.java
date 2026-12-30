@@ -212,6 +212,11 @@ class RedshiftAccountPurgeTest {
     @Test
     void theDumpsOfARunInMemoryGoWithItOrAtTheNextStart() throws Exception {
         openInMemory();
+        service.onStart(null);
+        service.clear();
+        service.purgeAccount(OTHER);
+        service.onStop(null);
+        assertFalse(Files.exists(directory.resolve("@memory")), "a run without snapshots leaves nothing behind");
         service.createCluster("warehouse", "dc2.large", "admin", "Secret123");
         Path dump = Path.of(service.createSnapshot("nightly", "warehouse").getSqlDump());
         assertTrue(Files.exists(dump));
