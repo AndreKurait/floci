@@ -2000,7 +2000,8 @@ that role, as on RDS. `rds_superuser` holds, with ADMIN OPTION, `rds_password`, 
 predefined roles `pg_checkpoint`, `pg_create_subscription`, `pg_maintain`, `pg_monitor`, `pg_read_all_data`,
 `pg_signal_backend`, `pg_use_reserved_connections` and `pg_write_all_data` where the server has them, so the
 master can grant `rds_replication` and `rds_password` to other roles. It can grant `rds_iam` too. No client logs
-in as `rdsadmin`, and the `rdsadmin` database refuses everyone else, as on RDS.
+in as `rdsadmin`, and the `rdsadmin` database refuses everyone else, as on RDS. Floci gives the role a new random
+password at every start, of which PostgreSQL 10 and later get the SCRAM-SHA-256 verifier alone.
 
 On RDS, `rds_superuser` can do some things that stock PostgreSQL leaves to a superuser alone. In Floci the master
 cannot:
