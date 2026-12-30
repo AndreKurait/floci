@@ -4067,6 +4067,9 @@ when `DisableRollback` is false. A later update sets `DisableRollback` anew, see
 `ROLLBACK` and `DELETE` keep a resource with `DeletionPolicy: Retain`, and delete one with
 `RetainExceptOnCreate`. `CreateChangeSet` ignores `OnStackFailure`.
 
+A setting that was there before the stack, such as an `AWS::SSM::ServiceSetting`, gets its former value back with
+`ROLLBACK` and `DELETE`, and with a `RollbackStack` after `DO_NOTHING`. `DeleteStack` resets it.
+
 The stack of a stack instance is created with `DELETE`, as on AWS.
 
 ## Updates without a rollback
