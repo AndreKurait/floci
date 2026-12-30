@@ -23,6 +23,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.testing.S3TablesRequests.s3tables;
@@ -429,5 +430,50 @@ class S3TablesIntegrationTest {
             listed.addAll(second.tables().stream().map(TableSummary::name).toList());
             assertThat(listed, containsInAnyOrder("tab1", "tab2", "tab3", "tab4"));
         }
+    }
+
+    @Test
+    @Order(10)
+    void pagesListTableBucketsAndListNamespacesByTheirMaximumAndResumesWithTheTokenTheyReturn() {
+        String prefix = "s3tables-list-paging-";
+        try (S3TablesClient client = AwsTestClients.create(S3TablesClient.builder(), ACCOUNT_ID, Region.of(REGION))) {
+            List<String> bucketArns = new ArrayList<>();
+            for (String suffix : List.of("a", "b", "c")) {
+                bucketArns.add(client.createTableBucket(request -> request.name(prefix + suffix)).arn());
+            }
+            for (String namespace : List.of("ns_a", "ns_b", "ns_c")) {
+                client.createNamespace(request -> request.tableBucketARN(bucketArns.getFirst()).namespace(namespace));
+            }
+
+            List<List<String>> bucketPages = client
+                    .listTableBucketsPaginator(request -> request.prefix(prefix).maxBuckets(1)).stream()
+                    .map(page -> page.tableBuckets().stream().map(TableBucketSummary::name).toList()).toList();
+            List<List<String>> namespacePages = client
+                    .listNamespacesPaginator(request -> request.tableBucketARN(bucketArns.getFirst()).maxNamespaces(1))
+                    .stream()
+                    .map(page -> page.namespaces().stream().map(summary -> summary.namespace().getFirst()).toList())
+                    .toList();
+
+            assertThat(bucketPages, equalTo(List.of(List.of(prefix + "a"), List.of(prefix + "b"),
+                    List.of(prefix + "c"))));
+            assertThat(namespacePages, equalTo(List.of(List.of("ns_a"), List.of("ns_b"), List.of("ns_c"))));
+        }
+    }
+
+    @Test
+    @Order(11)
+    void refusesAMaximumOutsideOneToAThousandOrNotANumberOnListTableBucketsAndListNamespaces() {
+        Map<String, String> lists = Map.of("maxBuckets", "/buckets",
+                "maxNamespaces", "/namespaces/" + ENCODED_BUCKET_ARN);
+        Map<String, String> refusals = Map.of("0", "must be between 1 and 1000.", "1001", "must be between 1 and 1000.",
+                "many", "must be an integer.");
+        lists.forEach((member, path) -> refusals.forEach((value, refusal) -> s3tables()
+                .urlEncodingEnabled(false)
+        .when()
+                .get(path + "?" + member + "=" + value)
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("BadRequestException"))
+                .body("message", equalTo(member + " " + refusal))));
     }
 }

@@ -96,15 +96,16 @@ class CloudFormationEventBusTest {
         cloudFormation.updateStack(r -> r
                 .stackName(stackName)
                 .templateBody(template("after", "new", "add")));
-        assertThat(waitForTerminal(stackName, 30)).isEqualTo("UPDATE_ROLLBACK_COMPLETE");
+        assertThat(waitForTerminal(stackName, 30)).isEqualTo("UPDATE_COMPLETE");
 
-        DescribeEventBusResponse afterRejectedUpdate = eventBridge.describeEventBus(
+        DescribeEventBusResponse updated = eventBridge.describeEventBus(
                 DescribeEventBusRequest.builder().name(busName).build());
-        assertThat(afterRejectedUpdate.description()).isEqualTo("before");
+        assertThat(updated.arn()).isEqualTo(busArn);
+        assertThat(updated.description()).isEqualTo("after");
         assertThat(tags(busArn))
-                .containsEntry("keep", "old")
-                .containsEntry("remove", "old")
-                .doesNotContainKey("add");
+                .containsEntry("keep", "new")
+                .containsEntry("add", "new")
+                .doesNotContainKey("remove");
 
         cloudFormation.deleteStack(DeleteStackRequest.builder().stackName(stackName).build());
         waitForDeleted(stackName, 30);

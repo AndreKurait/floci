@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -16,6 +17,9 @@ import java.util.List;
  * therefore captured here rather than recomputed on read: editing a policy afterwards does not
  * change what an already-completed job returns, and deleting the entity does not make a valid
  * {@code JobId} stop resolving.
+ *
+ * <p>{@code generatedBy} is who asked for the report, the one who may read it. A job stored before Floci kept it has
+ * none.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -24,6 +28,8 @@ public class ServiceLastAccessedJob {
     private String jobId;
     private String arn;
     private String granularity;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String generatedBy;
     private Instant jobCreationDate;
     private Instant jobCompletionDate;
     private List<String> serviceNamespaces = new ArrayList<>();
@@ -31,13 +37,14 @@ public class ServiceLastAccessedJob {
 
     public ServiceLastAccessedJob() {}
 
-    public ServiceLastAccessedJob(String jobId, String arn, String granularity,
+    public ServiceLastAccessedJob(String jobId, String arn, String granularity, String generatedBy,
                                   Instant jobCreationDate, Instant jobCompletionDate,
                                   List<String> serviceNamespaces,
                                   List<ServiceLastAccessedEntity> entities) {
         this.jobId = jobId;
         this.arn = arn;
         this.granularity = granularity;
+        this.generatedBy = generatedBy;
         this.jobCreationDate = jobCreationDate;
         this.jobCompletionDate = jobCompletionDate;
         setServiceNamespaces(serviceNamespaces);
@@ -52,6 +59,9 @@ public class ServiceLastAccessedJob {
 
     public String getGranularity() { return granularity; }
     public void setGranularity(String granularity) { this.granularity = granularity; }
+
+    public String getGeneratedBy() { return generatedBy; }
+    public void setGeneratedBy(String generatedBy) { this.generatedBy = generatedBy; }
 
     public Instant getJobCreationDate() { return jobCreationDate; }
     public void setJobCreationDate(Instant jobCreationDate) { this.jobCreationDate = jobCreationDate; }

@@ -48,7 +48,7 @@ import static org.mockito.Mockito.when;
 /** The document a request's body holds, as the operation serving the request reads it. */
 class RequestBodyReaderTest {
 
-    private static final ObjectMapper JSON = JacksonConfig.largePayloadMapperBuilder().build();
+    private static final ObjectMapper JSON = JacksonConfig.LARGE_PAYLOAD_MAPPER;
     private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
     private static final JsonNode DOCUMENT = JSON.readTree("{\"KeyId\":\"alias/\u00e9\",\"Tags\":[{\"Key\":\"a\"}]}");
 
@@ -62,7 +62,7 @@ class RequestBodyReaderTest {
     @ParameterizedTest
     @MethodSource("documents")
     void aDocumentIsToldByItsBytes(byte[] body) throws IOException {
-        assertEquals(DOCUMENT, RequestBodyReader.readTree(body, JSON));
+        assertEquals(DOCUMENT, RequestBodyReader.readTree(body));
     }
 
     /** No body is both: a JSON text starts with none of the bytes a CBOR map, list or tagged item starts with. */
@@ -79,16 +79,16 @@ class RequestBodyReaderTest {
     @CsvSource({"ff", "c1a1", "eda080", "e9"})
     void aJsonBodyThatIsNotUtf8IsNoDocument(String invalid) {
         byte[] body = concat(utf8("{\"KeyId\":\"alias/"), HexFormat.of().parseHex(invalid), utf8("\"}"));
-        assertThrows(CharacterCodingException.class, () -> RequestBodyReader.readTree(body, JSON));
+        assertThrows(CharacterCodingException.class, () -> RequestBodyReader.readTree(body));
         // Past the first block of characters, too.
         assertThrows(CharacterCodingException.class,
-                () -> RequestBodyReader.readTree(concat(utf8(" ".repeat(20_000)), body), JSON));
+                () -> RequestBodyReader.readTree(concat(utf8(" ".repeat(20_000)), body)));
     }
 
     @Test
     void aStringLongerThanJacksonsDefaultIsRead() throws IOException {
         String zipFile = "A".repeat(20_000_001);
-        assertEquals(zipFile, RequestBodyReader.readTree(utf8("{\"ZipFile\":\"" + zipFile + "\"}"), JSON)
+        assertEquals(zipFile, RequestBodyReader.readTree(utf8("{\"ZipFile\":\"" + zipFile + "\"}"))
                 .path("ZipFile").asString());
     }
 
@@ -99,15 +99,15 @@ class RequestBodyReaderTest {
         assertUnreadable(request, gzip(json));
 
         when(request.getHeaderString(HttpHeaders.CONTENT_ENCODING)).thenReturn("GZIP");
-        assertEquals(DOCUMENT, RequestBodyReader.document(request, gzip(json), JSON));
-        assertEquals(DOCUMENT, RequestBodyReader.document(request, gzip(CBOR.writeValueAsBytes(DOCUMENT)), JSON));
+        assertEquals(DOCUMENT, RequestBodyReader.document(request, gzip(json)));
+        assertEquals(DOCUMENT, RequestBodyReader.document(request, gzip(CBOR.writeValueAsBytes(DOCUMENT))));
         // A handler that decompresses nothing reads it as it is.
-        assertEquals(DOCUMENT, RequestBodyReader.document(request, json, JSON));
+        assertEquals(DOCUMENT, RequestBodyReader.document(request, json));
         AwsException broken = assertThrows(AwsException.class,
-                () -> RequestBodyReader.document(request, new byte[] {0x1F, (byte) 0x8B, 0}, JSON));
+                () -> RequestBodyReader.document(request, new byte[] {0x1F, (byte) 0x8B, 0}));
         assertEquals(400, broken.getHttpStatus());
         AwsException large = assertThrows(AwsException.class,
-                () -> RequestBodyReader.document(request, gzip(new byte[10 * 1024 * 1024 + 1]), JSON));
+                () -> RequestBodyReader.document(request, gzip(new byte[10 * 1024 * 1024 + 1])));
         assertEquals(413, large.getHttpStatus());
     }
 
@@ -116,8 +116,8 @@ class RequestBodyReaderTest {
     void anOperationOfAJsonOrCborProtocolRefusesABodyThatIsNoDocument(WireProtocol protocol) {
         assertUnreadable(request(protocol), utf8("no document"));
         assertUnreadable(request(protocol), new byte[] {(byte) 0xA1, 0x61});
-        assertNull(RequestBodyReader.document(request(protocol), new byte[0], JSON));
-        assertNull(RequestBodyReader.document(request(protocol), null, JSON));
+        assertNull(RequestBodyReader.document(request(protocol), new byte[0]));
+        assertNull(RequestBodyReader.document(request(protocol), null));
     }
 
     @Test
@@ -129,14 +129,13 @@ class RequestBodyReaderTest {
                 rest("iot:Publish", "/topics/t"),
                 rest("bedrock:InvokeModel", "/model/m/invoke"),
                 request(WireProtocol.AWS_QUERY))) {
-            assertNull(RequestBodyReader.document(payload, utf8("no document"), JSON));
-            assertRefused(() -> RequestBodyReader.requiredDocument(payload, utf8("no document"), JSON));
+            assertNull(RequestBodyReader.document(payload, utf8("no document")));
+            assertRefused(() -> RequestBodyReader.requiredDocument(payload, utf8("no document")));
         }
         // An import takes its definition as the body itself, too.
-        assertNull(RequestBodyReader.document(rest("apigateway:ImportApi", "/v2/apis"), utf8("openapi: 3.0.1"), JSON));
+        assertNull(RequestBodyReader.document(rest("apigateway:ImportApi", "/v2/apis"), utf8("openapi: 3.0.1")));
         // A request no botocore route serves names nothing a document would.
-        assertNull(RequestBodyReader.document(rest("batch:UpdateComputeEnvironment", "/other"), utf8("no document"),
-                JSON));
+        assertNull(RequestBodyReader.document(rest("batch:UpdateComputeEnvironment", "/other"), utf8("no document")));
     }
 
     /** No model tells whether a route it doesn't describe takes a document, so one a handler may still read is refused. */
@@ -146,7 +145,7 @@ class RequestBodyReaderTest {
         String json = "{\"note\":\"\u00e9\",\"tags\":{\"a\":\"b\"}}";
         byte[] overlong = concat(utf8("{\"note\":\""), HexFormat.of().parseHex("c1a1"), utf8("\"}"));
 
-        assertEquals(JSON.readTree(json), RequestBodyReader.document(request, utf8(json), JSON));
+        assertEquals(JSON.readTree(json), RequestBodyReader.document(request, utf8(json)));
         for (byte[] body : List.of(json.getBytes(StandardCharsets.ISO_8859_1),
                 json.getBytes(StandardCharsets.UTF_16BE), json.getBytes(StandardCharsets.UTF_16LE), overlong,
                 utf8("{\"a\":".repeat(5_000)))) {
@@ -155,7 +154,7 @@ class RequestBodyReaderTest {
         when(request.getHeaderString(HttpHeaders.CONTENT_ENCODING)).thenReturn("gzip");
         assertUnreadable(request, gzip(json.getBytes(StandardCharsets.ISO_8859_1)));
         assertEquals(413, assertThrows(AwsException.class,
-                () -> RequestBodyReader.document(request, gzip(new byte[10 * 1024 * 1024 + 1]), JSON))
+                () -> RequestBodyReader.document(request, gzip(new byte[10 * 1024 * 1024 + 1])))
                 .getHttpStatus());
     }
 
@@ -170,7 +169,7 @@ class RequestBodyReaderTest {
         for (byte[] body : List.of(protobuf, gzip(protobuf), utf8("query=up%7Ba%3D%22b%22%7D"), utf8("no document"),
                 utf8("{\"note\":"), concat(utf8("[\""), new byte[] {(byte) 0xFF}, utf8("\"]")),
                 concat(utf8("\ufeff{\"note\":\""), new byte[] {(byte) 0xFF}, utf8("\"}")))) {
-            assertNull(RequestBodyReader.document(request, body, JSON));
+            assertNull(RequestBodyReader.document(request, body));
         }
     }
 
@@ -188,19 +187,19 @@ class RequestBodyReaderTest {
         List<String> decided = new ArrayList<>();
 
         assertRefused(() -> RequestBodyReader.decide(request, () -> {
-            assertNull(RequestBodyReader.document(request, utf8("no document"), JSON));
+            assertNull(RequestBodyReader.document(request, utf8("no document")));
             decided.add("document");
         }));
         assertRefused(() -> RequestBodyReader.decide(request, () -> {
-            assertNull(RequestBodyReader.requiredDocument(request, utf8("no document"), JSON));
+            assertNull(RequestBodyReader.requiredDocument(request, utf8("no document")));
             decided.add("required");
         }));
         RequestBodyReader.decide(request, () -> {
-            assertEquals(DOCUMENT, RequestBodyReader.document(request, utf8(DOCUMENT.toString()), JSON));
+            assertEquals(DOCUMENT, RequestBodyReader.document(request, utf8(DOCUMENT.toString())));
             decided.add("readable");
         });
         assertThrows(IllegalStateException.class, () -> RequestBodyReader.decide(request, () -> {
-            RequestBodyReader.document(request, utf8("no document"), JSON);
+            RequestBodyReader.document(request, utf8("no document"));
             throw new IllegalStateException("the decision's own failure");
         }));
 
@@ -225,12 +224,12 @@ class RequestBodyReaderTest {
 
     private static JsonNode objectDocument(ContainerRequestContext request, String body) {
         when(request.getEntityStream()).thenReturn(new ByteArrayInputStream(utf8(body)));
-        return RequestBodyReader.objectDocument(request, JSON);
+        return RequestBodyReader.objectDocument(request);
     }
 
     private static void assertUnreadable(ContainerRequestContext request, byte[] body) {
-        assertRefused(() -> RequestBodyReader.document(request, body, JSON));
-        assertRefused(() -> RequestBodyReader.requiredDocument(request, body, JSON));
+        assertRefused(() -> RequestBodyReader.document(request, body));
+        assertRefused(() -> RequestBodyReader.requiredDocument(request, body));
     }
 
     private static void assertRefused(Executable read) {

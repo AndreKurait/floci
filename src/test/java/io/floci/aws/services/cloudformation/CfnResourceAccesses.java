@@ -68,7 +68,7 @@ public final class CfnResourceAccesses {
         Instance<StoredResourceArns> readers = mock(Instance.class);
         when(readers.iterator()).thenAnswer(call -> List.of(reader).iterator());
         return enforcing(policy, mock(IamService.class), List.of(),
-                new ResourceArnBuilder(JacksonConfig.jsonMapper(), readers));
+                new ResourceArnBuilder(readers));
     }
 
     /** As {@link #enforcing(String)}, with the roles and profiles {@code iam} holds and what {@code lookups} answer. */

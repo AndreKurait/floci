@@ -3,6 +3,7 @@ package com.floci.test;
 import org.junit.jupiter.api.*;
 import software.amazon.awssdk.services.bedrockagentcorecontrol.BedrockAgentCoreControlClient;
 import software.amazon.awssdk.services.bedrockagentcorecontrol.model.*;
+import software.amazon.awssdk.services.kms.KmsClient;
 
 import java.util.Map;
 import java.util.UUID;
@@ -14,12 +15,16 @@ import static org.assertj.core.api.Assertions.*;
 class BedrockAgentCoreMemoryTest {
 
     private static BedrockAgentCoreControlClient client;
+    private static KmsClient kms;
+    private static String keyArn;
     private static String memoryName;
     private static String memoryId;
 
     @BeforeAll
     static void setup() {
         client = TestFixtures.bedrockAgentCoreControlClient();
+        kms = TestFixtures.kmsClient();
+        keyArn = kms.createKey().keyMetadata().arn();
         memoryName = "mem" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
     }
 
@@ -32,6 +37,12 @@ class BedrockAgentCoreMemoryTest {
             }
             client.close();
         }
+        if (kms != null) {
+            if (keyArn != null) {
+                kms.scheduleKeyDeletion(request -> request.keyId(keyArn).pendingWindowInDays(7));
+            }
+            kms.close();
+        }
     }
 
     @Test
@@ -41,7 +52,7 @@ class BedrockAgentCoreMemoryTest {
                 .name(memoryName)
                 .eventExpiryDuration(30)
                 .description("v1")
-                .encryptionKeyArn("arn:aws:kms:us-east-1:000000000000:key/mem-key")
+                .encryptionKeyArn(keyArn)
                 .memoryExecutionRoleArn("arn:aws:iam::000000000000:role/mem-role")
                 .tags(Map.of("team", "core"))
                 .build());
@@ -51,7 +62,7 @@ class BedrockAgentCoreMemoryTest {
         assertThat(response.memory().arn()).contains(":memory/");
         assertThat(response.memory().statusAsString()).isEqualTo("ACTIVE");
         assertThat(response.memory().encryptionKeyArn())
-                .isEqualTo("arn:aws:kms:us-east-1:000000000000:key/mem-key");
+                .isEqualTo(keyArn);
         assertThat(response.memory().memoryExecutionRoleArn())
                 .isEqualTo("arn:aws:iam::000000000000:role/mem-role");
     }
@@ -62,7 +73,7 @@ class BedrockAgentCoreMemoryTest {
         GetMemoryResponse response = client.getMemory(GetMemoryRequest.builder().memoryId(memoryId).build());
         assertThat(response.memory().name()).isEqualTo(memoryName);
         assertThat(response.memory().encryptionKeyArn())
-                .isEqualTo("arn:aws:kms:us-east-1:000000000000:key/mem-key");
+                .isEqualTo(keyArn);
     }
 
     @Test

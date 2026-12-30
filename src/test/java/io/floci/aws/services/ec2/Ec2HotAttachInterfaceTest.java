@@ -608,6 +608,21 @@ class Ec2HotAttachInterfaceTest {
         order.verify(firewall).runInNamespace("helper-1", GuestIptables.unload("eth2"), 60);
     }
 
+    /** Catches: an attachment that stays although its device is gone, as the device's rules cannot be removed. */
+    @Test
+    void aRemovedDeviceIsGoneAlsoWhenItsRulesStay() {
+        Ec2ContainerManager manager = isolatedManager(true);
+        guestHolds("*filter\n-A INPUT -i eth1 -j DROP\nCOMMIT\n");
+        when(firewall.runInNamespace(any(), anyString(), anyInt()))
+                .thenReturn(new ContainerExec.Result(1, "", "the lock is held", false));
+        when(firewall.attachedDevice("eni-0primary", "eni-0customer")).thenReturn(Optional.of("eth2"));
+        InstanceNetworkInterface attached = customer();
+
+        assertEquals(Optional.empty(), manager.unplugNetworkInterface(protectedInstance(attached), attached));
+
+        verify(firewall).runInNamespace("helper-1", GuestIptables.unload("eth2"), 60);
+    }
+
     @Test
     void afterARestartTheGuestsRulesAreLoadedAgainBeforeTheDeviceOpens() {
         Ec2ContainerManager manager = isolatedManager(true);
@@ -683,6 +698,19 @@ class Ec2HotAttachInterfaceTest {
         order.verify(firewall).settleDevices("eni-0primary", "eni-0customer");
     }
 
+    /** Catches: a device that stays in the instance for good, as its interface is free and nobody detaches it again. */
+    @Test
+    void aDeviceIsRemovedAlsoWhenTheRulesWithoutItCannotBeWritten() {
+        Ec2ContainerManager manager = isolatedManager(true);
+        InstanceNetworkInterface attached = customer();
+        doThrow(new IllegalStateException("refused")).when(firewall).detachDevice(any(), any());
+
+        manager.unplugNetworkInterface(protectedInstance(attached), attached);
+
+        verify(vpcNetworks).detachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any());
+        verify(firewall).settleDevices("eni-0primary", "eni-0customer");
+    }
+
     @Test
     void aDeviceThatCannotBeClosedIsNotAdded() {
         Ec2ContainerManager manager = isolatedManager(true);
@@ -712,8 +740,32 @@ class Ec2HotAttachInterfaceTest {
 
         doThrow(new IllegalStateException("busy")).when(vpcNetworks)
                 .detachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any());
-        manager.unplugNetworkInterface(instance, attached);
+        assertEquals(Optional.of("busy"), manager.unplugNetworkInterface(instance, attached));
         verify(firewall, times(2)).settleDevices("eni-0primary", "eni-0customer");
+    }
+
+    /** Catches: an attachment that stays although its device is gone, as the instance refuses its routes. */
+    @Test
+    void aRemovedDeviceIsGoneAlsoWhenTheInstanceStaysClosed() {
+        Ec2ContainerManager manager = isolatedManager(true);
+        InstanceNetworkInterface attached = customer();
+        doThrow(new IllegalStateException("refused")).when(firewall).detachDevice(any(), any());
+        doThrow(new IllegalStateException("refused")).when(firewall).settleDevices(any(), any());
+
+        assertEquals(Optional.empty(), manager.unplugNetworkInterface(protectedInstance(attached), attached));
+
+        verify(vpcNetworks).detachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any());
+    }
+
+    /** Catches: an attachment that never ends, as the container that had its device is gone. */
+    @Test
+    void aDeviceThatWentWithItsContainerIsNoLongerThere() {
+        Ec2ContainerManager manager = isolatedManager(true);
+        InstanceNetworkInterface attached = customer();
+        doThrow(new NotFoundException("No such container")).when(vpcNetworks)
+                .detachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any());
+
+        assertEquals(Optional.empty(), manager.unplugNetworkInterface(protectedInstance(attached), attached));
     }
 
     @Test

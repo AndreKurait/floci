@@ -157,13 +157,11 @@ import java.util.regex.Pattern;
 final class PassedRoles {
 
     private static final Logger LOG = Logger.getLogger(PassedRoles.class);
-    /** Reads every body the handlers' mapper reads. */
-    private static final ObjectMapper MAPPER = JacksonConfig.largePayloadMapperBuilder().build();
     /**
      * Reads a whole text as one JSON value, refusing what follows it, so YAML opening with a quoted key ({@code
      * "assumeRole": ...}) is not taken for the JSON string that key is.
      */
-    private static final ObjectReader WHOLE_JSON = MAPPER.readerFor(JsonNode.class)
+    private static final ObjectReader WHOLE_JSON = JacksonConfig.LARGE_PAYLOAD_MAPPER.readerFor(JsonNode.class)
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     /** The body a request sends, kept by {@link #sentJsonBody}. */
     private static final String SENT_JSON_BODY = "floci.sentJsonBody";
@@ -1191,7 +1189,7 @@ final class PassedRoles {
             return null;
         }
         try {
-            return MAPPER.readTree(member);
+            return JacksonConfig.LARGE_PAYLOAD_MAPPER.readTree(member);
         } catch (JacksonException e) {
             // A document that is not JSON has no member to name a role in.
             LOG.debugv(e, "Embedded document is not JSON, so it passes no role");
@@ -1364,7 +1362,7 @@ final class PassedRoles {
         if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
             return null;
         }
-        JsonNode node = RequestBodyReader.document(ctx, IamConditionContextResolver.bufferEntity(ctx), MAPPER);
+        JsonNode node = RequestBodyReader.document(ctx, IamConditionContextResolver.bufferEntity(ctx));
         if (node != null) {
             ctx.setProperty(IamConditionContextResolver.BUFFERED_JSON_BODY, node);
         }
@@ -1383,7 +1381,7 @@ final class PassedRoles {
         if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
             return null;
         }
-        JsonNode node = RequestBodyReader.requiredDocument(ctx, IamConditionContextResolver.sentEntity(ctx), MAPPER);
+        JsonNode node = RequestBodyReader.requiredDocument(ctx, IamConditionContextResolver.sentEntity(ctx));
         if (node != null) {
             ctx.setProperty(SENT_JSON_BODY, node);
         }

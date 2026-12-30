@@ -446,6 +446,13 @@ keeps its failed resources. Both properties are create-only on the resource, as 
 `CodeSha256` are, so a change to one of them replaces the version when the function has changed since
 it was published, and fails the update when it has not.
 
+### Invocation and log type
+
+`Invoke` and `InvokeWithResponseStream` refuse an `X-Amz-Invocation-Type` other than `Event`, `RequestResponse`
+or `DryRun`, and an `X-Amz-Log-Type` other than `None` or `Tail`, with `ValidationException`. The values are
+case-sensitive. `Invoke` checks them before the size of the payload, together with the `Qualifier`, and lists
+every one that breaks its rule in one answer.
+
 ### Invoke payload
 
 `Invoke` and `InvokeWithResponseStream` refuse a payload that is not JSON with
@@ -1013,6 +1020,12 @@ agent does with the function's credentials:
 
 Under enforcement, attaching an AWS-managed layer is decided as `lambda:GetLayerVersion` on its layer version, which
 the layer grants to any principal, as a public layer's policy does.
+
+`CreateAlias` and `UpdateAlias` join two versions with `AdditionalVersionWeights` only where
+[AWS does](https://docs.aws.amazon.com/lambda/latest/dg/configuring-alias-routing.html): both are published and
+have the same execution role and the same dead-letter queue, or none. Any other pair is refused with
+`InvalidParameterValueException`, and a version that does not exist with `ResourceNotFoundException`. An alias that
+already joins such a pair keeps it until its versions or weights change.
 
 Lambda [never reuses a version number](https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html),
 and neither does Floci. A function deleted and created again under the same name goes on with the
@@ -2084,6 +2097,18 @@ subnets or only security groups fail with `InvalidParameterValueException`. A re
 update preserves the function's configuration and revision. Empty subnet and security
 group lists detach the function, and the response then omits `VpcConfig`. Published
 versions retain their network configuration when `$LATEST` changes.
+
+With [IAM enforcement](iam.md) on, the function's execution role must be allowed
+`ec2:CreateNetworkInterface` for an interface in each of the subnets with the security groups, since
+Lambda [connects a function with the role's permissions](https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html);
+the managed policy `AWSLambdaVPCAccessExecutionRole` allows it. The role is asked by `CreateFunction` with a
+`VpcConfig`, and by `UpdateFunctionConfiguration` when the subnets, the security groups or the role of a
+function in a VPC change. Without the permission the request fails with `InvalidParameterValueException`,
+"The provided execution role does not have permissions to call CreateNetworkInterface on EC2", as AWS's
+[evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/tree/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral)
+records, and changes nothing. A connected function keeps running and can be updated otherwise whatever its
+role may do later, and a stack whose update failed puts the former VPC back without asking. Floci does not
+ask the role for the other permissions that page lists.
 
 As on AWS, where a function's network interfaces sit in the subnets its `VpcConfig` names,
 EC2's `DeleteSubnet` and `DeleteVpc` fail with `DependencyViolation` while a function, or a

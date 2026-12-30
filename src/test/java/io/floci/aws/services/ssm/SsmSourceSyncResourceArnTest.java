@@ -27,7 +27,7 @@ class SsmSourceSyncResourceArnTest {
     void matchedOperationsUseSyncNameAndBufferTheWholeBodyRegardlessOfDecoyMembers(String partition, String region)
             throws Exception {
         ObjectMapper mapper = new ObjectMapper();
-        ResourceArnBuilder builder = new ResourceArnBuilder(mapper);
+        ResourceArnBuilder builder = new ResourceArnBuilder();
         String text = "{\"SyncName\":\" named source \",\"SyncType\":\"SyncFromSource\","
                 + "\"Name\":\"decoy-parameter\",\"ResourceArn\":\"arn:aws:ssm:us-east-1:111111111111:parameter/decoy\","
                 + "\"Action\":\"GetParameter\"}";

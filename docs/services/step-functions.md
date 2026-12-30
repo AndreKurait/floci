@@ -86,7 +86,7 @@ KMS decryption enforcement are not implemented by this action. Existing Express
 recreation and atomic deletion against concurrent machine mutation are not
 addressed by these reader checks.
 
-`ListExecutions` honors `statusFilter` when listing a state machine's executions. A state machine that does not exist is refused with `StateMachineDoesNotExist`, and a value that is not a state machine ARN with `InvalidArn`, rather than answered with an empty list.
+`ListExecutions` honors `statusFilter` when listing a state machine's executions. A state machine that does not exist is refused with `StateMachineDoesNotExist`, and a value that is not a state machine ARN with `InvalidArn`, rather than answered with an empty list. An Express state machine, or a version or alias of one, is refused with `StateMachineTypeNotSupported`; a request that names a `mapRunArn` instead is not.
 Omitting the filter returns all statuses. Invalid filter values or types return
 `ValidationException`. With a `mapRunArn`, it lists the child executions of that Distributed Map run, Standard and
 Express (see [Distributed Map child executions](#distributed-map-child-executions)). `PENDING_REDRIVE` filtering is not

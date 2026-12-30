@@ -357,7 +357,8 @@ class LambdaVpcIdsIamIntegrationTest {
 
     /** Creates a function, with a VpcConfig only when it names subnets; registers its deletion. */
     private String create(LambdaClient client, String name, String subnet, String group) {
-        String role = EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
+        String role = subnet == null ? EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT)
+                : EnforcementFixtures.createVpcLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
         client.createFunction(r -> {
             r.functionName(name).runtime("nodejs22.x").handler("index.handler").role(role)
                     .code(code -> code.zipFile(SdkBytes.fromByteArray(LambdaCodeFixtures.nodeJsZip(

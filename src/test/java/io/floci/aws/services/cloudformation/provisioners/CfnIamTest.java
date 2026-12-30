@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.invocation.Invocation;
 
 import java.io.IOException;
@@ -187,7 +188,7 @@ class CfnIamTest {
         when(iam.renderAssumeRolePolicy(DOCUMENT)).thenReturn(DOCUMENT);
 
         assertSame(role, checked.updateRole("app", "app role", 3600));
-        checked.updateAssumeRolePolicy("app", DOCUMENT);
+        checked.updateAssumeRolePolicy("app", DOCUMENT, false);
         checked.restoreAssumeRolePolicy("app", DOCUMENT);
         checked.tagRole("app", Map.of("team", "a"));
         checked.untagRole("app", List.of("gone"));
@@ -235,14 +236,17 @@ class CfnIamTest {
         verifyNoInteractions(iam);
     }
 
-    @Test
-    void anOwnedNameIsAnsweredWithoutTheCreatePermissionOnlyWhileItIsThere() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anOwnedNameIsAnsweredWithoutTheCreatePermissionOnlyWhileItIsThere(boolean enforced) {
+        when(access.enforces()).thenReturn(enforced);
         when(iam.getRole("app")).thenReturn(role);
 
         AwsException taken = assertThrows(AwsException.class,
                 () -> checked.createRole(true, "app", "/", DOCUMENT, null, 3600, null, Map.of(), null));
         assertEquals("EntityAlreadyExists", taken.getErrorCode());
         verify(access, never()).requireIam(anyString(), anyMap());
+        verify(iam, never()).createRole(any(), any(), any(), any(), anyInt(), any(), any(), any());
 
         when(iam.getRole("app")).thenThrow(new AwsException("NoSuchEntity", "gone", 404));
         checked.createRole(true, "app", "/", DOCUMENT, null, 3600, null, Map.of(), null);
@@ -324,6 +328,25 @@ class CfnIamTest {
         verify(access, never()).requireIam(anyString(), anyMap());
     }
 
+    /** One the stack goes back to is written as a former one, and one the role has already is not written at all. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aTrustPolicyIsWrittenWhereItIsAnotherOne(boolean enforced) {
+        when(access.enforces()).thenReturn(enforced);
+        role.setAssumeRolePolicyDocument(DOCUMENT);
+        when(iam.getRole("app")).thenReturn(role);
+        when(iam.renderAssumeRolePolicy(DOCUMENT)).thenReturn(DOCUMENT);
+
+        assertEquals(DOCUMENT, checked.updateAssumeRolePolicy("app", DOCUMENT, false));
+        verify(access, never()).requireIam(anyString(), anyMap());
+        checked.updateAssumeRolePolicy("app", "{}", false);
+        verify(iam).updateAssumeRolePolicy("app", "{}");
+        checked.updateAssumeRolePolicy("app", "[]", true);
+        verify(iam).updateFormerAssumeRolePolicy("app", "[]");
+        verify(access).requireIam("iam:UpdateAssumeRolePolicy", Map.of("RoleName", "app", "PolicyDocument", "[]"));
+        verify(iam, never()).updateAssumeRolePolicy("app", DOCUMENT);
+    }
+
     @Test
     void withEnforcementOffEveryWriteGoesToIamAsItIs() {
         when(access.enforces()).thenReturn(false);
@@ -331,7 +354,7 @@ class CfnIamTest {
 
         checked.putRolePolicy("app", "inline", DOCUMENT);
         checked.tagRole("app", Map.of());
-        checked.createRole(true, "app", "/", DOCUMENT, null, 3600, null, Map.of(), null);
+        checked.createRole(false, "app", "/", DOCUMENT, null, 3600, null, Map.of(), null);
 
         verify(iam).putRolePolicy("app", "inline", DOCUMENT);
         verify(iam).tagRole("app", Map.of());

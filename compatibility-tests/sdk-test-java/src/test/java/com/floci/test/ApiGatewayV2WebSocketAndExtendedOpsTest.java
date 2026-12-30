@@ -34,6 +34,8 @@ class ApiGatewayV2WebSocketAndExtendedOpsTest {
     private static String wsRouteId;
     private static String integrationId;
     private static String authorizerId;
+    private static final String AUTHORIZER_URI = TestFixtures.arn("apigateway", "lambda", "path/2015-03-31/functions/"
+            + TestFixtures.arn("lambda", "000000000000", "function:ws-authorizer") + "/invocations");
     private static String deploymentId;
     private static String routeResponseId;
     private static String integrationResponseId;
@@ -210,21 +212,32 @@ class ApiGatewayV2WebSocketAndExtendedOpsTest {
     // ──────────────────────────── Authorizers + Update ────────────────────────────
 
     @Test @Order(40)
-    @DisplayName("CreateAuthorizer (JWT) with string identitySource")
+    @DisplayName("CreateAuthorizer (REQUEST) with string identitySource; a WebSocket API takes no JWT authorizer")
     void createAuthorizer() {
         requireWsApi();
-        CreateAuthorizerResponse res = gw.createAuthorizer(CreateAuthorizerRequest.builder()
+        assertThatThrownBy(() -> gw.createAuthorizer(CreateAuthorizerRequest.builder()
                 .apiId(wsApiId)
                 .name("jwt-ext-auth")
                 .authorizerType(AuthorizerType.JWT)
                 .identitySource("$request.header.Authorization")
                 .jwtConfiguration(j -> j.issuer("https://issuer.example.com").audience("aud-1"))
+                .build()))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Only REQUEST authorizer type is supported on WEBSOCKET protocol Apis.");
+
+        CreateAuthorizerResponse res = gw.createAuthorizer(CreateAuthorizerRequest.builder()
+                .apiId(wsApiId)
+                .name("request-ext-auth")
+                .authorizerType(AuthorizerType.REQUEST)
+                .authorizerUri(AUTHORIZER_URI)
+                .identitySource("route.request.header.Auth")
                 .build());
         authorizerId = res.authorizerId();
 
         assertThat(authorizerId).isNotBlank();
-        assertThat(res.authorizerType()).isEqualTo(AuthorizerType.JWT);
-        assertThat(res.identitySource()).containsExactly("$request.header.Authorization");
+        assertThat(res.authorizerType()).isEqualTo(AuthorizerType.REQUEST);
+        assertThat(res.authorizerUri()).isEqualTo(AUTHORIZER_URI);
+        assertThat(res.identitySource()).containsExactly("route.request.header.Auth");
     }
 
     @Test @Order(41)
@@ -234,12 +247,13 @@ class ApiGatewayV2WebSocketAndExtendedOpsTest {
         UpdateAuthorizerResponse res = gw.updateAuthorizer(UpdateAuthorizerRequest.builder()
                 .apiId(wsApiId)
                 .authorizerId(authorizerId)
-                .name("jwt-updated")
+                .name("request-updated")
                 .build());
 
-        assertThat(res.name()).isEqualTo("jwt-updated");
-        assertThat(res.authorizerType()).isEqualTo(AuthorizerType.JWT);
-        assertThat(res.identitySource()).containsExactly("$request.header.Authorization");
+        assertThat(res.name()).isEqualTo("request-updated");
+        assertThat(res.authorizerType()).isEqualTo(AuthorizerType.REQUEST);
+        assertThat(res.authorizerUri()).isEqualTo(AUTHORIZER_URI);
+        assertThat(res.identitySource()).containsExactly("route.request.header.Auth");
     }
 
     // ──────────────────────────── Stages & Deployments + Update ────────────────────────────

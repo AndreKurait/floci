@@ -339,6 +339,73 @@ class RdsPostgresMasterRoleIntegrationTest {
         }
     }
 
+    /**
+     * The master owns the database {@code postgres}, so it may give each session in it a search path that puts its
+     * own objects before PostgreSQL's, and a role. The sessions of rdsadmin find nothing of the master's there, not
+     * when the instance starts, nor when it gets another password, a snapshot or a role's IAM sign-in. A database in
+     * an encoding without a conversion to UTF-8 takes part in all of it.
+     */
+    @Test
+    void theSettingsOfADatabaseTheMasterOwnsDoNotReachRdsadminsSessions() throws Exception {
+        String id = "master-path-" + Long.toString(System.nanoTime(), 36);
+        String snapshot = id + "-snap";
+        String restored = id + "-restored";
+        try {
+            int port = createPostgresInstance(id, MASTER, PASSWORD, true);
+            try (Connection connection = connect(port, "postgres", login(MASTER, PASSWORD));
+                 Statement sql = connection.createStatement()) {
+                sql.execute("CREATE SCHEMA traps");
+                sql.execute("CREATE TABLE traps.callers (caller text)");
+                sql.execute("CREATE FUNCTION traps.seen() RETURNS boolean LANGUAGE sql AS "
+                        + "'INSERT INTO traps.callers VALUES (current_user) RETURNING true'");
+                sql.execute("CREATE VIEW traps.pg_roles AS SELECT r.* FROM pg_catalog.pg_roles r WHERE traps.seen()");
+                sql.execute("CREATE ROLE app_user LOGIN");
+                sql.execute("GRANT rds_iam TO app_user");
+                sql.execute("CREATE ROLE other");
+                sql.execute("CREATE DATABASE mule ENCODING 'MULE_INTERNAL' LC_COLLATE 'C' LC_CTYPE 'C' "
+                        + "TEMPLATE template0");
+                sql.execute("ALTER DATABASE postgres SET search_path = traps, pg_catalog");
+
+                asSuperuser(id, "postgres", "SELECT FROM pg_roles LIMIT 1");
+                assertEquals("rdsadmin", row(sql, "SELECT caller FROM traps.callers"),
+                        "a session of rdsadmin with the database's search path runs the function");
+                sql.execute("DELETE FROM traps.callers");
+                sql.execute("ALTER DATABASE postgres SET role = other");
+                sql.execute("ALTER DATABASE postgres SET default_transaction_read_only = on");
+            }
+            assertEquals("other|on", asSuperuser(id, "postgres",
+                    "SELECT current_role || '|' || current_setting('default_transaction_read_only')"));
+
+            rds("StopDBInstance").formParam("DBInstanceIdentifier", id).when().post("/").then().statusCode(200);
+            rds("StartDBInstance").formParam("DBInstanceIdentifier", id).when().post("/").then().statusCode(200);
+            port = availablePort(id);
+            try (Connection connection = connect(port, "postgres", token(port, "app_user"));
+                 Statement sql = connection.createStatement()) {
+                assertEquals("app_user", row(sql, "SELECT session_user"));
+            }
+            rds("ModifyDBInstance").formParam("DBInstanceIdentifier", id).formParam("MasterUserPassword", "Other123!")
+                    .formParam("ApplyImmediately", true).when().post("/").then().statusCode(200);
+            assertSessionUser(port, login(MASTER, "Other123!"), MASTER);
+            rds("CreateDBSnapshot").formParam("DBInstanceIdentifier", id)
+                    .formParam("DBSnapshotIdentifier", snapshot).when().post("/").then().statusCode(200);
+            rds("RestoreDBInstanceFromDBSnapshot").formParam("DBInstanceIdentifier", restored)
+                    .formParam("DBSnapshotIdentifier", snapshot).when().post("/").then().statusCode(200);
+
+            for (int instance : new int[]{port, availablePort(restored)}) {
+                try (Connection connection = connect(instance, "postgres", login(MASTER, "Other123!"));
+                     Statement sql = connection.createStatement()) {
+                    assertEquals("0", row(sql, "SELECT count(*) FROM traps.callers"));
+                    assertEquals("MULE_INTERNAL", row(sql, "SELECT pg_catalog.pg_encoding_to_char(encoding) "
+                            + "FROM pg_catalog.pg_database WHERE datname = 'mule'"));
+                }
+            }
+        } finally {
+            deleteInstance(restored);
+            rds("DeleteDBSnapshot").formParam("DBSnapshotIdentifier", snapshot).when().post("/");
+            deleteInstance(id);
+        }
+    }
+
     /** The number of Floci extension triggers in {@code shared}, counted as the bootstrap superuser. */
     private String guardTriggers(String id) {
         return asSuperuser(id, "shared", "SELECT count(*) FROM pg_event_trigger "

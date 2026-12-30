@@ -69,7 +69,7 @@ public class ForwardedEncryptionContextFilter implements ContainerRequestFilter,
         try {
             if (contexts.reads(operation)) {
                 request.setGivenEncryptionContext(contexts.read(operation, RequestBodyReader.document(ctx,
-                        RequestBodyReader.buffer(ctx), JacksonConfig.jsonMapper())));
+                        RequestBodyReader.buffer(ctx))));
             } else if (contexts.deletes(operation)) {
                 ctx.setProperty(DELETED, arns.buildResources(operation.substring(0, operation.indexOf(':')), operation,
                         ctx, regions.getRegion(), regions.getAccountId(), regions.getPartition()));

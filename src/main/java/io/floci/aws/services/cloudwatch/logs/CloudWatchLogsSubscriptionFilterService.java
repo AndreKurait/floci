@@ -10,6 +10,7 @@ import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -45,24 +46,27 @@ public class CloudWatchLogsSubscriptionFilterService {
         }
     }
 
-    /** A create-only write cannot acquire ownership of an existing native filter. */
-    public void createSubscriptionFilter(SubscriptionFilter definition, String region,
+    /**
+     * A create-only write cannot acquire ownership of an existing native filter. A {@code former} definition is one
+     * that a stack goes back to.
+     */
+    public void createSubscriptionFilter(SubscriptionFilter definition, String region, boolean former,
                                          Consumer<MutationResult> outcome) {
-        put(definition, region, true, false, outcome);
+        put(definition, region, true, former, false, outcome);
     }
 
-    public void updateSubscriptionFilter(SubscriptionFilter definition, String region,
+    public void updateSubscriptionFilter(SubscriptionFilter definition, String region, boolean former,
                                          Consumer<MutationResult> outcome) {
-        put(definition, region, false, false, outcome);
+        put(definition, region, false, former, false, outcome);
     }
 
     /** Restores every stored member, including the original creation time. */
     public void restoreSubscriptionFilter(SubscriptionFilter definition, String region, boolean createOnly,
                                           Consumer<MutationResult> outcome) {
-        put(definition, region, createOnly, true, outcome);
+        put(definition, region, createOnly, true, true, outcome);
     }
 
-    private void put(SubscriptionFilter definition, String region, boolean createOnly,
+    private void put(SubscriptionFilter definition, String region, boolean createOnly, boolean former,
                      boolean restore, Consumer<MutationResult> outcome) {
         synchronized (monitor) {
             SubscriptionFilter before = null;
@@ -89,15 +93,19 @@ public class CloudWatchLogsSubscriptionFilterService {
                 }
                 FilterPattern pattern = CloudWatchLogsService.requireFilterPattern(definition.getFilterPattern());
                 validateDestination(definition.getDestinationArn(), region);
-                admission.validate(definition.getDestinationArn(), group, region,
-                        logs.regionResolver().getAccountId());
+                String account = logs.regionResolver().getAccountId();
+                if (former || before != null && sameSettings(before, definition)) {
+                    admission.validateFormer(definition.getDestinationArn(), group, region, account);
+                } else {
+                    admission.validate(definition.getDestinationArn(), group, region, account);
+                }
                 String distribution = definition.getDistribution();
                 if (distribution != null && !Set.of("Random", "ByLogStream").contains(distribution)) {
                     throw invalid("distribution must be Random or ByLogStream.");
                 }
                 logs.validateFilterRegexQuota(group, name, pattern, false, region);
                 after = copy(definition);
-                after.setDistribution(distribution == null ? "ByLogStream" : distribution);
+                after.setDistribution(distributionOf(definition));
                 if (!restore) {
                     after.setCreationTime(before == null ? logs.currentTimeMillis() : before.getCreationTime());
                 }
@@ -185,6 +193,18 @@ public class CloudWatchLogsSubscriptionFilterService {
 
     private static String key(String group, String name, String region) {
         return CloudWatchLogsService.subscriptionFilterKeyPrefix(region, group) + name;
+    }
+
+    private static boolean sameSettings(SubscriptionFilter before, SubscriptionFilter definition) {
+        return Objects.equals(before.getDestinationArn(), definition.getDestinationArn())
+                && Objects.equals(before.getFilterPattern(), definition.getFilterPattern())
+                && Objects.equals(before.getRoleArn(), definition.getRoleArn())
+                && Objects.equals(distributionOf(before), distributionOf(definition))
+                && Objects.equals(before.getApplyOnTransformedLogs(), definition.getApplyOnTransformedLogs());
+    }
+
+    private static String distributionOf(SubscriptionFilter filter) {
+        return filter.getDistribution() == null ? "ByLogStream" : filter.getDistribution();
     }
 
     private static SubscriptionFilter copy(SubscriptionFilter original) {

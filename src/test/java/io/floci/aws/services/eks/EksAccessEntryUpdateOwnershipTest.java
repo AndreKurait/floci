@@ -2,7 +2,6 @@ package io.floci.aws.services.eks;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
@@ -140,7 +139,7 @@ class EksAccessEntryUpdateOwnershipTest {
         @SuppressWarnings("unchecked")
         Instance<EksService> instance = mock(Instance.class);
         when(instance.get()).thenReturn(owner);
-        ResourceArnBuilder builder = new ResourceArnBuilder(JacksonConfig.jsonMapper(), instance, null, null, null);
+        ResourceArnBuilder builder = new ResourceArnBuilder(instance, null, null, null);
         ContainerRequestContext context = mock(ContainerRequestContext.class);
         UriInfo uriInfo = mock(UriInfo.class);
         String path = "/clusters/" + entry.clusterName() + "/access-entries/" + entry.principalArn();

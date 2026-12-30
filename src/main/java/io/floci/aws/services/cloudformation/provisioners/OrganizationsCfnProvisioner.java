@@ -74,6 +74,11 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, Set<String>> listAttributes() {
+        return Map.of(ACCOUNT, Set.of("Paths"));
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         switch (r.getResourceType()) {
             case ORGANIZATION -> provisionOrganization(r, props, ctx);
@@ -277,9 +282,8 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put("JoinedTimestamp", account.getJoinedTimestamp().toString());
         }
         // Paths is a list in the schema, but an account has exactly one parent and so exactly one
-        // path. Attributes are string-valued, and the engine's Fn::Select splits a comma-delimited
-        // scalar back into a list, so a one-element list round-trips as itself. Read this after the
-        // move above: the path has to name the parent the account actually ended up in.
+        // path. Read this after the move above: the path has to name the parent the account actually
+        // ended up in.
         String accountId = account.getId();
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r), () -> r.getAttributes().put("Paths",
                 organizationsService.organizationPath(ctx.accountId(), accountId)));

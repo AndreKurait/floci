@@ -59,7 +59,8 @@ class CognitoIdentityCredentialsIamIntegrationTest {
     void mixedTrustRoutesOtherOidcTokensThroughSignatureAndTrustVerification() {
         String issuer = oidc.newIssuerUrl("us-east-1");
         String provider = issuer.substring("https://".length());
-        Role role = account.role(IamTestPolicies.both(federated(IamTestPolicies.trust(PRINCIPAL, ASSUME)),
+        String pools = "{\"StringLike\":{\"" + PRINCIPAL + ":aud\":\"us-east-1:*\"}}";
+        Role role = account.role(IamTestPolicies.both(federated(IamTestPolicies.trustIf(pools, PRINCIPAL, ASSUME)),
                 federated(IamTestPolicies.trustIf(
                         IamTestPolicies.equal(provider + ":sub", "system:serviceaccount:default:app"),
                         "arn:aws:iam::" + account.id() + ":oidc-provider/" + provider, ASSUME))),

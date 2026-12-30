@@ -30,6 +30,7 @@ import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.S3ObjectUpdatedEvent;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.LockWaits;
@@ -2931,7 +2932,7 @@ class LambdaServiceTest {
                 new LambdaTargetResolver(functionStore, aliasStore), s3, null, null, null, null,
                 storageFactory, null, null, null, null, JacksonConfig.jsonMapper(), null, null, null, null, null,
                 new LambdaPackageAccess(mock(IamEnforcementFilter.class), null, null, s3, regions), null, null,
-                null);
+                null, null);
     }
 
     /** What S3 in memory mode returns: the body is already in the heap. */
@@ -4205,8 +4206,30 @@ class LambdaServiceTest {
 
     private LambdaAlias aliasWithDescription(String functionName, String description) {
         service.createFunction(REGION, baseRequest(functionName));
-        service.publishVersion(REGION, functionName, null);
+        for (String version : List.of("1", "2", "3")) {
+            assertEquals(version, service.publishVersion(REGION, functionName, "cut " + version).getVersion());
+        }
         return service.createAlias(REGION, functionName, "live", "1", description, Map.of("2", 0.1));
+    }
+
+    /** What a direct store write leaves behind: an alias whose versions no longer may be joined. */
+    @Test
+    void anAliasStoredWithVersionsOfTwoRolesStillTakesUpdatesThatLeaveThem() {
+        LambdaAlias stored = aliasWithDescription("alias-stored-pair-fn", "old");
+        service.updateFunctionConfiguration(REGION, "alias-stored-pair-fn",
+                Map.of("Role", "arn:aws:iam::000000000000:role/other-role"));
+        assertEquals("4", service.publishVersion(REGION, "alias-stored-pair-fn", null).getVersion());
+        stored.setRoutingConfig(Map.of("4", 0.1));
+
+        service.updateAlias(REGION, "alias-stored-pair-fn", "live", null, "new", null);
+        service.updateAlias(REGION, "alias-stored-pair-fn", "live", "1", "newer", Map.of("4", 0.1));
+
+        assertEquals("newer", service.getAlias(REGION, "alias-stored-pair-fn", "live").getDescription());
+        AwsRefusals.assertRefused("InvalidParameterValueException",
+                "Specified versions must be associated with the same execution role",
+                () -> service.updateAlias(REGION, "alias-stored-pair-fn", "live", null, null, Map.of("4", 0.2)));
+        service.updateAlias(REGION, "alias-stored-pair-fn", "live", "4", null, Map.of());
+        assertEquals("4", service.getAlias(REGION, "alias-stored-pair-fn", "live").getFunctionVersion());
     }
 
     // --- replaceAliasDescription: service methods that do not exist on main ---

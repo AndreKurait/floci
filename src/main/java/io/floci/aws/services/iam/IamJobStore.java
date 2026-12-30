@@ -5,6 +5,7 @@ import io.floci.core.storage.StorageBackend;
 
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
@@ -29,7 +30,12 @@ final class IamJobStore<T> {
     }
 
     T get(String accountId, String id) {
-        return find(accountId, id).orElseThrow(() -> new AwsException("NoSuchEntity",
+        return get(accountId, id, job -> true);
+    }
+
+    /** The account's job of that id, if {@code readable} lets the caller have it; else it does not exist. */
+    T get(String accountId, String id, Predicate<T> readable) {
+        return find(accountId, id).filter(readable).orElseThrow(() -> new AwsException("NoSuchEntity",
                 "Job " + id + " does not exist.", 404));
     }
 

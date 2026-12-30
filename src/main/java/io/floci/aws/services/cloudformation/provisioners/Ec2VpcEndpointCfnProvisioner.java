@@ -54,6 +54,11 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, Set<String>> listAttributes() {
+        return Map.of("AWS::EC2::VPCEndpoint", Set.of("DnsEntries"));
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         ReplacementCleanup.endRollbackRetry(r);
         r.getAttributes().remove(SNAPSHOT_ATTR);

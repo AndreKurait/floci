@@ -172,7 +172,7 @@ class CognitoServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"cognito:groups", "cognito:roles", "cognito:preferred_role", "identities"})
+    @ValueSource(strings = {"cognito:groups", "cognito:roles", "cognito:preferred_role"})
     @SuppressWarnings("unchecked")
     void attributesOutsideThePoolSchemaAreRefusedOnEveryUserRequest(String name) {
         UserPool pool = createPoolAndUser();
@@ -195,6 +195,21 @@ class CognitoServiceTest {
         }
         assertEquals(1, userStore.keys().size());
         assertFalse(service.adminGetUser(pool.getId(), "alice").getAttributes().containsKey(name));
+    }
+
+    @Test
+    void aNewUserCannotBeGivenIdentities() {
+        UserPool pool = createPoolAndUser();
+        Map<String, String> attributes = Map.of("identities", "[]");
+        for (Runnable creation : List.<Runnable>of(
+                () -> service.adminCreateUser(pool.getId(), "invalid-admin", attributes, "TempPass1!"),
+                () -> service.adminCreateMigratedUser(pool.getId(), "migrated", "Pass1234!", attributes,
+                        "CONFIRMED", false))) {
+            AwsException error = assertThrows(AwsException.class, creation::run);
+            assertEquals("InvalidParameterException", error.getErrorCode());
+            assertTrue(error.getMessage().contains("identities: Attribute does not exist in the schema"));
+        }
+        assertEquals(1, userStore.keys().size());
     }
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -3063,8 +3078,8 @@ class CognitoServiceTest {
         service.adminCreateUser(pool.getId(), "alice", Map.of(), "TempPass1!");
         String sub = CognitoService.subjectOf(service.adminGetUser(pool.getId(), "alice"));
 
-        assertSubRefused(() -> service.adminCreateUser(pool.getId(), "bob", Map.of("sub", sub), "TempPass1!"));
-        assertSubRefused(() -> service.adminCreateMigratedUser(pool.getId(), "carol", "Passw0rd!",
+        assertRefused("sub", () -> service.adminCreateUser(pool.getId(), "bob", Map.of("sub", sub), "TempPass1!"));
+        assertRefused("sub", () -> service.adminCreateMigratedUser(pool.getId(), "carol", "Passw0rd!",
                 Map.of("sub", sub), null, false));
         assertEquals(1, service.listUsers(pool.getId(), null).size());
 
@@ -3101,39 +3116,44 @@ class CognitoServiceTest {
         assertEquals("Alice", migrated.getAttributes().get("name"));
     }
 
-    /** AWS fixes a user's sub: writes and deletes of it are refused by every path, and the sub stays as it was. */
-    @Test
-    void aWriteOrDeleteOfTheSubAttributeIsRefusedOnEveryPathAndKeepsTheSub() {
-        UserPool pool = service.createUserPool(Map.of("PoolName", "SubFixed"), "us-east-1");
+    /** A write or delete of an attribute only Cognito sets is refused by every path, and its value stays as it was. */
+    @ParameterizedTest
+    @ValueSource(strings = {"sub", "identities"})
+    void aWriteOrDeleteOfANonMutableAttributeIsRefusedOnEveryPathAndKeepsItsValue(String name) {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "NonMutable"), "us-east-1");
         UserPoolClient client = service.createUserPoolClient(pool.getId(), "c", false, false, List.of(), List.of());
         service.adminCreateUser(pool.getId(), "alice", Map.of(), "TempPass1!");
-        String sub = CognitoService.subjectOf(service.adminGetUser(pool.getId(), "alice"));
-        String token = service.generateSignedJwt(service.adminGetUser(pool.getId(), "alice"), pool, "access", client,
-                null);
+        service.adminLinkProviderForUser(pool.getId(), "alice", "Google", "google-sub-123");
+        CognitoUser alice = service.adminGetUser(pool.getId(), "alice");
+        String value = alice.getAttributes().get(name);
+        assertNotNull(value);
+        String token = service.generateSignedJwt(alice, pool, "access", client, null);
 
-        assertSubRefused(() -> service.adminUpdateUserAttributes(pool.getId(), "alice", Map.of("sub", "x"), Map.of()));
-        assertSubRefused(() -> service.adminDeleteUserAttributes(pool.getId(), "alice", List.of("sub")));
-        assertSubRefused(() -> service.updateUserAttributes(token, Map.of("sub", "x")));
-        assertSubRefused(() -> service.deleteUserAttributes(token, List.of("sub")));
-        assertSubRefused(() -> service.signUp(client.getClientId(), "carol", "Pass1234!", Map.of("sub", "x"),
+        assertRefused(name, () -> service.adminUpdateUserAttributes(pool.getId(), "alice", Map.of(name, "[]"),
+                Map.of()));
+        assertRefused(name, () -> service.adminDeleteUserAttributes(pool.getId(), "alice", List.of(name)));
+        assertRefused(name, () -> service.updateUserAttributes(token, Map.of(name, "[]")));
+        assertRefused(name, () -> service.deleteUserAttributes(token, List.of(name)));
+        assertRefused(name, () -> service.signUp(client.getClientId(), "carol", "Pass1234!", Map.of(name, "[]"),
                 Map.of(), Map.of()));
-        assertEquals(sub, CognitoService.subjectOf(service.adminGetUser(pool.getId(), "alice")));
+        assertEquals(value, service.adminGetUser(pool.getId(), "alice").getAttributes().get(name));
     }
 
-    private static void assertSubRefused(Runnable call) {
+    private static void assertRefused(String attribute, Runnable call) {
         AwsException refused = assertThrows(AwsException.class, call::run);
         assertEquals("InvalidParameterException", refused.getErrorCode());
-        assertEquals("Cannot modify the non-mutable attribute sub", refused.getMessage());
+        assertEquals("Cannot modify the non-mutable attribute " + attribute, refused.getMessage());
     }
 
-    /** A provider's mapping that names the sub does not change the user's sub; its other attributes are written. */
-    @Test
-    void aFederatedMappingCannotSetTheSub() {
+    /** A provider's mapping that names such an attribute does not change it; its other attributes are written. */
+    @ParameterizedTest
+    @ValueSource(strings = {"sub", "identities"})
+    void aFederatedMappingCannotSetANonMutableAttribute(String name) {
         CognitoUser user = new CognitoUser();
-        user.getAttributes().put("sub", "keep-me");
-        CognitoService.putFederatedAttributes(user, Map.of("sub", "other", "email", "dana@example.com"));
+        user.getAttributes().put(name, "keep-me");
+        CognitoService.putFederatedAttributes(user, Map.of(name, "other", "email", "dana@example.com"));
 
-        assertEquals("keep-me", user.getAttributes().get("sub"));
+        assertEquals("keep-me", user.getAttributes().get(name));
         assertEquals("dana@example.com", user.getAttributes().get("email"));
     }
 
@@ -6896,9 +6916,10 @@ class CognitoServiceTest {
         assertEquals("frank", service.adminGetUser(pool.getId(), "frank@example.com").getUsername());
     }
 
-    @Test
-    void newPasswordAnswerWithSubIsRefusedBeforeThePasswordIsSetAndTheSessionStillAnswers() {
-        UserPool pool = service.createUserPool(Map.of("PoolName", "SubNewPasswordPool"), "us-east-1");
+    @ParameterizedTest
+    @ValueSource(strings = {"sub", "identities"})
+    void newPasswordAnswerWithANonMutableAttributeIsRefusedBeforeThePasswordIsSet(String name) {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "NonMutableNewPassword"), "us-east-1");
         service.adminCreateUser(pool.getId(), "heidi", Map.of("email", "heidi@example.com"), "TempPass1!");
         UserPoolClient client = openClient(service, pool.getId(), "sub-answer-client", false);
         Map<String, Object> challenge = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
@@ -6907,15 +6928,15 @@ class CognitoServiceTest {
         Map<String, String> responses = new HashMap<>();
         responses.put("USERNAME", "heidi");
         responses.put("NEW_PASSWORD", "Permanent99!");
-        responses.put("userAttributes.sub", "someone-else");
+        responses.put("userAttributes." + name, "someone-else");
 
         AwsException error = assertThrows(AwsException.class, () -> service.respondToAuthChallenge(
                 client.getClientId(), "NEW_PASSWORD_REQUIRED", session, responses));
 
-        assertEquals("Cannot modify the non-mutable attribute sub", error.getMessage());
+        assertEquals("Cannot modify the non-mutable attribute " + name, error.getMessage());
         assertEquals("FORCE_CHANGE_PASSWORD", service.adminGetUser(pool.getId(), "heidi").getUserStatus());
 
-        responses.remove("userAttributes.sub");
+        responses.remove("userAttributes." + name);
         Map<String, Object> tokens = service.respondToAuthChallenge(
                 client.getClientId(), "NEW_PASSWORD_REQUIRED", session, responses);
         assertNotNull(((Map<String, Object>) tokens.get("AuthenticationResult")).get("AccessToken"));

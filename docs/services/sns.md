@@ -296,6 +296,14 @@ Supported subscription protocols:
 - `http` / `https`: posts to an HTTP endpoint
 - `application`: fans out to a mobile push platform endpoint (see [Mobile push](#mobile-push-mock))
 
+`Subscribe` and `SetSubscriptionAttributes` refuse a `FilterPolicy` that is not JSON or that names an
+operator SNS does not have, with `InvalidParameter` and the reason and place AWS gives: an unknown match
+type or numeric operator, a `numeric` comparison with something else than a number, `cidr` or an unknown name
+inside `anything-but`, an `exists` that is not a boolean, a value that is neither an array nor an object, and
+an `$or` with a single clause. SNS's limits on the size of a policy and its rules for the values of the other
+operators are not checked. A policy that a subscription already has is not checked when it is sent again
+unchanged or when the rollback of a stack gives it back.
+
 For `FilterPolicyScope=MessageBody`, nested policy objects descend into JSON objects and arrays.
 An object inside an array matches when one array element satisfies the complete nested policy.
 As on AWS, a policy is matched on dot-joined paths, so a dot in a policy key names a nested path:

@@ -95,7 +95,8 @@ final class BatchContainerSettings {
             hostPaths.validate(device, "linuxParameters.devices[].hostPath", hostAccess());
         }
         EcsLinuxParameters.apply(builder, definition, memoryMb);
-        EcsUlimits.apply(builder, definition);
+        // Fargate's own open file limit is documented for the tasks of ECS alone.
+        EcsUlimits.apply(builder, definition, null);
         mountVolumes(builder, jobId, task, container);
     }
 

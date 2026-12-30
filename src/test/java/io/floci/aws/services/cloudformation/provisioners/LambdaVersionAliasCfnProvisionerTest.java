@@ -1125,8 +1125,13 @@ class LambdaVersionAliasCfnProvisionerTest {
 
         // What an earlier version took: a later update names it again, and a stack goes back to it either way.
         real.restoreAlias("us-east-1", "my-fn", "production", "9", null, null);
-        updateAlias(real, r, nowhere, nowhere.replace("0.1", "0.2"));
-        assertEquals(Map.of("2", 0.2), real.getAlias("us-east-1", "my-fn", "production").getRoutingConfig());
+        updateAlias(real, r, nowhere, nowhere.replace("\"FunctionVersion\":\"9\"",
+                "\"FunctionVersion\":\"9\",\"Description\":\"kept\""));
+        assertEquals("kept", real.getAlias("us-east-1", "my-fn", "production").getDescription());
+        // Its weights are new, so the versions they join are asked for.
+        AwsRefusals.assertRefused("ResourceNotFoundException", 404, missing,
+                () -> updateAlias(real, r, nowhere, nowhere.replace("0.1", "0.2")));
+        assertEquals(Map.of("2", 0.1), real.getAlias("us-east-1", "my-fn", "production").getRoutingConfig());
         updateAlias(real, r, nowhere, WITHOUT_DESCRIPTION);
         assertTrue(new LambdaVersionAliasCfnProvisioner(real, uncheckedFunctions(real), concurrency, deployments)
                 .rollbackUpdate(r, event -> {}));
