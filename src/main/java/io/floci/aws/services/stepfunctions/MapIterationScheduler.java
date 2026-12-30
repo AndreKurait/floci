@@ -16,10 +16,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.IntConsumer;
 import java.util.function.IntFunction;
+import java.util.function.LongSupplier;
 
 /** Runs Map iterations with a bounded in-flight window while preserving input order. */
 final class MapIterationScheduler {
@@ -55,13 +55,26 @@ final class MapIterationScheduler {
 
     /**
      * @param cutting called with the index of every iteration still in flight when another one
-     *                fails, in start order and before any of them is cancelled, so the caller can
-     *                read the state each is in while it is still running. Not called when the
-     *                deadline or {@code concurrency} ends the run.
+     *                fails, the deadline passes, {@code concurrency} ends the run or the caller is
+     *                interrupted, in start order and before any of them is cancelled, so the caller
+     *                can read the state each is in while it is still running, and keep what its
+     *                cancellation does out of the history.
      */
     static <T> List<T> execute(int itemCount, Concurrency concurrency,
                                IntFunction<Callable<T>> taskFactory, long deadlineNanos,
                                IntConsumer cutting)
+            throws Exception {
+        return execute(itemCount, concurrency, taskFactory, deadlineNanos, cutting, System::nanoTime,
+                BoundedWaits.BLOCKING);
+    }
+
+    /**
+     * @param nanoTime the clock {@code deadlineNanos} is a reading of
+     * @param waits    how the wait for the next finished iteration is bounded by that deadline
+     */
+    static <T> List<T> execute(int itemCount, Concurrency concurrency,
+                               IntFunction<Callable<T>> taskFactory, long deadlineNanos,
+                               IntConsumer cutting, LongSupplier nanoTime, BoundedWaits waits)
             throws Exception {
         if (itemCount < 0) {
             throw new IllegalArgumentException("itemCount must not be negative");
@@ -69,7 +82,7 @@ final class MapIterationScheduler {
         if (itemCount == 0) {
             return List.of();
         }
-        if (System.nanoTime() >= deadlineNanos) {
+        if (nanoTime.getAsLong() >= deadlineNanos) {
             throw new TimeoutException();
         }
 
@@ -91,10 +104,9 @@ final class MapIterationScheduler {
                     inFlight.put(submit(completions, taskFactory, nextIndex), nextIndex);
                     nextIndex++;
                 }
-                Future<IndexedResult<T>> future =
-                        completions.poll(deadlineNanos - System.nanoTime(), TimeUnit.NANOSECONDS);
+                Future<IndexedResult<T>> future = waits.poll(completed, deadlineNanos - nanoTime.getAsLong());
                 if (future == null) {
-                    cancel(inFlight.keySet());
+                    cut(inFlight, cutting);
                     throw new TimeoutException();
                 }
                 inFlight.remove(future);
@@ -106,8 +118,7 @@ final class MapIterationScheduler {
             }
             return results;
         } catch (ExecutionException e) {
-            inFlight.values().forEach(cutting::accept);
-            cancel(inFlight.keySet());
+            cut(inFlight, cutting);
             Throwable cause = e.getCause();
             if (cause instanceof Exception exception) {
                 throw exception;
@@ -116,8 +127,11 @@ final class MapIterationScheduler {
                 throw error;
             }
             throw new RuntimeException(cause);
+        } catch (RuntimeException e) {
+            cut(inFlight, cutting);
+            throw e;
         } catch (InterruptedException e) {
-            cancel(inFlight.keySet());
+            cut(inFlight, cutting);
             Thread.currentThread().interrupt();
             throw e;
         } finally {
@@ -130,6 +144,11 @@ final class MapIterationScheduler {
             CompletionService<IndexedResult<T>> completions,
             IntFunction<Callable<T>> taskFactory, int index) {
         return completions.submit(() -> new IndexedResult<>(index, taskFactory.apply(index).call()));
+    }
+
+    private static void cut(Map<? extends Future<?>, Integer> inFlight, IntConsumer cutting) {
+        inFlight.values().forEach(cutting::accept);
+        cancel(inFlight.keySet());
     }
 
     private static void cancel(Collection<? extends Future<?>> futures) {

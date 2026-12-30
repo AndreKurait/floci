@@ -1,8 +1,9 @@
 package io.floci.aws.services.stepfunctions.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.services.stepfunctions.StepFunctionsResourceType;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
@@ -30,7 +31,9 @@ public class MapRun {
     private int succeededExecutionCount;
     private int failedExecutionCount;
 
-    private long toleratedFailureCount;
+    private int toleratedFailureCount;
+    /** The tolerated failure count when an int, which is what an earlier Floci reads, does not hold it. */
+    private Long largeToleratedFailureCount;
     private double toleratedFailurePercentage;
 
     /** The run's MaxConcurrency, with an unbounded Map held as Integer.MAX_VALUE. */
@@ -39,18 +42,19 @@ public class MapRun {
     public String getMapRunArn() { return mapRunArn; }
     public void setMapRunArn(String mapRunArn) { this.mapRunArn = mapRunArn; }
 
-    /** Ends the run as {@code status}, now. */
-    public void end(String status) {
+    /** Ends the run as {@code status}. */
+    public void end(String status, double stopDate) {
         this.status = status;
-        this.stopDate = EpochSeconds.fromMillis(System.currentTimeMillis());
+        this.stopDate = stopDate;
     }
 
     /** The state machine the items run as: the Map's own, named after its state machine and its label. */
     public String stateMachineArn() {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(mapRunArn);
-        String labeledName = arn.resource().substring("mapRun:".length(), arn.resource().lastIndexOf(':'));
+        String labeledName = arn.resource().substring(StepFunctionsResourceType.MAP_RUN.prefix().length(),
+                arn.resource().lastIndexOf(':'));
         return new AwsArnUtils.Arn(arn.partition(), arn.service(), arn.region(), arn.accountId(),
-                "stateMachine:" + labeledName).toString();
+                StepFunctionsResourceType.STATE_MACHINE.prefix() + labeledName).toString();
     }
 
     public String getExecutionArn() { return executionArn; }
@@ -74,8 +78,21 @@ public class MapRun {
     public int getFailedCount() { return failedCount; }
     public void setFailedCount(int failedCount) { this.failedCount = failedCount; }
 
-    public long getToleratedFailureCount() { return toleratedFailureCount; }
-    public void setToleratedFailureCount(long count) { this.toleratedFailureCount = count; }
+    /** The number of failed items the run tolerates, which {@code UpdateMapRun} takes as a long. */
+    public long toleratedFailures() {
+        return largeToleratedFailureCount == null ? toleratedFailureCount : largeToleratedFailureCount;
+    }
+
+    public void tolerateFailures(long count) {
+        toleratedFailureCount = (int) Math.min(count, Integer.MAX_VALUE);
+        largeToleratedFailureCount = count > Integer.MAX_VALUE ? count : null;
+    }
+
+    public int getToleratedFailureCount() { return toleratedFailureCount; }
+    public void setToleratedFailureCount(int count) { this.toleratedFailureCount = count; }
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Long getLargeToleratedFailureCount() { return largeToleratedFailureCount; }
+    public void setLargeToleratedFailureCount(Long count) { this.largeToleratedFailureCount = count; }
     public double getToleratedFailurePercentage() { return toleratedFailurePercentage; }
     public void setToleratedFailurePercentage(double percentage) { this.toleratedFailurePercentage = percentage; }
 

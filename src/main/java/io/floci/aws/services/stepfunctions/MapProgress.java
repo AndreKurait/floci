@@ -97,7 +97,7 @@ final class MapProgress {
         // ASL spells an unbounded Map as MaxConcurrency 0, or by omitting it; DescribeMapRun reports that same run
         // as Integer.MAX_VALUE.
         run.setMaxConcurrency(maxConcurrency == 0 ? Integer.MAX_VALUE : maxConcurrency);
-        run.setToleratedFailureCount(tolerated.reportedCount());
+        run.tolerateFailures(tolerated.reportedCount());
         run.setToleratedFailurePercentage(tolerated.reportedPercentage());
     }
 }

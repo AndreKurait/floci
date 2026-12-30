@@ -1,5 +1,6 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.ssm.model.SsmDocument;
 import io.floci.aws.services.ssm.session.SsmSessionService;
@@ -21,12 +22,18 @@ public class SsmStoredResourceArns implements StoredResourceArns {
     private static final String DOCUMENT_TYPE = "DocumentType";
 
     private final SsmService ssm;
+    private final SsmPatchBaselineService patchBaselines;
     private final SsmSessionService sessions;
+    /** The sessions of agents on this service's own message channels, stored beside the message gateway's. */
+    private final io.floci.aws.services.ssm.SsmSessionService agentSessions;
 
     @Inject
-    public SsmStoredResourceArns(SsmService ssm, SsmSessionService sessions) {
+    public SsmStoredResourceArns(SsmService ssm, SsmPatchBaselineService patchBaselines, SsmSessionService sessions,
+                                 io.floci.aws.services.ssm.SsmSessionService agentSessions) {
         this.ssm = ssm;
+        this.patchBaselines = patchBaselines;
         this.sessions = sessions;
+        this.agentSessions = agentSessions;
     }
 
     @Override
@@ -39,9 +46,44 @@ public class SsmStoredResourceArns implements StoredResourceArns {
         return ssm.find(type, names, region);
     }
 
+    /**
+     * The association {@code Name} holds on {@code InstanceId}, which a request naming both and no
+     * {@code AssociationId} acts on (DeleteAssociation), as Systems Manager holds it; none for a pair it holds no
+     * association for, or for a request that leaves one of them out, which the handler refuses.
+     */
+    @Override
+    public Optional<String> findByMembers(String type, List<String> members, List<String> names, String region) {
+        int name = members.indexOf("Name");
+        int instance = members.indexOf("InstanceId");
+        if (!SsmResourceType.ASSOCIATION.stem().equals(type) || members.size() != 2 || names.size() != 2
+                || name < 0 || instance < 0) {
+            return findByMembers(type, names, region);
+        }
+        String associationName = names.get(name);
+        String instanceId = names.get(instance);
+        if (associationName == null || associationName.isEmpty() || instanceId == null || instanceId.isEmpty()) {
+            return Optional.empty();
+        }
+        return ssm.associationArnOf(associationName, instanceId, region);
+    }
+
+    @Override
+    public Optional<String> resolveNamedForOperation(String operation, String type, String name, String region) {
+        return ssm.resolveNamedForOperation(operation, type, name, region);
+    }
+
+    /** The document a session runs, or the patch baseline a request is answered with, when it names none. */
     @Override
     public Optional<String> findDefault(String type, String region) {
-        return ssm.findDefault(type, region);
+        return SsmResourceType.PATCH_BASELINE.stem().equals(type)
+                ? patchBaselines.defaultArn(SsmPatchBaselineService.DEFAULT_OPERATING_SYSTEM, region)
+                : ssm.findDefault(type, region);
+    }
+
+    /** The caller's default patch baseline for an {@code OperatingSystem}. */
+    @Override
+    public List<String> through(String member, String value, String region) {
+        return "OperatingSystem".equals(member) ? patchBaselines.defaultArn(value, region).stream().toList() : List.of();
     }
 
     @Override
@@ -52,8 +94,13 @@ public class SsmStoredResourceArns implements StoredResourceArns {
     /** The tags held on the resource {@code arn} names; a session's are those Session Manager applied to it. */
     @Override
     public Map<String, String> storedTags(String arn) {
-        Map<String, String> session = ssm.resourceArn(arn).map(sessions::storedTags).orElse(Map.of());
+        Map<String, String> session = ssm.resourceArn(arn).map(this::sessionTags).orElse(Map.of());
         return session.isEmpty() ? ssm.storedTags(arn) : session;
+    }
+
+    private Map<String, String> sessionTags(AwsArnUtils.Arn arn) {
+        Map<String, String> tags = sessions.storedTags(arn);
+        return tags.isEmpty() ? agentSessions.storedTags(arn) : tags;
     }
 
     /**

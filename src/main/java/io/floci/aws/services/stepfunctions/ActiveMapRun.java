@@ -14,10 +14,10 @@ record ActiveMapRun(String mapRunArn, String executionArn, double startDate, Map
         return describe(RUNNING);
     }
 
-    /** The record of the run once it has ended as {@code status}, now. */
-    MapRun ended(String status) {
+    /** The record of the run once it has ended as {@code status}. */
+    MapRun ended(String status, double stopDate) {
         MapRun run = describe(RUNNING);
-        run.end(status);
+        run.end(status, stopDate);
         return run;
     }
 
