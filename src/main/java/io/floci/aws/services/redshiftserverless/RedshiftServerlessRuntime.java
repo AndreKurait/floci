@@ -122,7 +122,7 @@ public class RedshiftServerlessRuntime {
                     handle.getHost(), handle.getPort(), endpoint.getAddress(),
                     masterUsername, masterPassword, dbName,
                     PasswordValidator.in(() -> workgroupVpcs.of(accountId, region, workgroupName),
-                            validator(accountId, backendId, admin)), List.of(), null, workgroupArn);
+                            validator(accountId, backendId, masterUsername, admin)), List.of(), null, workgroupArn);
             return new Backend(handle.getHost(), handle.getPort());
         } catch (RuntimeException e) {
             rollback(accountId, backendId);
@@ -469,20 +469,21 @@ public class RedshiftServerlessRuntime {
     /**
      * The namespace admin pair and any live {@code GetCredentials} credential run the backend leg as
      * the master role, a known broker user with a stale password is refused, and everyone else is
-     * passed through for PostgreSQL to judge. A namespace that no longer exists vouches for nothing:
+     * passed through for PostgreSQL to judge. The master role keeps its name when the admin gets another
+     * one, and takes the admin's password alone. A namespace that no longer exists vouches for nothing:
      * falling through to the broker would classify the admin name as unknown and let the wire proxy
      * open the backend as master.
      */
-    private PasswordValidator validator(String accountId, String backendId,
+    private PasswordValidator validator(String accountId, String backendId, String masterUsername,
                                         Supplier<Optional<AdminCredentials>> admin) {
         return (user, password) -> {
             Optional<AdminCredentials> current = admin.get();
             if (current.isEmpty()) {
                 return PasswordValidator.AuthResult.REJECT;
             }
-            if (user.equals(current.get().username())) {
+            if (user.equals(current.get().username()) || user.equals(masterUsername)) {
                 return password.equals(current.get().password())
-                        ? PasswordValidator.AuthResult.MASTER_EQUIVALENT
+                        ? PasswordValidator.AuthResult.MASTER
                         : PasswordValidator.AuthResult.REJECT;
             }
             return switch (credentialBroker.classify(accountId, backendId, user, password)) {

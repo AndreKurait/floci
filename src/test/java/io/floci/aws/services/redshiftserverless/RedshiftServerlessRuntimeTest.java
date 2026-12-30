@@ -565,11 +565,11 @@ class RedshiftServerlessRuntimeTest {
     }
 
     @Test
-    void theAdminPairIsMasterEquivalentAndAWrongAdminPasswordIsRejected() {
+    void theAdminPairIsTheMasterAndAWrongAdminPasswordIsRejected() {
         PasswordValidator validator = startAndCaptureValidator(
                 new RedshiftServerlessRuntime.AdminCredentials("root", "Secret123"));
 
-        assertEquals(PasswordValidator.AuthResult.MASTER_EQUIVALENT, validator.validate("root", "Secret123"));
+        assertEquals(PasswordValidator.AuthResult.MASTER, validator.validate("root", "Secret123"));
         assertEquals(PasswordValidator.AuthResult.REJECT, validator.validate("root", "wrong"));
     }
 

@@ -387,6 +387,7 @@ public class PostgresProtocolHandler {
                 closeQuietly(client);
                 return null;
             }
+            isMaster |= authResult == PasswordValidator.AuthResult.MASTER;
         }
 
         // Phase 4b: A client the proxy vouched for through a role handover runs as the role the

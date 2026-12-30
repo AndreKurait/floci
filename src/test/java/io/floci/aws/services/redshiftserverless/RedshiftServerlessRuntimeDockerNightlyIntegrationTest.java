@@ -449,21 +449,26 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
     }
 
     @Test
-    void secretLoginSurvivesAdminUsernameRenameAndLateManagementEnablement() {
+    void secretLoginSurvivesAdminUsernameRenameAndLateManagementEnablement() throws SQLException {
         String namespace = "rt-it-secret-ns";
         String workgroup = "rt-it-secret-wg";
         RestAssuredJsonUtils.awsAction("RedshiftServerless", "CreateNamespace", """
                 {"namespaceName":"%s","adminUsername":"initial_admin","adminUserPassword":"%s","dbName":"dev"}
                 """.formatted(namespace, ADMIN_PASSWORD)).then().statusCode(200);
-        RestAssuredJsonUtils.awsAction("RedshiftServerless", "CreateWorkgroup", """
+        int port = RestAssuredJsonUtils.awsAction("RedshiftServerless", "CreateWorkgroup", """
                 {"workgroupName":"%s","namespaceName":"%s"}
-                """.formatted(workgroup, namespace)).then().statusCode(200);
+                """.formatted(workgroup, namespace)).then().statusCode(200).extract().path("workgroup.endpoint.port");
 
         try {
             // Case 1: Rename username while unmanaged, then enable management.
             RestAssuredJsonUtils.awsAction("RedshiftServerless", "UpdateNamespace", """
                     {"namespaceName":"%s","adminUsername":"pre_managed_admin"}
                     """.formatted(namespace)).then().statusCode(200);
+            try (Connection connection = connect(port, "pre_managed_admin", ADMIN_PASSWORD)) {
+                assertTrue(connection.isValid(5));
+            }
+            assertThrows(SQLException.class,
+                    () -> JdbcConnections.open(jdbcUrl(port), "initial_admin", "wrong-password"));
             String secretArn = RestAssuredJsonUtils.awsAction("RedshiftServerless", "UpdateNamespace", """
                     {"namespaceName":"%s","manageAdminPassword":true}
                     """.formatted(namespace)).then().statusCode(200)
