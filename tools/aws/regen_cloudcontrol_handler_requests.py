@@ -28,6 +28,7 @@ inside a structure or from a member no property is named as is not given, since 
       "client": "<the SDK client the handler relays a refusal of, where it relays one>",
       "account": {"client": "<the SDK client of the account it gives of a withheld call>", "status": <its status>},
       "identifier": ["<property>", ...],
+      "assigned": ["<property>", ...],
       "operations": {"<create, read, update, delete or list>": {"call": "<service>:<Operation>",
                                                           "members": {"<request member>": "<property>"},
                                                           "conditions": {"<request member>": "<property>"},
@@ -36,6 +37,8 @@ inside a structure or from a member no property is named as is not given, since 
                                      "arns": {"<request member>": {"type": "<resource type>",
                                                                    "fill": {"<ARN variable>": "<property>"}}}}}
     }
+
+`assigned` are the properties of the identifier a request may not set, which the service gives the resource it makes.
 
 `generated` are the properties naming what a create makes that its schema does not require: one a request leaves out is
 given a generated name.
@@ -258,9 +261,11 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
         if found:
             tags = tagging(resource_type, entry, found, permissions["types"][resource_type].get("tagging"), requests,
                            tag_on_create["operations"], left_out)
+            assigned = [name for name in entry["identifier"] if name not in entry["properties"]]
             types[resource_type] = {**({"client": entry["client"]} if "client" in entry else {}),
                                     **({"account": entry["account"]} if "account" in entry else {}),
-                                    "identifier": entry["identifier"], "operations": found,
+                                    "identifier": entry["identifier"], **({"assigned": assigned} if assigned else {}),
+                                    "operations": found,
                                     **({"tagging": tags} if tags else {})}
     return {
         "_source": {

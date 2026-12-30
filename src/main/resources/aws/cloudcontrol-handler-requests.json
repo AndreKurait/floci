@@ -15,6 +15,9 @@
       "identifier": [
         "ApplicationId"
       ],
+      "assigned": [
+        "ApplicationId"
+      ],
       "operations": {
         "create": {
           "call": "appconfig:CreateApplication",
@@ -63,6 +66,9 @@
     "AWS::AppConfig::ConfigurationProfile": {
       "identifier": [
         "ApplicationId",
+        "ConfigurationProfileId"
+      ],
+      "assigned": [
         "ConfigurationProfileId"
       ],
       "operations": {
@@ -120,6 +126,9 @@
       "identifier": [
         "Id"
       ],
+      "assigned": [
+        "Id"
+      ],
       "operations": {
         "create": {
           "call": "appconfig:CreateDeploymentStrategy",
@@ -168,6 +177,9 @@
     "AWS::AppConfig::Environment": {
       "identifier": [
         "ApplicationId",
+        "EnvironmentId"
+      ],
+      "assigned": [
         "EnvironmentId"
       ],
       "operations": {
@@ -225,6 +237,9 @@
       "identifier": [
         "ApplicationId",
         "ConfigurationProfileId",
+        "VersionNumber"
+      ],
+      "assigned": [
         "VersionNumber"
       ],
       "operations": {
@@ -359,6 +374,9 @@
       "identifier": [
         "PolicyArn"
       ],
+      "assigned": [
+        "PolicyArn"
+      ],
       "operations": {
         "update": {
           "call": "iam:CreatePolicyVersion",
@@ -389,6 +407,9 @@
     },
     "AWS::Kinesis::StreamConsumer": {
       "identifier": [
+        "ConsumerARN"
+      ],
+      "assigned": [
         "ConsumerARN"
       ],
       "operations": {
@@ -610,6 +631,9 @@
       "identifier": [
         "TopicArn"
       ],
+      "assigned": [
+        "TopicArn"
+      ],
       "operations": {
         "create": {
           "call": "sns:CreateTopic",
@@ -651,6 +675,9 @@
     "AWS::SQS::Queue": {
       "client": "Sqs",
       "identifier": [
+        "QueueUrl"
+      ],
+      "assigned": [
         "QueueUrl"
       ],
       "operations": {
@@ -774,6 +801,9 @@
       "identifier": [
         "Id"
       ],
+      "assigned": [
+        "Id"
+      ],
       "operations": {
         "create": {
           "call": "secretsmanager:CreateSecret",
@@ -818,6 +848,9 @@
     },
     "AWS::StepFunctions::StateMachine": {
       "identifier": [
+        "Arn"
+      ],
+      "assigned": [
         "Arn"
       ],
       "operations": {

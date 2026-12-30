@@ -4,6 +4,7 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.QueryRequests;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -19,6 +20,7 @@ import java.util.regex.Pattern;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
@@ -94,8 +96,7 @@ class CloudFormationStackHandlerAuthorizationIntegrationTest {
 
         assertEquals("CREATE_FAILED", CfnStackWaits.awaitTerminal(stack, CFN).status());
         assertReason(CfnStackWaits.failedResourceReason(stack, CFN), "User: " + Pattern.quote(session(denied))
-                + " is not authorized to perform: SNS:CreateTopic on resource: "
-                + Pattern.quote("arn:aws:sns:" + REGION + ":" + ACCOUNT + ":" + topic)
+                + " is not authorized to perform: SNS:CreateTopic on resource: " + Pattern.quote(topicArn(topic))
                 + " because no identity-based policy allows the SNS:CreateTopic action \\(Service: Sns, Status Code:"
                 + " 403, Request ID: " + ID + "\\) \\(SDK Attempt Count: 1\\)\" " + TOKEN);
     }
@@ -136,6 +137,32 @@ class CloudFormationStackHandlerAuthorizationIntegrationTest {
         cfn(CFN, "DeleteStack", "StackName", stack, "RoleARN", allowed).statusCode(200);
         CfnStackWaits.awaitStackDeleted(stack, CFN);
         assertEquals(400, queueUrl(queue).extract().statusCode(), "the deleted queue is still there");
+    }
+
+    /**
+     * AWS takes a topic's TopicArn in a template and ignores it, as its evaluation suite records in
+     * {@code check_deploy_sns_topic_declared_topic_arn_is_ignored_and_getatt_serves_the_minted_arn}.
+     */
+    @Test
+    void theArnATemplateGivesATopicDoesNotNameTheTopicItsUpdateAndDeleteAreDecidedOn() {
+        String topic = topicArn(name("t-arn"));
+        String other = topicArn(name("t-arn-other"));
+        String role = role("t-arn", "sns:CreateTopic",
+                "{\"Effect\":\"Allow\",\"Action\":\"sns:*\",\"Resource\":\"" + other + "\"}");
+        String template = "{\"Resources\":{\"Topic\":{\"Type\":\"AWS::SNS::Topic\",\"Properties\":{\"TopicName\":\""
+                + name("t-arn") + "\",\"TopicArn\":\"" + other + "\",\"DisplayName\":\"%s\"}}}}";
+        String stack = createStack("t-arn", template.formatted("first"), role, false);
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN).status());
+
+        cfn(CFN, "UpdateStack", "StackName", stack, "TemplateBody", template.formatted("second")).statusCode(200);
+        assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stack, CFN).status());
+        assertThat(eventReason(stack, "Topic", "UPDATE_FAILED"), containsString("on resource: " + topic + " "));
+        assertEquals("first", displayName(topic), "the refused update changed the topic");
+
+        cfn(CFN, "DeleteStack", "StackName", stack).statusCode(200);
+        assertEquals("DELETE_FAILED", CfnStackWaits.awaitTerminal(stack, CFN).status());
+        assertThat(eventReason(stack, "Topic", "DELETE_FAILED"), containsString("on resource: " + topic + " "));
+        assertEquals("first", displayName(topic), "the topic refused its delete is gone");
     }
 
     @Test
@@ -351,6 +378,10 @@ class CloudFormationStackHandlerAuthorizationIntegrationTest {
         return "cfn-hp-" + base + "-" + suffix;
     }
 
+    private static String topicArn(String topic) {
+        return "arn:aws:sns:" + REGION + ":" + ACCOUNT + ":" + topic;
+    }
+
     private static String queueArn(String queue) {
         return "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + queue;
     }
@@ -492,6 +523,13 @@ class CloudFormationStackHandlerAuthorizationIntegrationTest {
                 .post("/").then().statusCode(200).extract().xmlPath()
                 .getString("GetQueueAttributesResponse.GetQueueAttributesResult.Attribute.find { it.Name =="
                         + " 'VisibilityTimeout' }.Value");
+    }
+
+    private static String displayName(String topicArn) {
+        return QueryRequests.request(ACCOUNT, "sns", "GetTopicAttributes").formParam("TopicArn", topicArn)
+                .post("/").then().statusCode(200).extract().xmlPath()
+                .getString("GetTopicAttributesResponse.GetTopicAttributesResult.Attributes.entry.find { it.key =="
+                        + " 'DisplayName' }.value");
     }
 
     private static int queueTagCount(String queue) {

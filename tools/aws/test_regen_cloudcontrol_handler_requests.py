@@ -81,7 +81,7 @@ def test_a_condition_key_is_given_by_the_property_named_as_the_member_it_reads()
 
 
 def test_a_name_the_schema_does_not_require_is_one_a_create_may_generate():
-    made = {**entry(properties=("ParentId", "ThingName")), "required": ["ParentId"]}
+    made = {**entry(properties=("ParentId", "ThingName"), identifier=("ThingName",)), "required": ["ParentId"]}
     resources = table({"type": "thing", "fill": {"ParentId": "ParentId", "ThingName": "Name"}})
 
     built = r.build({"types": {"AWS::Test::Thing": made}, "unread": [], "refusals": REFUSALS},
@@ -89,6 +89,7 @@ def test_a_name_the_schema_does_not_require_is_one_a_create_may_generate():
                     {"operations": resources}, {"members": {}}, {"operations": {}})
 
     assert built["types"]["AWS::Test::Thing"]["operations"]["create"]["generated"] == ["ThingName"]
+    assert "assigned" not in built["types"]["AWS::Test::Thing"]
     assert built["refusals"] == REFUSALS
 
 
@@ -187,6 +188,7 @@ def test_every_handler_the_emulator_gives_calls_for_is_read_with_the_account_it_
 
     assert built["types"]["AWS::Test::Thing"]["operations"] == {"list": {"call": "test:ListThings", "members": {}}}
     assert built["types"]["AWS::Test::Thing"]["account"] == {"client": "Test", "status": 400}
+    assert built["types"]["AWS::Test::Thing"]["assigned"] == ["ThingArn"]
 
 
 def test_check_fails_on_a_changed_table(tmp_path):

@@ -37,10 +37,11 @@ public final class CloudControlHandlerRequests {
      * @param conditions the property giving each other request member a condition key of the call reads
      * @param generated  the properties naming what a create makes that a request may leave out, for a generated name
      * @param identifier the properties of the type's primary identifier, in its order
+     * @param assigned   those of the identifier that the service gives the resource, which a request may not set
      * @param client     the SDK client whose account of a refused call the handler relays, or null when it relays none
      */
     public record HandlerRequest(String call, Map<String, String> members, Map<String, String> conditions,
-                          List<String> generated, List<String> identifier, String client) {
+                          List<String> generated, List<String> identifier, List<String> assigned, String client) {
     }
 
     /** A side of an update's change to a resource's tags, as the tagging API actions table names its sides. */
@@ -123,21 +124,19 @@ public final class CloudControlHandlerRequests {
             if (!operations.isObject() || operations.isEmpty() || !identifier.isArray() || identifier.isEmpty()) {
                 throw malformed(type.getKey(), "no operations or no identifier");
             }
-            List<String> properties = new ArrayList<>();
-            for (JsonNode property : identifier) {
-                properties.add(text(type.getKey(), property));
-            }
+            List<String> properties = names(type.getKey(), identifier);
+            List<String> assigned = names(type.getKey(), entry.path("assigned"));
             String client = entry.has("client") ? text(type.getKey(), entry.path("client")) : null;
             Map<Handler, HandlerRequest> handlers = new EnumMap<>(Handler.class);
             for (Map.Entry<String, JsonNode> operation : operations.properties()) {
                 handlers.put(handler(type.getKey(), operation.getKey()),
-                        request(type.getKey(), operation.getValue(), properties, client));
+                        request(type.getKey(), operation.getValue(), properties, assigned, client));
             }
             found.put(type.getKey(), handlers);
             Map<TagChange, TaggingRequest> sides = new EnumMap<>(TagChange.class);
             for (Map.Entry<String, JsonNode> side : entry.path("tagging").properties()) {
                 sides.put(change(type.getKey(), side.getKey()), new TaggingRequest(
-                        request(type.getKey(), side.getValue(), properties, client),
+                        request(type.getKey(), side.getValue(), properties, assigned, client),
                         arns(type.getKey(), side.getValue().path("arns"))));
             }
             if (!sides.isEmpty()) {
@@ -178,19 +177,23 @@ public final class CloudControlHandlerRequests {
     }
 
     private static HandlerRequest request(String resourceType, JsonNode operation, List<String> identifier,
-                                          String client) {
+                                          List<String> assigned, String client) {
         String call = text(resourceType, operation.path("call"));
         JsonNode named = operation.path("members");
         if (call.indexOf(':') < 1 || !named.isObject()) {
             throw malformed(resourceType, "a request with no call or no members");
         }
-        List<String> generated = new ArrayList<>();
-        for (JsonNode property : operation.path("generated")) {
-            generated.add(text(resourceType, property));
-        }
         return new HandlerRequest(call, properties(resourceType, named),
-                properties(resourceType, operation.path("conditions")), List.copyOf(generated),
-                List.copyOf(identifier), client);
+                properties(resourceType, operation.path("conditions")),
+                names(resourceType, operation.path("generated")), identifier, assigned, client);
+    }
+
+    private static List<String> names(String resourceType, JsonNode properties) {
+        List<String> names = new ArrayList<>();
+        for (JsonNode property : properties) {
+            names.add(text(resourceType, property));
+        }
+        return List.copyOf(names);
     }
 
     /** The property giving each of {@code members}. */
