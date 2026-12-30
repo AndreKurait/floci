@@ -1,9 +1,11 @@
 package io.floci.aws.services.s3tables;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
 import io.floci.aws.services.s3tables.model.TableBucket;
@@ -46,10 +48,18 @@ public class S3TablesController {
 
     @PUT
     @Path("/buckets")
-    public Response createTableBucket(@Context HttpHeaders headers, Map<String, Object> request) {
+    public Response createTableBucket(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                      Map<String, Object> request) {
         TableBucket bucket = service.createTableBucket(string(request, "name"), request.get("encryptionConfiguration"),
-                request.get("storageClassConfiguration"), tags(request.get("tags")), region(headers));
+                request.get("storageClassConfiguration"), tags(request.get("tags")), region(headers),
+                signer(headers, uriInfo));
         return Response.ok(Map.of("arn", bucket.getArn())).build();
+    }
+
+    /** Who signed the request, as whom AWS KMS is asked for a key. */
+    private static Caller signer(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
     }
 
     @GET
@@ -60,11 +70,8 @@ public class S3TablesController {
                 Pagination.parseQueryMaxResults(uriInfo, "maxBuckets", "maxBuckets", "BadRequestException"),
                 Pagination.rawQueryToken(uriInfo, "continuationToken"),
                 region(headers));
-        List<Map<String, Object>> buckets = page.items().stream().map(this::bucketRepresentation).toList();
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("tableBuckets", buckets);
-        putIfNotNull(response, "continuationToken", page.nextToken());
-        return Response.ok(response).build();
+        return pageResponse("tableBuckets", page.items().stream().map(this::bucketRepresentation).toList(),
+                page.nextToken());
     }
 
     @GET
@@ -83,11 +90,12 @@ public class S3TablesController {
 
     @PUT
     @Path("/buckets/{tableBucketARN}/encryption")
-    public Response putTableBucketEncryption(@Context HttpHeaders headers,
+    public Response putTableBucketEncryption(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                              @Encoded @PathParam("tableBucketARN") String tableBucketArn,
                                              Map<String, Object> request) {
         service.putTableBucketEncryption(decode(tableBucketArn),
-                request == null ? null : request.get("encryptionConfiguration"), region(headers));
+                request == null ? null : request.get("encryptionConfiguration"), region(headers),
+                signer(headers, uriInfo));
         return Response.ok().build();
     }
 
@@ -112,6 +120,16 @@ public class S3TablesController {
                                                @Encoded @PathParam("tableBucketARN") String tableBucketArn) {
         return Response.ok(Map.of("storageClassConfiguration",
                 service.getTableBucketStorageClass(decode(tableBucketArn), region(headers)))).build();
+    }
+
+    @PUT
+    @Path("/buckets/{tableBucketARN}/storage-class")
+    public Response putTableBucketStorageClass(@Context HttpHeaders headers,
+                                               @Encoded @PathParam("tableBucketARN") String tableBucketArn,
+                                               Map<String, Object> request) {
+        service.putTableBucketStorageClass(decode(tableBucketArn),
+                request == null ? null : request.get("storageClassConfiguration"), region(headers));
+        return Response.ok().build();
     }
 
     @PUT
@@ -195,12 +213,8 @@ public class S3TablesController {
                 Pagination.parseQueryMaxResults(uriInfo, "maxNamespaces", "maxNamespaces", "BadRequestException"),
                 Pagination.rawQueryToken(uriInfo, "continuationToken"),
                 region(headers));
-        List<Map<String, Object>> namespaces = page.items().stream()
-                .map(namespace -> namespaceSummary(arn, namespace)).toList();
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("namespaces", namespaces);
-        putIfNotNull(response, "continuationToken", page.nextToken());
-        return Response.ok(response).build();
+        return pageResponse("namespaces", page.items().stream().map(namespace -> namespaceSummary(arn, namespace)).toList(),
+                page.nextToken());
     }
 
     @GET
@@ -244,6 +258,15 @@ public class S3TablesController {
     }
 
     @GET
+    @Path("/tables/{tableBucketARN}/{namespace}/{name}/storage-class")
+    public Response getTableStorageClass(@Context HttpHeaders headers,
+                                         @Encoded @PathParam("tableBucketARN") String tableBucketArn,
+                                         @PathParam("namespace") String namespace, @PathParam("name") String name) {
+        return Response.ok(Map.of("storageClassConfiguration",
+                service.getTableStorageClass(decode(tableBucketArn), namespace, name, region(headers)))).build();
+    }
+
+    @GET
     @Path("/tables/{tableBucketARN}")
     public Response listTables(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
                                @QueryParam("namespace") String namespace, @QueryParam("prefix") String prefix,
@@ -252,11 +275,7 @@ public class S3TablesController {
         PaginatedResult<S3Table> page = service.listTables(decode(tableBucketArn), namespace, prefix,
                 Pagination.parseMaxResults(maxTables, "maxTables", "BadRequestException"), continuationToken,
                 region(headers));
-        List<Map<String, Object>> tables = page.items().stream().map(this::tableRepresentation).toList();
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("tables", tables);
-        putIfNotNull(response, "continuationToken", page.nextToken());
-        return Response.ok(response).build();
+        return pageResponse("tables", page.items().stream().map(this::tableRepresentation).toList(), page.nextToken());
     }
 
     @DELETE
@@ -430,6 +449,13 @@ public class S3TablesController {
         response.put("versionToken", table.getVersionToken());
         putIfNotNull(response, "warehouseLocation", table.getWarehouseLocation());
         return response;
+    }
+
+    private Response pageResponse(String listKey, List<Map<String, Object>> items, String continuationToken) {
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put(listKey, items);
+        putIfNotNull(response, "continuationToken", continuationToken);
+        return Response.ok(response).build();
     }
 
     private void putIfNotNull(Map<String, Object> target, String key, Object value) {

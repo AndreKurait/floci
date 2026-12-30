@@ -10,6 +10,8 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.DynamoDbCfnProvisioner;
@@ -18,17 +20,21 @@ import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.RecordingDynamoDbBackend.Invocation;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iot.IotMqttBrokerService;
 import io.floci.aws.services.iot.IotPublishEventRecorder;
+import io.floci.aws.services.iot.IotRuleActionAccess;
 import io.floci.aws.services.iot.IotService;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import org.junit.jupiter.api.Test;
@@ -96,7 +102,9 @@ class DynamoDbFacadeTest {
 
     @Test
     void cloudFormationTableUsesTheStackRegion() throws Exception {
-        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade, mock(CreatedServiceLinkedRoles.class));
+        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade, mock(DynamoDbOperations.class),
+                mock(ApplicationAutoScalingService.class), null, CfnResourceAccesses.unchecked(),
+                mock(CreatedServiceLinkedRoles.class));
         StackResource table = cfnResource("Orders", "AWS::DynamoDB::Table");
 
         provisioner.provision(table, mapper.readTree("{\"TableName\":\"orders\",\"ProvisionedThroughput\":"
@@ -106,13 +114,17 @@ class DynamoDbFacadeTest {
 
         assertEquals(List.of(
                 new Invocation("createTable", DEFAULT_ACCOUNT, OTHER_REGION),
+                new Invocation("hasGone", DEFAULT_ACCOUNT, OTHER_REGION),
                 new Invocation("listTagsOfResource", DEFAULT_ACCOUNT, OTHER_REGION),
+                new Invocation("hasGone", DEFAULT_ACCOUNT, OTHER_REGION),
                 new Invocation("deleteTable", DEFAULT_ACCOUNT, OTHER_REGION)), backend.invocations());
     }
 
     @Test
     void cloudFormationProvisionsUnderTheStackAccountRatherThanTheAmbientOne() throws Exception {
-        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade, mock(CreatedServiceLinkedRoles.class));
+        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade, mock(DynamoDbOperations.class),
+                mock(ApplicationAutoScalingService.class), null, CfnResourceAccesses.unchecked(),
+                mock(CreatedServiceLinkedRoles.class));
         ProvisionContext stack = cfnContext(OWNER_ACCOUNT, OTHER_REGION);
 
         provisioner.provision(cfnResource("Orders", "AWS::DynamoDB::GlobalTable"), mapper.readTree("""
@@ -124,9 +136,11 @@ class DynamoDbFacadeTest {
 
         assertEquals(List.of(
                 new Invocation("createTable", OWNER_ACCOUNT, OTHER_REGION),
+                new Invocation("hasGone", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("listTagsOfResource", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("describeTable", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("applyReplicaUpdates", OWNER_ACCOUNT, OTHER_REGION),
+                new Invocation("hasGone", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("applyReplicaUpdates", OWNER_ACCOUNT, OTHER_REGION)), backend.invocations());
     }
 
@@ -154,13 +168,11 @@ class DynamoDbFacadeTest {
         when(dynamoDb.get()).thenReturn(facade);
         RequestContext requestContext = new RequestContext();
         requestContext.setRegion(OTHER_REGION);
-        IamConditionContextResolver resolver = new IamConditionContextResolver(dynamoDb,
-                mock(Instance.class), mock(Instance.class),
-                mock(Instance.class), mock(Instance.class), mock(Instance.class),
+        IamConditionContextResolver resolver = new IamConditionContextResolver(dynamoDb, mock(Instance.class),
+                mock(Instance.class), mock(Instance.class), mock(Instance.class), mock(Instance.class),
                 mock(Instance.class), mock(Instance.class), requestContext,
-                new RegionResolver(OTHER_REGION, "000000000000"),
-                mock(EmulatorConfig.class),
-                null, mock(io.floci.aws.core.common.ResolvedServiceCatalog.class));
+                new RegionResolver(OTHER_REGION, "000000000000"), mock(EmulatorConfig.class), null,
+                mock(io.floci.aws.core.common.ResolvedServiceCatalog.class));
         ContainerRequestContext request = mock(ContainerRequestContext.class);
         JsonNode body = mapper.readTree("""
                 {"TableName": "recorded-table", "Key": {"id": {"S": "USER_alice"}}}
@@ -204,6 +216,9 @@ class DynamoDbFacadeTest {
                 mock(IotMqttBrokerService.class), mock(SqsService.class), mock(SnsService.class),
                 mock(S3Service.class), mock(KinesisService.class), facade, mock(LambdaService.class),
                 mock(FirehoseService.class), mock(CloudWatchLogsService.class),
-                inlineMock(FlociCertificateAuthority.class), new IamPolicyEvaluator(mapper), null);
+                inlineMock(FlociCertificateAuthority.class), new IamPolicyEvaluator(mapper), null,
+                AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class),
+                AllowingAuthorizers::allowStreamKeys, () -> mock(FirehoseKeyAuthorizer.class),
+                AllowingAuthorizers.allowing(IotRuleActionAccess.class));
     }
 }

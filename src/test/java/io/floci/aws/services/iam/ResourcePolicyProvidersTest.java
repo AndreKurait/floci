@@ -77,6 +77,20 @@ class ResourcePolicyProvidersTest {
                 Map.of(), null));
     }
 
+    /** A grant may name the session a role was assumed in, on a key of another account too. */
+    @Test
+    void aGrantNamingTheCallersSessionIsToldFromOneNamingItsRole() {
+        String otherKey = "arn:aws:kms:us-east-1:444455556666:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        for (String key : List.of(KEY, otherKey)) {
+            when(kms.grantees(key, "kms:Decrypt", Map.of(), null)).thenReturn(List.of(ROLE, SESSION.arn()));
+            assertEquals(ResourcePolicyDecision.GRANT_TO_SESSION,
+                    granted(ResourcePolicyDecision.MISSING_REQUIRED_ALLOW, key));
+
+            when(kms.grantees(key, "kms:Decrypt", Map.of(), null)).thenReturn(List.of(ROLE, SESSION.arn() + "2"));
+            assertEquals(ResourcePolicyDecision.GRANT, granted(ResourcePolicyDecision.MISSING_REQUIRED_ALLOW, key));
+        }
+    }
+
     @Test
     void noGrantOverridesAnExplicitDenyOrDecidesAResourceWhoseGrantsAllowNothing() {
         when(kms.grantees(anyString(), anyString(), any(), any())).thenReturn(List.of(ROLE));
@@ -195,4 +209,38 @@ class ResourcePolicyProvidersTest {
         return ResourcePolicyProviders.withGrants(providers, evaluator, decision, SESSION, "kms:Decrypt", resource,
                 Map.of(), null);
     }
+
+    @Test
+    void companionsKeepTheCheckedPermissionsPolicyRequirementsAndOwningAccount() {
+        when(kms.getResourcePolicies("kms", "kms:RetireGrant", "kms:CreateGrant", KEY))
+                .thenReturn(List.of(new ResourcePolicy(POLICY, ACCOUNT)));
+
+        List<ResourcePolicy> policies = ResourcePolicyProviders.policiesFor(
+                providers, "kms", "kms:RetireGrant", "kms:CreateGrant", KEY);
+
+        assertEquals(1, policies.size());
+        assertEquals(ACCOUNT, policies.getFirst().ownerAccountId());
+        assertNull(policies.getFirst().policyDocument());
+        verify(kms).getResourcePolicies("kms", "kms:RetireGrant", "kms:CreateGrant", KEY);
+        verify(kms, never()).getResourcePolicies("kms", "kms:CreateGrant", KEY);
+    }
+
+    @Test
+    void providersWithoutOperationSpecificRulesKeepTheirExistingActionOverride() {
+        ResourcePolicyProvider legacy = new ResourcePolicyProvider() {
+            @Override
+            public List<ResourcePolicy> getResourcePolicies(String scope, String resource) {
+                return List.of();
+            }
+
+            @Override
+            public List<ResourcePolicy> getResourcePolicies(String scope, String action, String resource) {
+                return List.of(new ResourcePolicy(action, ACCOUNT));
+            }
+        };
+
+        assertEquals(List.of(new ResourcePolicy("kms:Decrypt", ACCOUNT)), legacy.getResourcePolicies(
+                "kms", "kms:Decrypt", "kms:CreateKey", KEY));
+    }
+
 }

@@ -10,8 +10,6 @@ import java.util.List;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class InstanceNetworkInterface {
 
-    public static final String ATTACHMENT_STATUS = "attached";
-
     private String networkInterfaceId;
     private String subnetId;
     private String vpcId;
@@ -25,12 +23,17 @@ public class InstanceNetworkInterface {
     private List<GroupIdentifier> groups = new ArrayList<>();
     private List<String> ipv6Addresses = new ArrayList<>();
     private List<String> ipv4Prefixes = new ArrayList<>();
+    private List<String> ipv6Prefixes = new ArrayList<>();
+    /** Whether the first IPv6 address is the primary one, which the interface then keeps while it is attached. */
+    private boolean primaryIpv6;
     private List<String> subnetIpv6CidrBlocks = new ArrayList<>();
     private List<String> vpcIpv6CidrBlocks = new ArrayList<>();
     private String attachmentId;
     private int deviceIndex;
+    private int networkCardIndex;
     private String attachTime;
     private boolean deleteOnTermination = true;
+    private String sharedNetworkContainerId;
 
     public InstanceNetworkInterface() {}
 
@@ -73,11 +76,19 @@ public class InstanceNetworkInterface {
     public int getDeviceIndex() { return deviceIndex; }
     public void setDeviceIndex(int deviceIndex) { this.deviceIndex = deviceIndex; }
 
+    public int getNetworkCardIndex() { return networkCardIndex; }
+    public void setNetworkCardIndex(int networkCardIndex) { this.networkCardIndex = networkCardIndex; }
+
     public String getAttachTime() { return attachTime; }
     public void setAttachTime(String attachTime) { this.attachTime = attachTime; }
 
     public boolean isDeleteOnTermination() { return deleteOnTermination; }
     public void setDeleteOnTermination(boolean deleteOnTermination) { this.deleteOnTermination = deleteOnTermination; }
+
+    public String getSharedNetworkContainerId() { return sharedNetworkContainerId; }
+    public void setSharedNetworkContainerId(String sharedNetworkContainerId) {
+        this.sharedNetworkContainerId = sharedNetworkContainerId;
+    }
 
     public List<String> getIpv6Addresses() { return ipv6Addresses; }
     public void setIpv6Addresses(List<String> ipv6Addresses) {
@@ -86,6 +97,14 @@ public class InstanceNetworkInterface {
 
     public List<String> getIpv4Prefixes() { return ipv4Prefixes; }
     public void setIpv4Prefixes(List<String> ipv4Prefixes) { this.ipv4Prefixes = ipv4Prefixes; }
+
+    public boolean isPrimaryIpv6() { return primaryIpv6; }
+    public void setPrimaryIpv6(boolean primaryIpv6) { this.primaryIpv6 = primaryIpv6; }
+
+    public List<String> getIpv6Prefixes() { return ipv6Prefixes; }
+    public void setIpv6Prefixes(List<String> ipv6Prefixes) {
+        this.ipv6Prefixes = ipv6Prefixes != null ? ipv6Prefixes : new ArrayList<>();
+    }
 
     public List<String> getSubnetIpv6CidrBlocks() { return subnetIpv6CidrBlocks; }
     public void setSubnetIpv6CidrBlocks(List<String> subnetIpv6CidrBlocks) {
@@ -113,12 +132,15 @@ public class InstanceNetworkInterface {
         copy.groups = new ArrayList<>(groups);
         copy.ipv6Addresses = new ArrayList<>(ipv6Addresses);
         copy.ipv4Prefixes = new ArrayList<>(ipv4Prefixes);
+        copy.ipv6Prefixes = new ArrayList<>(ipv6Prefixes);
+        copy.primaryIpv6 = primaryIpv6;
         copy.subnetIpv6CidrBlocks = new ArrayList<>(subnetIpv6CidrBlocks);
         copy.vpcIpv6CidrBlocks = new ArrayList<>(vpcIpv6CidrBlocks);
         copy.attachmentId = attachmentId;
         copy.deviceIndex = deviceIndex;
         copy.attachTime = attachTime;
         copy.deleteOnTermination = deleteOnTermination;
+        copy.sharedNetworkContainerId = sharedNetworkContainerId;
         return copy;
     }
 }

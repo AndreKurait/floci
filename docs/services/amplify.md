@@ -92,6 +92,15 @@ runs the builds of connected apps and the deployments of manually deployed ones.
 - The files are unpacked and stored for real. A job that cannot read them ends as `FAILED`, with the reason in its step.
 - A source bucket has to belong to the calling account, and a source URL must not lead to a link-local or metadata
   address.
+- With IAM enforcement on, a source bucket is read as Amplify reads it, as `amplify.amazonaws.com`: the bucket's policy
+  has to allow that principal `s3:GetObject`, for a prefix `s3:ListBucket` too, and the policy of the KMS key of an
+  SSE-KMS file `kms:Decrypt`. A policy can name the account as `aws:SourceAccount`, the percent-encoded ARN of the
+  branch as `aws:SourceArn` and the prefix as `s3:prefix`, as in
+  [Creating a bucket policy to deploy a static website from S3 using the AWS SDKs](https://docs.aws.amazon.com/amplify/hosting/userguide/deploy-with-sdks.html).
+  `s3:ListBucket` has to be allowed on the bucket itself, since S3 has no such action on `<bucket>/<prefix>/*`, which
+  that page's example names. `StartDeployment` is refused with `UnauthorizedException` when Amplify may not read the zip
+  or `index.html`; a job that may not list the prefix, or read another file of it, ends as `FAILED`. With enforcement
+  off, which is the default, every bucket of the account is read.
 - Every `CreateDeployment` spends a job number, even one refused because the last job is not finished.
 - `totalNumberOfJobs` stays `0` for a branch that is deployed this way, as AWS reports it.
 - The files of all jobs are in the bucket `floci-<account>-<region>-amplify`.
@@ -150,8 +159,6 @@ curl -H "Host: main.d1a2b3c4d5e6f7.amplifyapp.com" http://localhost:4566/
   with a domain work. A redirect passes the query on unless the rule has one of its own.
 - `customHeaders` are added to the paths their pattern matches. A `customHttp.yml` at the root of the deployed files
   wins over them. `Cache-Control` is set only on a `200`.
-- With IAM enforcement on, a deployment from S3 needs a policy on the bucket that lets `amplify.amazonaws.com` read it
-  for the branch, as the Amplify Hosting User Guide gives it. Without one it is refused with `UnauthorizedException`.
 - Basic auth is enforced. A branch's own credentials win over the app's.
 - A missing path that ends in `.html` is answered with `404`. AWS redirects it, to a place that is not documented.
 - `GenerateAccessLogs` writes the visits to the site to a CSV file, and returns a presigned URL for it that lasts an
@@ -216,6 +223,8 @@ curl -H "Host: www.example.org" http://localhost:4566/
     - `example.com` and the names in it need a review by ACM first. AWS holds back other well-known names too, which
       Floci does not.
 - With `enableAutoSubDomain`, a new branch that matches a pattern gets a subdomain.
+- Floci's own host names (`localhost.floci.io`, `localhost.localstack.cloud`, `FLOCI_HOSTNAME` and the host of
+  `FLOCI_BASE_URL`) always lead to its API, also when a domain has one of them. Names under them can serve a site.
 - Deleting a branch removes its subdomains.
 - A `CUSTOM` certificate has to be an issued one in ACM in `us-east-1` that covers every subdomain. ACM lists
   the domain under its `InUseBy`, and refuses to delete it meanwhile. Floci serves the hosts with its own certificate.
@@ -225,14 +234,14 @@ curl -H "Host: www.example.org" http://localhost:4566/
 
 - A build gets credentials of the app's `iamServiceRoleArn`, and none without one. A server gets those of the
   `computeRoleArn` of its branch, or else of the app. The AWS SDKs find them by themselves.
-- A server without a compute role, or whose role does not exist while IAM enforcement is off, gets the placeholder
-  credentials of its account.
+- With IAM enforcement off, a server without a compute role, or whose role does not exist, gets the placeholder
+  credentials of its account. With it on, a server without a compute role gets none.
 - A new compute role stops the running server, and the next visitor starts one with it.
 - With IAM enforcement on, a role that `amplify.amazonaws.com` cannot assume is refused with a `BadRequestException`
-  when it is added to an app or a branch. AWS documents that this is an error, but not which. One that stops trusting
-  Amplify later fails the build, and leaves the server unstarted. The `aws:SourceArn` is the ARN of the branch, so a
-  condition on that of the app alone matches none. A role of an app has to be assumable for one of its branches, or for
-  `apps/<id>/branches/*`.
+  when it is added to an app or a branch. AWS documents that this is an error, but not which. An update that names the
+  role the app or the branch has already is taken. A role that stops trusting Amplify later fails the build, and leaves
+  the server unstarted. The `aws:SourceArn` is the ARN of the branch, so a condition on that of the app alone matches
+  none. A role of an app has to be assumable for one of its branches, or for `apps/<id>/branches/*`.
 
 ### CloudFormation
 
@@ -242,7 +251,9 @@ ARN of each.
 - `Fn::GetAtt` has `AppId`, `AppName`, `Arn` and `DefaultDomain` for an app, `Arn` for a branch, `Arn`, `WebhookId` and
   `WebhookUrl` for a webhook, and `Arn`, `Certificate`, `CertificateRecord`, `DomainStatus`, `StatusReason` and
   `UpdateStatus` for a domain. `UpdateStatus` is there once the domain has been updated.
-- An update leaves a property that the template drops as it was, as AWS's resource handlers do. Tags follow the template.
+- An update leaves a property that the template drops as it was, as AWS's resource handlers do. An
+  update that changes the tags of an app or a branch takes away every tag the template does not have, also one given
+  outside the stack.
 - A new `AppId`, `BranchName` or `DomainName` replaces the resource.
 - A stack does not wait for a domain to become `AVAILABLE`. On AWS an update of a domain waits for that.
 
@@ -269,7 +280,7 @@ ARN of each.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `FLOCI_SERVICES_AMPLIFY_ENABLED` | `true` | Enable or disable the service |
-| `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE` | `node:22` | The image builds run in. It needs a shell, Bash and Git |
+| `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE` | `node:22@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63` | The image builds run in. It needs a shell, Bash and Git |
 | `FLOCI_SERVICES_AMPLIFY_DOCKER_NETWORK` | _(none)_ | Docker network for the containers of builds and servers |
 
 ## Examples
