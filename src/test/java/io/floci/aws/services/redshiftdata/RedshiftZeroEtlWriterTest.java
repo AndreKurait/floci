@@ -242,6 +242,7 @@ class RedshiftZeroEtlWriterTest {
             when(ownerRow.next()).thenReturn(true);
             when(ownerRow.getBoolean(1)).thenReturn(exists);
             when(ownerRow.getString(2)).thenReturn(owner);
+            schemaOf(connection, true);
             if (columns.length > 0) {
                 columnsOf(connection, columns);
             }
