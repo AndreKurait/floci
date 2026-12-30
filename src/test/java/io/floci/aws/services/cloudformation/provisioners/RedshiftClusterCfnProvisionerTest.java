@@ -858,7 +858,7 @@ class RedshiftClusterCfnProvisionerTest {
         RedshiftService service = service();
         when(operationCaller.caller("us-east-1")).thenReturn(CALLER);
         when(service.createClusterWithManagedMasterPassword(anyString(), anyString(), anyString(), isNull(),
-                anyList(), anyList(), any(), anyString(), isNull(), isNull(), eq(CALLER))).thenAnswer(inv -> {
+                anyList(), anyList(), any(), anyString(), isNull(), isNull(), isNull(), eq(CALLER))).thenAnswer(inv -> {
             Cluster cluster = availableCluster(inv.getArgument(0));
             cluster.setMasterPasswordSecretArn("arn:aws:secretsmanager:us-east-1:000000000000:secret:redshift-managed");
             return cluster;
@@ -874,7 +874,7 @@ class RedshiftClusterCfnProvisionerTest {
 
         verify(service).createClusterWithManagedMasterPassword(anyString(), eq("ra3.large"), eq("admin"),
                 isNull(), anyList(), eq(List.of()), eq("alias/redshift-key"), eq("us-east-1"),
-                isNull(), isNull(), eq(CALLER));
+                isNull(), isNull(), isNull(), eq(CALLER));
         assertEquals("arn:aws:secretsmanager:us-east-1:000000000000:secret:redshift-managed",
                 r.getAttributes().get("MasterPasswordSecretArn"));
     }

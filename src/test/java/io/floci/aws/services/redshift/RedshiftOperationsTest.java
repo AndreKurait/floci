@@ -1067,14 +1067,18 @@ public class RedshiftOperationsTest {
 
     @Test
     @Order(3)
-    void parameterGroupAndSnapshotKeepTheirCreateTags() {
+    void aClusterAParameterGroupAndASnapshotKeepTheirCreateTags() {
         containerManager = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
             when(mock.start(any(), eq("cluster-create-tags"), any(), any(), any(), any()))
                     .thenReturn(new RedshiftContainerHandle("c4", "cluster-create-tags", "localhost", 5442));
         });
-        assertEquals(200, redshift("CreateCluster", "ClusterIdentifier", "cluster-create-tags", "NodeType", "dc2.large",
-                "MasterUsername", "admin", "MasterUserPassword", "password123").statusCode());
         String tag = "<Tag><Key>team</Key><Value>red</Value></Tag>";
+        redshift("CreateCluster", "ClusterIdentifier", "cluster-create-tags", "NodeType", "dc2.large",
+                "MasterUsername", "admin", "MasterUserPassword", "password123",
+                "Tags.Tag.1.Key", "team", "Tags.Tag.1.Value", "red")
+            .then().statusCode(200).body(containsString("<Tags>" + tag + "</Tags>"));
+        redshift("DescribeTags", "ResourceName", "arn:aws:redshift:us-east-1:000000000000:cluster:cluster-create-tags")
+            .then().statusCode(200).body(containsString(tag));
 
         redshift("CreateClusterParameterGroup", "ParameterGroupName", "pg-create-tags",
                 "ParameterGroupFamily", "redshift-1.0", "Description", "d",
