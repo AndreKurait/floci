@@ -221,6 +221,10 @@ AWS service quotas.
 
 `UpdateStage` applies a patch whole or not at all, as AWS does: an operation it refuses leaves the stage as it was, the operations before it included. A method setting's throttling limit that is not a number is refused with `Invalid throttling setting`, and a cache TTL that is not an integer, or is above 3600, with `Invalid time-to-live setting, must be an integer no greater than 3600`.
 
+What is still in use is not deleted, as on AWS. `DeleteAuthorizer`, `DeleteRequestValidator` and `DeleteModel` answer `409`
+`ConflictException` with the method that refers to it, `DeleteVpcLink` answers `400` `BadRequestException` with the method whose
+integration uses the link, and `DeleteDeployment` answers `400` `BadRequestException` while a stage serves the deployment.
+
 Documentation part listing covers created parts. The `UNDOCUMENTED` location status does not
 discover API locations without documentation content yet.
 
