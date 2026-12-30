@@ -67,6 +67,11 @@ public final class RequestConstraintCheck {
         /** A value is not one of the shape's {@code values}. */
         AwsException enumValue(String path, List<String> values);
 
+        /** The same violation, for a service that quotes the {@code value} sent. */
+        default AwsException enumValue(String path, List<String> values, JsonNode value) {
+            return enumValue(path, values);
+        }
+
         /** The structure member at {@code path} is required but missing or null. */
         AwsException required(String path);
 
@@ -438,7 +443,7 @@ public final class RequestConstraintCheck {
                 values.add(JsonNodes.asText(choice));
             }
             if (!known) {
-                throw messages.enumValue(path, values);
+                throw messages.enumValue(path, values, value);
             }
         }
         switch (type) {

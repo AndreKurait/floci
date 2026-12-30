@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.CreateTableRequest;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.GsiThroughputUpdate;
@@ -668,8 +669,19 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleListGlobalTables(JsonNode request, String region) {
         String regionFilter = JsonNodes.asText(request.path("RegionName"), null);
+        Integer limit = limitInIntRange(request);
+        String exclusiveStart = JsonNodes.asText(request.path("ExclusiveStartGlobalTableName"), null);
+        List<String> violations = new ArrayList<>();
+        addLimitError(limit, violations);
+        if (exclusiveStart != null) {
+            addStartNameViolations(violations, "exclusiveStartGlobalTableName", exclusiveStart);
+        }
+        throwValidationErrors(violations);
+
+        PaginatedResult<TableDefinition> page =
+                dynamoDbService.listGlobalTables(regionFilter, limit, exclusiveStart, region);
         ArrayNode list = objectMapper.createArrayNode();
-        for (TableDefinition table : dynamoDbService.listGlobalTables(regionFilter, region)) {
+        for (TableDefinition table : page.items()) {
             ObjectNode entry = objectMapper.createObjectNode();
             entry.put("GlobalTableName", table.getTableName());
             entry.set("ReplicationGroup", replicaNodes(table, objectMapper.createArrayNode(), false));
@@ -677,6 +689,9 @@ public class NativeDynamoDbJsonHandler {
         }
         ObjectNode root = objectMapper.createObjectNode();
         root.set("GlobalTables", list);
+        if (page.nextToken() != null) {
+            root.put("LastEvaluatedGlobalTableName", page.nextToken());
+        }
         return Response.ok(root).build();
     }
 
@@ -749,13 +764,7 @@ public class NativeDynamoDbJsonHandler {
                     DynamoDbService.MAX_TABLE_NAMES_PER_PAGE));
         }
         if (exclusiveStart != null) {
-            addIfPresent(violations,
-                    SmithyValidationErrors.lengthOutOfRange("exclusiveStartTableName", exclusiveStart,
-                            DynamoDbTableNames.MIN_NAME_LENGTH, DynamoDbTableNames.MAX_NAME_LENGTH));
-            if (!DynamoDbTableNames.hasOnlyNameChars(exclusiveStart)) {
-                violations.add(SmithyValidationErrors.pattern("exclusiveStartTableName", exclusiveStart,
-                        "[a-zA-Z0-9_.-]+"));
-            }
+            addStartNameViolations(violations, "exclusiveStartTableName", exclusiveStart);
         }
         throwValidationErrors(violations);
 
@@ -769,6 +778,14 @@ public class NativeDynamoDbJsonHandler {
             response.put("LastEvaluatedTableName", result.lastEvaluatedTableName());
         }
         return Response.ok(response).build();
+    }
+
+    private static void addStartNameViolations(List<String> violations, String path, String name) {
+        addIfPresent(violations, SmithyValidationErrors.lengthOutOfRange(path, name,
+                DynamoDbTableNames.MIN_NAME_LENGTH, DynamoDbTableNames.MAX_NAME_LENGTH));
+        if (!DynamoDbTableNames.hasOnlyNameChars(name)) {
+            violations.add(SmithyValidationErrors.pattern(path, name, "[a-zA-Z0-9_.-]+"));
+        }
     }
 
     private static final Set<String> VALID_RETURN_CONSUMED_CAPACITY = Set.of("INDEXES", "TOTAL", "NONE");
@@ -5225,7 +5242,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     // DynamoDB drops the fraction of Limit and holds it to the int range.
-    private static Integer partiQLLimit(JsonNode request) {
+    private static Integer limitInIntRange(JsonNode request) {
         JsonNode limit = request.get("Limit");
         return limit == null || limit.isNull() ? null : (int) JsonNodes.doubleValue(limit);
     }
@@ -5281,7 +5298,7 @@ public class NativeDynamoDbJsonHandler {
         List<String> validationErrors = new ArrayList<>();
         addPartiQLReturnValuesError(request, "returnValuesOnConditionCheckFailure", validationErrors);
         addLengthError(request, "NextToken", "nextToken", MAX_NEXT_TOKEN_LENGTH, validationErrors);
-        Integer limit = partiQLLimit(request);
+        Integer limit = limitInIntRange(request);
         addLimitError(limit, validationErrors);
         addStatementError(request, "statement", validationErrors);
         addReturnConsumedCapacityError(request, validationErrors);

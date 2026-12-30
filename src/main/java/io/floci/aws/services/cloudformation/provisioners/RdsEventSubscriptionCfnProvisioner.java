@@ -10,6 +10,7 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +60,11 @@ public class RdsEventSubscriptionCfnProvisioner extends RdsCfnLifecycle implemen
                 r.getLogicalId(), NAME_MAX_LENGTH, false, UnaryOperator.identity(), stub);
         String name = change.name();
         String region = ctx.region();
+        // Categories the stack had before they were checked stay as they are: its next update names them again, and
+        // going back to them does too.
+        boolean former = ctx.takesFormerValues() || ctx.isUpdate() && Collections.disjoint(
+                ctx.changes(TYPE, props).written(), List.of("SourceType", "EventCategories"));
+        List<String> checked = former ? List.of() : categories;
         if (ctx.isUpdate() && !change.replaces()) {
             EventSubscription before = subscription(region, name);
             JsonNode prior = ctx.priorProperties();
@@ -67,19 +73,30 @@ public class RdsEventSubscriptionCfnProvisioner extends RdsCfnLifecycle implemen
             updateInPlace(r, ctx, name, before.getEventSubscriptionArn(), new HashMap<>(before.getTags()), tags,
                     () -> {
                         if (!ctx.leavesAllBut(TYPE, props, "SourceIds", "Tags")) {
-                            rds.modifyEventSubscription(region, name, topic, sourceType, categories, enabled);
+                            rds.modifyEventSubscription(region, name, topic, sourceType, checked, enabled);
+                            putFormerCategories(region, name, former, categories);
                         }
                         if (!ctx.leaves(TYPE, props, "SourceIds")) {
                             moveSourceIds(region, name, priorIds, sourceIds);
                         }
                     });
         } else {
-            create(r, ctx, stub, () -> rds.createEventSubscription(region, name, topic, sourceType, sourceIds,
-                    categories, enabled, tags));
+            create(r, ctx, stub, () -> {
+                rds.createEventSubscription(region, name, topic, sourceType, sourceIds, checked, enabled, tags);
+                putFormerCategories(region, name, former, categories);
+            });
             r.setPhysicalId(name);
         }
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         // replacement-policy.tsv gives this type to the engine, which records a replacement once this returns.
+    }
+
+    private void putFormerCategories(String region, String name, boolean former, List<String> categories) {
+        if (former && !categories.isEmpty()) {
+            EventSubscription held = subscription(region, name);
+            rds.replaceEventSubscriptionSettings(region, name, held.getSourceType(), held.getSourceIdsList(),
+                    categories, held.isEnabled());
+        }
     }
 
     /** Adds the ids the template gained and removes the ones it dropped; one added outside the stack stays. */

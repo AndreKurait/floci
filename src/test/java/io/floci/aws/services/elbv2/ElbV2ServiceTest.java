@@ -36,6 +36,7 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -2698,6 +2699,167 @@ class ElbV2ServiceTest {
     }
 
     @Test
+    void http2SwitchMustBeTrueOrFalse() {
+        String lb = service.createLoadBalancer(REGION, "http2-switch", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of()).getLoadBalancerArn();
+        service.modifyLoadBalancerAttributes(REGION, lb, Map.of("routing.http2.enabled", "false"));
+
+        assertRefused("ValidationError",
+                "The value of 'routing.http2.enabled' must be 'true' or 'false', but was 'flase'",
+                () -> service.modifyLoadBalancerAttributes(REGION, lb,
+                        Map.of("routing.http2.enabled", "flase", "idle_timeout.timeout_seconds", "90")));
+
+        assertEquals(Map.of("routing.http2.enabled", "false"),
+                service.getLoadBalancer(REGION, lb).getAttributes());
+    }
+
+    @Test
+    void anHttpsListenerWhoseRuleForwardsToAGrpcGroupCannotBecomeHttp() {
+        String http1 = createTargetGroup("downgrade-default");
+        Listener listener = createHttpsListener("downgrade", http1);
+        Rule rule = service.createRule(REGION, listener.getListenerArn(), List.of(pathPattern("/grpc/*")), 10,
+                List.of(forwardAction(createGrpcTargetGroup("downgrade-rule"))), Map.of());
+
+        assertHttpRefused(() -> service.modifyListener(REGION, listener.getListenerArn(), "HTTP", 8080, null, null,
+                List.of(forwardAction(createTargetGroup("downgrade-other"))), null));
+
+        assertEquals("HTTPS", listener.getProtocol());
+        assertEquals(9443, listener.getPort());
+        assertEquals(List.of(HELD_CERTIFICATE), listener.servedCertificates());
+        assertEquals(http1, listener.getDefaultActions().getFirst().getTargetGroupArn());
+        service.deleteRule(REGION, rule.getRuleArn());
+        assertEquals("HTTP", service.modifyListener(REGION, listener.getListenerArn(), "HTTP", null, null, null,
+                null, null).getProtocol());
+    }
+
+    @Test
+    void anHttpsListenerWhoseDefaultActionForwardsToAGrpcGroupCannotBecomeHttpUnlessItIsReplaced() {
+        Listener listener = createHttpsListener("downgrade-default-action", createGrpcTargetGroup("grpc-default"));
+        String http1 = createTargetGroup("http1-default");
+
+        assertHttpRefused(() -> service.modifyListener(REGION, listener.getListenerArn(), "HTTP", null, null, null,
+                null, null));
+        assertEquals("HTTPS", listener.getProtocol());
+
+        service.modifyListener(REGION, listener.getListenerArn(), "HTTP", null, null, null,
+                List.of(forwardAction(http1)), null);
+        assertEquals("HTTP", listener.getProtocol());
+    }
+
+    @Test
+    void aRefusedRuleChangeOnAnHttpListenerChangesNothing() {
+        String http1 = createTargetGroup("rule-refusal");
+        String grpc = createGrpcTargetGroup("rule-refusal-grpc");
+        String listener = createListener("rule-refusal", http1);
+        Rule rule = service.createRule(REGION, listener, List.of(pathPattern("/a/*")), 10,
+                List.of(forwardAction(http1)), Map.of());
+
+        assertHttpRefused(() -> service.modifyRule(REGION, rule.getRuleArn(), List.of(pathPattern("/b/*")),
+                List.of(forwardAction(grpc))));
+        assertHttpRefused(() -> service.createRule(REGION, listener, List.of(pathPattern("/c/*")), 20,
+                List.of(forwardAction(grpc)), Map.of()));
+
+        assertEquals(List.of("/a/*"), rule.getConditions().getFirst().getPathPatternValues());
+        assertEquals(http1, rule.getActions().getFirst().getTargetGroupArn());
+        assertEquals(2, service.describeRules(REGION, listener, null).size());
+        assertEquals(List.of(), loadBalancersOf(grpc));
+    }
+
+    /** The change the load balancer takes first decides, whichever call checked its request first. */
+    @ParameterizedTest
+    @ValueSource(strings = {"create", "modify"})
+    void aRuleChangeThatWaitedForADowngradeToHttpSeesIt(String change) throws Exception {
+        String http1 = createTargetGroup("race-" + change);
+        String grpc = createGrpcTargetGroup("race-grpc-" + change);
+        Listener listener = createHttpsListener("race-" + change, http1);
+        String arn = listener.getListenerArn();
+        Rule rule = service.createRule(REGION, arn, List.of(pathPattern("/a/*")), 10,
+                List.of(forwardAction(http1)), Map.of());
+
+        assertWaitsFor(service.getLoadBalancer(REGION, listener.getLoadBalancerArn()), () -> assertHttpRefused(() -> {
+            if ("create".equals(change)) {
+                service.createRule(REGION, arn, List.of(pathPattern("/b/*")), 20, List.of(forwardAction(grpc)),
+                        Map.of());
+            } else {
+                service.modifyRule(REGION, rule.getRuleArn(), null, List.of(forwardAction(grpc)));
+            }
+        }), () -> service.modifyListener(REGION, arn, "HTTP", null, null, null, null, null));
+
+        assertEquals("HTTP", listener.getProtocol());
+        assertEquals(List.of(), loadBalancersOf(grpc));
+    }
+
+    @Test
+    void aDowngradeToHttpThatWaitedForARuleChangeSeesIt() throws Exception {
+        String grpc = createGrpcTargetGroup("race-downgrade-grpc");
+        Listener listener = createHttpsListener("race-downgrade", createTargetGroup("race-downgrade"));
+        String arn = listener.getListenerArn();
+
+        assertWaitsFor(service.getLoadBalancer(REGION, listener.getLoadBalancerArn()),
+                () -> assertHttpRefused(() -> service.modifyListener(REGION, arn, "HTTP", null, null, null, null, null)),
+                () -> service.createRule(REGION, arn, List.of(pathPattern("/a/*")), 10,
+                        List.of(forwardAction(grpc)), Map.of()));
+
+        assertEquals("HTTPS", listener.getProtocol());
+    }
+
+    /** A stack that goes back to a template of an earlier version gives such a listener and rule their actions again. */
+    @Test
+    void anHttpListenerThatForwardsToAGrpcGroupKeepsItWhileAChangeRepeatsTheAction() {
+        String grpc = createGrpcTargetGroup("kept-grpc");
+        String other = createGrpcTargetGroup("other-grpc");
+        String lb = service.createLoadBalancer(REGION, "kept", "internal", "application", "ipv4", ALB_SUBNETS,
+                List.of("sg-a"), Map.of()).getLoadBalancerArn();
+        List<Action> kept = List.of(forwardAction(grpc));
+        Listener listener = service.createListener(REGION, lb, "HTTP", 80, null, List.of(), kept, List.of(), null,
+                Map.of(), true);
+        String arn = listener.getListenerArn();
+        Rule rule = service.createRule(REGION, arn, List.of(pathPattern("/a/*")), 10, kept, List.of(), Map.of(), true);
+
+        service.modifyListener(REGION, arn, "HTTP", 8080, null, null, kept, null);
+        service.modifyRule(REGION, rule.getRuleArn(), List.of(pathPattern("/b/*")), kept);
+
+        assertEquals(8080, listener.getPort());
+        assertEquals(List.of("/b/*"), rule.getConditions().getFirst().getPathPatternValues());
+        assertHttpRefused(() -> service.modifyListener(REGION, arn, null, null, null, null,
+                List.of(forwardAction(other)), null));
+        assertHttpRefused(() -> service.modifyRule(REGION, rule.getRuleArn(), null, List.of(forwardAction(other))));
+
+        service.modifyListener(REGION, arn, null, null, null, null, List.of(forwardAction(other)), null, null, true);
+        service.modifyRule(REGION, rule.getRuleArn(), null, List.of(forwardAction(other)), null, true);
+        assertEquals(other, listener.getDefaultActions().getFirst().getTargetGroupArn());
+        assertEquals(other, rule.getActions().getFirst().getTargetGroupArn());
+    }
+
+    // Catches: a start script that repeats its request on data of an earlier version and is told of other settings.
+    @Test
+    void aRepeatedRequestFindsTheGrpcGroupThatAnEarlierVersionGaveAnHttpPath() {
+        TargetGroup group = requestedGroup("HTTP", "GRPC", null);
+        assertEquals("/AWS.ALB/healthcheck", group.getHealthCheckPath());
+        group.setHealthCheckPath("/");
+
+        assertSame(group, requestedGroup("HTTP", "GRPC", null));
+        assertEquals("/", group.getHealthCheckPath());
+    }
+
+    private static void assertHttpRefused(Executable call) {
+        assertRefused("InvalidLoadBalancerAction", "Listener protocol 'HTTP' is not supported with a target group with "
+                + "the protocol-version 'GRPC'", call);
+    }
+
+    private String createGrpcTargetGroup(String name) {
+        return service.createTargetGroup(REGION, name, "HTTP", "GRPC", 50051, "vpc-a", "ip", null, null, null, null,
+                null, null, null, null, null, null, Map.of()).getTargetGroupArn();
+    }
+
+    private Listener createHttpsListener(String loadBalancerName, String targetGroupArn) {
+        String lbArn = service.createLoadBalancer(REGION, loadBalancerName, "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of("sg-a"), Map.of()).getLoadBalancerArn();
+        return service.createListener(REGION, lbArn, "HTTPS", 9443, null, List.of(HELD_CERTIFICATE),
+                List.of(forwardAction(targetGroupArn)), List.of(), Map.of());
+    }
+
+    @Test
     void restorePreservesGrpcCodesFromOlderCloudFormationSnapshots() {
         TargetGroup group = service.createTargetGroup(REGION, "grpc-rollback", "HTTP", "GRPC", 50051,
                 "vpc-local", "ip", null, null, null, "/grpc.health.v1.Health/Check",
@@ -2741,7 +2903,11 @@ class ElbV2ServiceTest {
     }
 
     private TargetGroup requestedGroup(String protocol, String healthCheckProtocol) {
-        return service.createTargetGroupRequest(REGION, "requested", protocol, null, 443, "vpc-a", "ip",
+        return requestedGroup(protocol, null, healthCheckProtocol);
+    }
+
+    private TargetGroup requestedGroup(String protocol, String protocolVersion, String healthCheckProtocol) {
+        return service.createTargetGroupRequest(REGION, "requested", protocol, protocolVersion, 443, "vpc-a", "ip",
                 healthCheckProtocol, null, null, null, null, null, null, null, null, null, null, Map.of(), null);
     }
 

@@ -3,6 +3,8 @@ package io.floci.aws.services.elbv2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.GrpcContentType;
+import io.floci.aws.core.common.GrpcMessages;
 import io.floci.aws.core.common.HttpProbes;
 import io.floci.aws.core.common.concurrent.DeadlineWaits;
 import io.floci.aws.core.common.concurrent.KeyedWorkQueue;
@@ -10,11 +12,18 @@ import io.floci.aws.core.common.concurrent.SocketDeadline;
 import io.floci.aws.services.ec2.Ec2InstancePorts;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.elbv2.ElbV2VpcNetworkManager.BackendProxy;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.core.lifecycle.Resettable;
 import io.quarkus.runtime.Startup;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
+import io.vertx.core.http.HttpClient;
+import io.vertx.core.http.HttpClientRequest;
+import io.vertx.core.http.HttpClientResponse;
+import io.vertx.core.http.HttpMethod;
+import io.vertx.core.http.RequestOptions;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -374,16 +383,20 @@ public class ElbV2HealthChecker implements Resettable, AccountPurgeable {
                     Set<String> groups = originGroups(origin);
                     boolean nativeNlb = vpcNetworks != null && vpcNetworks.enabled()
                             && ElbV2VpcNetworkManager.nodesConnect(origin, work.group());
-                    Proxy proxy = vpcNetworks == null ? Proxy.NO_PROXY : (nativeNlb
-                            ? vpcNetworks.healthProbeProxy(work.group(), origin) : vpcNetworks.proxy(work.group())).javaProxy();
+                    BackendProxy proxy = vpcNetworks == null ? BackendProxy.DIRECT : nativeNlb
+                            ? vpcNetworks.healthProbeProxy(work.group(), origin) : vpcNetworks.proxy(work.group());
                     Ec2InstancePorts.Endpoint endpoint = nativeNlb
                             ? ElbV2TargetResolver.fromNode(ec2Service, instancePorts, work.group(), work.targetId(),
                                     probePort)
                             : ElbV2TargetResolver.resolve(ec2Service, instancePorts, securityGroupFirewall,
                                     work.group(), work.targetId(), probePort, origin, groups);
+                    if (!"TCP".equals(work.settings().protocol()) && ElbV2ProtocolVersions.sendsHttp2(work.group())) {
+                        return probeHttp2Once(endpoint.host(), endpoint.port(), work.settings().path(),
+                                work.settings().protocol(), proxy, ElbV2ProtocolVersions.servesGrpc(work.group()));
+                    }
                     return probeOnce(endpoint.host(), endpoint.port(),
-                            work.settings().path(), work.settings().timeout(), work.settings().protocol(), proxy,
-                            ElbV2ProxyProtocol.enabled(work.group()));
+                            work.settings().path(), work.settings().timeout(), work.settings().protocol(),
+                            proxy.javaProxy(), ElbV2ProxyProtocol.enabled(work.group()));
                 }, () -> {
                     synchronized (this) {
                         state.workerRunning = false;
@@ -464,7 +477,8 @@ public class ElbV2HealthChecker implements Resettable, AccountPurgeable {
                                  String targetProtocol, String targetType) {
         static ProbeSettings of(TargetGroup group) {
             return new ProbeSettings(group.getHealthCheckPath() != null ? group.getHealthCheckPath() : "/",
-                    group.getMatcher() != null ? group.getMatcher() : "200", group.getHealthCheckPort(),
+                    ElbV2ProtocolVersions.servesGrpc(group) ? ElbV2Service.effectiveGrpcMatcher(group)
+                            : group.getMatcher() != null ? group.getMatcher() : "200", group.getHealthCheckPort(),
                     group.getHealthCheckProtocol(), Boolean.TRUE.equals(group.getHealthCheckEnabled()),
                     group.getHealthCheckTimeoutSeconds() != null ? group.getHealthCheckTimeoutSeconds() : 5,
                     group.getHealthyThresholdCount() != null ? group.getHealthyThresholdCount() : 5,
@@ -520,6 +534,48 @@ public class ElbV2HealthChecker implements Resettable, AccountPurgeable {
     }
 
     /**
+     * The status of a GET over HTTP/2, or, for a gRPC target, the gRPC status of a call with an empty message. The
+     * caller's deadline interrupts the wait, which closes the connection.
+     */
+    private int probeHttp2Once(String host, int port, String path, String protocol, BackendProxy proxy, boolean grpc)
+            throws Exception {
+        RequestOptions target = new RequestOptions()
+                .setProxyOptions(proxy.vertxProxy())
+                .setSsl("HTTPS".equals(protocol))
+                .setHost(ElbV2TargetResolver.resolveCheckedAddress(host))
+                .setPort(port)
+                .setURI(path)
+                .setMethod(grpc ? HttpMethod.POST : HttpMethod.GET);
+        HttpClient client = vertx.createHttpClient(ElbV2Http2Targets.clientOptions());
+        try {
+            return client.request(target)
+                    .compose(request -> grpc ? callGrpc(request) : request.send().map(HttpClientResponse::statusCode))
+                    .toCompletionStage().toCompletableFuture().get();
+        } finally {
+            client.close();
+        }
+    }
+
+    private static Future<Integer> callGrpc(HttpClientRequest request) {
+        return request.putHeader("Content-Type", GrpcContentType.VALUE)
+                .putHeader("TE", "trailers")
+                .send(GrpcMessages.empty())
+                .compose(response -> response.end().map(ignored -> grpcStatus(response)));
+    }
+
+    /** The call's status, in the trailers or, when the target ended the call at once, in the headers. */
+    private static int grpcStatus(HttpClientResponse response) {
+        String status = response.getTrailer("grpc-status");
+        if (status == null) {
+            status = response.getHeader("grpc-status");
+        }
+        if (status == null) {
+            throw new IllegalStateException("The target answered HTTP " + response.statusCode() + " and no gRPC status");
+        }
+        return Integer.parseInt(status.trim());
+    }
+
+    /**
      * AWS probes {@code HealthCheckPort} when it is a number and the target's own port when it is
      * {@code traffic-port} or unset. Health state stays keyed by the traffic port either way.
      * A stored value that is not a valid port, which the API accepted before it validated the
@@ -550,21 +606,19 @@ public class ElbV2HealthChecker implements Resettable, AccountPurgeable {
         }
     }
 
+    /** Whether {@code matcher}, a list of codes and ranges such as {@code 200,300-302}, holds {@code code}. */
     static boolean matchesStatusCode(int code, String matcher) {
-        String codeStr = String.valueOf(code);
-        if (matcher.contains("-")) {
-            String[] range = matcher.split("-", 2);
+        return Arrays.stream(matcher.split(",")).anyMatch(entry -> {
+            String[] range = entry.split("-", 2);
             try {
                 int low = Integer.parseInt(range[0].trim());
-                int high = Integer.parseInt(range[1].trim());
+                int high = range.length == 1 ? low : Integer.parseInt(range[1].trim());
                 return code >= low && code <= high;
             } catch (NumberFormatException e) {
+                LOG.debugv("Health check matcher {0} holds {1}, which is neither a code nor a range", matcher, entry);
                 return false;
             }
-        }
-        return Arrays.stream(matcher.split(","))
-                .map(String::trim)
-                .anyMatch(codeStr::equals);
+        });
     }
 
     private static boolean isTimeout(Throwable err) {

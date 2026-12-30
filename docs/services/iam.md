@@ -6331,8 +6331,9 @@ floci populates:
   `SourceDbiResourceId` ("The resource ID of the source DB instance from which to restore") beside
   `SourceDBInstanceIdentifier` ("The identifier of the source DB instance from which to restore") is checked on
   `db:<identifier>` of the instance RDS holds of that resource ID, live or kept by its retained automated backup, and
-  on `db:*` where RDS holds none, beside the DB instance it makes. A blank `SourceDBInstanceIdentifier` is not left
-  out: the restore reads it as naming a source, and refuses it beside a `SourceDbiResourceId`.
+  on `db:*` where RDS holds none, beside the DB instance it makes. A blank `SourceDBInstanceIdentifier` is read as
+  left out, so such a restore is checked on the instance of its resource ID; the restore itself refuses a blank
+  identifier beside a `SourceDbiResourceId`, as one matching no existing instance.
 - A member taking one type by its name or its ARN and another by its ARN alone: botocore documents
   `RestoreDBClusterFromSnapshot`'s `SnapshotIdentifier` so ("You can use either the name or the Amazon Resource Name
   (ARN) to specify a DB cluster snapshot. However, you can use only the ARN to specify a DB snapshot."), so the restore

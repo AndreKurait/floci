@@ -46,6 +46,7 @@ import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbClusterUpgrade;
 import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
+import io.floci.aws.services.rds.model.DbInstanceAutomatedBackup;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
 import io.floci.aws.services.rds.model.DbInstanceStatus;
@@ -7116,9 +7117,9 @@ class RdsServiceTest {
     }
 
     /**
-     * A point-in-time restore carrying a blank SourceDBInstanceIdentifier names a source by it, as IAM reads the
-     * request: beside a SourceDbiResourceId it names two and is refused, not restored from the instance of that
-     * resource ID, and alone it names no instance.
+     * A point-in-time restore carrying a blank SourceDBInstanceIdentifier names a source by it, one matching no
+     * existing instance ("Must match the identifier of an existing DB instance"): beside a SourceDbiResourceId it names
+     * two and is refused, not restored from the instance of that resource ID, and alone it names no instance.
      */
     @Test
     void aBlankSourceIdentifierOfAPointInTimeRestoreNamesASource() {
@@ -7160,6 +7161,57 @@ class RdsServiceTest {
                 () -> rdsService.getDbInstance("live-db")).getErrorCode());
         assertEquals(Optional.of(live.getDbInstanceArn()),
                 rdsService.storedInstanceArnByResourceId(resourceId, "us-east-1"));
+    }
+
+    /**
+     * What a restore naming its source by a resource ID takes is the live instance's own, or, once it is deleted, what
+     * the automated backup retained of it holds, even where a live instance of its name holds its ARN now; nothing for
+     * an ID no instance holds.
+     */
+    @Test
+    void theSourceNamedByItsResourceIdIsTheInstanceHoldingThatId() {
+        DbInstance first = rdsService.createDbInstance("named-db", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        String resourceId = first.getDbiResourceId();
+        assertEquals("db.t3.micro", classOfSource("SourceDbiResourceId", resourceId, "us-east-1"));
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("DUMP");
+        rdsService.deleteDbInstance("named-db", "us-east-1", false);
+        DbInstance second = rdsService.createDbInstance("named-db", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.large",
+                20, false, null, null, null, null, false);
+        assertEquals(first.getDbInstanceArn(), second.getDbInstanceArn());
+        assertEquals("db.t3.micro", classOfSource("SourceDbiResourceId", resourceId, "us-east-1"));
+        assertEquals("db.t3.large", classOfSource("SourceDbiResourceId", second.getDbiResourceId(), "us-east-1"));
+        assertEquals(Optional.empty(), rdsService.instanceSource("SourceDbiResourceId", "db-NONE", "us-east-1"));
+    }
+
+    private String classOfSource(String member, String value, String region) {
+        return rdsService.instanceSource(member, value, region).orElseThrow().instanceClass();
+    }
+
+    /**
+     * What a restore from a backup replicated from another Region takes is its live source's, not that of the copy the
+     * replica holds, which keeps the class the source had when replication began.
+     */
+    @Test
+    void theSourceOfAReplicatedBackupIsTheLiveInstance() {
+        DbInstance source = rdsService.createDbInstance("replicated-db", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        DbInstanceAutomatedBackup replica = rdsService.startDbInstanceAutomatedBackupsReplication("us-west-2",
+                source.getDbInstanceArn(), null, null, null);
+        // A stored replica holds its own copy of the source, as kept when replication began.
+        DbInstance copy = new DbInstance();
+        copy.setDbInstanceIdentifier(source.getDbInstanceIdentifier());
+        copy.setDbInstanceArn(source.getDbInstanceArn());
+        copy.setDbiResourceId(source.getDbiResourceId());
+        copy.setDbInstanceClass("db.t3.micro");
+        replica.setInstance(copy);
+        source.setDbInstanceClass("db.t3.large");
+        String replicaArn = replica.getDbInstanceAutomatedBackupsArn();
+        assertEquals("db.t3.large", classOfSource("SourceDBInstanceAutomatedBackupsArn", replicaArn, "us-west-2"));
+        assertEquals("db.t3.large", classOfSource("SourceDbiResourceId", source.getDbiResourceId(), "us-west-2"));
     }
 
     @ParameterizedTest
