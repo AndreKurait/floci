@@ -27,6 +27,7 @@ import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.core.net.SocketAddress;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -323,6 +324,7 @@ class ElbV2SharedHttpsPortTest {
     private static HttpServerRequest nativeRequest(String host, String address) {
         HttpServerRequest request = mock(HttpServerRequest.class);
         when(request.getHeader("Host")).thenReturn(host);
+        when(request.version()).thenReturn(HttpVersion.HTTP_1_1);
         when(request.localAddress()).thenReturn(SocketAddress.inetSocketAddress(443, address));
         when(request.response()).thenReturn(mock(HttpServerResponse.class, RETURNS_SELF));
         return request;

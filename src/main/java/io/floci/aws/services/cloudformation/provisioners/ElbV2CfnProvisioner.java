@@ -1031,8 +1031,12 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         if (!modifies) {
             ctx.requireCreate(r, props, prior != null);
             requireSignIn("elasticloadbalancing:CreateListener", "DefaultActions", props, ctx);
-            Listener listener = elbV2Service.createListener(ctx.region(), lbArn, protocol, port, sslPolicy,
-                    certificates, defaultActions, alpnPolicy, mutualAuthentication(props, ctx), tags);
+            MutualAuthentication clients = mutualAuthentication(props, ctx);
+            Listener listener = ctx.takesFormerValues()
+                    ? elbV2Service.createListener(ctx.region(), lbArn, protocol, port, sslPolicy, certificates,
+                            defaultActions, alpnPolicy, clients, tags, true)
+                    : elbV2Service.createListener(ctx.region(), lbArn, protocol, port, sslPolicy, certificates,
+                            defaultActions, alpnPolicy, clients, tags);
             nameListener(r, listener.getListenerArn());
             listenerAttributes.apply(r, attributes, droppedAttributes, ctx, true);
             reconcileTags(r, tags, ctx);
@@ -1047,8 +1051,14 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         }
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorListener(r), () -> {
             if (!ctx.leavesAllBut(LISTENER, props, "ListenerAttributes", "Tags")) {
-                elbV2Service.modifyListener(ctx.region(), prior.getListenerArn(), protocol, port, sslPolicy,
-                        certificates, defaultActions, alpnPolicy, mutualAuthentication(props, ctx));
+                MutualAuthentication clients = mutualAuthentication(props, ctx);
+                if (ctx.takesFormerValues()) {
+                    elbV2Service.modifyListener(ctx.region(), prior.getListenerArn(), protocol, port, sslPolicy,
+                            certificates, defaultActions, alpnPolicy, clients, true);
+                } else {
+                    elbV2Service.modifyListener(ctx.region(), prior.getListenerArn(), protocol, port, sslPolicy,
+                            certificates, defaultActions, alpnPolicy, clients);
+                }
             }
             if (!ctx.leaves(LISTENER, props, "ListenerAttributes")) {
                 listenerAttributes.apply(r, attributes, droppedAttributes, ctx, false);
@@ -1126,8 +1136,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         if (!modifies) {
             ctx.requireCreate(r, props, prior != null);
             requireSignIn("elasticloadbalancing:CreateRule", "Actions", props, ctx);
-            nameRule(r, elbV2Service.createRule(ctx.region(), listenerArn, conditions, priority, actions,
-                    transforms == null ? List.of() : transforms, tags));
+            List<RuleTransform> declared = transforms == null ? List.of() : transforms;
+            nameRule(r, ctx.takesFormerValues()
+                    ? elbV2Service.createRule(ctx.region(), listenerArn, conditions, priority, actions, declared, tags, true)
+                    : elbV2Service.createRule(ctx.region(), listenerArn, conditions, priority, actions, declared, tags));
             reconcileTags(r, tags, ctx);
             return;
         }
@@ -1143,7 +1155,11 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 elbV2Service.setRulePriorities(ctx.region(), Map.of(prior.getRuleArn(), priority));
             }
             if (!ctx.leavesAllBut(LISTENER_RULE, props, "Priority", "Tags")) {
-                elbV2Service.modifyRule(ctx.region(), prior.getRuleArn(), conditions, actions, transforms);
+                if (ctx.takesFormerValues()) {
+                    elbV2Service.modifyRule(ctx.region(), prior.getRuleArn(), conditions, actions, transforms, true);
+                } else {
+                    elbV2Service.modifyRule(ctx.region(), prior.getRuleArn(), conditions, actions, transforms);
+                }
             }
             reconcileTags(r, tags, ctx);
         }, () -> listenerSettings.isRuleAsBefore(r) && leftNoSnapshot(r));
