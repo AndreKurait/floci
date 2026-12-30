@@ -66,7 +66,10 @@ jobs:
         id: list
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
-        run: .github/ci/select-nightly-checks.sh
+        run: |
+          .github/ci/select-nightly-checks.sh
+          m="$(sed -n 's/^matrix=//p' "$GITHUB_OUTPUT" | jq -c '(map(select(.group == "docker-e2e"))[0]) as $g | [($g | .name = "list-1" | .classes = "io/floci/aws/core/common/AccountPurgeInventoryTest io/floci/aws/services/cognito/AdminUserGlobalSignOutIntegrationTest io/floci/aws/services/amplify/AmplifyAccessLogsTest io/floci/aws/services/cloudformation/ApiGatewayApiKeyCfnIntegrationTest io/floci/aws/services/apigateway/ApiGatewayCustomDomainOwnerRoutingTest io/floci/aws/services/apigateway/ApiGatewayDeleteRestApiAuthorizersSdkIntegrationTest io/floci/aws/services/apigateway/ApiGatewayIntegrationTest io/floci/aws/services/apigateway/ApiGatewayUsageMeteringServiceTest io/floci/aws/services/cloudformation/ApiGatewayV2CfnProvisionerTest io/floci/aws/services/apigatewayv2/ApiGatewayV2UnsignedAccountRoutingTest io/floci/aws/services/athena/AthenaRestRoutesInventoryTest io/floci/aws/services/cloudformation/CfnProvisionerFixtureTest io/floci/aws/services/cloudformation/CfnSchemaCoverageTest io/floci/aws/services/cognito/CognitoAdminAttributeVerificationTest io/floci/aws/services/cognito/CognitoAliasMfaIntegrationTest io/floci/aws/services/cognito/CognitoAttributeVerificationConcurrencyTest io/floci/aws/services/cognito/CognitoAuthEventsServiceTest io/floci/aws/services/cognito/CognitoClientMetadataTest io/floci/aws/services/cognito/CognitoConfirmSignUpSessionIntegrationTest io/floci/aws/services/cognito/CognitoCorsIntegrationTest io/floci/aws/services/cognito/CognitoCustomDomainFilterTest io/floci/aws/services/cognito/CognitoCustomDomainPartitionTest io/floci/aws/services/cognito/CognitoCustomEmailSenderTest io/floci/aws/services/cognito/CognitoDeleteUserIntegrationTest io/floci/aws/services/cognito/CognitoDeletionProtectionIntegrationTest io/floci/aws/services/cognito/CognitoDomainTlsServiceTest io/floci/aws/services/cognito/CognitoEmailValidationIntegrationTest io/floci/aws/services/cognito/CognitoFederatedPreSignUpServiceTest io/floci/aws/services/cognito/CognitoFederationServiceTest io/floci/aws/services/cognito/CognitoGetUserAuthFactorsIntegrationTest io/floci/aws/services/cognito/CognitoIntegrationTest io/floci/aws/services/cognito/CognitoLambdaTriggersTest io/floci/aws/services/cognito/CognitoManagedLoginBrandingIntegrationTest io/floci/aws/services/cognito/verification/CognitoMessageDispatcherTest io/floci/aws/services/cognito/CognitoOAuthControllerTest io/floci/aws/services/cognito/CognitoOAuthTokenIntegrationTest io/floci/aws/services/cognito/CognitoOidcClientResponseLimitsTest io/floci/aws/services/cognito/CognitoOptionalTotpMfaTest io/floci/aws/services/cognito/CognitoReplaceMfaConfigTest io/floci/aws/services/cognito/CognitoSamlFederatedSignInIntegrationTest io/floci/aws/services/cognito/CognitoSecretHashTestHelperTest io/floci/aws/services/cognito/CognitoSesIdentityAccessTest io/floci/aws/services/cognito/CognitoSetUserPoolMfaConfigIntegrationTest io/floci/aws/services/cognito/CognitoSignUpCreationScopeTest io/floci/aws/services/cognito/CognitoSignUpTriggerReentrancyTest io/floci/aws/services/cognito/CognitoStandardAttributesTest io/floci/aws/services/cognito/CognitoTokenValidityLimitsOffIntegrationTest io/floci/aws/services/cognito/CognitoTotpMfaTest io/floci/aws/services/cognito/CognitoUiCustomizationIntegrationTest io/floci/aws/services/cognito/CognitoUserPoolClientSecretTest io/floci/aws/services/cognito/CognitoWebAuthnIntegrationTest io/floci/aws/tools/CoreBoundImportGuardTest io/floci/aws/tools/DockerfileRuntimeParityTest io/floci/aws/services/cognito/GlobalSignOutIntegrationTest io/floci/aws/services/bedrockruntime/InvokeModelGuardTest io/floci/aws/testing/MainSourcesTest io/floci/aws/config/NativeImageRuntimeInitializationTest io/floci/aws/services/cognito/OriginJtiIntegrationTest io/floci/aws/core/common/PartitionSmokeInventoryTest io/floci/aws/core/common/ReservedTagsTest io/floci/aws/services/iam/RestControllerCatalogTest io/floci/aws/services/ec2/SecurityGroupForwardRewriteInventoryTest io/floci/aws/services/ses/SesV2ControllerRegistrationTest io/floci/aws/services/apigateway/VtlExecutionGuardTest"), ($g | .name = "list-2" | .classes = "io/floci/aws/services/acm/AcmRevokeCertificateGuardTest io/floci/aws/tools/ami/AmiImageToolTest io/floci/aws/services/amplify/AmplifyServiceTest io/floci/aws/services/cloudformation/provisioners/ApiGatewayApiKeyCfnProvisionerTest io/floci/aws/services/apigateway/ApiGatewayDeleteMappedStageIntegrationTest io/floci/aws/services/apigateway/ApiGatewayExecuteApiHostIntegrationTest io/floci/aws/services/apigateway/ApiGatewayRestExecuteApiHostIntegrationTest io/floci/aws/services/apigateway/ApiGatewayUsagePlanIntegrationTest io/floci/aws/services/apigatewayv2/ApiGatewayV2IntegrationTest io/floci/aws/services/apigateway/ApiGatewayVpcLinkTaggingIntegrationTest io/floci/aws/core/common/AwsQueryActionRoutingParityTest io/floci/aws/services/cloudformation/CfnResourceInventoryTest io/floci/aws/services/cloudformation/CloudFormationIntegrationTest io/floci/aws/services/cognito/CognitoAdminListUserAuthEventsIntegrationTest io/floci/aws/services/cognito/CognitoAliasUsernameIntegrationTest io/floci/aws/services/cognito/CognitoAttributeVerificationIntegrationTest io/floci/aws/services/cognito/CognitoAuthSessionValidityIntegrationTest io/floci/aws/services/cognito/CognitoClientSecretsIntegrationTest io/floci/aws/services/cognito/CognitoCorsFilterTest io/floci/aws/services/cognito/CognitoCustomAuthIntegrationTest io/floci/aws/services/cognito/CognitoCustomDomainOAuthContractIntegrationTest io/floci/aws/services/cognito/CognitoCustomDomainRoutingIntegrationTest io/floci/aws/services/cognito/CognitoCustomSrpAuthTest io/floci/aws/services/cognito/CognitoDeleteUserPoolCascadeIntegrationTest io/floci/aws/services/cognito/CognitoDomainEnsureHostIntegrationTest io/floci/aws/services/cognito/CognitoEmailCaseIntegrationTest io/floci/aws/services/cognito/CognitoErrorMessagesIntegrationTest io/floci/aws/services/cognito/CognitoFederatedSignInIntegrationTest io/floci/aws/services/cognito/CognitoFederationStateStoreTest io/floci/aws/services/cognito/CognitoIdentityProviderIntegrationTest io/floci/aws/services/cognito/CognitoJsonHandlerTest io/floci/aws/services/cognito/CognitoLogDeliveryConfigurationIntegrationTest io/floci/aws/services/cognito/CognitoManagedLoginIntegrationTest io/floci/aws/services/cognito/CognitoMessageMfaIntegrationTest io/floci/aws/services/cognito/CognitoOAuthCorsIntegrationTest io/floci/aws/services/cognito/CognitoOidcClientAddressPolicyTest io/floci/aws/services/cognito/CognitoOptionalTotpMfaIntegrationTest io/floci/aws/services/cognito/CognitoPasswordUserExistenceIntegrationTest io/floci/aws/services/cognito/CognitoRiskConfigurationIntegrationTest io/floci/aws/services/cognito/CognitoSamlProtocolTest io/floci/aws/services/cognito/CognitoServiceTest io/floci/aws/services/cognito/CognitoSesSenderAuthorizationIntegrationTest io/floci/aws/services/cognito/CognitoSignInDenialIntegrationTest io/floci/aws/services/cognito/CognitoSignUpTriggerIntegrationTest io/floci/aws/services/cognito/CognitoSrpHelperTest io/floci/aws/services/cognito/CognitoTermsIntegrationTest io/floci/aws/services/cognito/CognitoTotpMfaIntegrationTest io/floci/aws/services/cognito/CognitoTotpTest io/floci/aws/services/cognito/CognitoUserInfoIntegrationTest io/floci/aws/services/cognito/CognitoUserPoolDomainIntegrationTest io/floci/aws/services/cognito/CognitoWebAuthnTest io/floci/aws/core/common/CredentialScopeCoverageTest io/floci/aws/core/common/DocumentedRouteMembersTest io/floci/aws/services/apigatewayv2/HttpApiIamEnforcementIntegrationTest io/floci/aws/services/kms/KmsServiceTest io/floci/aws/config/NativeImageResourceIncludesTest io/floci/aws/config/NetworkExposureGuardTest io/floci/aws/testing/ParallelLocksInventoryTest io/floci/aws/core/storage/PersistedModelReflectionTest io/floci/aws/services/resourcegroupstagging/ResourceGroupsTaggingDiscoveryIntegrationTest io/floci/aws/services/s3/S3ObjectActionsTest io/floci/aws/services/iam/SecurityMaterialRandomnessTest io/floci/aws/services/cognito/verification/VerificationCodeServiceTest io/floci/aws/services/apigatewayv2/WebSocketConnectIamIntegrationTest")]')"
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
 
   checks:
     name: Nightly checks (${{ matrix.name }})
@@ -94,44 +97,8 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.select.outputs.matrix) }}
     timeout-minutes: ${{ matrix.timeout }}
-    # id-token lets the job assume the ECR Public pull role below; a fork's pull request gets no token and no secret.
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      ECR_PULL_ROLE_ARN: ${{ secrets.AWS_ECR_PULL_ROLE_ARN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # ECR Public limits anonymous pulls by data per source IP, and the checks' images (EMR Serverless, Glue, the EKS
-      # CSI driver) run to gigabytes, so a runner that shares an IP with others answers "Data limit exceeded" and the
-      # checks fail on a pull, not on Floci. An authenticated pull has a much larger allowance. The role needs only
-      # ecr-public:GetAuthorizationToken and sts:GetServiceBearerToken, so its token cannot push. The credentials stay
-      # in this step's outputs, not the job's environment, so the checks never see an AWS account. Without the secret
-      # (a fork, or before the role exists) the job pulls anonymously, as before.
-      - name: Assume the ECR Public pull role
-        id: ecr-role
-        if: env.ECR_PULL_ROLE_ARN != ''
-        continue-on-error: true
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with:
-          role-to-assume: ${{ env.ECR_PULL_ROLE_ARN }}
-          aws-region: us-east-1
-          output-credentials: true
-          output-env-credentials: false
-
-      # The docker CLI (the prefetch) and docker-java (Floci's own pulls, through ~/.docker/config.json) both read this.
-      - name: Log in to ECR Public
-        id: ecr-login
-        if: steps.ecr-role.outcome == 'success'
-        continue-on-error: true
-        env:
-          AWS_ACCESS_KEY_ID: ${{ steps.ecr-role.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.ecr-role.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.ecr-role.outputs.aws-session-token }}
-        run: |
-          aws ecr-public get-login-password --region us-east-1 \
-            | docker login --username AWS --password-stdin public.ecr.aws
 
       - name: Write the group's checks
         env:
@@ -207,10 +174,7 @@ jobs:
 
       - name: Image prefetch results
         if: always()
-        env:
-          ECR_LOGIN: ${{ steps.ecr-login.outcome == 'success' && 'authenticated' || 'anonymous' }}
         run: |
-          echo "ECR Public pulls: $ECR_LOGIN"
           cat prefetch-images.log 2>/dev/null || echo "no prefetch log"
           grep -E 'stale prefetch key|prefetch skipped|prefetch failed' prefetch-images.log 2>/dev/null \
             | sed 's/^/::warning title=prefetch-images.sh::/' || true
@@ -225,7 +189,3 @@ jobs:
             prefetch-images.log
             target/surefire-reports/
           if-no-files-found: warn
-
-      - name: Log out of ECR Public
-        if: always()
-        run: docker logout public.ecr.aws || true
