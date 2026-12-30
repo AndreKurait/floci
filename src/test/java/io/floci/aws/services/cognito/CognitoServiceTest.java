@@ -26,6 +26,7 @@ import io.floci.aws.services.cognito.verification.SlowVerificationCodeStore;
 import io.floci.aws.services.cognito.verification.VerificationCode;
 import io.floci.aws.services.cognito.verification.VerificationCodeException;
 import io.floci.aws.services.cognito.verification.VerificationCodeService;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.StorageFactories;
@@ -1150,6 +1151,23 @@ class CognitoServiceTest {
         // n-1 in history and Pass2 (now two changes back) is free to reuse again.
         service.adminSetUserPassword(pool.getId(), "alice", "Pass4word!", true);
         assertDoesNotThrow(() -> service.adminSetUserPassword(pool.getId(), "alice", "Pass2word!", true));
+    }
+
+    /** The password of an invitation is no password to forget; one the user or an administrator set is. */
+    @Test
+    void forgotPasswordRefusesAUserStillOnATemporaryPassword() {
+        service = serviceThatSendsCodes();
+        UserPool pool = service.createUserPool(Map.of("PoolName", "ForgotTemporaryPool"), "us-east-1");
+        UserPoolClient client = openClient(service, pool.getId(), "c", false);
+        service.adminCreateUser(pool.getId(), "alice",
+                Map.of("email", "alice@example.com", "email_verified", "true"), "TempPass1!");
+
+        AwsRefusals.assertRefused("NotAuthorizedException", 400, "User password cannot be reset in the current state.",
+                () -> service.forgotPassword(client.getClientId(), "alice"));
+        assertEquals("FORCE_CHANGE_PASSWORD", service.adminGetUser(pool.getId(), "alice").getUserStatus());
+
+        service.adminSetUserPassword(pool.getId(), "alice", "Perm1234!", true);
+        assertEquals("EMAIL", service.forgotPassword(client.getClientId(), "alice").get("DeliveryMedium"));
     }
 
     @Test

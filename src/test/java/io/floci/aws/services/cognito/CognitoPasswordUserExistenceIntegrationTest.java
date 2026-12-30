@@ -193,6 +193,12 @@ class CognitoPasswordUserExistenceIntegrationTest {
                     """.formatted(poolId)).then().statusCode(200);
 
             forgotPassword(clientId, "alice").then()
+                    .statusCode(400)
+                    .body("__type", equalTo("NotAuthorizedException"))
+                    .body("message", equalTo("User password cannot be reset in the current state."));
+            setPermanentPassword(poolId, "alice", "Perm1234!");
+
+            forgotPassword(clientId, "alice").then()
                     .statusCode(200)
                     .body("CodeDeliveryDetails.DeliveryMedium", equalTo("EMAIL"))
                     .body("CodeDeliveryDetails.AttributeName", equalTo("email"))
@@ -301,6 +307,10 @@ class CognitoPasswordUserExistenceIntegrationTest {
         cognitoAction("AdminCreateUser", """
                 {"UserPoolId":"%s","Username":"%s","MessageAction":"SUPPRESS"}
                 """.formatted(poolId, username)).then().statusCode(200);
+        setPermanentPassword(poolId, username, password);
+    }
+
+    private static void setPermanentPassword(String poolId, String username, String password) {
         cognitoAction("AdminSetUserPassword", """
                 {"UserPoolId":"%s","Username":"%s","Password":"%s","Permanent":true}
                 """.formatted(poolId, username, password)).then().statusCode(200);

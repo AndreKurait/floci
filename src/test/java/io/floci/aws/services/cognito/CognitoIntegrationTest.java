@@ -1351,6 +1351,8 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
+        setPermanentPassword(pool, user);
+
         cognitoAction("ForgotPassword", """
                 {
                   "ClientId": "%s",
@@ -1402,6 +1404,8 @@ class CognitoIntegrationTest {
                 """.formatted(pool, email, email, phone))
                 .then()
                 .statusCode(200);
+
+        setPermanentPassword(pool, email);
 
         String response = cognitoAction("ForgotPassword", """
                 {

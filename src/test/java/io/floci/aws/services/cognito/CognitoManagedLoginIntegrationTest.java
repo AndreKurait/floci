@@ -326,8 +326,12 @@ class CognitoManagedLoginIntegrationTest {
         Response login = loginPage(null, "/cognito-idp/oauth2/authorize", authorizeRequest(codeClient(poolId)));
         Response start = follow(null, pageLink(login, "Forgot password?"));
         Response reset = redirectPage(null, post(null, start, Map.of("username", email)));
-        Response unknown = redirectPage(null, post(null, start, Map.of("username", "missing@example.com")));
-        assertEquals(withoutPerRequestValues(reset.asString()), withoutPerRequestValues(unknown.asString()));
+        // A user who still has a temporary password gets no code, and the page does not tell.
+        for (String username : List.of("missing@example.com", addEmailUser(poolId, false, true))) {
+            Response hidden = redirectPage(null, post(null, start, Map.of("username", username)));
+            assertEquals(withoutPerRequestValues(reset.asString()), withoutPerRequestValues(hidden.asString()));
+            assertEquals(0, emailsTo(username).size());
+        }
         Map<String, String> resend = Map.of("resend", "true");
         Response limited = redirectPage(null, post(null, reset, resend));
         assertEquals(withoutPerRequestValues(reset.asString()), withoutPerRequestValues(limited.asString()));
