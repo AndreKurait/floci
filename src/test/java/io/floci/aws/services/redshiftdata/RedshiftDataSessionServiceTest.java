@@ -276,18 +276,18 @@ class RedshiftDataSessionServiceTest {
             String name = "analytics";
             RedshiftDataResourceResolver.DatabaseTarget target = new RedshiftDataResourceResolver.DatabaseTarget(
                     arn, "localhost", 5439, "dev", "admin", "password", null, null, "admin", name);
-            doReturn(target).when(fixture.resolver).resolve(any(), any(), any());
+            doReturn(target).when(fixture.resolver).resolve(any(), any(), any(), any());
             ObjectNode create = fixture.mapper.createObjectNode().put("Database", "dev")
                     .put("WorkgroupName", startWithArn ? arn : name)
                     .put("Sql", "CREATE LOCAL TEMPORARY TABLE staging(id integer)")
                     .put("WaitTimeSeconds", 5).put("SessionKeepAliveSeconds", 60);
-            String session = fixture.service.executeStatement(create, "us-east-1").path("SessionId").asString();
+            String session = fixture.service.executeStatement(create, "us-east-1", SIGNER).path("SessionId").asString();
 
             // A different spelling of the same workgroup must retain the existing connection and its local state.
             ObjectNode batch = fixture.reuse(session, "unused").put("WorkgroupName", startWithArn ? name : arn);
             batch.remove("Sql");
             batch.putArray("Sqls").add("INSERT INTO staging VALUES (42)");
-            ObjectNode inserted = fixture.service.batchExecuteStatement(batch, "us-east-1");
+            ObjectNode inserted = fixture.service.batchExecuteStatement(batch, "us-east-1", SIGNER);
             assertEquals(session, inserted.path("SessionId").asString());
 
             for (String mismatched : List.of("another-workgroup",
@@ -296,19 +296,19 @@ class RedshiftDataSessionServiceTest {
                     arn.replace("12345678-1234-1234-1234-123456789012", "87654321-1234-1234-1234-123456789012"))) {
                 AwsException error = assertThrows(AwsException.class, () -> fixture.service.executeStatement(
                         fixture.reuse(session, "INSERT INTO staging VALUES (99)").put("WorkgroupName", mismatched),
-                        "us-east-1"));
+                        "us-east-1", SIGNER));
                 assertEquals("ValidationException", error.getErrorCode());
             }
             AwsException wrongDatabase = assertThrows(AwsException.class, () -> fixture.service.executeStatement(
                     fixture.reuse(session, "INSERT INTO staging VALUES (99)").put("WorkgroupName", name)
-                            .put("Database", "other"), "us-east-1"));
+                            .put("Database", "other"), "us-east-1", SIGNER));
             assertEquals("ValidationException", wrongDatabase.getErrorCode());
             ObjectNode query = fixture.service.executeStatement(fixture.reuse(session, "SELECT id FROM staging")
-                    .put("WorkgroupName", startWithArn ? name : arn), "us-east-1");
+                    .put("WorkgroupName", startWithArn ? name : arn), "us-east-1", SIGNER);
             ObjectNode result = fixture.service.getStatementResult(fixture.mapper.createObjectNode().put("Id", query.path("Id").asString()));
             assertEquals(1, result.path("TotalNumRows").asInt());
             assertEquals(42, result.path("Records").get(0).get(0).path("longValue").asInt());
-            verify(fixture.resolver).resolve(any(), any(), any());
+            verify(fixture.resolver).resolve(any(), any(), any(), any());
             verify(fixture.factory).open(target);
         }
     }
@@ -324,7 +324,7 @@ class RedshiftDataSessionServiceTest {
             } else if (!"omitted".equals(initialField)) {
                 create.put("WorkgroupName", initialField);
             }
-            String session = fixture.service.executeStatement(create, "us-east-1").path("SessionId").asString();
+            String session = fixture.service.executeStatement(create, "us-east-1", SIGNER).path("SessionId").asString();
             String clusterArn = "arn:aws:redshift:us-east-1:000000000000:cluster:warehouse";
             ObjectNode single = fixture.reuse(session, "INSERT INTO staging VALUES (99)")
                     .put("WorkgroupName", clusterArn);
@@ -333,10 +333,10 @@ class RedshiftDataSessionServiceTest {
             batch.putArray("Sqls").add("INSERT INTO staging VALUES (99)");
             assertAll(
                     () -> assertEquals("ValidationException", assertThrows(AwsException.class,
-                            () -> fixture.service.executeStatement(single, "us-east-1")).getErrorCode()),
+                            () -> fixture.service.executeStatement(single, "us-east-1", SIGNER)).getErrorCode()),
                     () -> assertEquals("ValidationException", assertThrows(AwsException.class,
-                            () -> fixture.service.batchExecuteStatement(batch, "us-east-1")).getErrorCode()));
-            ObjectNode query = fixture.service.executeStatement(fixture.reuse(session, "SELECT COUNT(*) FROM staging"), "us-east-1");
+                            () -> fixture.service.batchExecuteStatement(batch, "us-east-1", SIGNER)).getErrorCode()));
+            ObjectNode query = fixture.service.executeStatement(fixture.reuse(session, "SELECT COUNT(*) FROM staging"), "us-east-1", SIGNER);
             ObjectNode result = fixture.service.getStatementResult(fixture.mapper.createObjectNode().put("Id", query.path("Id").asString()));
             assertEquals(0, result.path("Records").get(0).get(0).path("longValue").asInt());
         }
