@@ -1684,6 +1684,7 @@ class IamAuthorizedActionsTest {
                 new IamAuthorizedActions.ClaimKey("oaud", "aud", null),
                 new IamAuthorizedActions.ClaimKey("sub", "sub", null)), claims.keys());
         assertEquals(List.of("azp", "aud"), claims.audience());
+        assertEquals(List.of("amr", "aud", "sub"), claims.session());
     }
 
     /**
@@ -1744,15 +1745,16 @@ class IamAuthorizedActionsTest {
     void aMalformedWebIdentityClaimMappingIsRefused() throws IOException {
         String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
                 + "\"authorizedByMethod\": {}, ";
-        assertEquals(new IamAuthorizedActions.WebIdentityClaims(List.of(), List.of()),
+        assertEquals(new IamAuthorizedActions.WebIdentityClaims(List.of(), List.of(), List.of()),
                 IamAuthorizedActions.parse(json("{" + base.substring(0, base.length() - 2) + "}")).webIdentityClaims());
-        for (String claims : List.of("{\"default\": [], \"audience\": [\"azp\", \"aud\"]}",
-                "{\"default\": [{\"key\": \"sub\", \"claim\": \"sub\"}], \"audience\": [\"aud\"]}",
-                "{\"default\": [{\"key\": \"sub\", \"claim\": \"sub\"}], \"audience\": [\"aud\", \"aud\"]}",
-                "{\"default\": [{\"key\": \"sub\"}], \"audience\": [\"azp\", \"aud\"]}",
-                "{\"default\": [{\"key\": \"Sub\", \"claim\": \"sub\"}], \"audience\": [\"azp\", \"aud\"]}",
+        String session = ", \"session\": [\"sub\"]}";
+        for (String claims : List.of("{\"default\": [], \"audience\": [\"azp\", \"aud\"]" + session,
+                "{\"default\": [{\"key\": \"sub\", \"claim\": \"sub\"}], \"audience\": [\"aud\"]" + session,
+                "{\"default\": [{\"key\": \"sub\", \"claim\": \"sub\"}], \"audience\": [\"aud\", \"aud\"]" + session,
+                "{\"default\": [{\"key\": \"sub\"}], \"audience\": [\"azp\", \"aud\"]" + session,
+                "{\"default\": [{\"key\": \"Sub\", \"claim\": \"sub\"}], \"audience\": [\"azp\", \"aud\"]" + session,
                 "{\"default\": [{\"key\": \"sub\", \"claim\": \"sub\"}, {\"key\": \"sub\", \"claim\": \"aud\"}], "
-                        + "\"audience\": [\"azp\", \"aud\"]}")) {
+                        + "\"audience\": [\"azp\", \"aud\"]" + session)) {
             assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
                     + "\"webIdentityClaims\": " + claims + "}")), claims);
         }
@@ -1760,12 +1762,19 @@ class IamAuthorizedActionsTest {
         String reader = "{\"key\": \"aud\", \"claim\": \"azp\", \"otherwise\": \"aud\"}";
         String sub = "{\"key\": \"sub\", \"claim\": \"sub\"}, ";
         assertEquals(2, IamAuthorizedActions.parse(json("{" + base + "\"webIdentityClaims\": {\"default\": [" + sub
-                + reader + "], \"audience\": [\"azp\", \"aud\"]}}")).webIdentityClaims().keys().size());
+                + reader + "], \"audience\": [\"azp\", \"aud\"]" + session + "}")).webIdentityClaims().keys().size());
         for (String rows : List.of(sub + "{\"key\": \"aud\", \"claim\": \"aud\"}",
                 sub + "{\"key\": \"aud\", \"claim\": \"aud\", \"otherwise\": \"azp\"}",
                 reader + ", " + reader.replace("\"key\": \"aud\"", "\"key\": \"oaud\""))) {
             assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
-                    + "\"webIdentityClaims\": {\"default\": [" + rows + "], \"audience\": [\"azp\", \"aud\"]}}")), rows);
+                    + "\"webIdentityClaims\": {\"default\": [" + rows + "], \"audience\": [\"azp\", \"aud\"], "
+                    + "\"session\": [\"aud\"]}}")), rows);
+        }
+        // A session keeps some of the keys, and at least one.
+        for (String kept : List.of("}", ", \"session\": []}", ", \"session\": [\"email\"]}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
+                    + "\"webIdentityClaims\": {\"default\": [" + sub + reader + "], \"audience\": [\"azp\", \"aud\"]"
+                    + kept + "}")), kept);
         }
     }
 

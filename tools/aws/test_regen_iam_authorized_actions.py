@@ -1951,33 +1951,40 @@ def test_a_web_identity_token_s_claims_are_the_keys_the_guide_maps_them_to():
     assert r.web_identity_claims(CLAIM_KEYS) == {
         "default": [{"key": "amr", "claim": "amr"}, {"key": "aud", "claim": "azp", "otherwise": "aud"},
                     {"key": "oaud", "claim": "aud"}],
-        "audience": ["azp", "aud"]}
+        "audience": ["azp", "aud"], "session": ["amr", "aud"]}
     assert r.web_identity_claims(None) == {}
 
 
 @pytest.mark.parametrize("broken", [
-    {"default": [], "audience": ["azp", "aud"]},
-    {"default": [{"key": "sub", "claim": "sub"}]},
-    {"default": [{"key": "sub", "claim": "sub"}], "audience": ["aud", "aud"]},
-    {"default": [{"key": "sub", "claim": "sub", "inSession": True}], "audience": ["azp", "aud"]},
-    {"default": [{"key": "sub"}], "audience": ["azp", "aud"]},
-    {"default": [{"key": "sub", "claim": "Sub"}], "audience": ["azp", "aud"]},
-    {"default": [{"key": "sub", "claim": "sub"}, {"key": "sub", "claim": "aud"}], "audience": ["azp", "aud"]},
+    {"default": [], "audience": ["azp", "aud"], "session": ["sub"]},
+    {"default": [{"key": "sub", "claim": "sub"}], "session": ["sub"]},
+    {"default": [{"key": "sub", "claim": "sub"}], "audience": ["aud", "aud"], "session": ["sub"]},
+    {"default": [{"key": "sub", "claim": "sub", "inSession": True}], "audience": ["azp", "aud"],
+     "session": ["sub"]},
+    {"default": [{"key": "sub"}], "audience": ["azp", "aud"], "session": ["sub"]},
+    {"default": [{"key": "sub", "claim": "Sub"}], "audience": ["azp", "aud"], "session": ["sub"]},
+    {"default": [{"key": "sub", "claim": "sub"}, {"key": "sub", "claim": "aud"}], "audience": ["azp", "aud"],
+     "session": ["sub"]},
     # A key that is no name is refused, not hashed.
     {"default": [{"key": [], "claim": "sub"}, {"key": "aud", "claim": "azp", "otherwise": "aud"}],
-     "audience": ["azp", "aud"]},
+     "audience": ["azp", "aud"], "session": ["aud"]},
     # Exactly one key reads the audience claims, in their order.
-    {"default": [{"key": "aud", "claim": "aud"}], "audience": ["azp", "aud"]},
-    {"default": [{"key": "aud", "claim": "aud", "otherwise": "azp"}], "audience": ["azp", "aud"]},
+    {"default": [{"key": "aud", "claim": "aud"}], "audience": ["azp", "aud"], "session": ["aud"]},
+    {"default": [{"key": "aud", "claim": "aud", "otherwise": "azp"}], "audience": ["azp", "aud"], "session": ["aud"]},
     {"default": [{"key": "aud", "claim": "azp", "otherwise": "aud"}, {"key": "oaud", "claim": "azp", "otherwise": "aud"}],
-     "audience": ["azp", "aud"]},
+     "audience": ["azp", "aud"], "session": ["aud"]},
+    # A session keeps some of the keys, in their order.
+    *({"default": [{"key": "sub", "claim": "sub"}, {"key": "aud", "claim": "azp", "otherwise": "aud"}],
+       "audience": ["azp", "aud"], **kept} for kept in ({}, {"session": []}, {"session": ["email"]},
+                                                       {"session": ["aud", "sub"]})),
 ])
 def test_the_built_document_carries_the_vendored_mapping_and_a_malformed_one_is_refused(broken):
     document = r.build(ANCHOR_SERVICES, "a test", [])
     assert document["webIdentityClaims"] == r.web_identity_claims(r.load_web_identity_claims())
     assert r.validate(document, []) == []
-    assert ("webIdentityClaims is not each key with the claim it is read from, and the claims a token's audience is "
-            "read from, which one key reads") in r.validate(dict(document, webIdentityClaims=broken), [])
+    assert ("webIdentityClaims is not each key with the claim it is read from, the claims a token's audience is read "
+            "from, which one key reads, and the keys a session keeps") in r.validate(
+                dict(document, webIdentityClaims=broken), [])
 
 
 # --------------------------------------------------------------------------- #

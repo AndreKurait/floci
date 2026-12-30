@@ -19982,6 +19982,11 @@
     "audience": [
       "azp",
       "aud"
+    ],
+    "session": [
+      "amr",
+      "aud",
+      "sub"
     ]
   },
   "webIdentitySession": {

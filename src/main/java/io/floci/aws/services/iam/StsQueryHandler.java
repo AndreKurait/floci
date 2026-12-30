@@ -1142,6 +1142,7 @@ public class StsQueryHandler {
         if (verified != null) {
             iamService.recordCarriedKey(accessKeyId, IamConditionContextResolver.FEDERATED_PROVIDER_KEY,
                     verified.oidcProviderArn());
+            iamService.recordIdentityClaims(accessKeyId, verified.sessionKeys());
         }
         iamService.recordWebIdentityProvider(accessKeyId,
                 webIdentityProvider(verified, provider, sessionRoleArn, accountId));
@@ -1238,12 +1239,15 @@ public class StsQueryHandler {
         return AwsQueryResponse.error("ValidationError", named + " ARN is invalid", AwsNamespaces.STS, 400);
     }
 
-    /** The claims of a token Floci issued and verified, used to fill the response accurately. */
+    /**
+     * The claims of a token Floci issued and verified, used to fill the response accurately, and the condition keys its
+     * session keeps, by their full names ({@code sessionKeys}).
+     */
     private record VerifiedWebIdentity(String issuer, String subject, String audience,
                                        Map<String, String> principalTags,
                                        List<String> transitiveTagKeys, String sourceIdentity,
                                        String sessionName, Integer sessionDuration,
-                                       String oidcProviderArn) {}
+                                       String oidcProviderArn, Map<String, List<String>> sessionKeys) {}
 
     private record WebIdentityOutcome(VerifiedWebIdentity verified, IamRole role, Response denial) {
 
@@ -1428,10 +1432,16 @@ public class StsQueryHandler {
                     taggingKey.action(), roleArn));
         }
 
+        Map<String, List<String>> sessionKeys = new LinkedHashMap<>();
+        for (String kept : claimKeys.session()) {
+            if (conditionClaims.containsKey(kept)) {
+                sessionKeys.put(issuerKeyPrefix + ":" + kept, conditionClaims.get(kept));
+            }
+        }
         return WebIdentityOutcome.allow(
                 new VerifiedWebIdentity(claims.issuer(), claims.subject(), audience,
                         claims.principalTags(), claims.transitiveTagKeys(), sourceIdentity, sessionName,
-                        sessionDuration, oidcProviderArn), role.get());
+                        sessionDuration, oidcProviderArn, sessionKeys), role.get());
     }
 
     /**

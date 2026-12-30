@@ -1616,12 +1616,14 @@ def web_identity_claims(source: dict | None) -> dict:
     """The `webIdentityClaims` section, from the IAM user guide's pages (`source`, `load_web_identity_claims`): under
     `default`, each condition key a token's claims are read as when the guide gives its issuer no tab of its own, the
     claim it is read from, and the claim the row's sentence reads it from when that claim has no value (`otherwise`);
-    under `audience`, the claims a token's audience is read from, the one AWS STS uses in place of the other first."""
+    under `audience`, the claims a token's audience is read from, the one AWS STS uses in place of the other first; and
+    under `session`, the keys the table marks "Available in session", which the session's own requests carry."""
     if not source:
         return {}
     keys = [{"key": row["key"], "claim": row["claim"],
              **({"otherwise": row["otherwise"]} if "otherwise" in row else {})} for row in source["default"]["keys"]]
-    return {"default": keys, "audience": [source["audience"]["preferred"], source["audience"]["claim"]]}
+    return {"default": keys, "audience": [source["audience"]["preferred"], source["audience"]["claim"]],
+            "session": [row["key"] for row in source["default"]["keys"] if row["inSession"]]}
 
 
 def load_saml_claims(source: Path = SAML_CLAIMS) -> dict:
@@ -14626,8 +14628,8 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                         "action on a resource type")
     claims = document.get("webIdentityClaims")
     if claims is not None and not _web_identity_claims_hold(claims):
-        problems.append("webIdentityClaims is not each key with the claim it is read from, and the claims a token's "
-                        "audience is read from, which one key reads")
+        problems.append("webIdentityClaims is not each key with the claim it is read from, the claims a token's "
+                        "audience is read from, which one key reads, and the keys a session keeps")
     if not _saml_claims_hold(document.get("samlClaims")):
         problems.append("samlClaims is not the key each attribute of an assertion is read as, the keys holding its "
                         "other parts, those no attribute is named for, the ones of its other parts a session keeps, "
@@ -15206,8 +15208,9 @@ def _saml_claims_hold(claims: object) -> bool:
 
 def _web_identity_claims_hold(claims: object) -> bool:
     """Whether the web identity claims are keys named once, each with the claim it is read from and the one it falls
-    back to, and the two claims a token's audience is read from, which exactly one key reads in their order."""
-    if not isinstance(claims, dict) or set(claims) != {"default", "audience"}:
+    back to, the two claims a token's audience is read from, which exactly one key reads in their order, and the keys a
+    session keeps, which are some of them."""
+    if not isinstance(claims, dict) or set(claims) != {"default", "audience", "session"}:
         return False
     rows, audience = claims["default"], claims["audience"]
     if not isinstance(rows, list) or not rows or not isinstance(audience, list) or len(audience) != 2 \
@@ -15218,6 +15221,9 @@ def _web_identity_claims_hold(claims: object) -> bool:
                and all(isinstance(value, str) and CLAIM_RE.match(value) for value in row.values()) for row in rows):
         return False
     keys = [row["key"] for row in rows]
+    session = claims["session"]
+    if not isinstance(session, list) or not session or session != [key for key in keys if key in session]:
+        return False
     return len(set(keys)) == len(keys) and [[row["claim"], row.get("otherwise")] for row in rows].count(audience) == 1
 
 

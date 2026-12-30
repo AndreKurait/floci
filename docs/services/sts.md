@@ -674,7 +674,9 @@ accepted for, the one the response returns as `Audience`: its `azp` where it set
 will use the value in the azp claim as the aud claim", or else its `aud`, which lists a single
 audience where the token sets no `azp`, as the Service Authorization Reference types the key
 `String`, a single value. `<issuer>:oaud` is the token's `aud`, each audience its list names, whether
-or not the token sets `azp`, and `<issuer>:amr` each value of its `amr`. `webIdentityClaims` in the
+or not the token sets `azp`, and `<issuer>:amr` each value of its `amr`. The session keeps the ones the guide marks
+"Available in session", `<issuer>:sub`, `<issuer>:aud` and `<issuer>:amr`: its requests carry them in its role's own
+policies, in a resource's and in the trust policy of a role it assumes. `webIdentityClaims` in the
 generated `iam-authorized-actions.json` gives the mapping, from the guide's pages vendored by
 `tools/aws/fetch_sts_oidc_claim_keys.py`. A key that is multivalued, as `aws:TagKeys` is, takes a set operator, as AWS says
 "multivalued context keys require a condition set operator", and a negated operator over an empty
@@ -894,11 +896,9 @@ AssumeRoleWithSAML does not require the use of AWS security credentials", and so
   `SourceIdentity` attribute carrying several values or one outside botocore's type, and a token's
   `source_identity` claim that is not one such string, answer `InvalidIdentityToken` with a sentence
   of Floci's own: nothing published says what AWS answers.
-- **A token's claims are read by the Default mapping alone, and for the trust policy alone.** The
-  IAM User Guide gives some identity providers a mapping of their own, GitHub's
-  `token.actions.githubusercontent.com:repository` or Amazon Cognito's `aud` read without `azp`
-  among them, which Floci does not read yet. The keys the guide marks available in session are not
-  carried into the session's later requests.
+- **A token's claims are read by the Default mapping alone.** The IAM User Guide gives some identity
+  providers a mapping of their own, GitHub's `token.actions.githubusercontent.com:repository` or
+  Amazon Cognito's `aud` read without `azp` among them, which Floci does not read yet.
 
 ## Web Identity Validation (IRSA)
 

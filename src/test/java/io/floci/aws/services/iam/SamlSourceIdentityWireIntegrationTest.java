@@ -12,7 +12,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -20,7 +19,6 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.Role;
-import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.AssumeRoleResponse;
 import software.amazon.awssdk.services.sts.model.AssumeRoleWithSamlResponse;
@@ -30,7 +28,6 @@ import software.amazon.awssdk.services.sts.model.PolicyDescriptorType;
 import java.time.Instant;
 import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -113,44 +110,8 @@ class SamlSourceIdentityWireIntegrationTest {
     @CsvSource({"saml:sub, saml-subject", "saml:sub_type, persistent", "saml:namequalifier, -"})
     void aSessionsRequestsCarryTheKeysOfItsAssertion(String key, String value) {
         AssumeRoleWithSamlResponse opened = open("absent", null, null);
-        Credentials session = opened.credentials();
-        String given = "-".equals(value) ? opened.nameQualifier() : value;
-        String bucket = "saml-keys-" + account.id();
-        Role child = account.role(IamTestPolicies.trust(role.arn(), "\"sts:AssumeRole\""),
-                IamTestPolicies.allow("\"s3:*\"", "*"));
-        S3Client owner = account.client(S3Client.builder().forcePathStyle(true));
-        owner.createBucket(request -> request.bucket(bucket));
-        try {
-            S3Client reader = account.client(S3Client.builder().forcePathStyle(true), session);
-            StsClient caller = account.client(StsClient.builder(), session);
-            for (String named : List.of(given, "other")) {
-                boolean holds = named.equals(given);
-                account.setPolicy(role, IamTestPolicies.allowIf(IamTestPolicies.equal(key, named),
-                        "\"iam:ListRoles\""));
-                assertReads(session, holds);
-
-                account.setPolicy(role, IamTestPolicies.allow("\"*\"", "*"));
-                String policy = IamTestPolicies.deny(IamTestPolicies.trustIf(IamTestPolicies.equal(key, named),
-                        role.arn(), "\"s3:ListBucket\",\"Resource\":\"arn:aws:s3:::" + bucket + "\""));
-                owner.putBucketPolicy(request -> request.bucket(bucket).policy(policy));
-                assertAllowed(!holds, () -> reader.listObjectsV2(request -> request.bucket(bucket)));
-
-                account.setTrust(child, IamTestPolicies.trustIf(IamTestPolicies.equal(key, named), role.arn(),
-                        "\"sts:AssumeRole\""));
-                assertAllowed(holds, () -> caller.assumeRole(request -> request.roleArn(child.arn())
-                        .roleSessionName("chain")));
-            }
-        } finally {
-            owner.deleteBucket(request -> request.bucket(bucket));
-        }
-    }
-
-    private static void assertAllowed(boolean allowed, Executable call) {
-        if (allowed) {
-            assertDoesNotThrow(call);
-        } else {
-            AwsSdkErrors.assertAwsError("AccessDenied", 403, call);
-        }
+        FederatedSessionAssertions.assertCarried(account, role, opened.credentials(), key,
+                "-".equals(value) ? opened.nameQualifier() : value);
     }
 
     @ParameterizedTest

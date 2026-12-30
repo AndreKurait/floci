@@ -11,6 +11,7 @@ import io.quarkus.test.junit.TestProfile;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -42,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mockingDetails;
 
-/** The source identity that a web identity token claims: who may set it, and what it lets the session do. */
+/** What a web identity token gives its session: the source identity, who may set it, and the token's keys. */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
 class WebIdentitySourceIdentityIntegrationTest {
@@ -113,6 +114,40 @@ class WebIdentitySourceIdentityIntegrationTest {
         }
     }
 
+    /**
+     * The keys of a token that the IAM User Guide marks "Available in session"
+     * (reference_policies_iam-condition-keys.html#condition-keys-wif); the others are the trust policy's alone.
+     */
+    @ParameterizedTest
+    @CsvSource({"sub, subject", "aud, sts.amazonaws.com"})
+    void aSessionsRequestsCarryTheKeysOfItsToken(String key, String value) throws Exception {
+        Role role = account.role(trust("allow"), READS);
+        Credentials session = assume(role, token("absent"), List.of()).credentials();
+        FederatedSessionAssertions.assertCarried(account, role, session, keyOfIssuer(key), value);
+    }
+
+    /** {@code amr} is multivalued, so a policy asks it with a set operator. */
+    @Test
+    void aSessionsRequestsCarryEachValueOfAListAndNoKeyTheGuideKeepsFromThem() throws Exception {
+        Role role = account.role(trust("allow"), READS);
+        Credentials session = assume(role, token("methods"), List.of()).credentials();
+        IamClient caller = account.client(IamClient.builder(), session);
+        for (String method : List.of("pwd", "mfa", "otp")) {
+            account.setPolicy(role, IamTestPolicies.allowIf("{\"ForAnyValue:StringEquals\":{\""
+                    + keyOfIssuer("amr") + "\":\"" + method + "\"}}", "\"iam:ListRoles\""));
+            FederatedSessionAssertions.assertAllowed(!"otp".equals(method), caller::listRoles);
+        }
+        for (String key : List.of("oaud", "email")) {
+            account.setPolicy(role, IamTestPolicies.allowIf("{\"Null\":{\"" + keyOfIssuer(key) + "\":\"true\"}}",
+                    "\"iam:ListRoles\""));
+            FederatedSessionAssertions.assertAllowed(true, caller::listRoles);
+        }
+    }
+
+    private String keyOfIssuer(String key) {
+        return issuer.substring("https://".length()) + ":" + key;
+    }
+
     private void assertChain(Role parent, Credentials session) {
         String actions = "[\"sts:AssumeRole\",\"sts:SetSourceIdentity\"]";
         Role child = account.role(IamTestPolicies.trustIf(IamTestPolicies.equal("sts:SourceIdentity", "Person_A"),
@@ -154,7 +189,10 @@ class WebIdentitySourceIdentityIntegrationTest {
                 new PKCS8EncodedKeySpec(Base64.getDecoder().decode(privateKey)));
         Map<String, Object> claims = new LinkedHashMap<>(Map.of("iss", issuer, "sub", "subject",
                 "aud", "sts.amazonaws.com", "exp", Instant.now().plusSeconds(3600).getEpochSecond()));
-        if (!"absent".equals(kind)) {
+        if ("methods".equals(kind)) {
+            claims.put("amr", List.of("pwd", "mfa"));
+            claims.put("email", "subject@example.com");
+        } else if (!"absent".equals(kind)) {
             claims.put(CLAIM, switch (kind) {
                 case "short" -> "x";
                 case "blank" -> "";

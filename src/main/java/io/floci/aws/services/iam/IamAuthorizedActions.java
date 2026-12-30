@@ -1246,9 +1246,10 @@ public final class IamAuthorizedActions {
      * How a web identity token's claims are read as the condition keys of a role's trust policy, as the IAM User
      * Guide's Default mapping gives them for an identity provider it gives no mapping of its own: each key
      * ({@code keys}), and the claims the token's audience is read from, the one AWS STS uses in place of the other
-     * first ({@code audience}): "AWS STS will use the value in the azp claim as the aud claim".
+     * first ({@code audience}): "AWS STS will use the value in the azp claim as the aud claim". {@code session} names
+     * the keys the guide marks "Available in session", which the session's own requests carry.
      */
-    public record WebIdentityClaims(List<ClaimKey> keys, List<String> audience) {
+    public record WebIdentityClaims(List<ClaimKey> keys, List<String> audience, List<String> session) {
     }
 
     /**
@@ -5221,10 +5222,10 @@ public final class IamAuthorizedActions {
                 attributes.put(row.getKey(), JsonNodes.asText(row.getValue(), "")));
         Map<String, List<String>> identifiers = new LinkedHashMap<>();
         claims.path("identifiers").properties().forEach(row ->
-                identifiers.put(row.getKey(), samlKeys(claims.path("identifiers"), row.getKey())));
+                identifiers.put(row.getKey(), claimNames(claims.path("identifiers"), row.getKey())));
         SamlClaims read = new SamlClaims(Collections.unmodifiableMap(attributes),
-                Collections.unmodifiableMap(identifiers), samlKeys(claims, "claims"), samlKeys(claims, "unmapped"),
-                samlKeys(claims, "single"), samlKeys(claims, "session"),
+                Collections.unmodifiableMap(identifiers), claimNames(claims, "claims"),
+                claimNames(claims, "unmapped"), claimNames(claims, "single"), claimNames(claims, "session"),
                 JsonNodes.asText(claims.path("subjectTypePrefix"), ""));
         List<String> keys = Stream.of(Set.copyOf(attributes.values()), read.claims(), read.unmapped())
                 .flatMap(Collection::stream).toList();
@@ -5239,14 +5240,14 @@ public final class IamAuthorizedActions {
         return read;
     }
 
-    private static List<String> samlKeys(JsonNode claims, String member) {
+    private static List<String> claimNames(JsonNode claims, String member) {
         return claims.path(member).valueStream().map(key -> JsonNodes.asText(key, "")).toList();
     }
 
     /** The condition keys a web identity token's claims are read as, and the claims its audience is read from. */
     private static WebIdentityClaims webIdentityClaims(JsonNode claims) {
         if (claims.isMissingNode()) {
-            return new WebIdentityClaims(List.of(), List.of());
+            return new WebIdentityClaims(List.of(), List.of(), List.of());
         }
         List<ClaimKey> keys = new ArrayList<>();
         Set<String> seen = new HashSet<>();
@@ -5261,15 +5262,17 @@ public final class IamAuthorizedActions {
             }
             keys.add(new ClaimKey(key, claim, otherwise));
         }
-        List<String> audience = claims.path("audience").valueStream().map(claim -> JsonNodes.asText(claim, ""))
-                .toList();
-        if (keys.isEmpty() || audience.size() != 2 || audience.stream().anyMatch(claim -> !CLAIM.matcher(claim)
-                .matches()) || audience.get(0).equals(audience.get(1))
+        List<String> audience = claimNames(claims, "audience");
+        List<String> session = claimNames(claims, "session");
+        if (keys.isEmpty() || session.isEmpty() || !seen.containsAll(session) || audience.size() != 2
+                || audience.stream().anyMatch(claim -> !CLAIM.matcher(claim).matches())
+                || audience.get(0).equals(audience.get(1))
                 || keys.stream().filter(key -> key.readsAudience(audience)).count() != 1) {
             throw new IllegalStateException(RESOURCE_NAME + " gives webIdentityClaims " + claims
-                    + ", which are not keys, one of them reading the two claims a token's audience is read from");
+                    + ", which are not keys, one of them reading the two claims a token's audience is read from, and "
+                    + "those of them a session keeps");
         }
-        return new WebIdentityClaims(List.copyOf(keys), audience);
+        return new WebIdentityClaims(List.copyOf(keys), audience, session);
     }
 
     /** Each namespace's operations' members returned only with an action, keyed {@code <namespace>:<Operation>}. */

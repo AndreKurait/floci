@@ -6542,6 +6542,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
+     * Records the condition keys of a web identity token that its session's requests carry, which the IAM User Guide
+     * marks "Available in session" ({@link SessionCredential#getCognitoIdentityClaims}).
+     */
+    public void recordIdentityClaims(String sessionAccessKeyId, Map<String, List<String>> claims) {
+        if (sessionAccessKeyId == null || claims.isEmpty()) {
+            return;
+        }
+        sessions.get(sessionAccessKeyId).ifPresent(session -> {
+            session.setCognitoIdentityClaims(claims);
+            sessions.put(sessionAccessKeyId, session);
+        });
+    }
+
+    /**
      * Records the identity provider the web identity session {@code sessionAccessKeyId} was opened
      * through ({@link SessionCredential#getWebIdentityProvider}).
      */

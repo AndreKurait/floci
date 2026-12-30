@@ -54,6 +54,11 @@ public class SessionCredential implements VerifiedRequestCredential {
     private Boolean multiFactorAuthPresent;
     /** Inline session policy passed to AssumeRole/GetFederationToken — further restricts role policies. */
     private String sessionPolicyDocument;
+    /**
+     * What the verified token a session was opened with says of its identity, for the condition keys of the session's
+     * requests ({@link VerifiedIdentityContext}): an Amazon Cognito identity's claims by their own names, {@code sub},
+     * and those of another issuer's token by the keys they are read as, {@code <issuer>:sub}.
+     */
     private Map<String, List<String>> cognitoIdentityClaims = Map.of();
     private List<String> managedSessionPolicyArns = List.of();
     /**
