@@ -418,7 +418,7 @@ class CloudFormationChangeSetDiffIntegrationTest {
     }
 
     @Test
-    void resourceTypeChange_reportsReplacementTrue() {
+    void resourceTypeChange_isRefused() {
         String stackName = "cs-diff-replacement-stack";
         stacksToDelete.add(stackName);
 
@@ -432,7 +432,6 @@ class CloudFormationChangeSetDiffIntegrationTest {
               }
             }
             """;
-        // Same logical id, different resource Type: AWS always forces a replacement here.
         String replacedTemplate = """
             {
               "Resources": {
@@ -465,18 +464,10 @@ class CloudFormationChangeSetDiffIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200);
-
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DescribeChangeSet")
-            .formParam("StackName", stackName)
-            .formParam("ChangeSetName", "replacement-cs")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body(containsString("<Replacement>True</Replacement>"));
+            .statusCode(400)
+            .body(containsString("<Code>ValidationError</Code>"))
+            .body(containsString("Update of resource type is not permitted. The new template modifies resource type of "
+                    + "the following resources: [R]"));
     }
 
     /**

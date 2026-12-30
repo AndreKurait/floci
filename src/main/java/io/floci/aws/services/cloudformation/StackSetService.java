@@ -353,18 +353,22 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         try {
             for (StackInstance inst : listStackInstances(name, null, null)) {
                 // An instance whose stack is terminal - a failed create that rolled back, or a phase
-                // some earlier operation abandoned - is one the single-stack engine refuses to update.
+                // some earlier operation abandoned - is one the single-stack engine refuses to update,
+                // and so is one whose resource gets another type.
                 // That is one instance failing, not a malformed request: AWS leaves such an instance
                 // INOPERABLE, updates the rest, and reports the operation FAILED. Deploying into it
                 // anyway would raise the refusal out of here and fail the whole UpdateStackSet call
                 // with a 400, updating no instance at all.
                 String stackStatus = cfnService.stackStatus(
                         inst.getStackName(), inst.getRegion(), inst.getAccount());
-                if (CloudFormationService.refusesUpdate(stackStatus)) {
+                String refusal = CloudFormationService.refusesUpdate(stackStatus)
+                        ? "Stack instance is in " + stackStatus + " state and can not be updated"
+                        : cfnService.changedTypes(inst.getStackName(), ss.getTemplateBody(), ss.getParameters(),
+                                inst.getRegion(), inst.getAccount());
+                if (refusal != null) {
                     inst.setStatus("INOPERABLE");
                     inst.setDetailedStatus("FAILED");
-                    inst.setStatusReason("Stack instance is in " + stackStatus
-                            + " state and can not be updated");
+                    inst.setStatusReason(refusal);
                     instances.put(instanceKey(name, inst.getAccount(), inst.getRegion()), inst);
                     deployed.add(inst);
                     continue;
