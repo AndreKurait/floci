@@ -1128,7 +1128,10 @@ more than 10 members fails the request with `MalformedInput`.
 
 A `Namespace` that begins with `AWS/` is taken, where AWS keeps those for its services and answers
 `InvalidParameterValue`: this is how a test puts a value of a service's metric that an alarm or a scaling policy
-watches. The caller needs `cloudwatch:PutMetricData` for it as for any other namespace.
+watches. The caller needs `cloudwatch:PutMetricData` for it as for any other namespace. For example, a local
+test can publish `CPUUtilization` in `AWS/EC2` to exercise a predictive scaling policy. For custom metrics on AWS,
+choose a namespace outside `AWS/` to avoid conflicts with service metrics.
+[CloudWatch API reference](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_PutMetricData.html)
 
 JSON and Query metric publication require finite numeric values in the inclusive range -2^360
 through 2^360. They reject incomplete `StatisticValues` sets and datums combining `Value` with
