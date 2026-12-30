@@ -9726,9 +9726,11 @@ def test_a_restore_naming_no_db_instance_to_restore_is_checked_on_the_one_it_mak
     types = ["auto-backup", "db"]
     entry = r.entry_for(operation, {"action": operation, "types": types}, formats, models, {})
     source = {"type": "db", "fill": {"DbInstanceName": "SourceDBInstanceIdentifier"}}
+    found = {"type": "db", "fill": {}, "find": ["SourceDbiResourceId"], "when": {"SourceDBInstanceIdentifier": [None]},
+             "apis": ["query/2014-10-31"]}
     made = {"type": "db", "fill": {"DbInstanceName": "TargetDBInstanceIdentifier"},
             "when": {"SourceDBInstanceIdentifier": [None]}}
-    assert [each for each in entry["resources"] if each.get("type") == "db"] == [source, made]
+    assert [each for each in entry["resources"] if each.get("type") == "db"] == [source, found, made]
     members = {name: name for name in ("SourceDBInstanceIdentifier", "TargetDBInstanceIdentifier")}
     assert r.with_restored_db_instance(entry["resources"], operation, types, members) == entry["resources"]
     assert r.with_restored_db_instance([], "rds:RestoreDBInstanceFromDBSnapshot", types, {}) == []
