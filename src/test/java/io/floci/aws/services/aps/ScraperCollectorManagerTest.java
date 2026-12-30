@@ -262,7 +262,10 @@ class ScraperCollectorManagerTest {
                 Mockito.eq("000000000000"), Mockito.eq("s-1"), anyString(), renewable.capture(), Mockito.eq(MINTED));
         when(roles.service.refusal(SOURCE_ROLE, "000000000000", "scraper.aps.amazonaws.com", scraper.getArn(),
                 List.of())).thenReturn(Optional.of("The role " + SOURCE_ROLE + " does not trust it."));
-        assertFalse(renewable.getValue().getAsBoolean());
+        List<String> messages = LogCapture.formattedFromThisThread(ScraperCollectorManager.class,
+                () -> assertFalse(renewable.getValue().getAsBoolean()));
+        assertTrue(messages.contains("AMP scraper s-1 is not issued its roles' next sessions: The role "
+                + SOURCE_ROLE + " does not trust it."), messages.toString());
         when(roles.service.refusal(SOURCE_ROLE, "000000000000", "scraper.aps.amazonaws.com", scraper.getArn(),
                 List.of())).thenReturn(Optional.empty());
         when(roles.access.refusal(Mockito.eq(SOURCE_ROLE), anyString(), Mockito.eq(TARGET_ROLE),
