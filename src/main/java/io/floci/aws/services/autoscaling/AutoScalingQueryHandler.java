@@ -1338,6 +1338,8 @@ public class AutoScalingQueryHandler {
     // ── Scaling policies ───────────────────────────────────────────────────────
 
     private Response handlePutScalingPolicy(MultivaluedMap<String, String> p, String region) {
+        service.requireAdjustmentType(region, p.getFirst("AutoScalingGroupName"), p.getFirst("PolicyName"),
+                p.getFirst("AdjustmentType"));
         ScalingPolicy policy = service.putScalingPolicy(region,
                 p.getFirst("AutoScalingGroupName"),
                 p.getFirst("PolicyName"),

@@ -3311,7 +3311,6 @@ public class AutoScalingService implements PassedRoleLookup {
         validateScalingPolicy(steps, predictive);
         synchronized (lockFor(asgKey(region, asgName))) {
             requireGroup(region, asgName);
-            requireKnownAdjustmentType(adjustmentType);
             String key = policyKey(region, asgName, policyName);
             synchronized (groupItemsLock) {
                 // A policy is replaced whole, so an execution that has read the earlier one sees none of the new settings.
@@ -3383,6 +3382,15 @@ public class AutoScalingService implements PassedRoleLookup {
             recordActivity(region, groupName, "Setting desired capacity to " + capacity + ".",
                     "At " + now + " a user request executed policy " + policy.getPolicyName()
                             + " changing the desired capacity from " + current + " to " + capacity + ".", "Successful");
+        }
+    }
+
+    /** Refuses {@code adjustmentType} where AWS has no such one, unless the policy has it already. */
+    public void requireAdjustmentType(String region, String asgName, String policyName, String adjustmentType) {
+        requireGroup(region, asgName);
+        ScalingPolicy held = policies.get(policyKey(region, asgName, policyName));
+        if (held == null || !Objects.equals(adjustmentType, held.getAdjustmentType())) {
+            requireKnownAdjustmentType(adjustmentType);
         }
     }
 

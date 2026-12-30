@@ -27,6 +27,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -342,6 +343,28 @@ class AutoScalingScalingPolicyCfnProvisionerTest {
 
         verify(autoScaling).putScalingPolicy(eq(REGION), eq("my-asg"), eq("my-stack-MyPolicy-abc"), isNull(),
                 isNull(), isNull(), isNull(), isNull(), isNull(), eq(NO_STEPS), isNull());
+    }
+
+    /** An adjustment type stored before it was refused comes back with a stack that goes back to it. */
+    @Test
+    void aStackGoingBackToAnAdjustmentTypeOfNoKindIsNotRefusedIt() {
+        aPolicyIsHeld(ARN);
+        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(policy("my-asg", "my-stack-MyPolicy-abc"));
+        doThrow(new AwsException("ValidationError", "Valid adjustment types are", 400)).when(autoScaling)
+                .requireAdjustmentType(REGION, "my-asg", "my-stack-MyPolicy-abc", "Typo");
+        ObjectNode former = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg")
+                .put("AdjustmentType", "Typo");
+        ObjectNode present = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg")
+                .put("AdjustmentType", "ChangeInCapacity");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(resource(ARN, "my-stack-MyPolicy-abc"), former,
+                ProvisionContexts.changing(TYPE, ARN, present, former)));
+        provisioner.provision(resource(ARN, "my-stack-MyPolicy-abc"), former,
+                ProvisionContexts.goingBack(TYPE, ARN, present, former));
+
+        verify(autoScaling).putScalingPolicy(any(), eq("my-asg"), eq("my-stack-MyPolicy-abc"), isNull(), eq("Typo"),
+                isNull(), isNull(), isNull(), isNull(), eq(NO_STEPS), isNull());
     }
 
     @Test

@@ -1891,6 +1891,19 @@ class AutoScalingServiceTest {
         assertEquals(1, service.describePolicies(REGION, "test-asg::other", null).size());
     }
 
+    /** One stored before it was refused stays while the policy keeps it. */
+    @Test
+    void anAdjustmentTypeOfNoKindIsRefusedUnlessThePolicyHasIt() {
+        service.putScalingPolicy(REGION, "test-asg", "policy", "SimpleScaling", "Typo", 1, 300, null, null);
+
+        service.requireAdjustmentType(REGION, "test-asg", "policy", "Typo");
+        service.requireAdjustmentType(REGION, "test-asg", "policy", "ExactCapacity");
+        for (String[] refused : new String[][] {{"policy", "Other"}, {"another", "Typo"}}) {
+            assertEquals("ValidationError", assertThrows(AwsException.class, () -> service.requireAdjustmentType(
+                    REGION, "test-asg", refused[0], refused[1])).getErrorCode(), refused[0]);
+        }
+    }
+
     @Test
     void deletingPolicyMatchesRegionAndRequestedGroup() {
         createGroup("us-west-2", "test-asg");

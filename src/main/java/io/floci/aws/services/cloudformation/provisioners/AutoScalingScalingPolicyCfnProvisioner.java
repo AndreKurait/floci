@@ -80,9 +80,13 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
                 throw CfnExceptions.alreadyExists(TYPE, held.getFirst().getPolicyArn());
             }
         }
+        String adjustmentType = ctx.resolveOptional(props, "AdjustmentType");
+        if (!ctx.takesFormerValues()) {
+            autoScalingService.requireAdjustmentType(ctx.region(), asgName, policyName, adjustmentType);
+        }
         ScalingPolicy policy = autoScalingService.putScalingPolicy(ctx.region(), asgName, policyName,
                 ctx.resolveOptional(props, "PolicyType"),
-                ctx.resolveOptional(props, "AdjustmentType"),
+                adjustmentType,
                 nullableInt(ctx.resolveOptional(props, "ScalingAdjustment")),
                 nullableInt(ctx.resolveOptional(props, "Cooldown")),
                 nullableInt(ctx.resolveOptional(props, "EstimatedInstanceWarmup")),
