@@ -15,6 +15,20 @@ request of it takes, the schema lists that call for the handler, and the resourc
 naming the resource. A handler making several calls
 makes some of them only for some requests, so it is left out, and `leftOut` says why for each operation left out.
 
+Of a type the emulator has no provider for (`schemaTypes` of the handler calls) the schema alone says what a handler
+calls. Beside the call that does its work a schema lists those reading the resource, which it lists for the read and
+list handlers too, those for its tags (`tagging.permissions`) and `iam:PassRole`; an update may also replace what it
+updates, with the calls of the create and the delete. A create, update or delete with one call left makes it, and one
+with several or none is left out. Such a call is given on every resource it names, since the type acts on others than
+its own: each by a property the schema requires for a create, and by the identifier for the others. Where the
+identifier is an ARN and the request names the resource by its ID, `ids` gives the member the resource type whose ARN it
+is.
+
+A list naming other resources may change with an update. `added` gives the members that what an update adds to a list
+goes in, and `removed` those that what it removes from one goes in: `Add<List>` has what is added to `<List>` and to a
+property `Add<List>`, and `Remove<List>` what is removed from `<List>` and added to a property `Remove<List>`. For a
+create all of a list is added: the member `<List>` has the values of a property `Add<List>` too.
+
 A member is given by the property of its own name, or else by the property named as the ARN variable the member fills
 (`BucketName`, which S3's `Bucket` fills), letter case aside. A create reads every property. Any other operation has
 the resource's identifier alone, so it reads the properties of the primary identifier; where that is one property and
@@ -28,14 +42,20 @@ inside a structure or from a member no property is named as is not given, since 
       "client": "<the SDK client the handler relays a refusal of, where it relays one>",
       "account": {"client": "<the SDK client of the account it gives of a withheld call>", "status": <its status>},
       "identifier": ["<property>", ...],
+      "assigned": ["<property>", ...],
       "operations": {"<create, read, update, delete or list>": {"call": "<service>:<Operation>",
                                                           "members": {"<request member>": "<property>"},
                                                           "conditions": {"<request member>": "<property>"},
-                                                          "generated": ["<property>", ...]}},
+                                                          "generated": ["<property>", ...],
+                                                          "ids": {"<request member>": "<resource type>"},
+                                                          "added": {"<request member>": ["<property>", ...]},
+                                                          "removed": {"<request member>": ["<property>", ...]}}},
       "tagging": {"<tag or untag>": {"call": "<service>:<Operation>", "members": {"<request member>": "<property>"},
                                      "arns": {"<request member>": {"type": "<resource type>",
                                                                    "fill": {"<ARN variable>": "<property>"}}}}}
     }
+
+`assigned` are the properties of the identifier a request may not set, which the service gives the resource it makes.
 
 `generated` are the properties naming what a create makes that its schema does not require: one a request leaves out is
 given a generated name.
@@ -80,6 +100,13 @@ REQUESTS = AWS / "iam-request-resources.json"
 CONDITIONS = AWS / "request-condition-keys.json"
 TAGS = AWS / "iam-tag-on-create.json"
 CREATE = "create"
+UPDATE = "update"
+DELETE = "delete"
+PASS_ROLE = "iam:PassRole"
+LIST_MEMBER = "[]"
+ARN = "arn"
+ADD = "Add"
+REMOVE = "Remove"
 VARIABLE = re.compile(r"\$\{(\w+)}")
 
 
@@ -145,6 +172,93 @@ def made(calls: list[str], creates: bool, entry: dict, permissions: list[str], o
         named_as = dict.fromkeys(', '.join(members) for members in named)
         return f"makes {call}, which names its resource by {' or '.join(named_as)}"
     return {"call": call, "members": {member: name for found in read for member, name in found.items()}}
+
+
+def called(operation: str, schema: dict) -> list[str]:
+    """The calls the schema lists for a handler that are its own: not those reading the resource, for its tags or
+    passing a role, nor, where an update has several left, those of the create and the delete."""
+    handlers = schema["handlers"]
+
+    def without(listed: list[str], *others: list[str]) -> list[str]:
+        names = {permission.lower() for other in others for permission in other}
+        return [permission for permission in listed if permission.lower() not in names]
+
+    own = without(handlers[operation], handlers.get("read", []), handlers.get("list", []),
+                  schema.get("tagging", {}).get("permissions", []), [PASS_ROLE])
+    if operation == UPDATE and len(own) > 1:
+        own = without(own, handlers.get(CREATE, []), handlers.get(DELETE, []))
+    return own
+
+
+def changes(member: str, creates: bool, properties: list[str]) -> dict[str, list[str]]:
+    """The properties whose values go in the list `member` where a create or an update adds them (`added`) or an update
+    removes them (`removed`)."""
+    by_name = {name.lower(): name for name in properties}
+    name = member.removesuffix(LIST_MEMBER)
+    if name == member:
+        return {}
+    if creates:
+        added, removed = [ADD + name], []
+    elif name.startswith(ADD):
+        added, removed = [name, name.removeprefix(ADD)], []
+    elif name.startswith(REMOVE):
+        added, removed = [name], [name.removeprefix(REMOVE)]
+    else:
+        return {}
+    given_by = {change: [by_name[name.lower()] for name in names if name.lower() in by_name]
+                for change, names in (("added", added), ("removed", removed))}
+    return {change: names for change, names in given_by.items() if names}
+
+
+def listed_request(operation: str, entry: dict, schema: dict, operations: dict) -> dict | str:
+    """The request of a handler whose call its schema alone gives, on every resource it names, or why it is left
+    out."""
+    calls = called(operation, schema)
+    if len(calls) != 1:
+        return (f"its schema lists several calls: {', '.join(calls)}" if calls
+                else "its schema lists no call but those reading it and for its tags")
+    call = {name.lower(): name for name in operations}.get(calls[0].lower())
+    if call is None:
+        return f"makes {calls[0]}, which names no operation the request table reads"
+    given_by = entry["properties"] if operation == CREATE else entry["identifier"]
+    members: dict[str, str] = {}
+    ids: dict[str, str] = {}
+    listed: dict[str, dict[str, list[str]]] = {"added": {}, "removed": {}}
+    settled, others = set(), []
+    for resource in operations[call]["resources"]:
+        types = resource.get("types", [resource.get("type")])
+        named = named_by(resource)
+        changed = {member: changes(member, operation == CREATE, entry["properties"]) for member in named
+                   } if operation != DELETE else {}
+        for member, given_change in changed.items():
+            for change, names in given_change.items():
+                listed[change][member] = names
+        if resource.get("made") or (operation == UPDATE and changed and all(changed.values())):
+            settled.update(types)
+        elif named:
+            others.append((types, named))
+    for types, named in others:
+        read = given(named, given_by, operation != CREATE and len(others) == 1)
+        if read is None:
+            held = {} if operation == CREATE else given(named, entry["properties"], False) or {}
+            if held:
+                return (f"makes {call}, which names a resource by {', '.join(sorted(held.values()))}, which the "
+                        f"identifier does not hold")
+            # No property gives the member, so the handler has no value for it.
+            continue
+        optional = sorted(set(read.values()) - set(entry["required"])) if operation == CREATE else []
+        if optional:
+            return (f"makes {call}, which names a resource by {', '.join(optional)}, which the schema does not "
+                    f"require")
+        members.update(read)
+        ids.update({member: types[0] for member, name in read.items() if operation != CREATE
+                    and name.lower().endswith(ARN) and not member.lower().endswith(ARN)})
+        settled.update(types)
+    unnamed = sorted(set(operations[call]["types"]) - settled)
+    if unnamed:
+        return f"makes {call}, which acts on a resource no property names: {', '.join(unnamed)}"
+    return {"call": call, "members": members, **({"ids": ids} if ids else {}),
+            **{change: names for change, names in listed.items() if names}}
 
 
 def side(operation: dict) -> str | None:
@@ -241,11 +355,13 @@ def tagging(resource_type: str, entry: dict, operations: dict, schema: dict | No
 
 def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, tag_on_create: dict) -> dict:
     types, left_out = {}, {f"provider {name}": "names its resource type by no constant" for name in calls["unread"]}
-    for resource_type, entry in calls["types"].items():
-        handlers = permissions["types"][resource_type]["handlers"]
+    for resource_type, entry in {**calls["types"], **calls["schemaTypes"]}.items():
+        schema = permissions["types"][resource_type]
+        handlers = schema["handlers"]
         found = {}
-        for operation in entry["calls"]:
-            given_request = request(operation, entry, handlers.get(operation, []), requests["operations"])
+        for operation in entry.get("calls", [name for name in (CREATE, UPDATE, DELETE) if name in handlers]):
+            given_request = (request(operation, entry, handlers.get(operation, []), requests["operations"])
+                             if "calls" in entry else listed_request(operation, entry, schema, requests["operations"]))
             if isinstance(given_request, str):
                 left_out[f"{resource_type} {operation}"] = given_request
                 continue
@@ -256,11 +372,13 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
             found[operation] = {**given_request, **({"conditions": read} if read else {}),
                                 **({"generated": sorted(optional)} if optional else {})}
         if found:
-            tags = tagging(resource_type, entry, found, permissions["types"][resource_type].get("tagging"), requests,
-                           tag_on_create["operations"], left_out)
+            tags = tagging(resource_type, entry, found, schema.get("tagging"), requests, tag_on_create["operations"],
+                           left_out)
+            assigned = [name for name in entry["identifier"] if name not in entry["properties"]]
             types[resource_type] = {**({"client": entry["client"]} if "client" in entry else {}),
                                     **({"account": entry["account"]} if "account" in entry else {}),
-                                    "identifier": entry["identifier"], "operations": found,
+                                    "identifier": entry["identifier"], **({"assigned": assigned} if assigned else {}),
+                                    "operations": found,
                                     **({"tagging": tags} if tags else {})}
     return {
         "_source": {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.Ec2Requests;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -17,8 +18,10 @@ import java.net.URI;
 import java.util.List;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.testing.Ec2Requests.ec2;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
@@ -136,6 +139,88 @@ class CloudFormationStackHandlerAuthorizationIntegrationTest {
         cfn(CFN, "DeleteStack", "StackName", stack, "RoleARN", allowed).statusCode(200);
         CfnStackWaits.awaitStackDeleted(stack, CFN);
         assertEquals(400, queueUrl(queue).extract().statusCode(), "the deleted queue is still there");
+    }
+
+    @Test
+    void theUrlATemplateGivesAQueueDoesNotNameTheQueueItsUpdateAndDeleteAreDecidedOn() {
+        String queue = name("q-url");
+        String other = name("q-url-other");
+        String role = role("q-url", "sqs:CreateQueue", "sqs:GetQueueUrl",
+                "{\"Effect\":\"Allow\",\"Action\":\"sqs:*\",\"Resource\":\"" + queueArn(other) + "\"}");
+        String template = "{\"Resources\":{\"Queue\":{\"Type\":\"AWS::SQS::Queue\",\"Properties\":{\"QueueName\":\""
+                + queue + "\",\"VisibilityTimeout\":%d,\"QueueUrl\":\"" + baseUri.resolve("/" + ACCOUNT + "/" + other)
+                + "\"}}}}";
+        String stack = createStack("q-url", template.formatted(30), role, false);
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN).status());
+
+        cfn(CFN, "UpdateStack", "StackName", stack, "TemplateBody", template.formatted(60)).statusCode(200);
+        assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stack, CFN).status());
+        assertThat(eventReason(stack, "Queue", "UPDATE_FAILED"), containsString("on resource: " + queueArn(queue)));
+        assertEquals("30", visibilityTimeout(queue), "the refused update changed the queue");
+
+        cfn(CFN, "DeleteStack", "StackName", stack).statusCode(200);
+        assertEquals("DELETE_FAILED", CfnStackWaits.awaitTerminal(stack, CFN).status());
+        assertThat(eventReason(stack, "Queue", "DELETE_FAILED"), containsString("on resource: " + queueArn(queue)));
+        assertEquals(200, queueUrl(queue).extract().statusCode(), "the queue refused its delete is gone");
+    }
+
+    @Test
+    void aSnapshotsCreateIsDecidedOnTheVolumeItNamesAndTheVolumesTags() {
+        String role = role("snap", "{\"Effect\":\"Allow\",\"Action\":\"ec2:CreateSnapshot\","
+                + "\"Resource\":\"arn:aws:ec2:*::snapshot/*\"}", "{\"Effect\":\"Allow\",\"Action\":"
+                + "\"ec2:CreateSnapshot\",\"Resource\":\"arn:aws:ec2:*:*:volume/*\",\"Condition\":{\"StringEquals\":"
+                + "{\"aws:ResourceTag/stage\":\"dev\"}}}", "ec2:DescribeSnapshots");
+        String secured = volume("prod");
+
+        String refused = createStack("snap-denied", snapshot(secured), role, true);
+        assertEquals("CREATE_FAILED", CfnStackWaits.awaitTerminal(refused, CFN).status());
+        assertRefusedOn(CfnStackWaits.failedResourceReason(refused, CFN), role, "ec2:CreateSnapshot",
+                "volume/" + secured);
+
+        String created = createStack("snap-allowed", snapshot(volume("dev")), role, true);
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(created, CFN).status());
+    }
+
+    @Test
+    void aNameTheSchemaRequiresAndTheTemplateLeavesOutIsDecidedAsOneNoPolicyNames() {
+        String role = role("attach", "{\"Effect\":\"Allow\",\"Action\":\"ec2:AttachVolume\",\"Resource\":"
+                + "[\"arn:aws:ec2:*:*:instance/*\",\"" + ec2Arn("volume/vol-1") + "\"]}");
+
+        String stack = createStack("attach", "{\"Resources\":{\"Attachment\":{\"Type\":\"AWS::EC2::VolumeAttachment\","
+                + "\"Properties\":{\"InstanceId\":\"i-1\",\"Device\":\"/dev/sdf\"}}}}", role, true);
+
+        assertEquals("CREATE_FAILED", CfnStackWaits.awaitTerminal(stack, CFN).status());
+        assertRefusedOn(CfnStackWaits.failedResourceReason(stack, CFN), role, "ec2:AttachVolume",
+                "volume/Attachment");
+    }
+
+    @Test
+    void anAttachmentIsDecidedOnEachSubnetItsListNamesAndAnUpdateOnThoseItAdds() {
+        String vpc = Ec2Requests.createVpc(ACCOUNT, "10.61.0.0/24");
+        String open = Ec2Requests.createSubnet(ACCOUNT, vpc, "10.61.0.0/28");
+        String secured = Ec2Requests.createSubnet(ACCOUNT, vpc, "10.61.0.16/28");
+        String gateway = ec2("CreateTransitGateway", ACCOUNT, REGION).post("/").then().statusCode(200).extract()
+                .xmlPath().getString("CreateTransitGatewayResponse.transitGateway.transitGatewayId");
+        String role = role("tgw", "ec2:*", "{\"Effect\":\"Deny\",\"Action\":[\"ec2:CreateTransitGatewayVpcAttachment\","
+                + "\"ec2:ModifyTransitGatewayVpcAttachment\"],\"Resource\":\"" + ec2Arn("subnet/" + secured) + "\"}");
+        String template = "{\"Parameters\":{\"Subnets\":{\"Type\":\"CommaDelimitedList\",\"Default\":\"%s\"}},"
+                + "\"Resources\":{\"Attachment\":{\"Type\":\"AWS::EC2::TransitGatewayAttachment\",\"Properties\":{"
+                + "\"TransitGatewayId\":\"" + gateway + "\",\"VpcId\":\"" + vpc + "\",\"SubnetIds\":"
+                + "{\"Ref\":\"Subnets\"}}}}}";
+
+        String refused = createStack("tgw-denied", template.formatted(open + ", " + secured), role, true);
+        assertEquals("CREATE_FAILED", CfnStackWaits.awaitTerminal(refused, CFN).status());
+        assertRefusedOn(CfnStackWaits.failedResourceReason(refused, CFN), role,
+                "ec2:CreateTransitGatewayVpcAttachment", "subnet/" + secured);
+
+        String stack = createStack("tgw-allowed", template.formatted(open), role, true);
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN).status());
+        cfn(CFN, "UpdateStack", "StackName", stack, "TemplateBody", template.formatted(open + "," + secured))
+                .statusCode(200);
+        // Nothing was added, so putting the attachment back asks nothing of the subnet.
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN).status());
+        assertRefusedOn(eventReason(stack, "Attachment", "UPDATE_FAILED"), role,
+                "ec2:ModifyTransitGatewayVpcAttachment", "subnet/" + secured);
     }
 
     @Test
@@ -351,6 +436,27 @@ class CloudFormationStackHandlerAuthorizationIntegrationTest {
         return "cfn-hp-" + base + "-" + suffix;
     }
 
+    private static void assertRefusedOn(String reason, String role, String action, String resource) {
+        assertThat(reason, containsString("User: " + session(role) + " is not authorized to perform: " + action
+                + " on resource: " + ec2Arn(resource) + " "));
+    }
+
+    private static String ec2Arn(String resource) {
+        return "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":" + resource;
+    }
+
+    private static String volume(String stage) {
+        return ec2("CreateVolume", ACCOUNT, REGION).formParam("AvailabilityZone", "us-east-1a").formParam("Size", "1")
+                .formParam("TagSpecification.1.ResourceType", "volume")
+                .formParam("TagSpecification.1.Tag.1.Key", "stage").formParam("TagSpecification.1.Tag.1.Value", stage)
+                .post("/").then().statusCode(200).extract().xmlPath().getString("CreateVolumeResponse.volumeId");
+    }
+
+    private static String snapshot(String volume) {
+        return "{\"Resources\":{\"Snapshot\":{\"Type\":\"AWS::EC2::Snapshot\",\"Properties\":{\"VolumeId\":\""
+                + volume + "\"}}}}";
+    }
+
     private static String queueArn(String queue) {
         return "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + queue;
     }
@@ -451,7 +557,7 @@ class CloudFormationStackHandlerAuthorizationIntegrationTest {
     private void createStack(String stack, String base, String template, String roleArn, boolean disableRollback) {
         cfn(CFN, "CreateStack", "StackName", stack, "TemplateBody", template, "RoleARN", roleArn,
                 "DisableRollback", Boolean.toString(disableRollback)).statusCode(200);
-        String cleanupRole = role(base + "-cleanup", "sqs:*", "sns:*", "logs:*");
+        String cleanupRole = role(base + "-cleanup", "sqs:*", "sns:*", "logs:*", "ec2:*");
         cleanup.register(() -> {
             cfn(CFN, "DeleteStack", "StackName", stack, "RoleARN", cleanupRole);
             CfnStackWaits.awaitStackDeleted(stack, CFN);

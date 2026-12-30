@@ -15,6 +15,9 @@
       "identifier": [
         "ApplicationId"
       ],
+      "assigned": [
+        "ApplicationId"
+      ],
       "operations": {
         "create": {
           "call": "appconfig:CreateApplication",
@@ -63,6 +66,9 @@
     "AWS::AppConfig::ConfigurationProfile": {
       "identifier": [
         "ApplicationId",
+        "ConfigurationProfileId"
+      ],
+      "assigned": [
         "ConfigurationProfileId"
       ],
       "operations": {
@@ -120,6 +126,9 @@
       "identifier": [
         "Id"
       ],
+      "assigned": [
+        "Id"
+      ],
       "operations": {
         "create": {
           "call": "appconfig:CreateDeploymentStrategy",
@@ -168,6 +177,9 @@
     "AWS::AppConfig::Environment": {
       "identifier": [
         "ApplicationId",
+        "EnvironmentId"
+      ],
+      "assigned": [
         "EnvironmentId"
       ],
       "operations": {
@@ -225,6 +237,9 @@
       "identifier": [
         "ApplicationId",
         "ConfigurationProfileId",
+        "VersionNumber"
+      ],
+      "assigned": [
         "VersionNumber"
       ],
       "operations": {
@@ -359,6 +374,9 @@
       "identifier": [
         "PolicyArn"
       ],
+      "assigned": [
+        "PolicyArn"
+      ],
       "operations": {
         "update": {
           "call": "iam:CreatePolicyVersion",
@@ -389,6 +407,9 @@
     },
     "AWS::Kinesis::StreamConsumer": {
       "identifier": [
+        "ConsumerARN"
+      ],
+      "assigned": [
         "ConsumerARN"
       ],
       "operations": {
@@ -610,6 +631,9 @@
       "identifier": [
         "TopicArn"
       ],
+      "assigned": [
+        "TopicArn"
+      ],
       "operations": {
         "create": {
           "call": "sns:CreateTopic",
@@ -651,6 +675,9 @@
     "AWS::SQS::Queue": {
       "client": "Sqs",
       "identifier": [
+        "QueueUrl"
+      ],
+      "assigned": [
         "QueueUrl"
       ],
       "operations": {
@@ -774,6 +801,9 @@
       "identifier": [
         "Id"
       ],
+      "assigned": [
+        "Id"
+      ],
       "operations": {
         "create": {
           "call": "secretsmanager:CreateSecret",
@@ -820,6 +850,9 @@
       "identifier": [
         "Arn"
       ],
+      "assigned": [
+        "Arn"
+      ],
       "operations": {
         "create": {
           "call": "states:CreateStateMachine",
@@ -857,6 +890,142 @@
           }
         }
       }
+    },
+    "AWS::EC2::Snapshot": {
+      "identifier": [
+        "Arn"
+      ],
+      "assigned": [
+        "Arn"
+      ],
+      "operations": {
+        "create": {
+          "call": "ec2:CreateSnapshot",
+          "members": {
+            "VolumeId": "VolumeId"
+          }
+        },
+        "delete": {
+          "call": "ec2:DeleteSnapshot",
+          "members": {
+            "SnapshotId": "Arn"
+          },
+          "ids": {
+            "SnapshotId": "snapshot"
+          }
+        }
+      }
+    },
+    "AWS::EC2::TransitGatewayAttachment": {
+      "identifier": [
+        "Id"
+      ],
+      "assigned": [
+        "Id"
+      ],
+      "operations": {
+        "create": {
+          "call": "ec2:CreateTransitGatewayVpcAttachment",
+          "members": {
+            "SubnetIds[]": "SubnetIds",
+            "TransitGatewayId": "TransitGatewayId",
+            "VpcId": "VpcId"
+          }
+        },
+        "update": {
+          "call": "ec2:ModifyTransitGatewayVpcAttachment",
+          "members": {
+            "TransitGatewayAttachmentId": "Id"
+          },
+          "added": {
+            "AddSubnetIds[]": [
+              "SubnetIds"
+            ]
+          },
+          "removed": {
+            "RemoveSubnetIds[]": [
+              "SubnetIds"
+            ]
+          }
+        },
+        "delete": {
+          "call": "ec2:DeleteTransitGatewayVpcAttachment",
+          "members": {
+            "TransitGatewayAttachmentId": "Id"
+          }
+        }
+      }
+    },
+    "AWS::EC2::TransitGatewayVpcAttachment": {
+      "identifier": [
+        "Id"
+      ],
+      "assigned": [
+        "Id"
+      ],
+      "operations": {
+        "create": {
+          "call": "ec2:CreateTransitGatewayVpcAttachment",
+          "members": {
+            "SubnetIds[]": "SubnetIds",
+            "TransitGatewayId": "TransitGatewayId",
+            "VpcId": "VpcId"
+          },
+          "added": {
+            "SubnetIds[]": [
+              "AddSubnetIds"
+            ]
+          }
+        },
+        "update": {
+          "call": "ec2:ModifyTransitGatewayVpcAttachment",
+          "members": {
+            "TransitGatewayAttachmentId": "Id"
+          },
+          "added": {
+            "AddSubnetIds[]": [
+              "AddSubnetIds",
+              "SubnetIds"
+            ],
+            "RemoveSubnetIds[]": [
+              "RemoveSubnetIds"
+            ]
+          },
+          "removed": {
+            "RemoveSubnetIds[]": [
+              "SubnetIds"
+            ]
+          }
+        },
+        "delete": {
+          "call": "ec2:DeleteTransitGatewayVpcAttachment",
+          "members": {
+            "TransitGatewayAttachmentId": "Id"
+          }
+        }
+      }
+    },
+    "AWS::EC2::VolumeAttachment": {
+      "identifier": [
+        "VolumeId",
+        "InstanceId"
+      ],
+      "operations": {
+        "create": {
+          "call": "ec2:AttachVolume",
+          "members": {
+            "InstanceId": "InstanceId",
+            "VolumeId": "VolumeId"
+          }
+        },
+        "delete": {
+          "call": "ec2:DetachVolume",
+          "members": {
+            "InstanceId": "InstanceId",
+            "VolumeId": "VolumeId"
+          }
+        }
+      }
     }
   },
   "leftOut": {
@@ -865,6 +1034,13 @@
     "AWS::ApiGateway::RestApi update": "makes apigateway:PATCH, which names no operation the request table reads",
     "AWS::EC2::KeyPair create": "makes several calls: ec2:CreateKeyPair, ec2:ImportKeyPair",
     "AWS::EC2::KeyPair delete": "makes ec2:DeleteKeyPair, which names its resource by no member the request table reads",
+    "AWS::EC2::Snapshot tagging tag": "lists several tagging permissions of the tag side: ec2:CreateTags, ec2:DeleteTags",
+    "AWS::EC2::Snapshot tagging untag": "lists no tagging permission of the untag side",
+    "AWS::EC2::Snapshot update": "its schema lists no call but those reading it and for its tags",
+    "AWS::EC2::TransitGatewayAttachment tagging tag": "lists several tagging permissions of the tag side: ec2:CreateTags, ec2:DeleteTags",
+    "AWS::EC2::TransitGatewayAttachment tagging untag": "lists no tagging permission of the untag side",
+    "AWS::EC2::TransitGatewayVpcAttachment tagging tag": "lists several tagging permissions of the tag side: ec2:CreateTags, ec2:DeleteTags",
+    "AWS::EC2::TransitGatewayVpcAttachment tagging untag": "lists no tagging permission of the untag side",
     "AWS::Glue::Database create": "makes several calls: glue:CreateDatabase, glue:GetDatabase",
     "AWS::Glue::Database delete": "makes several calls: glue:DeleteDatabase, glue:GetDatabase",
     "AWS::Glue::Database update": "makes several calls: glue:UpdateDatabase, glue:GetDatabase",

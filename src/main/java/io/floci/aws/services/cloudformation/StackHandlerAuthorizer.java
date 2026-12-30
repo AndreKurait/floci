@@ -150,6 +150,18 @@ public class StackHandlerAuthorizer {
     }
 
     /**
+     * Why {@code principal} may not make the call the update handler of {@code typeName} makes to take the resource
+     * {@code identifier} names from the properties {@code before}, null where they are not known, to {@code after}, as
+     * CloudFormation reports it, or empty ({@link CloudControlHandlerAuthorizer#updateRefusal}).
+     */
+    public Optional<String> updateRefusal(String typeName, String identifier, JsonNode model, JsonNode before,
+                                          JsonNode after, HandlerPrincipal principal, String region,
+                                          String accountId) {
+        return handlers.updateRefusal(typeName, identifier, model, before, after, principal, region, accountId)
+                .map(StackHandlerAuthorizer::reason);
+    }
+
+    /**
      * Why {@code principal} may not make a call the update of the resource {@code identifier} names makes to change its
      * tags, from those {@code before} gives to those {@code after} gives, as CloudFormation reports it, or empty
      * ({@link CloudControlHandlerAuthorizer#taggingRefusal}).
@@ -238,9 +250,12 @@ public class StackHandlerAuthorizer {
             this.namesGenerated = CloudControlHandlerAuthorizer.leavesNameOut(typeName, desired);
         }
 
-        /** The refusal decided before the provision, where the properties name what the create makes, or empty. */
+        /**
+         * The refusal decided before the provision, where the properties name what the create makes, or empty. The
+         * logical id stands for a name the type's schema requires and they leave out, or give as no text.
+         */
         public Optional<String> beforeProvision() {
-            return namesGenerated ? Optional.empty() : decide(null);
+            return namesGenerated ? Optional.empty() : decide(logicalId);
         }
 
         /**

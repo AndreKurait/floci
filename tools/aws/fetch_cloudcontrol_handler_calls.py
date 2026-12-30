@@ -25,6 +25,10 @@ properties of the type and those of its primary identifier, which name the resou
 
     https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip
 
+The emulator has no provider for the types of SCHEMA_TYPES. Of these it records the same from their schemas alone
+(`schemaTypes`), and the generator of the request table reads their handlers' calls from the permissions the schema
+lists.
+
 It also records how the emulator words a handler call that was refused (`refusals`), each sentence read from the
 function returning it, a value it formats in from another function of the same file read as that function's text:
 
@@ -104,7 +108,10 @@ REFUSALS_FROM = (PROVIDERS, STATE, RELAYED, GET_RESOURCE, LIST_RESOURCES, SCAFFO
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/cloudcontrol-handler-calls.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("types", "unread", "refusals")
+FIELDS = ("types", "schemaTypes", "unread", "refusals")
+# The types without a provider in the emulator that act on other resources of the account they name.
+SCHEMA_TYPES = ("AWS::EC2::Snapshot", "AWS::EC2::TransitGatewayAttachment", "AWS::EC2::TransitGatewayVpcAttachment",
+                "AWS::EC2::VolumeAttachment")
 PROPERTY = "/properties/"
 
 # What braces are not counted in, and comments, which hold code of their own.
@@ -497,6 +504,15 @@ def top_level(resource_type: str, pointers: list[str]) -> list[str]:
     return names
 
 
+def described(resource_type: str, schema: dict) -> dict:
+    """What the schema says names a resource of the type: the primary identifier, and the properties a request may set
+    and those it must."""
+    read_only = set(schema.get("readOnlyProperties", []))
+    return {"identifier": top_level(resource_type, schema["primaryIdentifier"]),
+            "properties": sorted(name for name in schema["properties"] if PROPERTY + name not in read_only),
+            "required": sorted(schema.get("required", []))}
+
+
 def read_all(fetch, schemas=fetch_schemas, fetch_suite=fetch_archive) -> dict:
     """The emulator's list of providers, each provider's module and the resource schemas, by URL; and under the
     suite's archive, what its Cloud Control checks record a refusal as."""
@@ -525,11 +541,7 @@ def build(page) -> dict:
         raise ValueError("no provider publishes a call, so the emulator no longer reads as it did")
     schemas = {schema["typeName"]: schema for schema in json.loads(page(ARCHIVE_URL))}
     for resource_type, entry in types.items():
-        schema = schemas[resource_type]
-        entry["identifier"] = top_level(resource_type, schema["primaryIdentifier"])
-        read_only = set(schema.get("readOnlyProperties", []))
-        entry["properties"] = sorted(name for name in schema["properties"] if PROPERTY + name not in read_only)
-        entry["required"] = sorted(schema.get("required", []))
+        entry.update(described(resource_type, schemas[resource_type]))
     refused = refusals(*(page(url) for url in REFUSALS_FROM))
     if "role_permissions" not in modules:
         raise ValueError("native.rs no longer declares the role_permissions module")
@@ -546,13 +558,16 @@ def build(page) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The calls each resource handler of AWS's emulator makes, by operation, in its order, with the SDK "
                     "client it relays a refusal of and the account it gives of a withheld call; and the properties "
-                    "a request may set, those it must and the primary identifier of each type's schema. 'unread' "
+                    "a request may set, those it must and the primary identifier of each type's schema; "
+                    "'schemaTypes' has these alone of the types the emulator has no provider for. 'unread' "
                     "are the providers whose resource type is no constant. 'refusals' is how the emulator words a "
                     "refused handler call, each sentence's places named as the emulator names them, and the code, "
                     "error and status each path reports one under; 'unassumableRole' is the refusal of a role AWS's "
                     "evaluation suite records, with its checks.",
         },
         "types": dict(sorted(types.items())),
+        "schemaTypes": {resource_type: described(resource_type, schemas[resource_type])
+                        for resource_type in SCHEMA_TYPES if resource_type not in types},
         "unread": sorted(unread),
         "refusals": refused,
     }

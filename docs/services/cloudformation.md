@@ -184,10 +184,13 @@ stack's once the change set executes. The call each resource's handler makes to 
 decided are the ones Cloud Control API decides, for the resource types and handlers
 `src/main/resources/aws/cloudcontrol-handler-requests.json` gives (see [Cloud Control API](cloudcontrol.md)): a
 create on the name the resource gets, a name the stack generates for it (`<stack>-<logical id>-<suffix>`) included;
-an update in place on the resource; a replacement as a create; a delete, from `DeleteStack`, a failed create's
+an update in place on the resource, and on each other one it adds to or removes from a list the call names them by;
+a replacement as a create; a delete, from `DeleteStack`, a failed create's
 rollback or an update's cleanup of what it replaced, on the identifier the resource was created with; and the calls
 of a rollback itself: the update handler's call that puts a resource back with the properties it had, a resource
-whose own update was the one refused included, and the delete of a replacement. A refused call fails the resource
+whose own update was the one refused included, and the delete of a replacement. An ID the service assigns, as a
+queue's `QueueUrl` or a topic's `TopicArn`, is the one it gave the resource, whatever the template has for it. A
+refused call fails the resource
 (`CREATE_FAILED`, `UPDATE_FAILED`, `DELETE_FAILED`) and makes nothing, and a refused rollback call leaves the stack
 `UPDATE_ROLLBACK_FAILED` for `ContinueUpdateRollback`, with another role or `ResourcesToSkip`. The reason is worded
 as CloudFormation words it: `Resource handler returned message: "User: <session> is not authorized to perform:
@@ -225,6 +228,11 @@ the iam:PassRole action" (RequestToken: <id>, HandlerErrorCode: AccessDenied)`; 
 gives, which CloudFormation reports in its own words (a nested stack, an ELB listener certificate and the Access
 Analyzer types), report the refusal as it reads. A stack with a role passes the roles as that role, which the emulator
 does not decide, and neither does Floci.
+
+A type that acts on other resources of the account it names is decided on each of them: a volume and an instance for an
+`AWS::EC2::VolumeAttachment` (`ec2:AttachVolume`), the volume of an `AWS::EC2::Snapshot` (`ec2:CreateSnapshot`), and
+the transit gateway, the VPC and each subnet of an attachment (`ec2:CreateTransitGatewayVpcAttachment`). A property the
+schema requires that is missing, empty or no text is decided under the resource's logical ID, as a name no policy names.
 
 The other calls a handler makes only for some requests are not decided, as Cloud Control's are not. Nor are the calls
 of a resource type the table gives none for, or those of a stack set's instances, which AWS makes as the stack set's
