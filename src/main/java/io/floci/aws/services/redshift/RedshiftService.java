@@ -2147,16 +2147,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             Cluster cluster = clusterInState(clusterIdentifier, "paused");
             String accountId = clusters.accountId();
             try {
-                RedshiftContainerHandle handle = containerManager.resume(accountId, clusterIdentifier,
-                        cluster.getMasterUsername(), CLUSTER_DB_NAME);
-                startResumedProxy(accountId, cluster, handle);
-                cluster.setClusterStatus("available");
-                clusters.put(clusterIdentifier, cluster);
-                clusters.flush();
-                registerAuditLogging(accountId, cluster);
-                if (autoCopyConsumer != null) {
-                    autoCopyConsumer.markReconcile();
-                }
+                startAgain(accountId, cluster);
                 return cluster;
             } catch (RuntimeException failure) {
                 cluster.setClusterStatus("paused");
@@ -2180,6 +2171,20 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
                 throw new AwsException("InternalFailure", "Failed to resume cluster " + clusterIdentifier, 500);
             }
         });
+    }
+
+    /** Starts the cluster's stopped container with its proxy and stores the cluster as available. */
+    private void startAgain(String accountId, Cluster cluster) {
+        RedshiftContainerHandle handle = containerManager.resume(accountId, cluster.getClusterIdentifier(),
+                cluster.getMasterUsername(), CLUSTER_DB_NAME);
+        startResumedProxy(accountId, cluster, handle);
+        cluster.setClusterStatus("available");
+        clusters.put(cluster.getClusterIdentifier(), cluster);
+        clusters.flush();
+        registerAuditLogging(accountId, cluster);
+        if (autoCopyConsumer != null) {
+            autoCopyConsumer.markReconcile();
+        }
     }
 
     private void persistClusterWithoutBackend(Cluster cluster, String status) {
@@ -2226,101 +2231,30 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         return mutateCluster(clusterIdentifier, () -> rebootClusterLocked(clusterIdentifier));
     }
 
+    /**
+     * Restarts the cluster's own container, so its databases, users and grants stay. A cluster that does not come back
+     * keeps its container and can be rebooted again.
+     */
     private Cluster rebootClusterLocked(String clusterIdentifier) {
         Cluster cluster = requireCluster(clusterIdentifier);
         rejectPausedCluster(cluster);
-
-        // Replacement containers do not reattach the old anonymous volume, so a plain stop+recreate
-        // would silently drop the cluster's data. Dump before stopping and
-        // restore immediately after starting, using a throwaway file, so no Snapshot resource is
-        // created or exposed to the caller. It lies with the account's dumps, so that one a failed
-        // reboot keeps goes with them when the account is closed or the state is reset.
-        Path tempDump;
+        String accountId = clusters.accountId();
         try {
-            Path rebootDumps = Files.createDirectories(accountDumpDir().resolve("reboots"));
-            tempDump = Files.createTempFile(rebootDumps, clusterIdentifier + "-", ".sql");
-        } catch (IOException e) {
-            throw new AwsException("InternalFailure", "Failed to prepare reboot dump file: " + e.getMessage(), 500);
+            proxyManager.stopProxy(relayKey(accountId, clusterIdentifier));
+            containerManager.pause(accountId, clusterIdentifier);
+            startAgain(accountId, cluster);
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Failed to reboot Redshift cluster {0}; its container is kept", clusterIdentifier);
+            try {
+                proxyManager.stopProxy(relayKey(accountId, clusterIdentifier));
+            } catch (RuntimeException cleanupFailure) {
+                LOG.warnv(cleanupFailure, "Failed to stop proxy after the failed reboot of cluster {0}",
+                        clusterIdentifier);
+            }
+            persistClusterWithoutBackend(cluster, "unavailable");
+            throw failure instanceof AwsException refused ? refused : new AwsException("InternalFailure",
+                    "Failed to reboot cluster " + clusterIdentifier + ": " + failure.getMessage(), 500);
         }
-
-        // Hoisted so a failure after the proxy is (re)started still tears it down and
-        // returns the port, matching createCluster/restoreFromClusterSnapshot rollback.
-        int proxyPort = cluster.getProxyPort() > 0 ? cluster.getProxyPort() : -1;
-        boolean teardownStarted = false;
-        boolean containerTeardownStarted = false;
-        boolean rebooted = false;
-        try {
-            String accountId = clusters.accountId();
-            String key = relayKey(accountId, clusterIdentifier);
-
-            containerManager.takeSnapshot(accountId, clusterIdentifier, cluster.getMasterUsername(), tempDump);
-            teardownStarted = true;
-            proxyManager.stopProxy(key);
-            containerTeardownStarted = true;
-            containerManager.stop(accountId, clusterIdentifier);
-
-            String password = cluster.getMasterPassword() != null ? cluster.getMasterPassword() : "admin";
-            RedshiftContainerHandle handle = containerManager.start(
-                    accountId, clusterIdentifier, cluster.getMasterUsername(), password,
-                    CLUSTER_DB_NAME, cluster.getNodeType());
-
-            // Reuse the stored proxy port so the advertised endpoint is unchanged by a reboot.
-            if (proxyPort < 0) {
-                proxyPort = allocateProxyPort();
-            }
-            usedPorts.add(proxyPort);
-            Endpoint endpoint = proxyEndpoint(proxyPort);
-            cluster.setProxyPort(proxyPort);
-            proxyManager.startProxy(key, proxyPort, handle.getHost(), handle.getPort(),
-                    endpoint.getAddress(), cluster.getMasterUsername(), password, CLUSTER_DB_NAME,
-                    passwordValidatorFor(accountId, clusterIdentifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn(),
-                    clusterArn(accountId, cluster));
-            cluster.setContainerHost(handle.getHost());
-            cluster.setContainerPort(handle.getPort());
-            cluster.setEndpoint(endpoint);
-
-            containerManager.restoreSnapshot(accountId, clusterIdentifier, cluster.getMasterUsername(), tempDump);
-            cluster.setClusterStatus("available");
-            rebooted = true;
-        } catch (AwsException e) {
-            rollbackReboot(clusterIdentifier, containerTeardownStarted);
-            if (teardownStarted) {
-                cluster.setClusterStatus("failed");
-            }
-            clusters.flush();
-            throw e;
-        } catch (Exception e) {
-            rollbackReboot(clusterIdentifier, containerTeardownStarted);
-            if (teardownStarted) {
-                cluster.setClusterStatus("failed");
-            }
-            clusters.flush();
-            throw new AwsException("InternalFailure", "Failed to reboot cluster " + clusterIdentifier + ": " + e.getMessage(), 500);
-        } finally {
-            if (rebooted) {
-                try {
-                    Files.deleteIfExists(tempDump);
-                } catch (IOException ex) {
-                    LOG.warnv(ex, "Failed to clean up temporary dump file {0} after rebooting cluster {1}", tempDump, clusterIdentifier);
-                }
-            } else {
-                if (teardownStarted) {
-                    // Teardown may have removed the original container before failing. Keep the
-                    // dump for manual recovery even when removal or log closure did not finish.
-                    LOG.warnv("Reboot of cluster {0} did not complete; retained pre-reboot data dump at {1}",
-                            clusterIdentifier, tempDump);
-                } else {
-                    try {
-                        Files.deleteIfExists(tempDump);
-                    } catch (IOException ex) {
-                        LOG.warnv(ex, "Failed to clean up temporary dump file {0} after aborted reboot of cluster {1}", tempDump, clusterIdentifier);
-                    }
-                }
-            }
-        }
-
-        clusters.put(clusterIdentifier, cluster);
-        clusters.flush();
         emitEvent(RedshiftEventCatalog.CLUSTER_REBOOTED, clusterIdentifier, "Your Amazon Redshift cluster "
                 + clusterIdentifier + " was rebooted at " + eventTime() + ".");
         return cluster;
@@ -4909,29 +4843,6 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             releaseProxyPort(proxyPort);
         }
         return proxyStopped;
-    }
-
-    /**
-     * Undo a failed reboot once container teardown has started. Before that point the
-     * original data-bearing container must be preserved, even if proxy shutdown failed.
-     * Teardown may be partial: stop the proxy and remove the container tracked by the
-     * manager, including a replacement retained after a failed readiness check. The
-     * caller keeps the pre-reboot data dump.
-     */
-    private void rollbackReboot(String identifier, boolean containerTeardownStarted) {
-        if (!containerTeardownStarted) {
-            return;
-        }
-        try {
-            proxyManager.stopProxy(relayKey(clusters.accountId(), identifier));
-        } catch (Exception ex) {
-            LOG.warnv(ex, "Failed to stop proxy during reboot rollback for cluster {0}", identifier);
-        }
-        try {
-            containerManager.stop(clusters.accountId(), identifier);
-        } catch (Exception ex) {
-            LOG.warnv(ex, "Failed to stop replacement container during rollback of reboot for cluster {0}", identifier);
-        }
     }
 
     public void releaseProxyPort(int port) {

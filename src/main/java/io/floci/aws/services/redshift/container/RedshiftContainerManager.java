@@ -207,7 +207,7 @@ public class RedshiftContainerManager {
         String existing = ContainerStorageHelper.adoptableContainerId(config, lifecycleManager,
                         containerName(accountId, clusterIdentifier), "redshift")
                 .orElseThrow(() -> new AwsException("InvalidClusterState",
-                        "The paused container for cluster " + clusterIdentifier + " no longer exists", 400));
+                        "The container of cluster " + clusterIdentifier + " no longer exists", 400));
         return adoptExisting(accountId, clusterIdentifier, masterUsername, databaseName, existing, false);
     }
 

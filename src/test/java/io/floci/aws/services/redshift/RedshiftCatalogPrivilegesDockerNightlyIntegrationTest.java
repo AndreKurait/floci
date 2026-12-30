@@ -121,25 +121,31 @@ class RedshiftCatalogPrivilegesDockerNightlyIntegrationTest {
         }
     }
 
-    /** Both have a container or a dump that an earlier version had opened to everybody. */
+    /** An earlier version had opened the container to everybody, and so its dump. */
     @ParameterizedTest
-    @ValueSource(strings = {"resume", "reboot"})
+    @ValueSource(strings = {"resume", "reboot", "restore"})
     void whatAnEarlierVersionOpenedIsClosedAgain(String way) throws Exception {
-        List<String> databases = new ArrayList<>(List.of("dev", "template1"));
-        if (way.equals("resume")) {
-            master("dev", "CREATE DATABASE \"" + ODD_NAME.replace("\"", "\"\"") + "\"");
-            databases.add(ODD_NAME);
-        }
+        master("dev", "CREATE DATABASE \"" + ODD_NAME.replace("\"", "\"\"") + "\"");
+        List<String> databases = List.of("dev", "template1", ODD_NAME);
         for (String database : databases) {
             master(database, OPEN_ALL);
         }
         assertEquals(0, psql(READER, "dev", "SELECT rolpassword FROM pg_authid").exitCode());
 
-        if (way.equals("resume")) {
-            service.pauseCluster(cluster.identifier());
-            service.resumeCluster(cluster.identifier());
-        } else {
-            service.rebootCluster(cluster.identifier());
+        switch (way) {
+            case "resume" -> {
+                service.pauseCluster(cluster.identifier());
+                service.resumeCluster(cluster.identifier());
+            }
+            case "reboot" -> service.rebootCluster(cluster.identifier());
+            default -> {
+                String snapshot = cluster.identifier() + "-opened";
+                service.createSnapshot(snapshot, cluster.identifier());
+                service.deleteCluster(cluster.identifier());
+                service.restoreFromClusterSnapshot(cluster.identifier(), snapshot);
+                service.deleteSnapshot(snapshot);
+                databases = List.of("dev", "template1");
+            }
         }
 
         String fresh = master("postgres", PRIVILEGES);
