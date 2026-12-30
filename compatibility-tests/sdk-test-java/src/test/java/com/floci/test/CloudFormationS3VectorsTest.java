@@ -335,8 +335,8 @@ class CloudFormationS3VectorsTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void legacyStubStacksUpgradeToRealResources(boolean named) throws Exception {
-        String name = "upgrade-vectors-" + UUID.randomUUID().toString().substring(0, 8);
+    void updatesKeepTheTypesOfVectorResources(boolean named) throws Exception {
+        String name = "types-vectors-" + UUID.randomUUID().toString().substring(0, 8);
         ObjectNode template = (ObjectNode) MAPPER.readTree(TEMPLATE);
         if (named) {
             ((ObjectNode) template.path("Resources").path("Bucket").path("Properties")).put("VectorBucketName", name);
@@ -349,21 +349,34 @@ class CloudFormationS3VectorsTest {
             try {
                 cfn.createStack(request -> request.stackName(name).templateBody(stubTemplate)
                         .parameters(parameter("Tag", "first"), parameter("Dimension", "3")));
-                Map<String, String> before = outputs(awaitStack(cfn, name, "CREATE_COMPLETE"));
-                assertThat(before.get("BucketRef").matches("Bucket-[0-9a-f]{8}")).isTrue();
-                assertThat(before.get("IndexRef").matches("Index-[0-9a-f]{8}")).isTrue();
+                Map<String, String> stubs = outputs(awaitStack(cfn, name, "CREATE_COMPLETE"));
+                assertThat(stubs.get("BucketRef").matches("Bucket-[0-9a-f]{8}")).isTrue();
+                assertThat(stubs.get("IndexRef").matches("Index-[0-9a-f]{8}")).isTrue();
+                assertTypeChangeRefused(cfn, name, realTemplate, stubs);
+                assertThatThrownBy(() -> vectors.getVectorBucket(request -> request.vectorBucketName(name)))
+                        .isInstanceOf(NotFoundException.class);
+                cfn.deleteStack(request -> request.stackName(name));
+                awaitDeleted(cfn, name);
+
+                cfn.createStack(request -> request.stackName(name).templateBody(realTemplate)
+                        .parameters(parameter("Tag", "first"), parameter("Dimension", "3")));
+                Map<String, String> created = outputs(awaitStack(cfn, name, "CREATE_COMPLETE"));
+                String bucketName = leaf(created.get("BucketArn"));
+                String indexName = leaf(created.get("IndexArn"));
+                vectors.putVectors(request -> request.vectorBucketName(bucketName).indexName(indexName)
+                        .vectors(PutInputVector.builder().key("vector")
+                                .data(VectorData.builder().float32(1.0f, 0.0f, 0.0f).build()).build()));
+                assertTypeChangeRefused(cfn, name, stubTemplate, created);
+                assertThat(vectors.getVectors(request -> request.vectorBucketName(bucketName)
+                        .indexName(indexName).keys("vector")).vectors()).hasSize(1);
 
                 cfn.updateStack(request -> request.stackName(name).templateBody(realTemplate)
                         .parameters(parameter("Tag", "second"), parameter("Dimension", "3")));
-                Map<String, String> after = outputs(awaitStack(cfn, name, "UPDATE_COMPLETE"));
-                assertThat(after.get("BucketRef")).isNotEqualTo(before.get("BucketRef"));
-                assertThat(after.get("BucketArn")).isEqualTo(after.get("BucketRef"));
-                assertThat(after.get("IndexArn")).isEqualTo(after.get("IndexRef"));
-                String bucketName = leaf(after.get("BucketArn"));
-                Index index = vectors.getIndex(request -> request.vectorBucketName(bucketName)
-                        .indexName(leaf(after.get("IndexArn")))).index();
-                assertThat(index.indexArn()).isEqualTo(after.get("IndexArn"));
-                assertThat(index.creationTime().toEpochMilli()).isEqualTo(Instant.parse(after.get("IndexCreated")).toEpochMilli());
+                assertThat(outputs(awaitStack(cfn, name, "UPDATE_COMPLETE"))).isEqualTo(created);
+                assertThat(vectors.listTagsForResource(request -> request.resourceArn(created.get("BucketArn"))).tags())
+                        .containsEntry("version", "second");
+                assertThat(vectors.getVectors(request -> request.vectorBucketName(bucketName)
+                        .indexName(indexName).keys("vector")).vectors()).hasSize(1);
                 cfn.deleteStack(request -> request.stackName(name));
                 awaitDeleted(cfn, name);
                 assertThatThrownBy(() -> vectors.getVectorBucket(request -> request.vectorBucketName(bucketName)))
@@ -373,6 +386,18 @@ class CloudFormationS3VectorsTest {
                 awaitDeleted(cfn, name);
             }
         }
+    }
+
+    private static void assertTypeChangeRefused(CloudFormationClient cfn, String name, String template,
+                                                Map<String, String> held) throws Exception {
+        assertThatThrownBy(() -> cfn.updateStack(request -> request.stackName(name).templateBody(template)
+                .parameters(parameter("Tag", "second"), parameter("Dimension", "3"))))
+                .isInstanceOfSatisfying(CloudFormationException.class, error -> {
+                    assertThat(error.awsErrorDetails().errorCode()).isEqualTo("ValidationError");
+                    assertThat(error.awsErrorDetails().errorMessage()).isEqualTo("Update of resource type is not permitted. "
+                            + "The new template modifies resource type of the following resources: [Bucket, Index]");
+                });
+        assertThat(outputs(awaitStack(cfn, name, "CREATE_COMPLETE"))).isEqualTo(held);
     }
 
     static Stream<Arguments> changeSetProperties() {
