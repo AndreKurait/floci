@@ -3,7 +3,11 @@ package io.floci.aws.services.ecs.container;
 import com.github.dockerjava.api.model.Ulimit;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
+import io.floci.aws.services.ecs.model.LaunchType;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.NullSource;
 
 import java.util.HashMap;
 import java.util.List;
@@ -65,20 +69,45 @@ class EcsUlimitsTest {
         assertEquals(List.of(new Ulimit("nofile", 4L, 4L)), ulimits);
     }
 
+    @ParameterizedTest
+    @NullSource
+    @EnumSource(value = LaunchType.class, names = "FARGATE", mode = EnumSource.Mode.EXCLUDE)
+    void aDefinitionWithoutUlimitsKeepsTheDaemonDefaults(LaunchType launchType) {
+        assertEquals(List.of(), apply(new ContainerDefinition(), launchType));
+    }
+
     @Test
-    void aDefinitionWithoutUlimitsKeepsTheDaemonDefaults() {
-        ContainerBuilder.Builder spec = new ContainerBuilder(null, null, null).newContainer("busybox:stable");
+    void aFargateContainerWithoutANofileLimitGetsFargatesOwn() {
+        Ulimit fargate = new Ulimit("nofile", 65535L, 65535L);
+        ContainerDefinition otherLimit = definition(List.of(Map.of("name", "core", "softLimit", 0, "hardLimit", 0)));
+        ContainerDefinition skipped = definition(
+                List.of(Map.of("name", "nofile", "softLimit", 2048, "hardLimit", 1024)));
 
-        EcsUlimits.apply(spec, new ContainerDefinition());
+        assertEquals(List.of(fargate), apply(new ContainerDefinition(), LaunchType.FARGATE));
+        assertEquals(List.of(new Ulimit("core", 0L, 0L), fargate), apply(otherLimit, LaunchType.FARGATE));
+        assertEquals(List.of(fargate), apply(skipped, LaunchType.FARGATE));
+    }
 
-        assertEquals(List.of(), spec.build().linuxOptions().ulimits());
+    @Test
+    void aFargateContainersOwnNofileLimitReplacesFargates() {
+        ContainerDefinition own = definition(List.of(Map.of("name", "nofile", "softLimit", 4096, "hardLimit", 8192)));
+
+        assertEquals(List.of(new Ulimit("nofile", 4096L, 8192L)), apply(own, LaunchType.FARGATE));
     }
 
     private static List<Ulimit> apply(Object ulimits) {
+        return apply(definition(ulimits), LaunchType.EC2);
+    }
+
+    private static List<Ulimit> apply(ContainerDefinition def, LaunchType launchType) {
+        ContainerBuilder.Builder spec = new ContainerBuilder(null, null, null).newContainer("busybox:stable");
+        EcsUlimits.apply(spec, def, launchType);
+        return spec.build().linuxOptions().ulimits();
+    }
+
+    private static ContainerDefinition definition(Object ulimits) {
         ContainerDefinition def = new ContainerDefinition();
         def.setUnparsed(Map.of("ulimits", ulimits));
-        ContainerBuilder.Builder spec = new ContainerBuilder(null, null, null).newContainer("busybox:stable");
-        EcsUlimits.apply(spec, def);
-        return spec.build().linuxOptions().ulimits();
+        return def;
     }
 }
