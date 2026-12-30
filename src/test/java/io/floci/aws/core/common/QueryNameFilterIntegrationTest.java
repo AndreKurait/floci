@@ -12,21 +12,25 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.net.URI;
 import java.util.List;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.presignedQuery;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static io.floci.aws.testing.QueryRequests.unknownNames;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItems;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * An operation acts on the query parameters its access check has seen: a name that differs from a declared one only
@@ -38,6 +42,7 @@ class QueryNameFilterIntegrationTest {
 
     private static final String ADMIN = "test";
     private static final String KEY = "/doc";
+    private static final String TOO_MANY = "The request has more than 1024 query parameters.";
 
     @TestHTTPResource("/")
     static URI baseUri;
@@ -121,12 +126,67 @@ class QueryNameFilterIntegrationTest {
     }
 
     @Test
-    void aSubresourceBehindMoreParametersThanTheServerDecodesIsRefused() {
+    void moreParametersThanTheServerDecodesAreRefusedInTheCallersForm() {
         put("one");
         allow("s3:GetObject");
 
-        s3(accessKeyId, "GET", manyNames() + "&acl").statusCode(414);
-        s3Bucket("GET", manyNames() + "&policy").statusCode(414);
+        s3(accessKeyId, "GET", unknownNames(1024) + "&acl").statusCode(414)
+                .body("Error.Code", equalTo("InvalidRequest")).body("Error.Message", equalTo(TOO_MANY));
+        s3Bucket("GET", unknownNames(1024) + "&policy").statusCode(414).body("Error.Code", equalTo("InvalidRequest"));
+        efs(accessKeyId).urlEncodingEnabled(false).get("/2015-02-01/file-systems?" + unknownNames(1025)).then()
+                .statusCode(414).body("__type", equalTo("InvalidRequest")).body("message", equalTo(TOO_MANY));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Action=ListQueues&Version=2012-11-05&%s", "%s&Action=ListQueues&Version=2012-11-05"})
+    void theRefusalOfAQueryRequestHasItsFormWhereverTheActionStands(String query) {
+        given().port(port()).header("Authorization", auth(accessKeyId, "sqs")).urlEncodingEnabled(false)
+                .get("/?" + query.formatted(unknownNames(1024))).then()
+                .statusCode(414).body("ErrorResponse.Error.Code", equalTo("InvalidRequest"));
+    }
+
+    @Test
+    void theRefusalOfAPresignedRequestHasItsServicesFormWhereverTheCredentialStands() {
+        given().port(port()).urlEncodingEnabled(false)
+                .get("/" + bucket + KEY + "?" + unknownNames(1024) + "&" + presignedQuery(accessKeyId, "s3")).then()
+                .statusCode(414).body("Error.Code", equalTo("InvalidRequest"));
+    }
+
+    @Test
+    void theRefusalOfAQueryRequestOnlyItsRouteIdentifiesHasTheQueryForm() {
+        given().port(port()).header("Authorization", auth(accessKeyId, "sqs"))
+                .header("Smithy-Protocol", "unrecognised").contentType("application/x-www-form-urlencoded")
+                .body("Action=ListQueues&Version=2012-11-05").urlEncodingEnabled(false)
+                .post("/?" + unknownNames(1025)).then().statusCode(414)
+                .body("ErrorResponse.Error.Code", equalTo("InvalidRequest"))
+                .body("ErrorResponse.Error.Message", equalTo(TOO_MANY));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"/, application/x-amz-cbor-1.1",
+            "/service/GraniteServiceVersion20100801/operation/ListMetrics, application/cbor"})
+    void theRefusalOfACborRequestOnlyItsRouteIdentifiesIsCbor(String path, String contentType) {
+        byte[] refusal = given().port(port()).header("Authorization", auth(accessKeyId, "kinesis"))
+                .header("Smithy-Protocol", "unrecognised").header("X-Amz-Target", "Kinesis_20131202.ListStreams")
+                .contentType(contentType).body(new byte[] {(byte) 0xa0}).urlEncodingEnabled(false)
+                .post(path + "?" + unknownNames(1025)).then().statusCode(414).contentType(contentType)
+                .extract().asByteArray();
+
+        JsonNode error = new CBORMapper().readTree(refusal);
+        assertEquals("InvalidRequest", error.path("__type").asString());
+        assertEquals(TOO_MANY, error.path("message").asString());
+    }
+
+    @Test
+    void asManyParametersAsTheServerDecodesAreChecked() {
+        put("one");
+        allow("s3:GetObject");
+
+        s3(accessKeyId, "GET", unknownNames(1023) + "&acl").statusCode(403).body(containsString("s3:GetObjectAcl"));
+
+        allow("s3:GetObjectAcl");
+        s3(accessKeyId, "GET", unknownNames(1023) + "&acl").statusCode(200)
+                .body(containsString("<AccessControlPolicy"));
     }
 
     @Test
@@ -158,11 +218,6 @@ class QueryNameFilterIntegrationTest {
 
         efs(ADMIN).delete(tags + "?TagKeys=owner&tagKeys=team").then().statusCode(200);
         efs(ADMIN).get(tags).then().statusCode(200).body("Tags.Key", equalTo(List.of("owner")));
-    }
-
-    /** Names of two characters keep the request line under 4,096 bytes. */
-    private static String manyNames() {
-        return IntStream.range(0, 1024).mapToObj(i -> Integer.toString(i + 36, 36)).collect(Collectors.joining("&"));
     }
 
     private String put(String body) {
