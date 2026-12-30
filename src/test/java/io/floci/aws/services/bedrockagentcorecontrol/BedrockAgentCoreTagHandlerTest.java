@@ -24,7 +24,7 @@ import java.util.stream.Stream;
 
 import static io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreTagFixtures.invalidTagMaps;
 import static io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreTagFixtures.malformedTagBodies;
-import static io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreTagFixtures.numberedTags;
+import static io.floci.aws.testing.TagFixtures.numberedTags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
@@ -119,7 +119,7 @@ class BedrockAgentCoreTagHandlerTest {
     @ParameterizedTest
     @FieldSource("RESOURCE_PREFIXES")
     void acceptsTheRequestMapBoundariesAndAnEmptyMap(String prefix) {
-        Map<String, String> tags = numberedTags(48);
+        Map<String, String> tags = numberedTags(0, 48);
         tags.put("k".repeat(128), "v".repeat(256));
         tags.put("empty", "");
         String arn = resourceArn(prefix);
