@@ -2075,6 +2075,12 @@ a user's `CREATE EXTENSION` or `ALTER EXTENSION`, but neither for the commands i
 command. In a database that has such triggers, a second session that creates or alters an extension waits until the
 first one's transaction ends, at most 30 seconds.
 
+A restore of a PostgreSQL snapshot runs no function of a user as `rdsadmin`: a table gets its rows, indexes and foreign
+keys, and a materialized view its rows, with the rights of its owner. No role can sign in until the restore has ended. A
+role that was a superuser in the snapshot is a member of `rds_superuser` afterwards, like the master, and one with
+`REPLICATION` a member of `rds_replication`, each with a warning in the instance's log. A materialized view whose owner
+can no longer read what it selects stays empty, with a warning too, until `REFRESH MATERIALIZED VIEW` fills it.
+
 ## Authentication
 
 The RDS auth proxy checks the master username and password at the proxy layer. Other database users authenticate against the backend engine. For PostgreSQL instances with IAM database authentication enabled, the database role's `rds_iam` membership also determines which authentication method it can use.

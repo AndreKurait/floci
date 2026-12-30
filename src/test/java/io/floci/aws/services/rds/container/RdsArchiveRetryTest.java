@@ -201,16 +201,21 @@ class RdsArchiveRetryTest {
     void postgresRestoreRetriesBothEntriesBeforeRunningSql(int consumedBytes) throws Exception {
         DockerArchiveUploadFixture uploads = failingUploads(consumedBytes, 1);
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, CONTAINER, 0, "", "");
-        byte[] dump = "-- a snapshot in Latin-1: é\n".repeat(2048).getBytes(StandardCharsets.ISO_8859_1);
+        String dump = "SELECT 'a snapshot in Latin-1: é';\n".repeat(2048);
 
-        manager.restorePostgresSnapshot(CONTAINER, "admin", PostgresDumpText.of(dump));
+        manager.restorePostgresSnapshot(CONTAINER, "admin",
+                PostgresDumpText.of(dump.getBytes(StandardCharsets.ISO_8859_1)));
 
         assertEquals(2, uploads.commands.size());
         assertEquals(1, uploads.completed.size());
         assertNotSame(uploads.streams.get(0), uploads.streams.get(1));
         verify(uploads.commands.get(1)).withRemotePath("/tmp");
         try (TarArchiveInputStream tar = new TarArchiveInputStream(new ByteArrayInputStream(uploads.completed.getFirst()))) {
-            assertTarEntry(tar, "dump.sql", dump);
+            TarArchiveEntry script = tar.getNextEntry();
+            assertEquals("dump.sql", script.getName());
+            assertEquals(0600, script.getMode());
+            String replayed = new String(tar.readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertTrue(replayed.contains("\nBEGIN;\n" + dump), replayed.substring(0, 200));
             assertTarEntry(tar, "restore.sh", RdsContainerManager.postgresRestoreScript());
             assertNull(tar.getNextEntry());
         }
