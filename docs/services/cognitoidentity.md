@@ -4,9 +4,9 @@
 **Endpoint:** `http://localhost:4566/` (SigV4 service `cognito-identity`)
 
 Cognito Identity is the federated identity pool API, distinct from the Cognito user pool
-API (`cognito-idp`, documented in [Cognito](cognito.md)). Floci emulates the identity pool
-management plane, its identities (`GetId`, `ListIdentities`) with the logins linked to them, and their
-OpenID tokens (`GetOpenIdToken`, `GetOpenIdTokenForDeveloperIdentity`).
+API (`cognito-idp`, documented in [Cognito](cognito.md)). Floci emulates the identity pool management plane, its
+identities (`GetId`, `ListIdentities`) with the logins linked to them, developer identity links, and the
+enhanced and classic credential flows backed by real IAM role sessions.
 
 ## Supported Actions
 
@@ -25,16 +25,17 @@ OpenID tokens (`GetOpenIdToken`, `GetOpenIdTokenForDeveloperIdentity`).
 | `ListTagsForResource` | List a pool's tags |
 | `SetPrincipalTagAttributeMap` | Map principal tags to user attributes for one provider |
 | `GetPrincipalTagAttributeMap` | Read a provider's principal tag attribute map |
-| `GetId` | Resolve or mint the identity id for a set of logins, or a new unauthenticated identity, linking the logins presented together |
+| `GetId` | Resolve and link configured provider logins, or create a new guest identity in an enabled pool |
 | `DescribeIdentity` | Read an identity: its dates and the providers it has a login of |
-| `ListIdentities` | Page through the identities of a pool, newest first |
+| `ListIdentities` | Page through the identities of a pool, newest first, optionally without the disabled ones |
 | `DeleteIdentities` | Delete up to 60 identities and their logins |
 | `LookupDeveloperIdentity` | Page through the developer users of an identity, or find the identity of one |
 | `MergeDeveloperIdentities` | Move the logins of one developer user's identity to another's and disable it |
 | `UnlinkDeveloperIdentity` | Unlink a developer user from its identity |
 | `UnlinkIdentity` | Unlink the logins of public providers from an identity |
 | `GetOpenIdToken` | Issue a 10-minute OpenID token to a guest, or to a member that presents one of its logins |
-| `GetOpenIdTokenForDeveloperIdentity` | Mint or reuse an identity id and return an RS512-signed OIDC JWT for a developer identity |
+| `GetOpenIdTokenForDeveloperIdentity` | Link developer users and issue a signed identity token |
+| `GetCredentialsForIdentity` | Exchange a guest identity or signed developer token for a scoped role session |
 <!-- floci:actions:end -->
 
 Pool ids use the AWS `<region>:<uuid>` format (`us-east-1:0f4a...`), and pool ARNs the
@@ -46,6 +47,8 @@ it: a member the caller omits is reset to its default rather than carried over, 
 the AWS behaviour ("if you don't provide a value for a parameter, Amazon Cognito sets it to
 its default value"). Roles, role mappings and principal tag attribute maps are set by their
 own operations, are not part of the `IdentityPool` shape, and survive the replace.
+An already configured `DeveloperProviderName` must be supplied unchanged: replacing or
+omitting it is rejected before the pool or its existing identity links are changed.
 
 `TagResource` writes into the same store as `IdentityPoolTags`, so a tag added by ARN is
 visible on the next `DescribeIdentityPool` and vice versa.
@@ -53,6 +56,47 @@ visible on the next `DescribeIdentityPool` and vice versa.
 `GetIdentityPoolRoles` returns `Roles` and `RoleMappings` as empty maps before
 `SetIdentityPoolRoles` has run, never as null, so a provider read that dereferences them
 does not crash.
+
+## Identity and credential flows
+
+Guest `GetId`, `GetOpenIdToken`, and `GetCredentialsForIdentity` use the identity's regional
+pool and owner. Administrative identity operations require the owning account and request
+region. Developer token requests require the pool's configured developer provider and may
+link additional configured providers. The enhanced flow accepts the resulting locally signed
+token under its exact `iss` value or its HTTPS issuer hostname in `Logins`.
+
+Identity tokens use persisted per-pool RSA signing keys and RS512 signatures. Their issuer,
+audience, subject, authentication methods, and validity window are verified before role
+exchange, including when IAM enforcement is disabled. Older commercial regions use the
+global Cognito identity issuer; other regions use their regional issuer and partition DNS
+suffix. This is separate from the existing RS256 EKS web identity path.
+
+Role exchange evaluates the real role trust policy, including pool audience and authentication
+method conditions. Enhanced roles must belong to the pool's account and partition. Classic
+cross-account roles must constrain the pool audience. Returned credentials are registered IAM
+sessions with expiration, session-token authentication, role policies, and Cognito condition
+context. Enhanced guest permissions are restricted to the combined documented inline and
+managed guest policy allow sets, intersected with role permissions. Enhanced sessions cannot
+call identity-pool or Cognito Sync APIs. Classic sessions retain role grants and any requested
+inline session-policy restriction. A token of `GetOpenIdToken` requires a pool that does not set
+`AllowClassicFlow` to false, a previously issued one too; a token of
+`GetOpenIdTokenForDeveloperIdentity` is taken by `AssumeRoleWithWebIdentity` without it, as on AWS.
+STS answers a refusal in the words it has for every web identity token.
+
+`AssumeRoleWithWebIdentity` takes a token until it ends, as AWS does, whatever became of its identity
+since: one that was merged into another or lost its last login, and a guest's of a pool that was
+deleted. Deleting a pool therefore doesn't lock its guests out at once. To do that, change the trust
+policy of the role as well: it is read on every exchange. `GetCredentialsForIdentity`, `GetOpenIdToken`
+and `GetId` refuse at once. Of a deleted pool Floci keeps the public half of the key its guests' tokens
+were signed with, in memory and for the ten minutes such a token lasts, so a restart ends them earlier.
+It refuses a developer's token of a deleted pool and any token of an identity deleted by
+`DeleteIdentities`.
+
+Identity records, developer links, and signing keys persist through storage reloads. Removing
+the last developer link disables new public token and credential access; it never turns an
+authenticated identity into a guest. It does not revoke already issued IAM sessions or tokens.
+
+## Provider login resolution and discovery
 
 `GetOpenIdTokenForDeveloperIdentity` looks up or mints a `{region}:{uuid}` identity id for
 the `(DeveloperProviderName, developerUserIdentifier)` pair (or reuses an explicit
@@ -67,9 +111,9 @@ member has to present one of its logins, with the same token checks as `GetId`. 
 the identity. A guest presented with another identity's login is taken over by that identity, whose id is returned,
 and a member takes over the identities that hold the other logins presented with its own. As on AWS, the call is
 refused with `InvalidParameterException` in a pool with `AllowClassicFlow` set to false or with role mappings; a pool
-that leaves `AllowClassicFlow` out allows it. A pool created before this was served has it stored as false and needs
-an `UpdateIdentityPool`. `AssumeRoleWithWebIdentity` takes these tokens without checking them against the role's
-trust policy, and refuses them when IAM enforcement is on.
+that leaves `AllowClassicFlow` out allows it. A pool that an earlier version created without `AllowClassicFlow` has
+false stored and needs an `UpdateIdentityPool`. It is refused with `InvalidIdentityPoolConfigurationException`, which
+AWS does not do, in a pool with principal tag attribute mappings.
 
 `GetId` returns the identity the logins resolve to, linking any login presented with it
 that no identity holds yet, or mints a `{region}:{uuid}` identity holding them all. With no
@@ -94,8 +138,7 @@ with it set also asks the user pool about the token on every call, and a token w
 been signed out globally since it was issued, or disabled, or deleted, is refused with
 `NotAuthorizedException` (`Token is inactive`). The keys of an OpenID Connect provider are on
 that provider's servers, which Floci does not ask, so its tokens' signatures go unchecked. A login
-of a social provider in `SupportedLoginProviders` is not checked at all. The `amr` of a token that
-`GetOpenIdToken` issues for such a login says `authenticated` all the same.
+of a social provider in `SupportedLoginProviders` is not checked at all.
 
 A user pool's login may be keyed by the provider name AWS documents,
 `cognito-idp.<region>.amazonaws.com/<user pool id>`, or by the `iss` of a Floci token without
@@ -104,6 +147,21 @@ as two users of one provider. A login whose token carries no `sub`, such as a Fa
 or Twitter access token or a SAML assertion, stands for its user by the token itself, as Floci
 does not ask the provider whom it belongs to: the same token resolves to the same identity, and
 a new token to a new one.
+
+`GetCredentialsForIdentity` with logins of user pools makes the same checks, and refuses logins of
+which none is the identity's (`NotAuthorizedException`). The session has the pool's authenticated
+role. IAM stores a role for identity pools only if its trust policy names the pool, in
+`cognito-identity.amazonaws.com:aud` ([IAM](iam.md#rules-a-policy-document-is-held-to)). The role's trust
+policy finds in `cognito-identity.amazonaws.com:amr` the values
+`authenticated`, the user pool's provider name, and that name with `:CognitoSignIn:` and the user's
+`sub`. An anonymous call finds the user pool in the account of the identity pool, or else in another
+account that has it with an app client the identity pool names for it. In Floci, tags let an account
+choose the IDs of its user pools and app clients (`floci:override-id`, `floci:override-cognito-client-id`),
+so a user pool of another account counts only when a provider entry names one of its app clients
+(`ClientId`) and Floci generated that client's ID. Tokens of any other user pool of another account are
+refused as not verified.
+
+## Identities
 
 `ListIdentities` returns the pool's identities, guests included, newest first. `Logins` names
 the providers an identity has a login of and is left out for a guest. Reading an identity
@@ -134,10 +192,33 @@ a provider that is not linked is passed over. `GetOpenIdTokenForDeveloperIdentit
 `IdentityId` of a disabled identity answers for the identity its user has now, or fails with
 `NotAuthorizedException` when it has none.
 
-## Not implemented
+Developer token signing finishes before the identity or its new login links are published.
+Both retained developer APIs resolve the same identity. Deleting an identity removes its login
+links; unlinking its last login, or merging it into another, leaves an authenticated, disabled
+identity rather than turning it into a guest or letting the old link recreate it. An identity that
+loses its last developer user and still has a login of another provider stays in use with that login.
+A developer token names its user in `amr`. `GetCredentialsForIdentity` takes it only while the
+identity has that user, `AssumeRoleWithWebIdentity` until the token ends.
 
-`GetCredentialsForIdentity`, the enhanced flow, is absent and returns `UnknownOperationException`, so an identity
-cannot be exchanged for AWS credentials yet.
+The discovery endpoint publishes the public half of the one key that signs a pool's tokens. Developer `PrincipalTags` remain signed claims and become session tags only after
+normal STS tag validation and a matching `sts:TagSession` grant in the role trust policy.
+Tag conditions are evaluated before a session is registered.
+
+## Limitations
+
+`GetOpenIdToken` accepts the logins of user pools, and the enhanced flow, `GetCredentialsForIdentity`,
+these and locally signed developer identity tokens. An identity returned for another external
+provider by `GetId` does not by itself authorize credential issuance: Floci cannot check the tokens of
+these providers, so neither flow accepts them (`NotAuthorizedException`). The external-provider signature
+and opaque-token limitations described above still apply to `GetId` resolution.
+
+Credential requests with active role mappings, principal-tag attribute mappings, or
+`CustomRoleArn` are refused instead of silently selecting a default role. These attribute
+mappings are distinct from explicitly supplied developer `PrincipalTags`, which are supported
+with the session-tag authorization described above. Classic exchange does not accept managed
+session-policy ARNs. These limits also apply when IAM enforcement is disabled.
+`SetPrincipalTagAttributeMap` with neither `PrincipalTags` nor `UseDefaults` set removes the
+provider's mapping, so it no longer has credentials refused.
 
 ## Configuration
 
@@ -162,3 +243,8 @@ aws cognito-identity describe-identity-pool --identity-pool-id us-east-1:...
 
 aws cognito-identity delete-identity-pool --identity-pool-id us-east-1:...
 ```
+
+Tokens without a known local OIDC signing key cannot bypass a role's Cognito token verification,
+even when general IAM enforcement is disabled. Mixed Cognito/OIDC trust still accepts local OIDC
+tokens through the existing signature, audience and role-trust checks. This is a local verifier routing
+guarantee; it does not change the unrelated STS fallback for roles without Cognito trust.

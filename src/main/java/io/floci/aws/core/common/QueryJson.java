@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.BiFunction;
 import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 
 /**
  * Reads a Query request into the JSON the same request has in the other protocols, and writes the XML of a JSON value.
@@ -18,6 +19,7 @@ import java.util.function.UnaryOperator;
 public final class QueryJson {
 
     private static final String LIST_MARKER = "member";
+    private static final Pattern INDEX = Pattern.compile("\\d+");
     // Far deeper than any request shape, and shallow enough to read by recursion.
     private static final int DEEPEST_NAME = 32;
 
@@ -58,7 +60,8 @@ public final class QueryJson {
         if (elements != null) {
             Map<BigInteger, Branch> inOrder = new TreeMap<>();
             elements.children.forEach((index, element) -> {
-                if (QueryConstraintCheck.isInteger(index)) {
+                // IAM reads the same names of the lists it decides on: a number with a sign is none.
+                if (INDEX.matcher(index).matches()) {
                     inOrder.put(new BigInteger(index), element);
                 }
             });

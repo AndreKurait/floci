@@ -18,6 +18,7 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /** GetPredictiveScalingForecast: the forecast of an Auto Scaling group's predictive scaling policy. */
 @ApplicationScoped
@@ -51,7 +52,8 @@ class PredictiveScalingForecasts {
         ScalingPolicy policy = service.requirePredictivePolicy(region, asgName, policyName);
         Forecast known = forecaster.forecast(
                 policy.getPredictiveScalingConfiguration().metricSpecifications().getFirst(),
-                predefined -> loadMetric(asgName, predefined), policy.getPredictiveSince(), start, end, now, region);
+                predefined -> loadMetric(asgName, predefined),
+                Objects.requireNonNullElse(policy.getPredictiveSince(), Instant.EPOCH), start, end, now, region);
         Forecast hourly = new Forecast(known.specification(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
         Instant first = start.truncatedTo(ChronoUnit.HOURS);
         for (Instant hour = first.isBefore(start) ? first.plus(1, ChronoUnit.HOURS) : first; hour.isBefore(end);

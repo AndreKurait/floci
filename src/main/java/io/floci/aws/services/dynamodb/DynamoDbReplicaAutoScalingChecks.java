@@ -27,7 +27,7 @@ final class DynamoDbReplicaAutoScalingChecks {
     private static final List<String> SETTINGS = List.of("MaximumUnits", "ScalingPolicyUpdate", "MinimumUnits");
     private static final String NOTHING_GIVEN = " because at least one update parameter must be specified";
 
-    static final String CAPACITY_LIMIT_REFUSAL =
+    private static final String CAPACITY_LIMIT_REFUSAL =
             "Parameters 'MinimumUnits' and 'MaximumUnits' must not exceed 2147483647.";
 
     private static final int MAX_VIOLATIONS = 10;
@@ -124,9 +124,10 @@ final class DynamoDbReplicaAutoScalingChecks {
                 violations);
         for (String member : List.of("MinimumUnits", "MaximumUnits")) {
             JsonNode units = update.path(member);
+            // AWS cuts a fractional bound toward zero before it checks it, and quotes the cut value (measured).
             if (units.isNumber() && units.asLong() < 1) {
                 violations.add(SmithyValidationErrors.valueTooSmall(
-                        path + "." + decapitalize(member), units.asString(), 1));
+                        path + "." + decapitalize(member), Long.toString(units.asLong()), 1));
             }
         }
     }
@@ -204,12 +205,7 @@ final class DynamoDbReplicaAutoScalingChecks {
         }
     }
 
-    /** Whether settings turn auto scaling off and hold nothing to register a target with. */
-    static boolean onlyDisables(JsonNode update) {
-        return disables(update) && given(update).isEmpty();
-    }
-
-    private static boolean disables(JsonNode update) {
+    static boolean disables(JsonNode update) {
         return Boolean.TRUE.equals(DynamoDbReplicaAutoScalingService.flag(update.path("AutoScalingDisabled")));
     }
 
@@ -218,7 +214,7 @@ final class DynamoDbReplicaAutoScalingChecks {
     }
 
     /** Application Auto Scaling holds a capacity as a 32-bit integer. */
-    static boolean exceedsCapacityLimit(JsonNode update) {
+    private static boolean exceedsCapacityLimit(JsonNode update) {
         return Integer.MAX_VALUE < Math.max(
                 update.path("MinimumUnits").asLong(0), update.path("MaximumUnits").asLong(0));
     }

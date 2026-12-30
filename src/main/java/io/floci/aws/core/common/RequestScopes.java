@@ -6,6 +6,7 @@ import io.quarkus.arc.ManagedContext;
 
 import java.util.Optional;
 import java.util.concurrent.Callable;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -62,6 +63,21 @@ public final class RequestScopes {
     }
 
     /**
+     * {@link #callAs(String, String, Supplier)}, unless the body runs in {@code accountId} as it is
+     * ({@link RegionResolver#getAccountId}): it then keeps the scope it runs in, so an API request stays one
+     * ({@link RequestContext#isApiRequest}) and what it read before, such as the key of a KMS alias, is what the body
+     * reads.
+     */
+    public static <T> T callInAccount(String accountId, String region, Supplier<T> body) {
+        ArcContainer container = Arc.container();
+        if (container != null && container.isRunning()
+                && container.instance(RegionResolver.class).get().getAccountId().equals(accountId)) {
+            return body.get();
+        }
+        return callAs(accountId, region, body);
+    }
+
+    /**
      * Runs {@code body} the way an AWS service calls another on a customer's behalf, such as an EventBridge rule
      * delivering to its target: as {@code accountId} and in {@code region}, and with none of the credentials of
      * the request that set it off, so nothing in {@code body} takes the sender of an event for the identity the
@@ -84,6 +100,22 @@ public final class RequestScopes {
                 ctx.setAccessKeyId(accessKeyId);
                 ctx.setSessionToken(sessionToken);
             }
+        });
+    }
+
+    /**
+     * {@link #callAs(String, Supplier)} with the credential {@code accessKeyId} as the caller, for a service that acts
+     * with a role it assumed: what {@code body} asks another service, such as S3 asking KMS for the key of an object,
+     * is decided for that role. The previous credential is restored when the request scope was already active.
+     */
+    public static <T> T callAsCredential(String accountId, String accessKeyId, Supplier<T> body) {
+        return callAsService(accountId, null, () -> {
+            ArcContainer container = Arc.container();
+            if (container != null && container.isRunning() && container.requestContext().isActive()) {
+                // callAsService restores what this replaces.
+                container.instance(RequestContext.class).get().setAccessKeyId(accessKeyId);
+            }
+            return body.get();
         });
     }
 
@@ -112,8 +144,87 @@ public final class RequestScopes {
         });
     }
 
+    /**
+     * What {@code lookup} gives, looked up once for {@code question} in an API request: its permission check and its
+     * handler then go by one answer, though the state it is read from changes in between. Looked up anew in other work,
+     * as a stack's, which makes many calls and changes what the next one finds.
+     */
+    public static <T> T once(Object question, Supplier<T> lookup) {
+        ArcContainer container = Arc.container();
+        if (container == null || !container.isRunning() || !container.requestContext().isActive()) {
+            return lookup.get();
+        }
+        RequestContext context = container.instance(RequestContext.class).get();
+        return context.isApiRequest() ? context.once(question, lookup) : lookup.get();
+    }
+
+    /**
+     * {@link #callAsCaller} for what {@code service}, a service principal, asks another service for its caller: a check
+     * {@code body} makes of what the caller may do sees the request come through {@code service}
+     * ({@link RequestContext#getForwardedVia}).
+     */
+    public static <T> T callForwarded(String accountId, String region, String accessKeyId, String service,
+                                      Supplier<T> body) {
+        return callAsCaller(accountId, region, accessKeyId, null, () -> {
+            ArcContainer container = Arc.container();
+            if (container == null || !container.isRunning() || !container.requestContext().isActive()) {
+                return body.get();
+            }
+            RequestContext ctx = container.instance(RequestContext.class).get();
+            String previousForwardedVia = ctx.getForwardedVia();
+            ctx.setForwardedVia(service);
+            try {
+                return body.get();
+            } finally {
+                ctx.setForwardedVia(previousForwardedVia);
+            }
+        });
+    }
+
+    /**
+     * {@code body}, to be run later on another thread as the caller of the request now being served: a check of what
+     * that caller may do, asked after the request was answered, reads the credentials, account and Region of the
+     * request scope, which a background worker does not have. The values are read now ({@link #callAsCaller}), so the
+     * body keeps them whatever the request does next. {@code body} itself when no request scope is active, as such a
+     * caller's work has no scope to carry.
+     */
+    public static <T> Consumer<T> carryingCaller(Consumer<T> body) {
+        ArcContainer container = Arc.container();
+        if (container == null || !container.isRunning() || !container.requestContext().isActive()) {
+            return body;
+        }
+        RequestContext ctx = container.instance(RequestContext.class).get();
+        String accountId = ctx.getAccountId();
+        String region = ctx.getRegion();
+        String accessKeyId = ctx.getAccessKeyId();
+        String sessionToken = ctx.getSessionToken();
+        return value -> callAsCaller(accountId, region, accessKeyId, sessionToken, () -> {
+            body.accept(value);
+            return null;
+        });
+    }
+
     public static <T> T callAsChecked(String accountId, Callable<T> body) throws Exception {
         return callAsChecked(accountId, null, body);
+    }
+
+    /**
+     * Runs {@code body} in a request scope of its own, with no account or region set, as a CDI observer runs in one:
+     * for work an observer hands to other threads. Runs it directly when Arc is not running or a scope is active.
+     */
+    public static void runInScope(Runnable body) {
+        ArcContainer container = Arc.container();
+        if (container == null || !container.isRunning() || container.requestContext().isActive()) {
+            body.run();
+            return;
+        }
+        ManagedContext requestContext = container.requestContext();
+        requestContext.activate();
+        try {
+            body.run();
+        } finally {
+            requestContext.terminate();
+        }
     }
 
     /**

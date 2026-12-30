@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.model.ApiKey;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -10,10 +11,13 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -26,12 +30,17 @@ import static io.floci.aws.core.common.Strings.blankToNull;
  * {@link ApiGatewayService}. {@code Ref} and {@code Fn::GetAtt [Key, APIKeyId]} both yield the key
  * id, matching AWS.
  *
- * <p>CustomerId, Description, Enabled and Tags update in place, and the values the key had are kept
- * on the resource so a failed stack update can put all four back. Name, Value and
+ * <p>CustomerId, Description, Enabled, StageKeys and Tags update in place, and the values the key
+ * had are kept on the resource so a failed stack update can put all five back. Name, Value and
  * GenerateDistinctId are createOnly in the registry schema: AWS replaces the key for a change to
  * any of them, and this provisioner has no replacement path, so such a change is reported rather
- * than applied to a key whose value callers already hold. The deprecated StageKeys property is
- * accepted without effect.
+ * than applied to a key whose value callers already hold.
+ *
+ * <p>StageKeys, which AWS's page marks deprecated for usage plans, are the stages the key is
+ * associated with, stored and returned by the key as {@code restApiId/stageName}. An update makes
+ * the key's stages the template's list, with the add and remove patches of UpdateApiKey; a template
+ * that drops the property keeps them, as no AWS page says what a drop does. The stages are not
+ * checked for existence and take no part in authenticating a request, which usage plans decide.
  */
 @ApplicationScoped
 public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
@@ -56,9 +65,12 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
         // A snapshot describes the update in flight; one an earlier update left behind is stale.
         r.getAttributes().remove(CfnRollback.API_KEY_UPDATE_SNAPSHOT_ATTR);
-        if (ctx.isUpdate()) {
+        // Name, Value and GenerateDistinctId are createOnly: a change makes a new key, and the engine
+        // deletes the one it replaces once the stack update is done.
+        if (ctx.isUpdate() && !ctx.changes(TYPE, props).requiresReplacement()) {
             // An update re-invokes provision with the prior physical id. Creating unconditionally
             // would mint a second key on every update and orphan the first, which then outlives the
             // stack since delete only knows the id recorded last.
@@ -69,9 +81,6 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         create(r, props, ctx);
-        if (ctx.isUpdate()) {
-            CfnRollback.recordCreatedByUpdate(r, ctx, CfnRollback.API_KEY_UPDATE_SNAPSHOT_ATTR);
-        }
     }
 
     private void create(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -99,50 +108,56 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
             request.put("value", value);
         }
         request.put("tags", ctx.resolveTags(props, "Tags"));
+        List<Map<String, String>> stageKeys = stageKeys(props, ctx);
+        if (stageKeys != null && !stageKeys.isEmpty()) {
+            request.put("stageKeys", stageKeys);
+        }
 
+        ctx.requireCreate(r, props);
         record(r, apiGatewayService.createApiKey(ctx.region(), request));
     }
 
     private void update(StackResource r, ApiKey existing, JsonNode props, ProvisionContext ctx) {
-        // A template that omits Name keeps whatever name the key was created with, generated or
-        // not; only an explicit, different Name is a rename.
-        String name = ctx.resolveOptional(props, "Name");
-        if (name != null && !name.isBlank()) {
-            rejectIfChanged("Name", existing.getName(), name);
-        }
-        String value = ctx.resolveOptional(props, "Value");
-        if (value != null && !value.isBlank()) {
-            rejectIfChanged("Value", existing.getValue(), value);
-        }
-        Boolean requestedDistinct = ctx.resolveOptionalBoolean(props, "GenerateDistinctId");
-        if (requestedDistinct != null) {
-            boolean existingDistinct = !Objects.equals(existing.getId(), existing.getValue());
-            if (requestedDistinct != existingDistinct) {
-                throw replacementNotSupported("GenerateDistinctId");
-            }
-        }
-
         // Enabled defaults to false when the template omits it, as in the AWS registry schema.
         Boolean enabled = ctx.resolveOptionalBoolean(props, "Enabled");
         List<Map<String, String>> patches = patchesTo(existing, ctx.resolveOptional(props, "CustomerId"),
                 ctx.resolveOptional(props, "Description"), enabled != null && enabled);
+        List<Map<String, String>> stageKeys = stageKeys(props, ctx);
+        if (stageKeys != null) {
+            patches.addAll(stagePatchesTo(existing.getStageKeys(), stageNames(stageKeys)));
+        }
+        if (ctx.changesTagsAlone(r)) {
+            patches.clear();
+        }
         Map<String, String> desiredTags = ctx.resolveTags(props, "Tags");
-        boolean tagsChanged = !desiredTags.equals(existing.getTags());
-        if (!patches.isEmpty() || tagsChanged) {
+        if (!ctx.leavesTags(r)) {
+            // Refused before anything changes. A reserved tag that the key has from its creation may stay.
+            Map<String, String> changedTags = new HashMap<>(desiredTags);
+            changedTags.entrySet().removeAll(existing.getTags().entrySet());
+            ReservedTags.rejectApiGatewayReservedTagsOnUpdate(changedTags);
+        }
+        if (!patches.isEmpty()) {
             snapshotBeforeUpdate(r, existing, ctx.region());
         }
 
-        // Tags go first: the service refuses a tag change that adds a reserved tag key, and refusing
-        // it before the patch leaves the key exactly as the stack last committed it.
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackUpdate(r), () -> {
-            if (tagsChanged) {
-                apiGatewayService.replaceApiKeyTags(ctx.region(), existing.getId(), desiredTags);
-            }
+            MovedTags.move(r, desiredTags, ctx, existing.getId(), this::tagCalls);
             if (!patches.isEmpty()) {
                 apiGatewayService.updateApiKey(ctx.region(), existing.getId(), patches);
             }
         });
         record(r, existing);
+    }
+
+    /** Gives tags as they are, reserved ones too: a rollback may put back one the key was created with. */
+    private MovedTags.Calls tagCalls(String id, String region) {
+        return new MovedTags.Calls(() -> apiGatewayService.getApiKey(region, id).getTags(),
+                keys -> apiGatewayService.untagApiKey(region, id, keys),
+                tags -> {
+                    Map<String, String> all = new HashMap<>(apiGatewayService.getApiKey(region, id).getTags());
+                    all.putAll(tags);
+                    apiGatewayService.restoreApiKeyTags(region, id, all);
+                });
     }
 
     /**
@@ -165,7 +180,75 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Keeps the customer id, description, enabled flag and tags the key has before an in-place
+     * The template's StageKeys as CreateApiKey takes them, in template order and without repeats; null
+     * when the template leaves the property out, including through {@code AWS::NoValue}. An entry
+     * needs both members, as a stage is named by the API and its name.
+     */
+    private static List<Map<String, String>> stageKeys(JsonNode props, ProvisionContext ctx) {
+        if (props == null || !props.has("StageKeys")) {
+            return null;
+        }
+        JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(props.get("StageKeys"));
+        if (resolved == null || resolved.isNull() || resolved.isMissingNode()) {
+            return null;
+        }
+        CfnPropertyTypes.requireType("StageKeys", resolved, JsonNodeType.ARRAY);
+        Set<String> seen = new LinkedHashSet<>();
+        List<Map<String, String>> stageKeys = new ArrayList<>();
+        for (int i = 0; i < resolved.size(); i++) {
+            JsonNode entry = resolved.get(i);
+            // Template validation names a list entry by its index.
+            CfnPropertyTypes.requireType(String.valueOf(i), entry, JsonNodeType.OBJECT);
+            String restApiId = blankToNull(ctx.engine().resolve(entry.path("RestApiId")));
+            String stageName = blankToNull(ctx.engine().resolve(entry.path("StageName")));
+            if (restApiId == null || stageName == null) {
+                throw new AwsException("ValidationError",
+                        "Every StageKeys entry of an API key needs both RestApiId and StageName.", 400);
+            }
+            if (seen.add(restApiId + "/" + stageName)) {
+                Map<String, String> stageKey = new HashMap<>();
+                stageKey.put("restApiId", restApiId);
+                stageKey.put("stageName", stageName);
+                stageKeys.add(stageKey);
+            }
+        }
+        return stageKeys;
+    }
+
+    private static List<String> stageNames(List<Map<String, String>> stageKeys) {
+        List<String> names = new ArrayList<>();
+        for (Map<String, String> stageKey : stageKeys) {
+            names.add(stageKey.get("restApiId") + "/" + stageKey.get("stageName"));
+        }
+        return names;
+    }
+
+    /** The patches that make the stages {@code have} the stages {@code want}: a remove and an add for each one that differs. */
+    private static List<Map<String, String>> stagePatchesTo(List<String> have, List<String> want) {
+        List<Map<String, String>> patches = new ArrayList<>();
+        for (String stage : have) {
+            if (!want.contains(stage)) {
+                patches.add(stagePatch("remove", stage));
+            }
+        }
+        for (String stage : want) {
+            if (!have.contains(stage)) {
+                patches.add(stagePatch("add", stage));
+            }
+        }
+        return patches;
+    }
+
+    private static Map<String, String> stagePatch(String op, String stage) {
+        Map<String, String> patch = new HashMap<>();
+        patch.put("op", op);
+        patch.put("path", "/stages");
+        patch.put("value", stage);
+        return patch;
+    }
+
+    /**
+     * Keeps the customer id, description, enabled flag and stages the key has before an in-place
      * update changes them, so {@link #rollbackUpdate} can put them back. Written as text before the
      * first mutating call, because the service updates the stored key object in place.
      */
@@ -176,25 +259,14 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("customerId", existing.getCustomerId());
         snapshot.put("description", existing.getDescription());
         snapshot.put("enabled", existing.isEnabled());
-        ObjectNode tags = snapshot.putObject("tags");
-        existing.getTags().forEach(tags::put);
+        ArrayNode stages = snapshot.putArray("stageKeys");
+        existing.getStageKeys().forEach(stages::add);
         r.getAttributes().put(CfnRollback.API_KEY_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
     private static void record(StackResource r, ApiKey key) {
         r.setPhysicalId(key.getId());
         r.getAttributes().put("APIKeyId", key.getId());
-    }
-
-    private static void rejectIfChanged(String property, String existing, String requested) {
-        if (!Objects.equals(blankToNull(existing), blankToNull(requested))) {
-            throw replacementNotSupported(property);
-        }
-    }
-
-    private static AwsException replacementNotSupported(String property) {
-        return new AwsException("ValidationError",
-                "Updating " + property + " requires resource replacement, which is not supported.", 400);
     }
 
     /** A null value clears the field, the way a template that drops Description reads on AWS. */
@@ -218,37 +290,37 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Undoes the update from the snapshot on the resource, and is also the in-place undo
-     * {@code update} hands to {@link CfnRollback#guarded}. A key the update created is removed by
-     * {@link CfnRollback#undoCreatedByUpdate}. Otherwise the customer id, description, enabled flag
-     * and tags are put back, writing only the values where the live key differs from the snapshot,
+     * {@code update} hands to {@link CfnRollback#guarded}. A key the update created is deleted and the
+     * resource names the one from before. Otherwise the customer id, description, enabled flag,
+     * stages and tags are put back, writing only the values where the live key differs from the snapshot,
      * so an update that failed before it changed anything writes nothing. With no snapshot on the
-     * resource the update changed nothing, since every mutating call is preceded by the snapshot or
-     * followed by the creation record, so there is nothing to undo.
+     * resource the update changed nothing, since every mutating call is preceded by the snapshot, so
+     * there is nothing to undo.
      * A key deleted since the update fails the rollback with NotFoundException, and the stack
      * reports the rollback as failed.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        // The snapshot is spent only once the restore succeeded: a restore that throws leaves it in
-        // place for the next attempt instead of reporting a rollback that never happened.
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.API_KEY_UPDATE_SNAPSHOT_ATTR);
-        if (snapshot == null) {
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
         }
-        if (CfnRollback.undoCreatedByUpdate(resource, snapshot, CfnRollback.API_KEY_UPDATE_SNAPSHOT_ATTR,
-                "APIKeyId", (createdId, region) -> delete(TYPE, createdId, region))) {
+        // The snapshot is spent only once the restore succeeded: a restore that throws leaves it in
+        // place for the next attempt instead of reporting a rollback that never happened.
+        MovedTags.restore(resource, this::tagCalls);
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.API_KEY_UPDATE_SNAPSHOT_ATTR);
+        if (snapshot == null) {
             return true;
         }
         String region = JsonNodes.asText(snapshot.path("region"));
         String id = JsonNodes.asText(snapshot.path("id"));
         ApiKey live = apiGatewayService.getApiKey(region, id);
-        Map<String, String> tags = new HashMap<>();
-        snapshot.path("tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-        if (!tags.equals(live.getTags())) {
-            apiGatewayService.restoreApiKeyTags(region, id, tags);
-        }
         List<Map<String, String>> patches = patchesTo(live, CfnRollback.snapshotText(snapshot, "customerId"),
                 CfnRollback.snapshotText(snapshot, "description"), JsonNodes.asBoolean(snapshot.path("enabled"), false));
+        if (snapshot.has("stageKeys")) {
+            List<String> stages = new ArrayList<>();
+            snapshot.path("stageKeys").forEach(stage -> stages.add(JsonNodes.asText(stage)));
+            patches.addAll(stagePatchesTo(live.getStageKeys(), stages));
+        }
         if (!patches.isEmpty()) {
             apiGatewayService.updateApiKey(region, id, patches);
         }

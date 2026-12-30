@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import io.floci.aws.core.common.ApiShapeConverter;
-import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -9,27 +8,42 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2UserDataDecoder;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.floci.aws.services.ec2.model.Tag;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
  * CloudFormation provisioning for {@code AWS::EC2::LaunchTemplate} (issue #1971).
+ *
+ * <p>{@code TagSpecifications} entries of resource type {@code launch-template} tag the template
+ * itself, as {@code CreateLaunchTemplate} does; an update reconciles the keys the template owns and
+ * keeps a tag added outside the stack, as AWS does. {@code VersionDescription} describes the version
+ * a create or an update publishes.
  */
 @ApplicationScoped
 public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(Ec2LaunchTemplateCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = JsonMapper.builder()
+            .enable(MapperFeature.ACCEPT_CASE_INSENSITIVE_PROPERTIES)
+            .build();
+
+    private static final String LAUNCH_TEMPLATE_RESOURCE_TYPE = "launch-template";
+
+    /** The tag keys the last deployment wrote, as {@link Ec2Tags#recordKeys} records them. */
+    static final String TAG_KEYS_ATTR = "__FlociEc2LaunchTemplateTagKeys";
 
     private final Ec2Service ec2Service;
 
@@ -58,44 +72,17 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         } else {
             name = ctx.generatePhysicalName(r.getLogicalId(), 128, false);
         }
-        LaunchTemplateData data = new LaunchTemplateData();
-        if (props != null && props.has("LaunchTemplateData")) {
-            JsonNode node = ctx.engine().resolveNode(props.get("LaunchTemplateData"));
-            data.setImageId(JsonNodes.asText(node.path("ImageId"), null));
-            data.setInstanceType(JsonNodes.asText(node.path("InstanceType"), null));
-            data.setKeyName(JsonNodes.asText(node.path("KeyName"), null));
-            // CFN carries UserData already base64-encoded.
-            String encodedUserData = JsonNodes.asText(node.path("UserData"), null);
-            data.setEncodedUserData(encodedUserData);
-            data.setUserData(Ec2UserDataDecoder.decode(encodedUserData));
-            data.setIamInstanceProfile(iamInstanceProfile(node.path("IamInstanceProfile")));
-            // MetadataOptions is read as the template writes it: resolving turns AWS::NoValue into ""
-            // first, which the typed read would refuse for the block or the hop limit. A
-            // LaunchTemplateData chosen by Fn::Select, Fn::FindInMap or Fn::GetAtt is read as the
-            // object it resolves to. One that is still a call, such as a Ref, has no members to read.
-            JsonNode written = ctx.engine().resolvePropertyShape(props.get("LaunchTemplateData"));
-            JsonNode metadataOptions = written.isObject() && !CloudFormationTemplateEngine.callsIntrinsic(written)
-                    ? written.get("MetadataOptions") : null;
-            data.setMetadataOptions(Ec2CfnMetadataOptions.read("LaunchTemplateData/MetadataOptions",
-                    metadataOptions, Ec2CfnMetadataOptions.LAUNCH_TEMPLATE_SHAPE, ctx.engine()));
-            JsonNode capacity = written.isObject() && !CloudFormationTemplateEngine.callsIntrinsic(written)
-                    ? written.get("CapacityReservationSpecification") : null;
-            data.setCapacityReservationSpecification(capacityReservationSpecification(capacity, ctx.engine()));
-            JsonNode interfaces = launchTemplateMember("NetworkInterfaces", written.get("NetworkInterfaces"), ctx.engine());
-            if (interfaces != null) {
-                for (JsonNode networkInterface : interfaces) {
-                    JsonNode converted = ApiShapeConverter.convert(networkInterface, ApiShapeConverter.OMIT_NULL_PROPERTIES);
-                    data.getNetworkInterfaces().add(MAPPER.treeToValue(converted, LaunchTemplateData.NetworkInterface.class));
-                }
-            }
-            if (node.has("SecurityGroupIds")) {
-                List<String> securityGroupIds = new ArrayList<>();
-                for (JsonNode securityGroup : node.get("SecurityGroupIds")) {
-                    securityGroupIds.add(JsonNodes.asText(securityGroup));
-                }
-                data.setSecurityGroupIds(securityGroupIds);
-            }
-        }
+        LaunchTemplateData data = launchTemplateData(props, ctx);
+        String region = ctx.region();
+        String versionDescription = ctx.resolveOptional(props, "VersionDescription");
+        Map<String, String> desiredTags = launchTemplateTags(props, ctx);
+        // Every tag rule CreateTags applies (reserved keys, lengths, the count limit) is checked
+        // before anything is created, so a bad tag fails the resource before a version exists.
+        List<Tag> validatedTags = Ec2Tags.validatedTags(desiredTags);
+        Ec2Service.validateNewResourceTags(validatedTags);
+        // The ownership record this deployment replaces, kept in the rollback snapshot, since the
+        // rollback walker keeps the attempted resource's attributes.
+        String priorTagKeys = r.getAttributes().get(TAG_KEYS_ATTR);
         // UpdateStack re-provisions every resource. Creating unconditionally meant an explicit
         // LaunchTemplateName hit InvalidLaunchTemplateName.AlreadyExistsException, while an
         // omitted one minted a second randomly named template and orphaned the first. A template
@@ -105,27 +92,34 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         if (existing != null && name.equals(existing.getLaunchTemplateName())) {
             String priorLatest = existing.getLatestVersionNumber();
             String priorDefault = existing.getDefaultVersionNumber();
-            lt = ec2Service.createLaunchTemplateVersion(ctx.region(), previousId, null, null, data);
-            LaunchTemplateSnapshot snapshot = new LaunchTemplateSnapshot(
-                    ctx.region(), lt.getLaunchTemplateId(), lt.getLatestVersionNumber(), priorLatest, priorDefault);
+            // Only the keys the last deployment wrote are the stack's to remove.
+            Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
+            String tagSnapshot = tagSnapshot(region, previousId, owned, desiredTags, priorTagKeys);
+            // The tags belong to no version, so a change of them alone makes none.
+            boolean leavesVersions = ctx.changesTagsAlone(r);
+            lt = leavesVersions ? existing
+                    : ec2Service.createLaunchTemplateVersion(region, previousId, null, null, data, versionDescription);
+            LaunchTemplateSnapshot snapshot = new LaunchTemplateSnapshot(region, lt.getLaunchTemplateId(),
+                    leavesVersions ? null : lt.getLatestVersionNumber(), priorLatest, priorDefault, tagSnapshot);
             try {
                 r.getAttributes().put(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
             } catch (JacksonException e) {
                 LOG.warnv("Could not serialize Launch Template update snapshot for {0}: {1}",
                         r.getLogicalId(), e.getMessage());
             }
-        } else {
-            lt = ec2Service.createLaunchTemplate(ctx.region(), name, data, null);
-            // A changed name is a replacement: drop the template the previous execution created,
-            // once the new one exists, so the old one is not left behind.
-            if (existing != null) {
-                try {
-                    ec2Service.deleteLaunchTemplate(ctx.region(), previousId, null);
-                } catch (RuntimeException ignored) {
-                    // already gone — nothing to clean up
+            // A tag write that fails puts back the new version and the tags the update touched.
+            CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
+                if (!ctx.leavesTags(r)) {
+                    Ec2Tags.reconcileOwned(ec2Service, region, previousId, MovedTags.dropped(owned, desiredTags),
+                            ctx.givenTags(r, desiredTags));
                 }
-            }
+            });
+        } else {
+            ctx.requireCreate(r, props, existing != null);
+            // A changed name is a replacement. The template of the previous execution stays until the update commits.
+            lt = ec2Service.createLaunchTemplate(region, name, data, validatedTags, versionDescription);
         }
+        Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desiredTags);
         r.setPhysicalId(lt.getLaunchTemplateId());
         r.getAttributes().put("LaunchTemplateId", lt.getLaunchTemplateId());
         r.getAttributes().put("LatestVersionNumber", lt.getLatestVersionNumber());
@@ -134,12 +128,17 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void delete(String resourceType, String physicalId, String region) {
-        ec2Service.deleteLaunchTemplate(region, physicalId, null);
+        CfnDeletes.safeDelete("Launch template", physicalId,
+                () -> ec2Service.deleteLaunchTemplate(region, physicalId, null), "InvalidLaunchTemplateId.NotFound");
     }
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        String rawSnapshot = resource.getAttributes().remove(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR);
+        if (CfnResourceProvisioner.super.rollbackUpdate(resource)) {
+            return true;
+        }
+        // Spent once all of it is put back, so that a rollback that fails here can be continued.
+        String rawSnapshot = resource.getAttributes().get(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR);
         if (rawSnapshot != null) {
             try {
                 LaunchTemplateSnapshot snapshot = MAPPER.readValue(rawSnapshot, LaunchTemplateSnapshot.class);
@@ -149,10 +148,15 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
                                     snapshot.launchTemplateId(), snapshot.createdVersion()),
                             "launchTemplateVersionDoesNotExist");
                 }
+                if (snapshot.tags() != null) {
+                    Ec2Tags.restoreOwned(ec2Service, snapshot.region(), snapshot.launchTemplateId(), resource,
+                            TAG_KEYS_ATTR, MAPPER.readTree(snapshot.tags()));
+                }
                 resource.getAttributes().put("LatestVersionNumber", snapshot.priorLatestVersion());
                 resource.getAttributes().put("DefaultVersionNumber", snapshot.priorDefaultVersion());
+                resource.getAttributes().remove(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR);
                 return true;
-            } catch (Exception e) {
+            } catch (JacksonException e) {
                 LOG.errorv("Could not restore Launch Template update snapshot for {0}: {1}",
                         resource.getLogicalId(), e.getMessage());
                 return false;
@@ -171,16 +175,56 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR);
+        CfnResourceProvisioner.super.clearUpdate(resource);
     }
 
+    /** {@code tags} holds the tag keys the update touched with their values; null when it changed no tag. */
     @RegisterForReflection
     public record LaunchTemplateSnapshot(
             String region,
             String launchTemplateId,
             String createdVersion,
             String priorLatestVersion,
-            String priorDefaultVersion
+            String priorDefaultVersion,
+            String tags
     ) {}
+
+    /**
+     * Records the tag keys an update is about to touch, only when a value or the owned key set
+     * changes, so an unchanged reuse leaves no tag snapshot.
+     */
+    private String tagSnapshot(String region, String launchTemplateId, Set<String> owned,
+                               Map<String, String> desiredTags, String priorTagKeys) {
+        Map<String, String> currentTags = Ec2Tags.current(ec2Service, region, launchTemplateId);
+        if (!Ec2Tags.changesOwned(owned, desiredTags, currentTags)) {
+            return null;
+        }
+        ObjectNode prior = MAPPER.createObjectNode();
+        Ec2Tags.snapshotOwned(prior, owned, desiredTags, currentTags, priorTagKeys);
+        return prior.toString();
+    }
+
+    /**
+     * The in-place undo handed to {@link CfnRollback#guarded}: deletes the version the update
+     * published and puts the touched tags back, as a failed stack update's rollback does.
+     */
+    private void undoInPlace(StackResource r) {
+        if (r.getAttributes().containsKey(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR)
+                && !rollbackUpdate(r)) {
+            throw new IllegalStateException("Could not put launch template " + r.getPhysicalId() + " back");
+        }
+    }
+
+    /**
+     * The tags of the {@code launch-template} entries of {@code TagSpecifications}, in template
+     * order. An entry for any other resource type describes the instances launched from the
+     * template's data, which {@code LaunchTemplateData.TagSpecifications} declares, so it is not the
+     * template's own tag and is left out, as {@code CreateLaunchTemplate} leaves it out.
+     */
+    private static Map<String, String> launchTemplateTags(JsonNode props, ProvisionContext ctx) {
+        return Ec2Tags.specified(props == null ? null : props.get("TagSpecifications"),
+                LAUNCH_TEMPLATE_RESOURCE_TYPE, ctx);
+    }
 
     /** The template a previous execution created, or null when it is gone. */
     private LaunchTemplate findExisting(String region, String launchTemplateId) {
@@ -221,19 +265,50 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         return specification;
     }
 
-    /**
-     * Keeps the form CloudFormation supplied. EC2 stores {@code Arn} and {@code Name} as given and
-     * derives the ARN only at launch time, so normalizing {@code Name} into an ARN here would put
-     * back the drift this provisioner's template data is read back through.
-     */
-    private LaunchTemplateData.IamInstanceProfile iamInstanceProfile(JsonNode profile) {
-        String arn = JsonNodes.asText(profile.path("Arn"), null);
-        String profileName = JsonNodes.asText(profile.path("Name"), null);
-        boolean hasArn = arn != null && !arn.isBlank();
-        boolean hasName = profileName != null && !profileName.isBlank();
-        if (!hasArn && !hasName) {
-            return null;
+    private LaunchTemplateData launchTemplateData(JsonNode props, ProvisionContext ctx) {
+        JsonNode node = props == null ? null : ctx.engine().resolveNodeOmittingNoValue(props.get("LaunchTemplateData"));
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return new LaunchTemplateData();
         }
-        return new LaunchTemplateData.IamInstanceProfile(hasArn ? arn : null, hasName ? profileName : null);
+        // The class reads a version saved by an earlier release under these two names; AWS has no such property.
+        for (String name : node.propertyNames()) {
+            if (name.equalsIgnoreCase("IamInstanceProfileArn") || name.equalsIgnoreCase("InstanceTags")) {
+                throw new AwsException("ValidationError", "LaunchTemplateData has no property " + name, 400);
+            }
+        }
+        try {
+            JsonNode written = ctx.engine().resolvePropertyShape(props.get("LaunchTemplateData"));
+            JsonNode metadataOptions = written != null && written.isObject()
+                    && !CloudFormationTemplateEngine.callsIntrinsic(written) ? written.get("MetadataOptions") : null;
+            LaunchTemplateData.MetadataOptions metadata = Ec2CfnMetadataOptions.read(
+                    "LaunchTemplateData/MetadataOptions", metadataOptions,
+                    Ec2CfnMetadataOptions.LAUNCH_TEMPLATE_SHAPE, ctx.engine());
+            // The values a rollback puts back are taken as they were.
+            JsonNode interfaces = written != null && written.isObject() && !ctx.takesFormerValues()
+                    && !CloudFormationTemplateEngine.callsIntrinsic(written)
+                    ? launchTemplateMember("NetworkInterfaces", written.get("NetworkInterfaces"), ctx.engine()) : null;
+            JsonNode dataNode = node.deepCopy();
+            if (dataNode instanceof ObjectNode object) {
+                object.remove("MetadataOptions");
+                object.remove("CapacityReservationSpecification");
+                if (interfaces != null) {
+                    object.set("NetworkInterfaces", interfaces);
+                }
+            }
+            LaunchTemplateData data = MAPPER.treeToValue(dataNode, LaunchTemplateData.class);
+            data.setMetadataOptions(metadata);
+            Ec2CfnLaunchRequest.referencedGroupsById(data);
+            JsonNode capacity = written != null && written.isObject()
+                    && !CloudFormationTemplateEngine.callsIntrinsic(written)
+                    ? written.get("CapacityReservationSpecification") : null;
+            data.setCapacityReservationSpecification(capacityReservationSpecification(capacity, ctx.engine()));
+            String encodedUserData = JsonNodes.asText(node.path("UserData"), null);
+            data.setEncodedUserData(encodedUserData);
+            data.setUserData(Ec2UserDataDecoder.decodeOfTemplate(encodedUserData));
+            return data;
+        } catch (JacksonException e) {
+            throw new AwsException("ValidationError", "LaunchTemplateData has invalid properties: "
+                    + e.getOriginalMessage(), 400);
+        }
     }
 }

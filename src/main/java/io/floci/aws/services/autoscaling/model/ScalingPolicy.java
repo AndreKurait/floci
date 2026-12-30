@@ -1,23 +1,42 @@
 package io.floci.aws.services.autoscaling.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class ScalingPolicy {
+
+    private static final String QUERIES = "MetricDataQueries";
+    /** An earlier Floci kept a Period for a predictive metric too, which the API has none of. */
+    private static final ObjectReader SAVED_CONFIGURATION = JacksonConfig.jsonMapper()
+            .readerFor(PredictiveScalingConfiguration.class)
+            .without(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
 
     private String policyName;
     private String policyArn;
     private String autoScalingGroupName;
     private String policyType;          // SimpleScaling | StepScaling | TargetTrackingScaling | PredictiveScaling
     private String adjustmentType;      // ChangeInCapacity | ExactCapacity | PercentChangeInCapacity
+    // Left out when null, as an earlier Floci reads them as numbers.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Integer scalingAdjustment;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Integer cooldown;
     private Integer minAdjustmentMagnitude;
     private List<StepAdjustment> stepAdjustments = new ArrayList<>();
@@ -27,6 +46,7 @@ public class ScalingPolicy {
     private Integer estimatedInstanceWarmup;
     private TargetTrackingConfiguration targetTrackingConfiguration;
     private PredictiveScalingConfiguration predictiveScalingConfiguration;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Instant predictiveSince;
     private String region;
 
@@ -77,7 +97,43 @@ public class ScalingPolicy {
         this.predictiveScalingConfiguration = v;
     }
 
-    /** When the policy became a predictive one. It has no forecast for the hours before. */
+    /** Reads the configuration under the member names of the API, or as an earlier Floci saved it under its own. */
+    @JsonSetter("predictiveScalingConfiguration")
+    private void readPredictiveScalingConfiguration(JsonNode saved) {
+        this.predictiveScalingConfiguration = saved == null || saved.isNull() ? null
+                : SAVED_CONFIGURATION.readValue(asInTheApi(saved));
+    }
+
+    /**
+     * An earlier Floci saved each member with a small first letter, an empty list for one left out, and the queries of
+     * a customized metric in a list of their own, {@code customizedLoadMetricDataQueries}.
+     */
+    private static JsonNode asInTheApi(JsonNode saved) {
+        if (saved.isArray()) {
+            ArrayNode list = JsonNodeFactory.instance.arrayNode();
+            saved.forEach(item -> list.add(asInTheApi(item)));
+            return list;
+        }
+        if (!saved.isObject()) {
+            return saved;
+        }
+        ObjectNode named = JsonNodeFactory.instance.objectNode();
+        saved.properties().forEach(member -> {
+            String name = member.getKey().substring(0, 1).toUpperCase(Locale.ROOT) + member.getKey().substring(1);
+            JsonNode value = asInTheApi(member.getValue());
+            if (value.isArray() && value.isEmpty()) {
+                return;
+            }
+            if (name.startsWith("Customized") && name.endsWith(QUERIES)) {
+                named.putObject(name.replace(QUERIES, "MetricSpecification")).set(QUERIES, value);
+            } else {
+                named.set(name, value);
+            }
+        });
+        return named;
+    }
+
+    /** When the policy became a predictive one, null when an earlier Floci saved it. No forecast is of an hour before. */
     public Instant getPredictiveSince() { return predictiveSince; }
     public void setPredictiveSince(Instant v) { this.predictiveSince = v; }
 

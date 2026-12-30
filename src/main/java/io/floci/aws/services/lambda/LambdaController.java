@@ -5,15 +5,21 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.lambda.LambdaEnvironmentKeyAuthorizer.EnvironmentKeyAccess;
+import io.floci.aws.services.lambda.LambdaService.FilterCriteriaView;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.lambda.model.KafkaEventSourceConfig;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.aws.services.lambda.model.ProvisionedPollerConfig;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
 import io.smallrye.common.annotation.RunOnVirtualThread;
 import jakarta.inject.Inject;
@@ -46,6 +52,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 import static io.floci.aws.core.common.Strings.blankToNull;
 
@@ -65,28 +72,31 @@ public class LambdaController {
     private final ObjectMapper objectMapper;
     private final PreSignedUrlGenerator presignGenerator;
     private final IamEnforcementFilter iamEnforcementFilter;
+    private final LambdaEnvironmentKeyAuthorizer environmentKeys;
 
     @Inject
     public LambdaController(LambdaService lambdaService, RegionResolver regionResolver, ObjectMapper objectMapper,
-                            PreSignedUrlGenerator presignGenerator, IamEnforcementFilter iamEnforcementFilter) {
+                            PreSignedUrlGenerator presignGenerator, IamEnforcementFilter iamEnforcementFilter,
+                            LambdaEnvironmentKeyAuthorizer environmentKeys) {
         this.lambdaService = lambdaService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.presignGenerator = presignGenerator;
-        this.iamEnforcementFilter = iamEnforcementFilter;
+        this.iamEnforcementFilter = Objects.requireNonNull(iamEnforcementFilter);
+        this.environmentKeys = Objects.requireNonNull(environmentKeys);
     }
 
     // ──────────────────────────── CreateFunction ────────────────────────────
 
     @POST
     @Path("/functions")
-    public Response createFunction(@Context HttpHeaders headers, String body) {
+    public Response createFunction(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
-            LambdaFunction fn = lambdaService.createFunction(region, request);
-            Map<String, Object> configuration = buildFunctionConfiguration(fn);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
+            LambdaFunction fn = lambdaService.createFunction(region, request, caller(headers, uriInfo));
+            Map<String, Object> configuration = buildFunctionConfiguration(fn, access(headers, uriInfo),
+                    "CreateFunction");
             unqualifyArn(configuration);
             return Response.status(201)
                     .entity(configuration)
@@ -111,7 +121,8 @@ public class LambdaController {
         String effectiveQualifier = LambdaArnUtils.resolveWithQualifier(functionName, qualifier).qualifier();
 
         ObjectNode root = objectMapper.createObjectNode();
-        root.set("Configuration", objectMapper.valueToTree(buildReadConfiguration(fn, effectiveQualifier)));
+        root.set("Configuration", objectMapper.valueToTree(buildReadConfiguration(fn, effectiveQualifier,
+                access(headers, uriInfo), "GetFunction")));
         ObjectNode code = root.putObject("Code");
         // Read as a pair under the lock UpdateFunctionCode writes it under (see LambdaFunctionStore).
         String imageUri;
@@ -173,9 +184,6 @@ public class LambdaController {
      */
     private void withoutUnallowedMembers(ObjectNode response, String operation, String resource,
                                          String authorization) {
-        if (iamEnforcementFilter == null) {
-            return;
-        }
         for (IamAuthorizedActions.ReturnedOnlyIf gate : IamAuthorizedActions.returnedOnlyIf(operation)) {
             if (!response.has(gate.member())) {
                 continue;
@@ -205,10 +213,11 @@ public class LambdaController {
         String region = regionResolver.resolveRegion(headers);
         PaginatedResult<LambdaFunction> page = lambdaService.listFunctions(region, functionVersion, maxItems, marker);
 
+        EnvironmentKeyAccess access = access(headers, uriInfo);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Functions");
         for (LambdaFunction fn : page.items()) {
-            Map<String, Object> configuration = buildFunctionConfiguration(fn);
+            Map<String, Object> configuration = buildFunctionConfiguration(fn, access, "ListFunctions");
             // Listed beside its versions, $LATEST carries the qualified ARN; alone it carries the unqualified one.
             if (functionVersion != null && "$LATEST".equals(fn.getVersion())) {
                 configuration.put("FunctionArn", configuration.get("FunctionArn") + ":$LATEST");
@@ -226,12 +235,14 @@ public class LambdaController {
     @GET
     @Path("/functions/{functionName}/configuration")
     public Response getFunctionConfiguration(@Context HttpHeaders headers,
+                                              @Context UriInfo uriInfo,
                                               @PathParam("functionName") String functionName,
                                               @QueryParam("Qualifier") String qualifier) {
         String region = regionResolver.resolveRegion(headers);
         LambdaFunction fn = lambdaService.getFunction(region, functionName, qualifier);
         String effectiveQualifier = LambdaArnUtils.resolveWithQualifier(functionName, qualifier).qualifier();
-        return Response.ok(buildReadConfiguration(fn, effectiveQualifier)).build();
+        return Response.ok(buildReadConfiguration(fn, effectiveQualifier, access(headers, uriInfo),
+                "GetFunctionConfiguration")).build();
     }
 
     // ──────────────────────────── UpdateFunctionConfiguration ────────────────────────────
@@ -239,14 +250,15 @@ public class LambdaController {
     @PUT
     @Path("/functions/{functionName}/configuration")
     public Response updateFunctionConfiguration(@Context HttpHeaders headers,
+                                                @Context UriInfo uriInfo,
                                                 @PathParam("functionName") String functionName,
                                                 String body) {
         String region = regionResolver.resolveRegion(headers);
+        EnvironmentKeyAccess access = access(headers, uriInfo);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
-            LambdaFunction fn = lambdaService.updateFunctionConfiguration(region, functionName, request);
-            return Response.ok(buildFunctionConfiguration(fn)).build();
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
+            LambdaFunction fn = lambdaService.updateFunctionConfiguration(region, functionName, request, access);
+            return Response.ok(buildFunctionConfiguration(fn, access, "UpdateFunctionConfiguration")).build();
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {
@@ -259,17 +271,16 @@ public class LambdaController {
     @PUT
     @Path("/functions/{functionName}/code")
     public Response updateFunctionCode(@Context HttpHeaders headers,
+                                       @Context UriInfo uriInfo,
                                        @PathParam("functionName") String functionName,
                                        String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
-            // The function is updated in its own account, and its S3 object read in the caller's.
-            String codeAccount = regionResolver.getAccountId();
-            LambdaFunction fn = lambdaService.inNamedAccountOfFunction(region, functionName,
-                    () -> lambdaService.updateFunctionCode(region, functionName, request, codeAccount));
-            return Response.ok(buildFunctionConfiguration(fn)).build();
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
+            LambdaFunction fn = lambdaService.updateFunctionCode(region, functionName, request,
+                    caller(headers, uriInfo));
+            return Response.ok(buildFunctionConfiguration(fn, access(headers, uriInfo), "UpdateFunctionCode"))
+                    .build();
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {
@@ -314,8 +325,9 @@ public class LambdaController {
         String region = regionResolver.resolveRegion(headers);
         String invocationTypeHeader = headers.getHeaderString("X-Amz-Invocation-Type");
         String logTypeHeader = headers.getHeaderString("X-Amz-Log-Type");
-        LambdaResponseStreamController.validate(blankToNull(logTypeHeader),
-                blankToNull(invocationTypeHeader), qualifier);
+        String tenantId = headers.getHeaderString(LambdaTenancy.TENANT_HEADER);
+        LambdaService.validateInvokeArguments(blankToNull(logTypeHeader), blankToNull(invocationTypeHeader),
+                qualifier, tenantId);
         InvocationType type = InvocationType.parse(invocationTypeHeader);
 
         int payloadSize = payload != null ? payload.length : 0;
@@ -338,7 +350,10 @@ public class LambdaController {
         String durableExecutionName = headers.getHeaderString("X-Amz-Durable-Execution-Name");
 
         boolean logTail = type == InvocationType.RequestResponse && "Tail".equals(logTypeHeader);
-        InvokeResult result = logTail
+        InvokeResult result = tenantId != null
+                ? lambdaService.invoke(region, functionName, qualifier, payload, type, clientContext,
+                        durableExecutionName, headers.getHeaderString("X-Amzn-Trace-Id"), logTail, tenantId)
+                : logTail
                 ? lambdaService.invoke(region, functionName, qualifier, payload, type, clientContext,
                         durableExecutionName, headers.getHeaderString("X-Amzn-Trace-Id"), true)
                 : lambdaService.invoke(region, functionName, qualifier, payload, type, clientContext,
@@ -393,13 +408,13 @@ public class LambdaController {
 
     @POST
     @Path("/event-source-mappings")
-    public Response createEventSourceMapping(@Context HttpHeaders headers, String body) {
+    public Response createEventSourceMapping(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
+        Caller caller = caller(headers, uriInfo);
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
-            EventSourceMapping esm = lambdaService.createEventSourceMapping(region, request);
-            return Response.status(202).entity(buildEsmResponse(esm)).build();
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
+            EventSourceMapping esm = lambdaService.createEventSourceMapping(region, request, caller);
+            return Response.status(202).entity(buildEsmResponse(esm, caller, "CreateEventSourceMapping")).build();
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {
@@ -409,9 +424,11 @@ public class LambdaController {
 
     @GET
     @Path("/event-source-mappings/{uuid}")
-    public Response getEventSourceMapping(@PathParam("uuid") String uuid) {
+    public Response getEventSourceMapping(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                          @PathParam("uuid") String uuid) {
+        EventSourceMappingSettings.requireUuid(uuid);
         EventSourceMapping esm = lambdaService.getEventSourceMapping(uuid);
-        return Response.ok(buildEsmResponse(esm)).build();
+        return Response.ok(buildEsmResponse(esm, caller(headers, uriInfo), "GetEventSourceMapping")).build();
     }
 
     @GET
@@ -435,12 +452,18 @@ public class LambdaController {
 
     @PUT
     @Path("/event-source-mappings/{uuid}")
-    public Response updateEventSourceMapping(@PathParam("uuid") String uuid, String body) {
+    public Response updateEventSourceMapping(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                             @PathParam("uuid") String uuid, String body) {
+        return updateEventSourceMapping(uuid, body, caller(headers, uriInfo));
+    }
+
+    /** UpdateEventSourceMapping as {@code caller}, such as the role a Step Functions task calls it as. */
+    public Response updateEventSourceMapping(String uuid, String body, Caller caller) {
+        EventSourceMappingSettings.requireUuid(uuid);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
-            EventSourceMapping esm = lambdaService.updateEventSourceMapping(uuid, request);
-            return Response.status(202).entity(buildEsmResponse(esm)).build();
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
+            EventSourceMapping esm = lambdaService.updateEventSourceMapping(uuid, request, caller);
+            return Response.status(202).entity(buildEsmResponse(esm, caller, "UpdateEventSourceMapping")).build();
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {
@@ -450,13 +473,63 @@ public class LambdaController {
 
     @DELETE
     @Path("/event-source-mappings/{uuid}")
-    public Response deleteEventSourceMapping(@PathParam("uuid") String uuid) {
+    public Response deleteEventSourceMapping(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                             @PathParam("uuid") String uuid) {
+        EventSourceMappingSettings.requireUuid(uuid);
         EventSourceMapping esm = lambdaService.getEventSourceMapping(uuid);
         lambdaService.deleteEventSourceMapping(uuid);
-        return Response.status(202).entity(buildEsmResponse(esm)).build();
+        return Response.status(202)
+                .entity(buildEsmResponse(esm, caller(headers, uriInfo), "DeleteEventSourceMapping")).build();
     }
 
+    /** A mapping as {@code operation} answers {@code caller} with it, the filter criteria in plaintext if it may. */
+    Map<String, Object> buildEsmResponse(EventSourceMapping esm, Caller caller, String operation) {
+        FilterCriteriaView filters = lambdaService.filterCriteriaFor(caller, operation, esm);
+        ObjectNode node = esmNode(esm);
+        // Only emit FilterCriteria when filters are configured: AWS omits the field
+        // entirely (rather than returning null or an empty object) when no filter is set.
+        if (LambdaService.hasFilters(filters.criteria())) {
+            putFilterCriteria(node, filters.criteria());
+        }
+        if (filters.error() != null) {
+            node.putObject("FilterCriteriaError")
+                    .put("ErrorCode", filters.error().errorCode())
+                    .put("Message", filters.error().message());
+        }
+        return toMap(node);
+    }
+
+    /**
+     * A mapping as ListEventSourceMappings gives it: "If your filter criteria object is encrypted, Lambda redacts the
+     * value of the FilterCriteria field [...]. Instead, this field displays as null."
+     */
     Map<String, Object> buildEsmResponse(EventSourceMapping esm) {
+        ObjectNode node = esmNode(esm);
+        EventSourceMapping.FilterCriteria filters;
+        boolean encrypted;
+        synchronized (esm) {
+            filters = esm.getFilterCriteria();
+            encrypted = esm.getKmsKeyArn() != null;
+        }
+        if (LambdaService.hasFilters(filters)) {
+            if (encrypted) {
+                node.putNull("FilterCriteria");
+            } else {
+                putFilterCriteria(node, filters);
+            }
+        }
+        return toMap(node);
+    }
+
+    private static void putFilterCriteria(ObjectNode node, EventSourceMapping.FilterCriteria criteria) {
+        ArrayNode filters = node.putObject("FilterCriteria").putArray("Filters");
+        for (EventSourceMapping.Filter filter : criteria.getFilters()) {
+            filters.addObject().put("Pattern", filter.getPattern());
+        }
+    }
+
+    /** A mapping's members but for its filter criteria. */
+    private ObjectNode esmNode(EventSourceMapping esm) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("UUID", esm.getUuid());
         node.put("EventSourceMappingArn",
@@ -498,6 +571,9 @@ public class LambdaController {
         } else if (LambdaService.isStreamSource(esm.getEventSourceArn())) {
             node.put("ParallelizationFactor", 1);
         }
+        if (esm.getTumblingWindowInSeconds() != null) {
+            node.put("TumblingWindowInSeconds", esm.getTumblingWindowInSeconds());
+        }
 
         if (esm.getDestinationConfig() != null && esm.getDestinationConfig().getOnFailure() != null) {
             ObjectNode destinationConfig = node.putObject("DestinationConfig");
@@ -529,18 +605,48 @@ public class LambdaController {
             ObjectNode scaling = node.putObject("ScalingConfig");
             scaling.put("MaximumConcurrency", maxConcurrency.intValue());
         }
-        // Only emit FilterCriteria when filters are configured: AWS omits the field
-        // entirely (rather than returning null or an empty object) when no filter is set.
-        if (esm.getFilterCriteria() != null && !esm.getFilterCriteria().getFilters().isEmpty()) {
-            ObjectNode filterCriteria = node.putObject("FilterCriteria");
-            ArrayNode filters = filterCriteria.putArray("Filters");
-            for (EventSourceMapping.Filter filter : esm.getFilterCriteria().getFilters()) {
-                filters.addObject().put("Pattern", filter.getPattern());
+        if (esm.getMetricsConfig() != null && !esm.getMetricsConfig().getMetrics().isEmpty()) {
+            ArrayNode metrics = node.putObject("MetricsConfig").putArray("Metrics");
+            esm.getMetricsConfig().getMetrics().forEach(metrics::add);
+        }
+        if (esm.getProvisionedPollerConfig() != null) {
+            ProvisionedPollerConfig provisioned = esm.getProvisionedPollerConfig();
+            ObjectNode pollers = node.putObject("ProvisionedPollerConfig");
+            pollers.put("MinimumPollers", provisioned.getMinimumPollers());
+            pollers.put("MaximumPollers", provisioned.getMaximumPollers());
+            if (provisioned.getPollerGroupName() != null) {
+                pollers.put("PollerGroupName", provisioned.getPollerGroupName());
             }
         }
-        @SuppressWarnings("unchecked")
-        Map<String, Object> result = objectMapper.convertValue(node, Map.class);
-        return result;
+        if (esm.getSystemLogLevel() != null) {
+            node.putObject("LoggingConfig").put("SystemLogLevel", esm.getSystemLogLevel());
+        }
+        if (EventSourceMappingSettings.isKafkaSource(esm.getEventSourceArn())) {
+            ObjectNode kafka = node.putObject(KafkaEventSourceSettings.member(esm.getEventSourceArn()));
+            kafka.put("ConsumerGroupId", KafkaEventSourceSettings.consumerGroupId(esm));
+            KafkaEventSourceConfig config = esm.getKafkaConfig();
+            if (config != null && config.getSchemaRegistryConfig() != null) {
+                kafka.set("SchemaRegistryConfig", objectMapper.valueToTree(config.getSchemaRegistryConfig()));
+            }
+            if (config != null && config.getConsumptionMode() != null) {
+                kafka.put("ConsumptionMode", config.getConsumptionMode());
+            }
+        }
+        if (esm.getDocumentDbConfig() != null) {
+            node.set("DocumentDBEventSourceConfig", objectMapper.valueToTree(esm.getDocumentDbConfig()));
+        }
+        if (esm.getQueues() != null) {
+            node.set("Queues", objectMapper.valueToTree(esm.getQueues()));
+        }
+        if (esm.getKmsKeyArn() != null) {
+            node.put("KMSKeyArn", esm.getKmsKeyArn());
+        }
+        return node;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> toMap(ObjectNode node) {
+        return objectMapper.convertValue(node, Map.class);
     }
 
     // ──────────────────────────── Versions ────────────────────────────
@@ -548,16 +654,17 @@ public class LambdaController {
     @POST
     @Path("/functions/{functionName}/versions")
     public Response publishVersion(@Context HttpHeaders headers,
+                                   @Context UriInfo uriInfo,
                                    @PathParam("functionName") String functionName,
                                    String body) {
         String region = regionResolver.resolveRegion(headers);
         String givenDescription = null;
         String givenCodeSha256 = null;
+        String givenRevisionId = null;
         if (body != null && !body.isBlank()) {
             Map<String, Object> req;
             try {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> parsed = objectMapper.readValue(body, Map.class);
+                Map<String, Object> parsed = JsonNodes.members(objectMapper, body);
                 req = parsed;
             } catch (Exception e) {
                 // Swallowing this would treat a malformed body as an empty one, so a request whose
@@ -574,12 +681,16 @@ public class LambdaController {
             }
             givenDescription = stringField(req, "Description");
             givenCodeSha256 = stringField(req, "CodeSha256");
+            givenRevisionId = stringField(req, "RevisionId");
         }
         String description = givenDescription;
         String codeSha256 = givenCodeSha256;
-        LambdaFunction version = lambdaService.inNamedAccountOfFunction(region, functionName,
-                () -> lambdaService.publishVersion(region, functionName, description, codeSha256));
-        return Response.status(201).entity(buildFunctionConfiguration(version)).build();
+        String revisionId = givenRevisionId;
+        LambdaFunction version = lambdaService.inNamedAccount(region, functionName,
+                () -> lambdaService.publishVersion(region, functionName, description, codeSha256, revisionId));
+        return Response.status(201)
+                .entity(buildFunctionConfiguration(version, access(headers, uriInfo), "PublishVersion"))
+                .build();
     }
 
     /**
@@ -603,14 +714,16 @@ public class LambdaController {
     @GET
     @Path("/functions/{functionName}/versions")
     public Response listVersionsByFunction(@Context HttpHeaders headers,
+                                           @Context UriInfo uriInfo,
                                            @PathParam("functionName") String functionName) {
         String region = regionResolver.resolveRegion(headers);
-        List<LambdaFunction> versions = lambdaService.inNamedAccountOfFunction(region, functionName,
+        List<LambdaFunction> versions = lambdaService.inNamedAccount(region, functionName,
                 () -> lambdaService.listVersionsByFunction(region, functionName));
+        EnvironmentKeyAccess access = access(headers, uriInfo);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Versions");
         for (LambdaFunction v : versions) {
-            items.add(objectMapper.valueToTree(buildFunctionConfiguration(v)));
+            items.add(objectMapper.valueToTree(buildFunctionConfiguration(v, access, "ListVersionsByFunction")));
         }
         return Response.ok(root).build();
     }
@@ -624,16 +737,14 @@ public class LambdaController {
                                 String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> req = objectMapper.readValue(body, Map.class);
+            Map<String, Object> req = JsonNodes.members(objectMapper, body);
             String name = (String) req.get("Name");
             String functionVersion = (String) req.get("FunctionVersion");
             String description = (String) req.get("Description");
             @SuppressWarnings("unchecked")
             Map<String, Double> routingConfig = extractRoutingConfig((Map<String, Object>) req.get("RoutingConfig"));
-            LambdaAlias alias = lambdaService.inNamedAccountOfFunction(region, functionName,
-                    () -> lambdaService.createAlias(
-                            region, functionName, name, functionVersion, description, routingConfig));
+            LambdaAlias alias = lambdaService.inNamedAccount(region, functionName, () -> lambdaService.createAlias(
+                    region, functionName, name, functionVersion, description, routingConfig));
             return Response.status(201).entity(buildAliasResponse(alias)).build();
         } catch (AwsException e) {
             throw e;
@@ -648,7 +759,7 @@ public class LambdaController {
                              @PathParam("functionName") String functionName,
                              @PathParam("aliasName") String aliasName) {
         String region = regionResolver.resolveRegion(headers);
-        LambdaAlias alias = lambdaService.inNamedAccountOfFunction(region, functionName,
+        LambdaAlias alias = lambdaService.inNamedAccount(region, functionName,
                 () -> lambdaService.getAlias(region, functionName, aliasName));
         return Response.ok(buildAliasResponse(alias)).build();
     }
@@ -658,7 +769,7 @@ public class LambdaController {
     public Response listAliases(@Context HttpHeaders headers,
                                 @PathParam("functionName") String functionName) {
         String region = regionResolver.resolveRegion(headers);
-        List<LambdaAlias> aliases = lambdaService.inNamedAccountOfFunction(region, functionName,
+        List<LambdaAlias> aliases = lambdaService.inNamedAccount(region, functionName,
                 () -> lambdaService.listAliases(region, functionName));
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Aliases");
@@ -676,15 +787,14 @@ public class LambdaController {
                                 String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> req = objectMapper.readValue(body, Map.class);
+            Map<String, Object> req = JsonNodes.members(objectMapper, body);
             String functionVersion = (String) req.get("FunctionVersion");
             String description = (String) req.get("Description");
             @SuppressWarnings("unchecked")
             Map<String, Double> routingConfig = extractRoutingConfig((Map<String, Object>) req.get("RoutingConfig"));
-            LambdaAlias alias = lambdaService.inNamedAccountOfFunction(region, functionName,
-                    () -> lambdaService.updateAlias(
-                            region, functionName, aliasName, functionVersion, description, routingConfig));
+            LambdaAlias alias = lambdaService.inNamedAccount(region, functionName, () -> lambdaService.updateAlias(
+                    region, functionName, aliasName, functionVersion, description, routingConfig,
+                    (String) req.get("RevisionId")));
             return Response.ok(buildAliasResponse(alias)).build();
         } catch (AwsException e) {
             throw e;
@@ -699,7 +809,7 @@ public class LambdaController {
                                 @PathParam("functionName") String functionName,
                                 @PathParam("aliasName") String aliasName) {
         String region = regionResolver.resolveRegion(headers);
-        lambdaService.runInNamedAccountOfFunction(region, functionName,
+        lambdaService.runInNamedAccount(region, functionName,
                 () -> lambdaService.deleteAlias(region, functionName, aliasName));
         return Response.noContent().build();
     }
@@ -714,8 +824,7 @@ public class LambdaController {
                                   String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
             Map<String, Object> statement = lambdaService.addPermission(region, functionName, qualifier, request);
             String statementJson = objectMapper.writeValueAsString(statement);
             ObjectNode root = objectMapper.createObjectNode();
@@ -756,9 +865,10 @@ public class LambdaController {
     public Response removePermission(@Context HttpHeaders headers,
                                      @PathParam("functionName") String functionName,
                                      @PathParam("statementId") String statementId,
-                                     @QueryParam("Qualifier") String qualifier) {
+                                     @QueryParam("Qualifier") String qualifier,
+                                     @QueryParam("RevisionId") String revisionId) {
         String region = regionResolver.resolveRegion(headers);
-        lambdaService.removePermission(region, functionName, qualifier, statementId);
+        lambdaService.removePermission(region, functionName, qualifier, statementId, revisionId);
         return Response.noContent().build();
     }
 
@@ -786,7 +896,7 @@ public class LambdaController {
         if (rc == null) return null;
         Object weights = rc.get("AdditionalVersionWeights");
         if (weights != null && !(weights instanceof Map)) {
-            throw new AwsException("InvalidParameterValueException", "AdditionalVersionWeights must be an object", 400);
+            throw new AwsException("InvalidParameterValueException", "AdditionalVersionWeights must be an object.", 400);
         }
         // A present RoutingConfig without weights is the SDK's spelling of "clear": it skips a nil map.
         Map<String, Object> raw = weights instanceof Map ? (Map<String, Object>) weights : Map.of();
@@ -807,8 +917,9 @@ public class LambdaController {
         }
     }
 
-    private Map<String, Object> buildReadConfiguration(LambdaFunction fn, String qualifier) {
-        Map<String, Object> configuration = buildFunctionConfiguration(fn);
+    private Map<String, Object> buildReadConfiguration(LambdaFunction fn, String qualifier,
+                                                       EnvironmentKeyAccess access, String operation) {
+        Map<String, Object> configuration = buildFunctionConfiguration(fn, access, operation);
         if (qualifier != null && !"$LATEST".equals(qualifier) && !qualifier.equals(fn.getVersion())) {
             unqualifyArn(configuration);
             configuration.put("FunctionArn", configuration.get("FunctionArn") + ":" + qualifier);
@@ -816,7 +927,18 @@ public class LambdaController {
         return configuration;
     }
 
-    private Map<String, Object> buildFunctionConfiguration(LambdaFunction fn) {
+    /** What the signer of this request may have AWS KMS do with the keys of the functions' variables. */
+    private EnvironmentKeyAccess access(HttpHeaders headers, UriInfo uriInfo) {
+        return environmentKeys.access(caller(headers, uriInfo));
+    }
+
+    private static Caller caller(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
+    }
+
+    private Map<String, Object> buildFunctionConfiguration(LambdaFunction fn, EnvironmentKeyAccess access,
+                                                           String operation) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("FunctionName", fn.getFunctionName());
         node.put("FunctionArn", fn.getFunctionArn());
@@ -901,9 +1023,20 @@ public class LambdaController {
         // object is not the same answer as absence: the Terraform provider reads one back as
         // an `environment {}` block in state, so a function declared without variables plans a
         // removal on every run. Same rule as Layers, KMSKeyArn and VpcConfig above.
+        //
+        // EnvironmentResponse carries "the environment variables" if the operation succeeds and "details about the
+        // error" if it fails, which is what a caller the function's customer managed key refuses gets.
         if (fn.getEnvironment() != null && !fn.getEnvironment().isEmpty()) {
-            ObjectNode vars = node.putObject("Environment").putObject("Variables");
-            fn.getEnvironment().forEach(vars::put);
+            ObjectNode environment = node.putObject("Environment");
+            Optional<LambdaEnvironmentKeyAuthorizer.EnvironmentError> refusal = access.readRefusal(operation, fn);
+            if (refusal.isPresent()) {
+                environment.putObject("Error")
+                        .put("ErrorCode", refusal.get().errorCode())
+                        .put("Message", refusal.get().message());
+            } else {
+                ObjectNode vars = environment.putObject("Variables");
+                fn.getEnvironment().forEach(vars::put);
+            }
         }
 
         putVpcConfig(node, fn);
@@ -911,6 +1044,9 @@ public class LambdaController {
         putLoggingConfig(node, fn);
         putRuntimeVersionConfig(node, fn);
         putDurableConfig(node, fn);
+        if (fn.getTenantIsolationMode() != null) {
+            node.putObject("TenancyConfig").put("TenantIsolationMode", fn.getTenantIsolationMode());
+        }
 
         @SuppressWarnings("unchecked")
         Map<String, Object> result = objectMapper.convertValue(node, Map.class);
@@ -994,7 +1130,8 @@ public class LambdaController {
 
     private String runtimeVersionArn(LambdaFunction fn) {
         String region = regionResolver.regionOf(fn.getFunctionArn());
-        return AwsArnUtils.Arn.of("lambda", region, "", "runtime:" + runtimeVersionId(fn.getRuntime())).toString();
+        return AwsArnUtils.Arn.of("lambda", region, "",
+                LambdaResourceType.RUNTIME_VERSION.prefix() + runtimeVersionId(fn.getRuntime())).toString();
     }
 
     /**

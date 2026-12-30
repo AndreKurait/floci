@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.apigateway.ApiGatewayService;
+import io.floci.aws.services.apigateway.model.GatewayResponse;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -11,7 +12,6 @@ import tools.jackson.databind.JsonNode;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 
 import static io.floci.aws.core.common.Strings.blankToNull;
@@ -57,12 +57,15 @@ public class ApiGatewayGatewayResponseCfnProvisioner implements CfnResourceProvi
                     TYPE + " requires both RestApiId and ResponseType.", 400);
         }
 
-        if (ctx.isUpdate()) {
-            String[] prior = splitId(ctx.priorPhysicalId());
-            if (prior != null) {
-                rejectIfChanged("RestApiId", prior[0], restApiId);
-                rejectIfChanged("ResponseType", prior[1], responseType);
+        // RestApiId and ResponseType are createOnly and make up the id: another one is a new response, and
+        // the engine deletes the one it replaces once the stack update is done.
+        String id = restApiId + ID_SEPARATOR + responseType;
+        if (!ctx.isUpdate() || !id.equals(ctx.priorPhysicalId())) {
+            if (customised(ctx.region(), restApiId, responseType)) {
+                // The put replaces the customisation the type has, so a create refuses one the stack did not make.
+                throw CfnExceptions.alreadyExists(TYPE, id);
             }
+            ctx.requireCreate(r, props);
         }
 
         Map<String, Object> request = new HashMap<>();
@@ -73,13 +76,14 @@ public class ApiGatewayGatewayResponseCfnProvisioner implements CfnResourceProvi
         request.put("responseParameters", resolveStringMap(props, "ResponseParameters", ctx));
         request.put("responseTemplates", resolveStringMap(props, "ResponseTemplates", ctx));
         apiGatewayService.putGatewayResponse(ctx.region(), restApiId, responseType, request);
-        record(r, restApiId, responseType);
-    }
-
-    private static void record(StackResource r, String restApiId, String responseType) {
-        String id = restApiId + ID_SEPARATOR + responseType;
         r.setPhysicalId(id);
         r.getAttributes().put("Id", id);
+    }
+
+    /** The API reports a type nobody customised as its default, so only a response that is not one is taken. */
+    private boolean customised(String region, String restApiId, String responseType) {
+        GatewayResponse existing = apiGatewayService.getGatewayResponse(region, restApiId, responseType);
+        return !existing.isDefaultResponse();
     }
 
     /**
@@ -113,13 +117,6 @@ public class ApiGatewayGatewayResponseCfnProvisioner implements CfnResourceProvi
             }
         });
         return out;
-    }
-
-    private static void rejectIfChanged(String property, String existing, String requested) {
-        if (!Objects.equals(blankToNull(existing), blankToNull(requested))) {
-            throw new AwsException("ValidationError",
-                    "Updating " + property + " requires resource replacement, which is not supported.", 400);
-        }
     }
 
     /** Without this the customisation outlives the stack and keeps shaping the API's errors. */

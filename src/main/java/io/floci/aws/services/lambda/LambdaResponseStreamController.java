@@ -3,7 +3,6 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.core.common.AwsEventStreamWriter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.smallrye.common.annotation.RunOnVirtualThread;
 import jakarta.inject.Inject;
@@ -18,8 +17,6 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
@@ -32,8 +29,6 @@ import java.util.concurrent.CompletionException;
 public class LambdaResponseStreamController {
 
     private static final int REQUEST_LIMIT = 6 * 1024 * 1024;
-    private static final List<String> LOG_TYPES = List.of("Tail", "None");
-    private static final List<String> INVOCATION_TYPES = List.of("DryRun", "RequestResponse", "Event");
 
     private final LambdaService lambdaService;
     private final RegionResolver regionResolver;
@@ -59,9 +54,10 @@ public class LambdaResponseStreamController {
         String region = regionResolver.resolveRegion(headers);
         byte[] body = payload != null ? payload : new byte[0];
 
+        String tenantId = headers.getHeaderString(LambdaTenancy.TENANT_HEADER);
         requireWithinLimit(body);
-        validate(headers.getHeaderString("X-Amz-Log-Type"), headers.getHeaderString("X-Amz-Invocation-Type"),
-                qualifier);
+        LambdaService.validateInvokeArguments(headers.getHeaderString("X-Amz-Log-Type"),
+                headers.getHeaderString("X-Amz-Invocation-Type"), qualifier, tenantId);
         LambdaPayloads.requireJson(body);
         LambdaService.InvokeTarget target = lambdaService.resolveInvokeTarget(region, functionName, qualifier);
         String clientContext = LambdaController.decodeClientContext(objectMapper,
@@ -74,7 +70,7 @@ public class LambdaResponseStreamController {
         Thread.ofVirtual().name("lambda-invoke-stream").start(() -> {
             try {
                 invocation.complete(lambdaService.invokeStreaming(target, region, body, clientContext, traceHeader,
-                        logTail, stream));
+                        logTail, stream, tenantId));
             } catch (RuntimeException e) {
                 invocation.completeExceptionally(e);
             } finally {
@@ -104,23 +100,6 @@ public class LambdaResponseStreamController {
             throw new AwsException("RequestEntityTooLargeException", body.length
                     + " byte payload is too large for the RequestResponse invocation type (limit "
                     + REQUEST_LIMIT + " bytes)", 413);
-        }
-    }
-
-    /** Refuses a log type, an invocation type or a qualifier outside its shape, all in one answer. */
-    static void validate(String logType, String invocationType, String qualifier) {
-        List<String> violations = new ArrayList<>();
-        addEnumViolation(violations, logType, "logType", LOG_TYPES);
-        addEnumViolation(violations, invocationType, "invocationType", INVOCATION_TYPES);
-        violations.addAll(LambdaService.invokeQualifierViolations(qualifier));
-        if (!violations.isEmpty()) {
-            throw SmithyValidationErrors.validationException(violations);
-        }
-    }
-
-    private static void addEnumViolation(List<String> violations, String value, String field, List<String> allowed) {
-        if (value != null && !allowed.contains(value)) {
-            violations.add(SmithyValidationErrors.notInEnum(value, field, allowed));
         }
     }
 }

@@ -9,6 +9,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -22,7 +23,8 @@ import java.util.Set;
 /**
  * The public DynamoDB entry point used by the JSON and CBOR controllers, API Gateway AWS
  * integrations, AppSync and Step Functions. It resolves the caller's account and region and
- * dispatches through the selected backend. CRC32, JSON 1.0 and CBOR conversion stay in the controllers.
+ * dispatches through the selected backend, once the caller may use the AWS KMS keys the call needs
+ * ({@link DynamoDbTableKeyAuthorizer}). CRC32, JSON 1.0 and CBOR conversion stay in the controllers.
  */
 @ApplicationScoped
 public class DynamoDbJsonHandler {
@@ -39,55 +41,59 @@ public class DynamoDbJsonHandler {
 
     private final DynamoDbOperations operations;
     private final RegionResolver regionResolver;
+    private final DynamoDbTableKeyAuthorizer tableKeys;
+    private final DynamoDbRequestMetrics metrics;
     private final CreatedServiceLinkedRoles createdRoles;
     private final DynamoDbCallerAccess callerAccess;
 
     @Inject
     public DynamoDbJsonHandler(DynamoDbOperations operations, RegionResolver regionResolver,
+                               DynamoDbTableKeyAuthorizer tableKeys, DynamoDbRequestMetrics metrics,
                                CreatedServiceLinkedRoles createdRoles, DynamoDbCallerAccess callerAccess) {
         this.operations = operations;
         this.regionResolver = regionResolver;
+        this.tableKeys = tableKeys;
+        this.metrics = metrics;
         this.createdRoles = createdRoles;
         this.callerAccess = callerAccess;
     }
 
-    /**
-     * {@link #handle} for a request a service makes as a role it acts as, an API Gateway integration's, an AppSync data
-     * source's or a Step Functions task's: that service decided beforehand what the role needs for it, the
-     * service-linked roles the operation has DynamoDB create among them ({@code RoleResourceAccessAuthorizer}), and
-     * DynamoDB creates them once the operation succeeds, where the account has none yet
-     * ({@link CreatedServiceLinkedRoles#create}).
-     */
-    public Response handle(String action, JsonNode input, String region) throws Exception {
-        return handle(action, input, region, false);
+    /** For this package's tests, whose requests name no caller: IAM enforcement refuses them the KMS key of a table. */
+    Response handle(String action, JsonNode request, String region) throws Exception {
+        return handle(action, request, region, Caller.signer(null));
     }
 
     /**
-     * As {@link #handle(String, JsonNode, String)}, for an operation another service calls as the role
-     * {@code roleArn} it acts as, which is the caller the operation reads and writes Amazon S3 as while it runs
+     * Serves a request of {@code caller}'s: its signer, or the role another service makes it as. The operation has
+     * DynamoDB create each service-linked role it creates when the account has none yet
+     * ({@link CreatedServiceLinkedRoles}): for the request of its signer decided before the operation runs, and refused
+     * with {@code AccessDeniedException} where the signer may not have it made; the service that makes a request as a
+     * role decided beforehand what the role needs for it ({@code RoleResourceAccessAuthorizer}). The role is made once
+     * the operation succeeds. A role is the caller the operation reads and writes Amazon S3 as while it runs
      * ({@link DynamoDbCallerAccess#asRole}): an import's source, an export's destination.
      */
-    public Response handleAsRole(String action, JsonNode input, String region, String roleArn) throws Exception {
-        return callerAccess.asRole(roleArn, region != null ? region : regionResolver.getDefaultRegion(),
-                () -> handle(action, input, region, false));
+    public Response handle(String action, JsonNode input, String region, Caller caller) throws Exception {
+        Call call = new Call(scope(region), Api.DYNAMODB, action, read(action, input), caller);
+        return toResponse(caller instanceof Caller.Role role
+                ? callerAccess.asRole(role.roleArn(), call.scope().region(), () -> observed(call)) : observed(call));
     }
 
     /**
-     * {@link #handle} for a request a caller sends DynamoDB itself, over its JSON or CBOR protocol: the operation has
-     * DynamoDB create each service-linked role it creates when the account has none yet
-     * ({@link CreatedServiceLinkedRoles}), decided as the caller before the operation runs, refused with
-     * {@code AccessDeniedException} where the caller may not have it made, and made once the operation succeeds. API
-     * Gateway integrations, AppSync and Step Functions call {@link #handle} as the role they act as, which is not the
-     * caller of the request they serve, and decide the role themselves.
+     * As {@link #handle(String, JsonNode, String, Caller)}, for an operation another service calls as the role
+     * {@code roleArn} it acts as.
      */
-    public Response handleCallerRequest(String action, JsonNode input, String region) throws Exception {
-        return handle(action, input, region, true);
+    public Response handleAsRole(String action, JsonNode input, String region, String roleArn) throws Exception {
+        return handle(action, input, region, Caller.role(roleArn));
     }
 
-    private Response handle(String action, JsonNode input, String region, boolean callers) throws Exception {
-        JsonNode request = DynamoDbLoneSurrogates.replace(input);
-        Scope scope = new Scope(regionResolver.getAccountId(),
-                region != null ? region : regionResolver.getDefaultRegion());
+    private Reply observed(Call call) throws Exception {
+        return metrics.observing(this::serve).execute(call);
+    }
+
+    private Reply serve(Call call) throws Exception {
+        String action = call.action();
+        JsonNode request = call.body();
+        Scope scope = call.scope();
         boolean refusesAnotherAccount = CALLS_REFUSING_ANOTHER_ACCOUNT_FIRST.contains(action);
         if (request != null && (refusesAnotherAccount || REPLICA_AUTO_SCALING_CALLS.contains(action))) {
             String table = request.hasNonNull("TableName") ? JsonNodes.asText(request.get("TableName")) : null;
@@ -108,16 +114,16 @@ public class DynamoDbJsonHandler {
             }
         }
         String operation = operation(action);
-        if (callers) {
+        if (!(call.caller() instanceof Caller.Role)) {
             createdRoles.refusal(operation, request).ifPresent(refusal -> {
                 throw new AwsException("AccessDeniedException", refusal, 400);
             });
         }
-        Reply reply = operations.execute(new Call(scope, Api.DYNAMODB, action, request));
+        Reply reply = tableKeys.checking(operations, call.caller()).execute(call);
         if (reply.status() / 100 == 2) {
             createdRoles.create(operation, request);
         }
-        return toResponse(reply);
+        return reply;
     }
 
     /**
@@ -128,11 +134,20 @@ public class DynamoDbJsonHandler {
         return NAMESPACE + ":" + action;
     }
 
-    public Response handleLegacy(String action, JsonNode request, String region) throws Exception {
-        Scope scope = new Scope(regionResolver.getAccountId(),
-                region != null ? region : regionResolver.getDefaultRegion());
-        return toResponse(new DynamoDbLegacyProtocol(operations, scope)
-                .execute(action, DynamoDbLoneSurrogates.replace(request)));
+    public Response handleLegacy(String action, JsonNode request, String region, String authorization)
+            throws Exception {
+        return toResponse(new DynamoDbLegacyProtocol(
+                metrics.observing(tableKeys.checking(operations, Caller.signer(authorization))),
+                scope(region)).execute(action, read(action, request)));
+    }
+
+    /** The request as DynamoDB reads it, for the checks that run before the backend and for DynamoDB Local. */
+    private static JsonNode read(String action, JsonNode request) {
+        return DynamoDbRequestShapes.withoutNullMembers(action, DynamoDbLoneSurrogates.replace(request));
+    }
+
+    private Scope scope(String region) {
+        return new Scope(regionResolver.getAccountId(), region != null ? region : regionResolver.getDefaultRegion());
     }
 
     static Response toResponse(Reply reply) {

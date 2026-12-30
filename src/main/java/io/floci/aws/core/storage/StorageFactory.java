@@ -4,14 +4,10 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServiceConfigAccess;
-import io.floci.core.storage.HybridStorage;
 import io.floci.core.storage.InMemoryStorage;
-import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import io.floci.core.storage.StorageSettings;
-import io.floci.core.storage.WalDialect;
-import io.floci.core.storage.WalStorage;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -40,15 +36,16 @@ import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 /**
- * The storage factory AWS services use. Each store comes from floci-core's
- * {@link io.floci.core.storage.StorageFactory}, which owns the files, the storage mode, the data directory and the
- * lifecycle, and whose {@code create} scoping wraps every store in an {@link AccountAwareStorageBackend}, so its keys
+ * The storage factory AWS services use. Floci-core's
+ * {@link io.floci.core.storage.StorageFactory} owns the file registry, storage mode, data directory and lifecycle.
+ * Every store is wrapped in an {@link AccountAwareStorageBackend}, so its keys
  * are namespaced by the account ID of the calling credential ({@code <account>/<key>}), with unprefixed keys from
  * before multi-account support migrated on read.
  *
- * <p>What only AWS has stays here, as backends this factory builds and brings under core's lifecycle with
- * {@link io.floci.core.storage.StorageFactory#register}: {@link WriteProfile#APPEND_HEAVY} stores journaled under
- * {@code persistent} mode, and {@link #createPartitioned partitioned} stores.
+ * <p>Disk backends retain AWS conditional persistence, durable batches and legacy journal formats and are brought
+ * under core's lifecycle with {@link io.floci.core.storage.StorageFactory#register}. This includes
+ * {@link WriteProfile#APPEND_HEAVY} stores journaled under {@code persistent} mode and
+ * {@link #createPartitioned partitioned} stores.
  *
  * <p>A file path names one store, and every caller of that path shares one account view of it.
  *
@@ -138,33 +135,38 @@ public class StorageFactory {
                                                                  TypeReference<Map<String, V>> typeReference,
                                                                  WriteProfile profile) {
         io.floci.core.storage.StorageFactory factory = base();
-        if (profile != WriteProfile.APPEND_HEAVY || !StorageSettings.PERSISTENT.equals(factory.mode(serviceName))) {
+        if (StorageSettings.MEMORY.equals(factory.mode(serviceName))) {
             // The create scoping makes every store an account store.
             return named(fileName, opened((AccountAwareStorageBackend<V>) factory.create(serviceName, fileName, typeReference)));
         }
-        // The store file doubles as the WAL snapshot: a file written by the plain persistent backend is the
-        // first snapshot, and after a clean shutdown the file is current again. Only the .wal file next to it
-        // is new.
-        Path filePath = factory.file(fileName);
-        Path walFilePath = factory.walFile(fileName);
-        WalStorage<String, V> wal = factory.register(filePath, () -> {
-            WalStorage<String, V> created = new WalStorage<>(filePath, walFilePath, typeReference,
-                    config.storage().wal().compactionIntervalMs(), WalDialect.AWS_CBOR);
-            LOG.infov("Journaling {0} for service {1} to {2}; the store file is rewritten on the WAL compaction interval",
-                    filePath, serviceName, walFilePath);
-            return created;
-        }, ignored -> {
-            // The core factory stops a WAL itself.
-        });
-        return named(fileName, opened(accountView(wal)));
+        return named(fileName, opened(accountView(openFile(serviceName, fileName, typeReference, profile))));
     }
 
-    /**
-     * The storage mode {@link #create} builds the stores of a service in: {@code memory}, {@code persistent},
-     * {@code hybrid} or {@code wal}.
-     */
-    public String mode(String serviceName) {
-        return base().mode(serviceName);
+    /** Opens the store of a file, in a mode that has one, with its keys as they are. */
+    private <V> StorageBackend<String, V> openFile(String serviceName, String fileName,
+                                                   TypeReference<Map<String, V>> typeReference, WriteProfile profile) {
+        io.floci.core.storage.StorageFactory factory = base();
+        String mode = factory.mode(serviceName);
+        Path filePath = factory.file(fileName);
+        return factory.register(filePath, () -> {
+            if (StorageSettings.PERSISTENT.equals(mode) && profile == WriteProfile.APPEND_HEAVY) {
+                // The persistent file remains the snapshot when its write profile becomes journaled.
+                return new WalStorage<>(filePath, factory.walFile(fileName), typeReference,
+                        config.storage().wal().compactionIntervalMs());
+            }
+            return switch (mode) {
+                case StorageSettings.PERSISTENT -> new PersistentStorage<>(filePath, typeReference);
+                case StorageSettings.HYBRID -> new HybridStorage<>(filePath, typeReference,
+                        factory.flushIntervalMs(serviceName));
+                case StorageSettings.WAL -> new WalStorage<>(factory.snapshotFile(fileName),
+                        factory.walFile(fileName), typeReference, config.storage().wal().compactionIntervalMs());
+                default -> throw new IllegalArgumentException("Unknown storage mode: " + mode);
+            };
+        }, backend -> {
+            if (backend instanceof StorageWorkerLifecycle lifecycle) {
+                lifecycle.shutdown();
+            }
+        });
     }
 
     private <V> AccountAwareStorageBackend<V> named(String file, AccountAwareStorageBackend<V> store) {
@@ -180,7 +182,7 @@ public class StorageFactory {
         io.floci.core.storage.StorageFactory factory = base();
         boolean durable = !StorageSettings.MEMORY.equals(factory.mode(service));
         String token = regionalToken(file);
-        Path directory = factory.file("regional-v2/" + token);
+        Path directory = factory.file(RegionalStorageDataset.PARENT + "/" + token);
         if (!durable && regionalMemory.containsKey(file)) {
             @SuppressWarnings("unchecked")
             RegionalStorageDataset<V> existing = (RegionalStorageDataset<V>) regionalMemory.get(file);
@@ -194,13 +196,13 @@ public class StorageFactory {
             RegionalStorageDataset.Plan plan = RegionalStorageDataset.plan(prior, format, region,
                     config.defaultAccountId(), requested);
             if (prior != null) {
-                // Validate before core's normal load path, which can quarantine a corrupt JSON file.
+                // The store's own load does not refuse a key without an account or a Region.
                 readGeneration(directory, prior, type);
             }
             Path snapshot = RegionalStorageDataset.snapshot(directory, plan.next());
             Path journal = RegionalStorageDataset.journal(directory, plan.next());
             StorageBackend<String, V> raw = durable ? regionalBackend(service, snapshot, journal, format, type)
-                    : factory.createUnscoped(service, "regional-v2/" + token + "/memory.json", type);
+                    : factory.createUnscoped(service, RegionalStorageDataset.PARENT + "/" + token + "/memory.json", type);
             return new RegionalStorageDataset<>(raw, requestContextInstance, config.defaultAccountId(), directory,
                     plan, durable, () -> prior == null ? legacyRegionalEntries(service, file, type, profile)
                             : accountEntries(readGeneration(directory, prior, type)), regionalReceiptWriter);
@@ -208,7 +210,7 @@ public class StorageFactory {
         // register locks the directory before metadata I/O; memory stores acquire no disk lock or receipt.
         RegionalStorageDataset<V> dataset;
         if (durable) {
-            dataset = factory.register(directory, opener, RegionalStorageDataset::close);
+            dataset = factory.register(directory, opener, RegionalStorageDataset::shutdown);
         } else {
             dataset = opener.get();
             dataset.load();
@@ -253,8 +255,7 @@ public class StorageFactory {
             return new InMemoryStorage<>();
         }
         if (format != RegionalStorageDataset.Format.JSON) {
-            return new WalStorage<>(snapshot, journal, type, config.storage().wal().compactionIntervalMs(),
-                    WalDialect.AWS_CBOR);
+            return new WalStorage<>(snapshot, journal, type, config.storage().wal().compactionIntervalMs());
         }
         return StorageSettings.HYBRID.equals(mode)
                 ? new HybridStorage<>(snapshot, type, base().flushIntervalMs(service)) : new PersistentStorage<>(snapshot, type);
@@ -289,13 +290,18 @@ public class StorageFactory {
     private void requireStoredFile(String file) {
         io.floci.core.storage.StorageFactory factory = base();
         if (!namedStores.containsKey(file) && Stream.of(factory.file(file), factory.snapshotFile(file), factory.walFile(file),
-                factory.file("regional-v2/" + regionalToken(file))).noneMatch(Files::exists)) {
+                factory.file(RegionalStorageDataset.PARENT + "/" + regionalToken(file))).noneMatch(Files::exists)) {
             throw new IllegalArgumentException("A regional storage migration mapping names no stored file: " + file);
         }
     }
 
     static String regionalToken(String file) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(file.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** The file whose dataset {@code directory} holds. */
+    static String regionalFile(Path directory) {
+        return new String(Base64.getUrlDecoder().decode(directory.getFileName().toString()), StandardCharsets.UTF_8);
     }
 
     @SuppressWarnings("unchecked")
@@ -311,14 +317,30 @@ public class StorageFactory {
         Path plain = base().file(file);
         Path snapshot = base().snapshotFile(file);
         Path journal = base().walFile(file);
-        if (profile == WriteProfile.APPEND_HEAVY && Files.exists(journal) && !Files.exists(snapshot)) {
+        if (profile == WriteProfile.APPEND_HEAVY && Files.exists(journal) && journalOfPlainFile(service, plain, snapshot, journal)) {
+            if (StorageSettings.HYBRID.equals(base().mode(service)) && journal.toFile().length() > 0) {
+                LOG.warnv("Importing the journal {0} over {1}, because it is not the older of the two. Persistent mode "
+                        + "left it without a clean shutdown, and hybrid mode has not read it before", journal, plain);
+            }
             return accountEntries(readWal(plain, journal, type));
         }
-        boolean wal = Files.exists(snapshot) || Files.exists(journal);
-        long walTime = Stream.of(snapshot, journal).filter(Files::exists).mapToLong(StorageFactory::lastModified)
-                .max().orElse(Long.MIN_VALUE);
-        return accountEntries(wal && (!Files.exists(plain) || walTime >= lastModified(plain))
+        // The files this mode reads and writes come first: they are what the store showed before this layout. Only a
+        // store that has none of them takes the ones another mode left.
+        boolean journaled = Files.exists(snapshot) || Files.exists(journal);
+        return accountEntries(journaled && (StorageSettings.WAL.equals(base().mode(service)) || !Files.exists(plain))
                 ? readWal(snapshot, journal, type) : readJson(plain, type));
+    }
+
+    /** Whether the journal of an append-heavy store continues its plain file rather than a {@code wal}-mode snapshot. */
+    private boolean journalOfPlainFile(String service, Path plain, Path snapshot, Path journal) {
+        boolean plainExists = Files.exists(plain);
+        return switch (base().mode(service)) {
+            case StorageSettings.PERSISTENT -> plainExists || !Files.exists(snapshot);
+            // Hybrid writes the plain file alone, so a journal older than it holds values that were since replaced.
+            case StorageSettings.HYBRID -> !Files.exists(snapshot)
+                    && !(plainExists && lastModified(plain) > lastModified(journal));
+            default -> !Files.exists(snapshot);
+        };
     }
 
     private <V> List<AccountAwareStorageBackend.AccountEntry<V>> accountEntries(Map<String, V> values) {
@@ -364,7 +386,7 @@ public class StorageFactory {
             return Map.of();
         }
         try {
-            return Objects.requireNonNull(JacksonConfig.jsonMapper().readValue(Files.readString(path), type),
+            return Objects.requireNonNull(StoredRecords.json(path, type.getType()).readValue(Files.readString(path)),
                     "Regional migration input must be an object");
         } catch (IOException | RuntimeException e) {
             throw new IllegalStateException("Cannot read regional migration input " + path, e);
@@ -372,8 +394,8 @@ public class StorageFactory {
     }
 
     private static <V> Map<String, V> readWal(Path snapshot, Path journal, TypeReference<Map<String, V>> type) {
-        readJson(snapshot, type); // Validate first: a read-only core reader must not quarantine the source snapshot.
-        return WalStorage.readContents(snapshot, journal, type, WalDialect.AWS_CBOR);
+        readJson(snapshot, type); // An unreadable snapshot fails as one without a journal does.
+        return WalStorage.readContents(snapshot, journal, type);
     }
 
     /**
@@ -382,7 +404,12 @@ public class StorageFactory {
      */
     public <V> StorageBackend<String, V> createGlobal(String serviceName, String fileName,
                                                       TypeReference<Map<String, V>> typeReference) {
-        return base().createGlobal(serviceName, fileName, typeReference);
+        io.floci.core.storage.StorageFactory factory = base();
+        if (StorageSettings.MEMORY.equals(factory.mode(serviceName))) {
+            return factory.createGlobal(serviceName, fileName, typeReference);
+        }
+        // Not the core's stores: they move an unreadable file away, and refuse a journal a power failure left half zero.
+        return openFile(serviceName, fileName, typeReference, WriteProfile.DEFAULT);
     }
 
     /**
@@ -464,7 +491,7 @@ public class StorageFactory {
 
             @Override
             public Map<String, Map<String, E>> read() {
-                return WalStorage.readContents(snapshot, log, typeReference, WalDialect.AWS_CBOR);
+                return WalStorage.readContents(snapshot, log, typeReference);
             }
         };
         return new PartitionedFileStorage.LegacyStore<>() {
@@ -521,6 +548,14 @@ public class StorageFactory {
         io.floci.core.storage.StorageFactory factory = baseIfBuilt();
         if (factory != null) {
             factory.clearAll();
+        }
+    }
+
+    /** Clear every store, and delete the files of those that are not open; see the core factory. */
+    public void clearAll(Set<Path> preservedPaths) {
+        io.floci.core.storage.StorageFactory factory = baseIfBuilt();
+        if (factory != null) {
+            factory.clearAll(preservedPaths);
         }
     }
 
@@ -600,7 +635,7 @@ public class StorageFactory {
             io.floci.core.storage.StorageFactory factory = base();
             if (create || Stream.of(factory.file(PURGED_ACCOUNTS_FILE), factory.snapshotFile(PURGED_ACCOUNTS_FILE),
                     factory.walFile(PURGED_ACCOUNTS_FILE)).anyMatch(Files::exists)) {
-                purgedAccounts = factory.createGlobal(PURGED_ACCOUNTS_SERVICE, PURGED_ACCOUNTS_FILE,
+                purgedAccounts = createGlobal(PURGED_ACCOUNTS_SERVICE, PURGED_ACCOUNTS_FILE,
                         PURGED_ACCOUNTS_TYPE);
             }
             purgedAccountsLookedFor = true;

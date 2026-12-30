@@ -5,16 +5,22 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.kinesis.model.KinesisConsumer;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
 import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.aws.services.kinesis.model.OnDemandSettings;
+import io.floci.aws.services.kinesis.model.RecordDistributionStrategy;
 import io.floci.core.storage.StorageBackend;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -40,7 +46,6 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
-import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
@@ -88,6 +93,7 @@ public class KinesisService implements ResourceProvider {
     private final Clock clock;
     private final long creatingDelayMillis;
     private final long updatingDelayMillis;
+    private final KinesisResourcePolicies resourcePolicies;
     private final AtomicLong sequenceGenerator = new AtomicLong(System.currentTimeMillis());
     // One monitor per stream key, handed out by lockFor. Serializes sequence allocation + shard
     // append + persist so the in-memory log, the assigned sequence order and the WAL write order
@@ -104,6 +110,11 @@ public class KinesisService implements ResourceProvider {
     // concurrent deleteStream can win the lock first, exercising the in-lock re-resolve guard.
     // Default no-op in production.
     Runnable putRecordBeforeLockHook = () -> {};
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        resourcePolicies.principals(policyPrincipals);
+    }
 
     @Inject
     public KinesisService(StorageFactory factory, RegionResolver regionResolver, EmulatorConfig config) {
@@ -150,10 +161,19 @@ public class KinesisService implements ResourceProvider {
         }
         this.store = store;
         this.consumerStore = consumerStore;
+        AccountAwareStorageBackend.registerLegacyOwner(store, stream -> accountOfArn(stream.getStreamArn()));
+        AccountAwareStorageBackend.registerLegacyOwner(consumerStore,
+                consumer -> accountOfArn(consumer.getConsumerArn()));
         this.regionResolver = regionResolver;
         this.clock = clock;
+        this.resourcePolicies = new KinesisResourcePolicies(store, consumerStore, regionResolver, this::lockFor, clock);
         this.creatingDelayMillis = creatingDelayMillis;
         this.updatingDelayMillis = updatingDelayMillis;
+    }
+
+    /** The account an ARN names, or null for a value that is not an ARN. */
+    private static String accountOfArn(String arn) {
+        return arn != null && AwsArnUtils.isArn(arn) ? AwsArnUtils.parse(arn).accountId() : null;
     }
 
     private void requireActive(KinesisStream stream) {
@@ -192,6 +212,15 @@ public class KinesisService implements ResourceProvider {
         return regionResolver.inRegionPartition(arn);
     }
 
+    /**
+     * Whether {@code arn} names the caller's account. A request serves the streams of that account only, so a stream of
+     * another account that IAM allowed the request on, through its resource policy, is not the one of the same name in
+     * the caller's.
+     */
+    boolean inCallersAccount(AwsArnUtils.Arn arn) {
+        return regionResolver.getAccountId().equals(arn.accountId());
+    }
+
     public KinesisStream createStream(String streamName, int shardCount, String region) {
         return createStream(streamName, shardCount, null, region);
     }
@@ -219,66 +248,84 @@ public class KinesisService implements ResourceProvider {
                                       Integer maxRecordSizeInKiB, Map<String, String> tags,
                                       Integer retentionPeriodHours, String region) {
         return createStream(streamName, shardCount, streamMode, maxRecordSizeInKiB, tags, retentionPeriodHours,
-                null, null, region);
+                null, null, OnDemandSettings.NONE, region);
     }
 
     /**
      * @param encryptionType the stream's server-side encryption type; null leaves it unencrypted
      * @param keyId          the KMS key for {@code encryptionType}
+     * @param onDemand       what only an on-demand stream can be given
      */
     public KinesisStream createStream(String streamName, int shardCount, String streamMode,
                                       Integer maxRecordSizeInKiB, Map<String, String> tags,
                                       Integer retentionPeriodHours, String encryptionType, String keyId,
-                                      String region) {
+                                      OnDemandSettings onDemand, String region) {
+        if (shardCount < 1) {
+            throw new AwsException("ValidationException", "1 validation error detected: Value '" + shardCount
+                    + "' at 'shardCount' failed to satisfy constraint: "
+                    + "Member must have value greater than or equal to 1", 400);
+        }
         String resolvedMode = streamMode != null ? streamMode : DEFAULT_STREAM_MODE;
         validateStreamMode(resolvedMode);
         if (maxRecordSizeInKiB != null) {
             validateMaxRecordSize(maxRecordSizeInKiB, "InvalidArgumentException");
         }
+        onDemand.requireValidFor(resolvedMode);
         if (retentionPeriodHours != null && (retentionPeriodHours < 24 || retentionPeriodHours > 8760)) {
             throw new AwsException("InvalidArgumentException",
                     "Retention period must be between 24 and 8760 hours", 400);
         }
 
         String storageKey = regionKey(region, streamName);
-        if (store.get(storageKey).isPresent()) {
-            throw new AwsException("ResourceInUseException", "Stream already exists: " + streamName, 400);
-        }
-        validateTagCapacity(Map.of(), tags);
+        synchronized (lockFor(storageKey)) {
+            if (store.get(storageKey).isPresent()) {
+                throw new AwsException("ResourceInUseException", "Stream already exists: " + streamName, 400);
+            }
+            validateTagCapacity(Map.of(), tags);
 
-        String arn = regionResolver.buildArn("kinesis", region, "stream/" + streamName);
-        KinesisStream stream = new KinesisStream(streamName, arn);
-        stream.setAccountId(regionResolver.getAccountId());
-        stream.setStreamMode(resolvedMode);
-        stream.getTags().putAll(tags);
-        if (retentionPeriodHours != null) {
-            stream.setRetentionPeriodHours(retentionPeriodHours);
-        }
-        if (encryptionType != null) {
-            stream.setEncryptionType(encryptionType);
-            stream.setKeyId(keyId);
-        }
-        enterStatusWindow(stream, "CREATING", creatingDelayMillis);
-        if (maxRecordSizeInKiB != null) {
-            stream.setMaxRecordSizeInKiB(maxRecordSizeInKiB);
-        }
+            String arn = regionResolver.buildArn("kinesis", region, KinesisResourceType.STREAM.prefix() + streamName);
+            KinesisStream stream = new KinesisStream(streamName, arn);
+            stream.setStreamCreationTimestamp(clock.instant());
+            stream.setAccountId(regionResolver.getAccountId());
+            stream.setStreamMode(resolvedMode);
+            stream.getTags().putAll(tags);
+            if (retentionPeriodHours != null) {
+                stream.setRetentionPeriodHours(retentionPeriodHours);
+            }
+            if (encryptionType != null) {
+                stream.setEncryptionType(encryptionType);
+                stream.setKeyId(keyId);
+            }
+            enterStatusWindow(stream, "CREATING", creatingDelayMillis);
+            if (maxRecordSizeInKiB != null) {
+                stream.setMaxRecordSizeInKiB(maxRecordSizeInKiB);
+            }
+            stream.setRecordDistributionStrategy(onDemand.strategy());
+            stream.setWarmThroughputMiBps(onDemand.warmThroughputMiBps());
 
-        for (int i = 0; i < shardCount; i++) {
-            String shardId = String.format("shardId-%012d", i);
-            stream.getShards().add(new KinesisShard(shardId,
-                    shardStartingHashKey(i, shardCount),
-                    shardEndingHashKey(i, shardCount),
-                    INITIAL_SEQUENCE_NUMBER));
-        }
+            for (int i = 0; i < shardCount; i++) {
+                String shardId = String.format("shardId-%012d", i);
+                stream.getShards().add(new KinesisShard(shardId,
+                        shardStartingHashKey(i, shardCount),
+                        shardEndingHashKey(i, shardCount),
+                        INITIAL_SEQUENCE_NUMBER));
+            }
 
-        store.put(storageKey, stream);
-        LOG.infov("Created Kinesis stream: {0} in region {1} with {2} shards (mode: {3})",
-                streamName, region, shardCount, resolvedMode);
-        return stream;
+            store.put(storageKey, stream);
+            LOG.infov("Created Kinesis stream: {0} in region {1} with {2} shards (mode: {3})",
+                    streamName, region, shardCount, resolvedMode);
+            return stream;
+        }
     }
 
     public void updateStreamMode(String streamName, String streamMode, String region) {
+        updateStreamMode(streamName, streamMode, null, region);
+    }
+
+    /** @param warmThroughputMiBps the warm throughput an on-demand stream is to have; null leaves it as it is */
+    public void updateStreamMode(String streamName, String streamMode, Integer warmThroughputMiBps, String region) {
         validateStreamMode(streamMode);
+        new OnDemandSettings(null, warmThroughputMiBps).requireValidFor(streamMode);
         String key = regionKey(region, streamName);
         synchronized (lockFor(key)) {
             KinesisStream stream = resolveStream(streamName, region);
@@ -286,11 +333,20 @@ public class KinesisService implements ResourceProvider {
             // Same-mode is a no-op. Mirrors the same-value behaviour in
             // increase/decreaseStreamRetentionPeriod (see #342). Avoids breaking
             // terraform-provider-aws which calls UpdateStreamMode on every refresh.
-            if (streamMode.equals(stream.getStreamMode())) {
+            if (streamMode.equals(stream.getStreamMode())
+                    && (warmThroughputMiBps == null || warmThroughputMiBps.equals(stream.getWarmThroughputMiBps()))) {
                 return;
             }
             beginStatusUpdate(stream);
             stream.setStreamMode(streamMode);
+            if (warmThroughputMiBps != null) {
+                stream.setWarmThroughputMiBps(warmThroughputMiBps);
+            }
+            // A provisioned stream has neither setting, so one that comes back to on-demand starts from the defaults.
+            if (DEFAULT_STREAM_MODE.equals(streamMode)) {
+                stream.setRecordDistributionStrategy(RecordDistributionStrategy.USER_PARTITION_KEY);
+                stream.setWarmThroughputMiBps(null);
+            }
             store.put(key, stream);
             LOG.infov("Updated stream mode for {0} to {1}", streamName, streamMode);
         }
@@ -330,6 +386,55 @@ public class KinesisService implements ResourceProvider {
                 .orElseThrow(() -> KinesisNotFound.stream(arn.resourceId(), arn.accountId()));
     }
 
+    /**
+     * The key the stream an ARN names is encrypted under, read in the account and Region the ARN names rather than the
+     * caller's: the key id, alias name or key or alias ARN {@code StartStreamEncryption} or {@code CreateStream} was
+     * given. Empty when there is no such stream or it is not encrypted with a KMS key.
+     *
+     * <p>This runs before the request that named the stream, so it reads a stream stored under its pre-account key in
+     * place and leaves it there: moving it would write to the stream before the key's check of the caller has decided
+     * the request.
+     */
+    public Optional<String> findStreamKey(String streamArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(streamArn);
+        String key = regionKey(arn.region(), arn.resourceId());
+        Optional<KinesisStream> stream = store instanceof AccountAwareStorageBackend<KinesisStream> aware
+                ? aware.getForAccountWithLegacyKeys(arn.accountId(), key, List.of(),
+                        stored -> streamArn.equals(stored.getStreamArn()))
+                : store.get(key);
+        return stream.filter(stored -> streamArn.equals(stored.getStreamArn()))
+                .filter(stored -> "KMS".equals(stored.getEncryptionType()))
+                .map(KinesisStream::getKeyId)
+                .filter(keyId -> keyId != null && !keyId.isBlank());
+    }
+
+    /** Read-only ownership-checked context for the three resource-policy IAM actions. */
+    public Map<String, String> resourcePolicyTags(String resourceArn, String region) {
+        return resourcePolicies.tags(resourceArn, region);
+    }
+
+    /**
+     * The tags of the stream or consumer in the account its ARN names, as IAM reads them for a request of any account
+     * ({@link KinesisStoredResourceArns}); read-only, and a resource that does not exist in that account is missing.
+     */
+    public Map<String, String> tagsInArnAccount(String resourceArn, String region) {
+        return resourcePolicies.tagsInArnAccount(resourceArn, region);
+    }
+
+    /**
+     * The resource policy set on the stream or consumer in the account its ARN names, as IAM reads it for a request of
+     * any account ({@link KinesisResourcePolicyProvider}); read-only. A resource that does not exist in that account,
+     * or an ARN naming neither a stream nor a consumer, has none.
+     */
+    public Optional<String> storedResourcePolicy(String resourceArn, String region) {
+        try {
+            return Optional.ofNullable(resourcePolicies.policyInArnAccount(resourceArn, region));
+        } catch (AwsException missing) {
+            LOG.debugv("No stored Kinesis resource policy for {0}: {1}", resourceArn, missing.getErrorCode());
+            return Optional.empty();
+        }
+    }
+
     public KinesisConsumer registerStreamConsumer(String streamArn, String consumerName, String region) {
         return registerStreamConsumer(streamArn, consumerName, Map.of(), region);
     }
@@ -337,27 +442,35 @@ public class KinesisService implements ResourceProvider {
     public KinesisConsumer registerStreamConsumer(String streamArn, String consumerName,
                                                    Map<String, String> tags, String region) {
         validateResourceTagLimit(Map.of(), tags);
-        String consumerArn = streamArn + "/consumer/" + consumerName + ":" + System.currentTimeMillis();
-        KinesisConsumer consumer = new KinesisConsumer(consumerName, consumerArn, streamArn);
-        consumer.getTags().putAll(tags);
-        // Same lock order as deleteStream (stream monitor, then consumerStore), so a registration
-        // cannot land between a delete's consumer sweep and its removal of the stream.
         String streamKey = regionKey(region, streamNameFromResourceArn(streamArn));
         synchronized (lockFor(streamKey)) {
-            describeStreamByArn(streamArn, region);
+            String consumerArn = streamArn + KinesisResourceType.CONSUMER.resource(consumerName) + ":" + clock.millis();
             synchronized (consumerStore) {
+                String parentGeneration = resourcePolicies.clearConsumerPolicy(consumerArn, region);
+                if (parentGeneration == null) {
+                    AwsArnUtils.Arn stream = AwsArnUtils.parse(streamArn);
+                    throw KinesisNotFound.stream(stream.resourceId(), stream.accountId());
+                }
+                KinesisConsumer consumer = new KinesisConsumer(consumerName, consumerArn, streamArn);
+                consumer.setConsumerCreationTimestamp(clock.instant());
+                consumer.setPolicyStreamGeneration(parentGeneration);
+                consumer.setTags(tags);
                 consumerStore.put(regionKey(region, consumerArn), consumer);
+                LOG.infov("Registered Kinesis consumer: {0} for stream {1}", consumerName, streamArn);
+                return consumer;
             }
         }
-        LOG.infov("Registered Kinesis consumer: {0} for stream {1}", consumerName, streamArn);
-        return consumer;
     }
 
     public void deregisterStreamConsumer(String streamArn, String consumerName, String consumerArn, String region) {
-        synchronized (consumerStore) {
-            String resolvedArn = describeStreamConsumer(streamArn, consumerName, consumerArn, region).getConsumerArn();
-            consumerStore.delete(regionKey(region, resolvedArn));
-            LOG.infov("Deregistered Kinesis consumer: {0}", resolvedArn);
+        String resolvedArn = describeStreamConsumer(streamArn, consumerName, consumerArn, region).getConsumerArn();
+        String key = resourcePolicies.consumerKey(resolvedArn, region);
+        synchronized (lockFor(key)) {
+            synchronized (consumerStore) {
+                resourcePolicies.clearConsumerPolicy(resolvedArn, region);
+                consumerStore.delete(regionKey(region, resolvedArn));
+                LOG.infov("Deregistered Kinesis consumer: {0}", resolvedArn);
+            }
         }
     }
 
@@ -397,6 +510,24 @@ public class KinesisService implements ResourceProvider {
         deleteStream(streamName, true, true, region);
     }
 
+    /**
+     * Deletes a stream that whoever created it can't finish, unless it has gone by now. It goes by the time of its
+     * create: someone may have deleted it meanwhile and made another one of its name.
+     */
+    public void deleteCreated(KinesisStream created, String region) {
+        synchronized (lockFor(regionKey(region, created.getStreamName()))) {
+            if (!hasGone(created, region)) {
+                deleteStream(created.getStreamName(), region);
+            }
+        }
+    }
+
+    /** Whether {@code created} has gone since its create, whether or not another one has its name. */
+    public boolean hasGone(KinesisStream created, String region) {
+        return store.get(regionKey(region, created.getStreamName())).filter(stored ->
+                created.getStreamCreationTimestamp().equals(stored.getStreamCreationTimestamp())).isEmpty();
+    }
+
     public void deleteStream(String streamName, boolean enforceConsumerDeletion, String region) {
         deleteStream(streamName, enforceConsumerDeletion, false, region);
     }
@@ -433,8 +564,9 @@ public class KinesisService implements ResourceProvider {
             KinesisStream stream = resolveStream(streamName, region);
             requireActive(stream);
             validateTagCapacity(stream.getTags(), tags);
-            stream.setTags(withTags(stream.getTags(), tags));
-            store.put(key, stream);
+            Map<String, String> previous = stream.getTags();
+            stream.setTags(withTags(previous, tags));
+            TagCommits.put(store, key, stream, previous, stream::setTags);
         }
     }
 
@@ -443,8 +575,9 @@ public class KinesisService implements ResourceProvider {
         synchronized (lockFor(key)) {
             KinesisStream stream = resolveStream(streamName, region);
             requireActive(stream);
-            stream.setTags(withoutTags(stream.getTags(), tagKeys));
-            store.put(key, stream);
+            Map<String, String> previous = stream.getTags();
+            stream.setTags(withoutTags(previous, tagKeys));
+            TagCommits.put(store, key, stream, previous, stream::setTags);
         }
     }
 
@@ -455,11 +588,14 @@ public class KinesisService implements ResourceProvider {
     public void tagResource(String resourceArn, Map<String, String> tags, String region) {
         if (isConsumerResource(resourceArn, region)) {
             String key = regionKey(region, resourceArn);
-            synchronized (consumerStore) {
-                KinesisConsumer consumer = resolveTaggedConsumer(resourceArn, region);
-                validateResourceTagLimit(consumer.getTags(), tags);
-                consumer.setTags(withTags(consumer.getTags(), tags));
-                consumerStore.put(key, consumer);
+            synchronized (lockFor(resourcePolicies.consumerKey(resourceArn, region))) {
+                synchronized (consumerStore) {
+                    KinesisConsumer consumer = resourcePolicies.consumerForTags(resourceArn, region, true);
+                    validateResourceTagLimit(consumer.getTags(), tags);
+                    Map<String, String> previous = consumer.getTags();
+                    consumer.setTags(withTags(previous, tags));
+                    TagCommits.put(consumerStore, key, consumer, previous, consumer::setTags);
+                }
             }
             return;
         }
@@ -469,18 +605,22 @@ public class KinesisService implements ResourceProvider {
             KinesisStream stream = describeStreamByArn(resourceArn, region);
             requireActive(stream);
             validateResourceTagLimit(stream.getTags(), tags);
-            stream.setTags(withTags(stream.getTags(), tags));
-            store.put(key, stream);
+            Map<String, String> previous = stream.getTags();
+            stream.setTags(withTags(previous, tags));
+            TagCommits.put(store, key, stream, previous, stream::setTags);
         }
     }
 
     public void untagResource(String resourceArn, List<String> tagKeys, String region) {
         if (isConsumerResource(resourceArn, region)) {
             String key = regionKey(region, resourceArn);
-            synchronized (consumerStore) {
-                KinesisConsumer consumer = resolveTaggedConsumer(resourceArn, region);
-                consumer.setTags(withoutTags(consumer.getTags(), tagKeys));
-                consumerStore.put(key, consumer);
+            synchronized (lockFor(resourcePolicies.consumerKey(resourceArn, region))) {
+                synchronized (consumerStore) {
+                    KinesisConsumer consumer = resourcePolicies.consumerForTags(resourceArn, region, true);
+                    Map<String, String> previous = consumer.getTags();
+                    consumer.setTags(withoutTags(previous, tagKeys));
+                    TagCommits.put(consumerStore, key, consumer, previous, consumer::setTags);
+                }
             }
             return;
         }
@@ -489,8 +629,9 @@ public class KinesisService implements ResourceProvider {
         synchronized (lockFor(key)) {
             KinesisStream stream = describeStreamByArn(resourceArn, region);
             requireActive(stream);
-            stream.setTags(withoutTags(stream.getTags(), tagKeys));
-            store.put(key, stream);
+            Map<String, String> previous = stream.getTags();
+            stream.setTags(withoutTags(previous, tagKeys));
+            TagCommits.put(store, key, stream, previous, stream::setTags);
         }
     }
 
@@ -526,8 +667,20 @@ public class KinesisService implements ResourceProvider {
                 .map(KinesisStream::getKeyId);
     }
 
+    /**
+     * The ARN of the stream a shard iterator reads, in the caller's account and {@code region}, for a check of the
+     * caller on the stream before the records are read.
+     */
+    public String streamArnOfIterator(String shardIterator, String region) {
+        String[] parts = decodeShardIterator(shardIterator);
+        // An invalid iterator is refused as one before its stream is looked up, as GetRecords does.
+        parseIteratorIndex(parts[4]);
+        parseIteratorTimestamp(parts);
+        return resolveStream(parts[0], region).getStreamArn();
+    }
+
     /** The ARN of the stream {@code shardIterator} reads, where {@link #getRecords} finds it; none if malformed. */
-    Optional<String> streamArnOfIterator(String shardIterator, String region) {
+    Optional<String> optionalStreamArnOfIterator(String shardIterator, String region) {
         String streamName;
         try {
             streamName = decodeShardIterator(shardIterator)[0];
@@ -560,8 +713,8 @@ public class KinesisService implements ResourceProvider {
 
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
         if (isConsumerResource(resourceArn, region)) {
-            synchronized (consumerStore) {
-                return new HashMap<>(resolveTaggedConsumer(resourceArn, region).getTags());
+            synchronized (lockFor(resourcePolicies.consumerKey(resourceArn, region))) {
+                return new HashMap<>(resourcePolicies.consumerForTags(resourceArn, region, false).getTags());
             }
         }
         String streamName = streamNameFromResourceArn(resourceArn);
@@ -571,61 +724,37 @@ public class KinesisService implements ResourceProvider {
     }
 
     public void putResourcePolicy(String resourceArn, String policy, String region) {
-        changeResourcePolicy(resourceArn, region, current -> policy);
+        refuseOtherRegion(resourceArn, region);
+        resourcePolicies.put(resourceArn, policy, region);
     }
 
-    /** The policy attached to the stream or consumer, or an empty document when none is. */
     public String getResourcePolicy(String resourceArn, String region) {
-        String policy;
-        if (isConsumerResource(resourceArn, region)) {
-            synchronized (consumerStore) {
-                policy = resolveConsumer(resourceArn, region, KinesisNotFound::consumerOfAPolicy).getResourcePolicy();
-            }
-        } else {
-            synchronized (lockFor(regionKey(region, streamNameFromResourceArn(resourceArn)))) {
-                policy = describeStreamByArn(resourceArn, region).getResourcePolicy();
-            }
-        }
-        return policy == null ? "{}" : policy;
+        refuseOtherRegion(resourceArn, region);
+        return resourcePolicies.get(resourceArn, region);
     }
 
     public void deleteResourcePolicy(String resourceArn, String region) {
-        changeResourcePolicy(resourceArn, region, current -> {
-            if (current == null) {
-                throw new AwsException("ResourceNotFoundException",
-                        "No resource policy found for resource ARN " + resourceArn + ".", 400);
-            }
-            return null;
-        });
+        refuseOtherRegion(resourceArn, region);
+        resourcePolicies.delete(resourceArn, region);
     }
 
-    private void changeResourcePolicy(String resourceArn, String region, UnaryOperator<String> change) {
-        if (isConsumerResource(resourceArn, region)) {
-            String key = regionKey(region, resourceArn);
-            synchronized (consumerStore) {
-                KinesisConsumer consumer = resolveConsumer(resourceArn, region, KinesisNotFound::consumerOfAPolicy);
-                consumer.setResourcePolicy(change.apply(consumer.getResourcePolicy()));
-                consumerStore.put(key, consumer);
-            }
-            return;
-        }
-        String key = regionKey(region, streamNameFromResourceArn(resourceArn));
-        synchronized (lockFor(key)) {
-            KinesisStream stream = describeStreamByArn(resourceArn, region);
-            requireActive(stream);
-            stream.setResourcePolicy(change.apply(stream.getResourcePolicy()));
-            store.put(key, stream);
+    /** Refuses the ARN of another Region than the request's, with the message Kinesis gives. */
+    static void refuseOtherRegion(String arn, String region) {
+        if (AwsArnUtils.isArnFor(arn, "kinesis") && !region.equals(AwsArnUtils.parse(arn).region())) {
+            throw new AwsException("InvalidArgumentException",
+                    "The region specified in the ARN '" + arn + "' does not match the endpoint region", 400);
         }
     }
 
     private boolean isConsumerResource(String resourceArn, String region) {
+        refuseOtherRegion(resourceArn, region);
         AwsArnUtils.Arn arn = AwsArnUtils.parseIfArnIn(resourceArn, "kinesis", region)
                 .orElseThrow(() -> new AwsException("InvalidArgumentException",
                         "ResourceARN must name a Kinesis resource in this region", 400));
         if (!arn.accountId().equals(regionResolver.getAccountId())) {
             throw new AwsException("ResourceNotFoundException", "Kinesis resource not found", 400);
         }
-        if (!arn.resource().startsWith("stream/")) {
+        if (!arn.resource().startsWith(KinesisResourceType.STREAM.prefix())) {
             throw new AwsException("InvalidArgumentException", "ResourceARN must name a stream or consumer", 400);
         }
         return arn.resourceAfterType().contains("/");
@@ -642,15 +771,10 @@ public class KinesisService implements ResourceProvider {
         return consumerStore.get(regionKey(region, consumerArn)).orElseThrow(() -> notFound.apply(arn));
     }
 
-    private KinesisConsumer resolveTaggedConsumer(String consumerArn, String region) {
-        return resolveConsumer(consumerArn, region,
-                arn -> KinesisNotFound.consumerNamed(arn.streamArn(), arn.consumerName()));
-    }
-
     private void validateResourceTagLimit(Map<String, String> current, Map<String, String> added) {
         for (Map.Entry<String, String> entry : added.entrySet()) {
             if (entry.getKey() == null || !VALID_RESOURCE_TAG_CHARACTERS.matcher(entry.getKey()).matches()
-                    || entry.getKey().regionMatches(true, 0, "aws:", 0, 4)
+                    || entry.getKey().regionMatches(true, 0, "aws:", 0, 4) && !SystemTags.given(entry.getKey())
                     || entry.getValue() == null || !VALID_RESOURCE_TAG_CHARACTERS.matcher(entry.getValue()).matches()) {
                 throw new AwsException("InvalidArgumentException", "Invalid tag key or value", 400);
             }
@@ -827,7 +951,13 @@ public class KinesisService implements ResourceProvider {
 
         List<KinesisShard> legacyOpenShards = legacyOpenShardsToNormalize(stream);
         KinesisShard.HashKeyRange parentRange = effectiveOpenShardRange(parent, legacyOpenShards);
-        BigInteger splitPoint = new BigInteger(newStartingHashKey);
+        BigInteger splitPoint;
+        try {
+            splitPoint = new BigInteger(newStartingHashKey);
+        } catch (NumberFormatException | NullPointerException expected) {
+            throw new AwsException("InvalidArgumentException",
+                    "NewStartingHashKey " + newStartingHashKey + " is not a valid hash key", 400);
+        }
         BigInteger parentStart = new BigInteger(parentRange.startingHashKey());
         BigInteger parentEnd = new BigInteger(parentRange.endingHashKey());
         if (splitPoint.compareTo(parentStart) <= 0 || splitPoint.compareTo(parentEnd) > 0) {
@@ -927,6 +1057,8 @@ public class KinesisService implements ResourceProvider {
         return String.format("shardId-%012d", stream.getShards().size());
     }
 
+
+
     private String subtractOne(String val) {
         return new BigInteger(val).subtract(BigInteger.ONE).toString();
     }
@@ -969,7 +1101,7 @@ public class KinesisService implements ResourceProvider {
             }
             requireActive(stream);
 
-            currentOpenShardCount = (int) stream.getShards().stream().filter(s -> !s.isClosed()).count();
+            currentOpenShardCount = openShards(stream);
             validateTargetShardCount(streamName, currentOpenShardCount, targetShardCount);
             List<Instant> updateTimestamps = nextShardCountUpdateTimestamps(stream);
             List<KinesisShard> originalShards = stream.getShards();
@@ -1029,6 +1161,49 @@ public class KinesisService implements ResourceProvider {
         }
     }
 
+    /** A stream without its shards and what is in them, and how many of them take records. */
+    @RegisterForReflection
+    public record StreamSettings(KinesisStream stream, int openShards) {}
+
+    public StreamSettings describeStreamSettings(String streamName, String region) {
+        synchronized (lockFor(regionKey(region, streamName))) {
+            KinesisStream stream = resolveStream(streamName, region);
+            KinesisStream settings = copyStreamForReshard(stream);
+            settings.setShards(List.of());
+            return new StreamSettings(settings, openShards(stream));
+        }
+    }
+
+    /**
+     * Gives a stream the settings, the tags and the number of open shards it had {@code before} an update. The
+     * records stay in the shards they are in, and what a shorter retention period has deleted is not brought back.
+     */
+    public void restoreStreamSettings(StreamSettings before, String region) {
+        KinesisStream settings = before.stream();
+        String key = regionKey(region, settings.getStreamName());
+        synchronized (lockFor(key)) {
+            KinesisStream stream = resolveStream(settings.getStreamName(), region);
+            // While the stream has the mode of the update: only a provisioned one can be resharded.
+            if (DEFAULT_STREAM_MODE.equals(stream.getStreamMode()) && openShards(stream) != before.openShards()) {
+                updateShardCount(settings.getStreamName(), before.openShards(), UNIFORM_SCALING, region);
+            }
+            stream.setStreamMode(settings.getStreamMode());
+            stream.setRetentionPeriodHours(settings.getRetentionPeriodHours());
+            stream.setTags(settings.getTags());
+            stream.setEncryptionType(settings.getEncryptionType());
+            stream.setKeyId(settings.getKeyId());
+            stream.setEnhancedMonitoringMetrics(settings.getEnhancedMonitoringMetrics());
+            stream.setMaxRecordSizeInKiB(settings.getMaxRecordSizeInKiB());
+            stream.setRecordDistributionStrategy(settings.getRecordDistributionStrategy());
+            stream.setWarmThroughputMiBps(settings.getWarmThroughputMiBps());
+            store.put(key, stream);
+        }
+    }
+
+    private static int openShards(KinesisStream stream) {
+        return (int) stream.getShards().stream().filter(shard -> !shard.isClosed()).count();
+    }
+
     private KinesisStream copyStreamForReshard(KinesisStream source) {
         KinesisStream copy = new KinesisStream();
         copy.setStreamName(source.getStreamName());
@@ -1036,6 +1211,9 @@ public class KinesisService implements ResourceProvider {
         copy.setAccountId(source.getAccountId());
         copy.setStreamStatus(source.getStreamStatus(clock.instant()));
         copy.setStatusTransitionDeadline(source.getStatusTransitionDeadline());
+        copy.setResourcePolicyGeneration(source.getResourcePolicyGeneration());
+        copy.setResourcePolicies(source.getResourcePolicies());
+        copy.setResourcePolicy(source.getResourcePolicy());
         copy.setRetentionPeriodHours(source.getRetentionPeriodHours());
         copy.setStreamCreationTimestamp(source.getStreamCreationTimestamp());
         copy.setTags(source.getTags() == null ? new HashMap<>() : new HashMap<>(source.getTags()));
@@ -1045,6 +1223,8 @@ public class KinesisService implements ResourceProvider {
         copy.setEnhancedMonitoringMetrics(source.getEnhancedMonitoringMetrics() == null
                 ? new HashSet<>() : new HashSet<>(source.getEnhancedMonitoringMetrics()));
         copy.setMaxRecordSizeInKiB(source.getMaxRecordSizeInKiB());
+        copy.setRecordDistributionStrategy(source.getRecordDistributionStrategy());
+        copy.setWarmThroughputMiBps(source.getWarmThroughputMiBps());
         copy.setShardCountUpdateTimestamps(source.getShardCountUpdateTimestamps() == null
                 ? new ArrayList<>() : new ArrayList<>(source.getShardCountUpdateTimestamps()));
         // Keep the original shard instances so status-window and normalization callbacks remain
@@ -1141,14 +1321,23 @@ public class KinesisService implements ResourceProvider {
     private void applyUniformScaling(KinesisStream stream, int currentOpenShardCount, int targetShardCount) {
         if (targetShardCount > currentOpenShardCount) {
             int splitsNeeded = targetShardCount - currentOpenShardCount;
-            List<KinesisShard> splitCandidates = stream.getShards().stream()
-                    .filter(s -> !s.isClosed())
-                    .sorted(Comparator.comparing(KinesisService::hashRangeWidth).reversed()
-                            .thenComparing(KinesisShard::getShardId))
-                    .limit(splitsNeeded)
-                    .toList();
-            for (KinesisShard parent : splitCandidates) {
-                splitShardOnStream(stream, parent.getShardId(), midpointHashKey(parent.getHashKeyRange()));
+            // A shard whose hash-key range is a single value cannot be split, and one pass over the open shards
+            // may not be enough (after an edge split, say), so the widest splittable shards are re-selected,
+            // children included, until the target is reached.
+            while (splitsNeeded > 0) {
+                List<KinesisShard> splitCandidates = stream.getShards().stream()
+                        .filter(s -> !s.isClosed() && hashRangeWidth(s).compareTo(BigInteger.ONE) > 0)
+                        .sorted(Comparator.comparing(KinesisService::hashRangeWidth).reversed()
+                                .thenComparing(KinesisShard::getShardId))
+                        .limit(splitsNeeded)
+                        .toList();
+                if (splitCandidates.isEmpty()) {
+                    throw new IllegalStateException("No splittable hash-key range remains");
+                }
+                for (KinesisShard parent : splitCandidates) {
+                    splitShardOnStream(stream, parent.getShardId(), midpointHashKey(parent.getHashKeyRange()));
+                    splitsNeeded--;
+                }
             }
         } else if (targetShardCount < currentOpenShardCount) {
             int mergesNeeded = currentOpenShardCount - targetShardCount;
@@ -1276,6 +1465,35 @@ public class KinesisService implements ResourceProvider {
         }
     }
 
+    /** Takes effect at once, with no UPDATING status: records already in the stream stay in their shards. */
+    public void updateStreamRecordDistributionStrategy(String streamName, RecordDistributionStrategy strategy,
+                                                       String region) {
+        String key = regionKey(region, streamName);
+        synchronized (lockFor(key)) {
+            KinesisStream stream = resolveStream(streamName, region);
+            new OnDemandSettings(strategy, null).requireValidFor(stream.getStreamMode());
+            requireActive(stream);
+            stream.setRecordDistributionStrategy(strategy);
+            store.put(key, stream);
+            LOG.infov("Updated record distribution strategy for {0} to {1}", streamName, strategy);
+        }
+    }
+
+    /** Keeps the target as the stream's current warm throughput: Floci has no capacity to scale. */
+    public KinesisStream updateStreamWarmThroughput(String streamName, int warmThroughputMiBps, String region) {
+        String key = regionKey(region, streamName);
+        synchronized (lockFor(key)) {
+            KinesisStream stream = resolveStream(streamName, region);
+            new OnDemandSettings(null, warmThroughputMiBps).requireValidFor(stream.getStreamMode());
+            requireActive(stream);
+            beginStatusUpdate(stream);
+            stream.setWarmThroughputMiBps(warmThroughputMiBps);
+            store.put(key, stream);
+            LOG.infov("Updated warm throughput for {0} to {1} MiBps", streamName, warmThroughputMiBps);
+            return stream;
+        }
+    }
+
     void validateExplicitHashKey(String explicitHashKey) {
         if (explicitHashKey != null) {
             parseExplicitHashKey(explicitHashKey);
@@ -1351,7 +1569,9 @@ public class KinesisService implements ResourceProvider {
      */
     private void validatePut(KinesisStream stream, byte[] data, String partitionKey, String explicitHashKey) {
         requireWritableStream(stream);
-        validateExplicitHashKey(explicitHashKey);
+        if (!stream.ignoresPartitionKeys()) {
+            validateExplicitHashKey(explicitHashKey);
+        }
         validateRecordSize(stream, data, partitionKey);
     }
 
@@ -1444,6 +1664,18 @@ public class KinesisService implements ResourceProvider {
         }
     }
 
+    /** The timestamp an iterator carries in its sixth part; null when it has none. */
+    private static Long parseIteratorTimestamp(String[] parts) {
+        if (parts.length < 6 || parts[5].isEmpty()) {
+            return null;
+        }
+        try {
+            return Long.parseLong(parts[5]);
+        } catch (NumberFormatException e) {
+            throw new AwsException("InvalidArgumentException", "Invalid timestamp in shard iterator", 400);
+        }
+    }
+
     public Map<String, Object> getRecords(String shardIterator, Integer limit, String region) {
         String[] parts = decodeShardIterator(shardIterator);
 
@@ -1452,14 +1684,7 @@ public class KinesisService implements ResourceProvider {
         String type = parts[2];
         String startSeq = parts[3];
         int lastIndex = parseIteratorIndex(parts[4]);
-        Long timestampMillis = null;
-        if (parts.length >= 6 && !parts[5].isEmpty()) {
-            try {
-                timestampMillis = Long.parseLong(parts[5]);
-            } catch (NumberFormatException e) {
-                throw new AwsException("InvalidArgumentException", "Invalid timestamp in shard iterator", 400);
-            }
-        }
+        Long timestampMillis = parseIteratorTimestamp(parts);
 
         ShardReadSnapshot read = snapshotShard(null, streamName, shardId, region);
         KinesisShard.RecordsSnapshot snapshot = read.records();
@@ -1740,14 +1965,7 @@ public class KinesisService implements ResourceProvider {
         String type = parts[2];
         String startSeq = parts[3];
         int lastIndex = parseIteratorIndex(parts[4]);
-        Long timestampMillis = null;
-        if (parts.length >= 6 && !parts[5].isEmpty()) {
-            try {
-                timestampMillis = Long.parseLong(parts[5]);
-            } catch (NumberFormatException e) {
-                throw new AwsException("InvalidArgumentException", "Invalid timestamp in shard iterator", 400);
-            }
-        }
+        Long timestampMillis = parseIteratorTimestamp(parts);
 
         ShardReadSnapshot read = snapshotShard(accountId, streamName, shardId, region);
         KinesisShard.RecordsSnapshot snapshot = read.records();
@@ -1795,6 +2013,11 @@ public class KinesisService implements ResourceProvider {
                     .sorted(Comparator.comparing(OpenShardRange::start))
                     .toList();
             openShardRangeIndexes.put(stream, ranges);
+        }
+        if (stream.ignoresPartitionKeys()) {
+            List<KinesisShard> open = ranges.stream().map(OpenShardRange::shard)
+                    .filter(shard -> !shard.isClosed()).toList();
+            return open.get(stream.takeAutoShard(open.size()));
         }
         BigInteger hashKey = explicitHashKey != null ? parseExplicitHashKey(explicitHashKey)
                 : new BigInteger(1, Digests.md5(partitionKey.getBytes(StandardCharsets.UTF_8)));
@@ -1956,7 +2179,7 @@ public class KinesisService implements ResourceProvider {
                     arn, "kinesis:stream", "kinesis",
                     parsed.region(), parsed.accountId(),
                     stream.getStreamCreationTimestamp() != null
-                            ? stream.getStreamCreationTimestamp() : Instant.now(),
+                            ? stream.getStreamCreationTimestamp() : clock.instant(),
                     stream.getTags() != null ? stream.getTags() : Map.of()));
         }
         return resources;

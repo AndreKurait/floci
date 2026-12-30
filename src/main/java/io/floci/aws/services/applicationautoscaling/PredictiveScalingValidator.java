@@ -200,7 +200,7 @@ public final class PredictiveScalingValidator {
             throw invalid("A predictive scaling policy must have exactly one metric specification.");
         }
         MetricSpecification spec = config.metricSpecifications().getFirst();
-        if (!(spec.targetValue() > 0)) {
+        if (!(spec.targetValue() > 0) || spec.targetValue().isInfinite()) {
             throw invalid("TargetValue must be greater than 0.");
         }
         checkMetrics(spec);
