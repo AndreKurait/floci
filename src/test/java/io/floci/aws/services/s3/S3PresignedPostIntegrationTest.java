@@ -23,8 +23,11 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
+import static io.floci.aws.testing.AccessKeyUploads.SIGNING_FIELD_CONDITIONS;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
@@ -747,7 +750,8 @@ class S3PresignedPostIntegrationTest {
         String key = "uploads/with-metadata.txt";
         String fileContent = "metadata test";
 
-        String policy = buildPolicy(BUCKET, key, "text/plain", 0, 10485760);
+        String policy = buildPolicy(BUCKET, key, "text/plain", 0, 10485760).replace("{\"bucket\"",
+                "[\"starts-with\", \"$x-amz-meta-source\", \"\"], {\"x-amz-meta-owner\": \"test-user\"}, {\"bucket\"");
         String policyBase64 = Base64.getEncoder().encodeToString(policy.getBytes(StandardCharsets.UTF_8));
 
         given()
@@ -773,6 +777,215 @@ class S3PresignedPostIntegrationTest {
             .statusCode(200)
             .header("x-amz-meta-source", equalTo("camera"))
             .header("x-amz-meta-owner", equalTo("test-user"));
+    }
+
+    /**
+     * "Each form field that you specify in a form (except x-amz-signature, file, policy, and field names that have an
+     * x-ignore- prefix) must appear in the list of conditions."
+     */
+    @ParameterizedTest
+    @Order(82)
+    @CsvSource(delimiter = '|', value = {
+        "tagging|<Tagging><TagSet><Tag><Key>k</Key><Value>v</Value></Tag></TagSet></Tagging>",
+        "x-amz-meta-Source|camera",
+        "x-amz-storage-class|GLACIER",
+        "success_action_redirect|http://localhost:8000/done",
+        "submit|Upload"
+    })
+    void aFormFieldThePolicyDoesNotNameIsRefused(String field, String value) {
+        String key = "uploads/field-not-named.txt";
+
+        postTextWithPolicy(key, buildPolicy(BUCKET, key, "text/plain", 0, 100), "not stored", field, value)
+            .statusCode(403)
+            .contentType("application/xml")
+            .body(hasXPath("/Error/Code", equalTo("AccessDenied")))
+            .body(hasXPath("/Error/Message", equalTo("Invalid according to Policy: Extra input fields: "
+                    + field.toLowerCase(Locale.ROOT))));
+
+        given().head("/" + BUCKET + "/" + key).then().statusCode(404);
+    }
+
+    @Test
+    @Order(83)
+    void aFormFieldThePolicyNeedNotNameIsAccepted() {
+        String key = "uploads/fields-not-asked-for.txt";
+        String policy = Base64.getEncoder().encodeToString("""
+                {"expiration": "%s", "conditions": [{"bucket": "%s"}, {"key": "%s"}]}
+                """.formatted(Instant.now().plusSeconds(3600), BUCKET, key).getBytes(StandardCharsets.UTF_8));
+
+        given()
+            .multiPart("key", key)
+            .multiPart("AWSAccessKeyId", "AKIAIOSFODNN7EXAMPLE")
+            .multiPart("policy", policy)
+            .multiPart("signature", "a-version-2-signature")
+            .multiPart("x-ignore-form-id", "42")
+            .multiPart("file", "fields.txt", "stored".getBytes(StandardCharsets.UTF_8), "text/plain")
+            .multiPart("submit", "The elements after the file are ignored")
+        .when()
+            .post("/" + BUCKET)
+        .then()
+            .statusCode(204);
+
+        given().delete("/" + BUCKET + "/" + key).then().statusCode(204);
+    }
+
+    /**
+     * "Content-Types values for a starts-with condition that include commas are interpreted as lists. Each value in the
+     * list must meet the condition for the whole condition to pass."
+     */
+    @Test
+    @Order(84)
+    void everyContentTypeOfAListMustMeetAStartsWithCondition() {
+        String key = "uploads/content-type-list.txt";
+        String policy = buildStartsWithPolicy(BUCKET, "uploads/", "text/", 0, 100);
+
+        postTextWithPolicy(key, policy, "stored", "content-type", "text/plain,text/csv").statusCode(204);
+        given().delete("/" + BUCKET + "/" + key).then().statusCode(204);
+
+        postTextWithPolicy(key, policy, "not stored", "content-type", "text/plain,image/png")
+            .statusCode(403)
+            .body(hasXPath("/Error/Message", equalTo("Invalid according to Policy: Policy Condition failed: "
+                    + "[\"starts-with\", \"$Content-Type\", \"text/\"]")));
+        given().head("/" + BUCKET + "/" + key).then().statusCode(404);
+    }
+
+    /**
+     * "The variable ${filename} is automatically replaced with the name of the file provided by the user and is
+     * recognized by all form fields", and "only the text following the last slash (/) or backslash (\\) is used".
+     */
+    @ParameterizedTest
+    @Order(85)
+    @CsvSource(delimiter = '|', value = {
+        "first.txt|first.txt",
+        "holiday/second.txt|second.txt",
+        "C:\\Program Files\\directory1\\file.txt|file.txt"
+    })
+    void aFormFieldTakesTheNameOfTheFile(String provided, String fileName) {
+        String policy = buildStartsWithPolicy(BUCKET, "uploads/", "text/", 0, 100).replace("{\"bucket\"",
+                "{\"x-amz-meta-name\": \"was " + fileName + "\"}, {\"bucket\"");
+        String boundary = "floci-filename-boundary";
+        Map<String, String> fields = new LinkedHashMap<>();
+        fields.put("key", "uploads/named/${filename}");
+        fields.put("Content-Type", "text/plain");
+        fields.put("x-amz-meta-name", "was ${filename}");
+        fields.put("policy", Base64.getEncoder().encodeToString(policy.getBytes(StandardCharsets.UTF_8)));
+        fields.put("x-amz-algorithm", "AWS4-HMAC-SHA256");
+        fields.put("x-amz-credential", "AKIAIOSFODNN7EXAMPLE/20260330/us-east-1/s3/aws4_request");
+        fields.put("x-amz-date", AMZ_DATE_FORMAT.format(Instant.now()));
+        StringBuilder body = new StringBuilder();
+        fields.forEach((name, value) -> body.append("--").append(boundary)
+                .append("\r\nContent-Disposition: form-data; name=\"").append(name).append("\"\r\n\r\n")
+                .append(value).append("\r\n"));
+        body.append("--").append(boundary)
+                .append("\r\nContent-Disposition: form-data; name=\"file\"; filename=\"").append(provided)
+                .append("\"\r\nContent-Type: text/plain\r\n\r\ncontent of ").append(fileName)
+                .append("\r\n--").append(boundary).append("--\r\n");
+
+        given()
+            .contentType("multipart/form-data; boundary=" + boundary)
+            .body(body.toString().getBytes(StandardCharsets.UTF_8))
+        .when()
+            .post("/" + BUCKET)
+        .then()
+            .statusCode(204);
+
+        given().get("/" + BUCKET + "/uploads/named/" + fileName)
+        .then()
+            .statusCode(200)
+            .header("x-amz-meta-name", equalTo("was " + fileName))
+            .body(equalTo("content of " + fileName));
+        given().delete("/" + BUCKET + "/uploads/named/" + fileName).then().statusCode(204);
+    }
+
+    /** A field sent under two spellings has one value, for the policy's conditions and for the upload alike. */
+    @Test
+    @Order(86)
+    void aKeySentUnderTwoSpellingsIsTheOneThePolicyIsCheckedAgainst() {
+        String inside = "uploads/spelled-twice.txt";
+        String outside = "other/spelled-twice.txt";
+        String policy = buildStartsWithPolicy(BUCKET, "uploads/", "text/", 0, 100);
+
+        postTextWithPolicy(outside, policy, "stored under the key checked", "Key", inside).statusCode(204);
+        given().head("/" + BUCKET + "/" + outside).then().statusCode(404);
+        given().delete("/" + BUCKET + "/" + inside).then().statusCode(204);
+
+        postTextWithPolicy(inside, policy, "not stored", "Key", outside)
+            .statusCode(403)
+            .body(hasXPath("/Error/Message", equalTo("Invalid according to Policy: Policy Condition failed: "
+                    + "[\"starts-with\", \"$key\", \"uploads/\"]")));
+        given().head("/" + BUCKET + "/" + inside).then().statusCode(404);
+        given().head("/" + BUCKET + "/" + outside).then().statusCode(404);
+    }
+
+    /** The policy the guide gives as its example, its date alone moved on, in Base64 broken into lines. */
+    @Test
+    @Order(89)
+    void theGuidesExamplePolicyIsRead() {
+        String policy = Base64.getMimeEncoder().encodeToString("""
+                { "expiration": "2099-12-01T12:00:00.000Z",
+                  "conditions": [
+                    {"acl": "public-read" },
+                    {"bucket": "johnsmith" },
+                    ["starts-with", "$key", "user/eric/"],
+                  ]
+                }
+                """.getBytes(StandardCharsets.UTF_8));
+        given().put("/johnsmith").then().statusCode(200);
+
+        for (String key : List.of("user/eric/photo.txt", "user/another/photo.txt")) {
+            given()
+                .multiPart("key", key)
+                .multiPart("acl", "public-read")
+                .multiPart("policy", policy)
+                .multiPart("file", "photo.txt", "photo".getBytes(StandardCharsets.UTF_8), "text/plain")
+            .when()
+                .post("/johnsmith")
+            .then()
+                .statusCode(key.startsWith("user/eric/") ? 204 : 403);
+        }
+
+        given().head("/johnsmith/user/another/photo.txt").then().statusCode(404);
+        given().delete("/johnsmith/user/eric/photo.txt").then().statusCode(204);
+        given().delete("/johnsmith").then().statusCode(204);
+    }
+
+    /** The guide's table of escapes in a policy gives "\$" for a dollar symbol. */
+    @Test
+    @Order(88)
+    void aConditionMayEscapeTheDollarSymbolOfItsField() {
+        String policy = buildStartsWithPolicy(BUCKET, "uploads/", "text/", 0, 100).replace("$key", "\\$key");
+
+        postTextWithPolicy("uploads/escaped.txt", policy, "stored").statusCode(204);
+        given().delete("/" + BUCKET + "/uploads/escaped.txt").then().statusCode(204);
+
+        postTextWithPolicy("other/escaped.txt", policy, "not stored")
+            .statusCode(403)
+            .body(hasXPath("/Error/Message", equalTo("Invalid according to Policy: Policy Condition failed: "
+                    + "[\"starts-with\", \"$key\", \"uploads/\"]")));
+    }
+
+    @ParameterizedTest
+    @Order(87)
+    @CsvSource(delimiter = '|', value = {
+        "{\"expiration\": \"2020-01-01T00:00:00Z\", \"conditions\": [<COVERED>]}|Policy expired.",
+        "{\"conditions\": [<COVERED>]}|Policy is missing required field expiration.",
+        "{\"expiration\": \"2099-01-01T00:00:00Z\", \"conditions\": [|unable to parse policy document.",
+        "{\"expiration\": \"2099-01-01T00:00:00Z\"}|Extra input fields: key, content-type, x-amz-algorithm, x-amz-credential, x-amz-date",
+        "{\"expiration\": \"2099-01-01T00:00:00Z\", \"conditions\": [<COVERED>, [\"ends-with\", \"$key\", \".txt\"]]}|Policy Condition failed: [\"ends-with\", \"$key\", \".txt\"]",
+        "{\"expiration\": \"2099-01-01T00:00:00Z\", \"conditions\": [<COVERED>, [\"eq\", \"$key\"]]}|Policy Condition failed: [\"eq\", \"$key\"]",
+        "{\"expiration\": \"2099-01-01T00:00:00Z\", \"conditions\": [<COVERED>, \"$key\"]}|Policy Condition failed: \"$key\""
+    })
+    void aPolicyThatDoesNotHoldOrCannotBeReadRefusesTheForm(String policy, String reason) {
+        String key = "uploads/policy-does-not-hold.txt";
+        String covered = "{\"bucket\": \"" + BUCKET + "\"}, {\"key\": \"" + key + "\"}, "
+                + "{\"Content-Type\": \"text/plain\"}, " + SIGNING_FIELD_CONDITIONS;
+
+        postTextWithPolicy(key, policy.replace("<COVERED>", covered), "not stored")
+            .statusCode(403)
+            .body(hasXPath("/Error/Code", equalTo("AccessDenied")))
+            .body(hasXPath("/Error/Message", equalTo("Invalid according to Policy: " + reason)));
+
+        given().head("/" + BUCKET + "/" + key).then().statusCode(404);
     }
 
     @ParameterizedTest
@@ -1151,17 +1364,22 @@ class S3PresignedPostIntegrationTest {
             .statusCode(204);
     }
 
-    private ValidatableResponse postTextWithPolicy(String key, String policy, String fileContent) {
+    /** Posts a text file under {@code key}, with {@code extraFields}, names and values in turn, before the file. */
+    private ValidatableResponse postTextWithPolicy(String key, String policy, String fileContent,
+                                                   String... extraFields) {
         String fileName = key.substring(key.lastIndexOf('/') + 1);
-        return given()
+        RequestSpecification form = given()
             .multiPart("key", key)
             .multiPart("Content-Type", "text/plain")
             .multiPart("policy", Base64.getEncoder().encodeToString(policy.getBytes(StandardCharsets.UTF_8)))
             .multiPart("x-amz-algorithm", "AWS4-HMAC-SHA256")
             .multiPart("x-amz-credential", "AKIAIOSFODNN7EXAMPLE/20260330/us-east-1/s3/aws4_request")
             .multiPart("x-amz-date", AMZ_DATE_FORMAT.format(Instant.now()))
-            .multiPart("x-amz-signature", "dummysignature")
-            .multiPart("file", fileName, fileContent.getBytes(StandardCharsets.UTF_8), "text/plain")
+            .multiPart("x-amz-signature", "dummysignature");
+        for (int i = 0; i < extraFields.length; i += 2) {
+            form.multiPart(extraFields[i], extraFields[i + 1]);
+        }
+        return form.multiPart("file", fileName, fileContent.getBytes(StandardCharsets.UTF_8), "text/plain")
         .when()
             .post("/" + BUCKET)
         .then();
@@ -1182,10 +1400,11 @@ class S3PresignedPostIntegrationTest {
                     {"bucket": "%s"},
                     {"key": "%s"},
                     {"Content-Type": "%s"},
-                    ["content-length-range", %s]
+                    ["content-length-range", %s],
+                    %s
                   ]
                 }
-                """.formatted(expiration, bucket, key, contentType, contentLengthRange);
+                """.formatted(expiration, bucket, key, contentType, contentLengthRange, SIGNING_FIELD_CONDITIONS);
     }
 
     private String buildStartsWithPolicy(String bucket, String keyPrefix, String contentTypePrefix,
@@ -1200,10 +1419,12 @@ class S3PresignedPostIntegrationTest {
                     {"bucket": "%s"},
                     ["starts-with", "$key", "%s"],
                     ["starts-with", "$Content-Type", "%s"],
-                    ["content-length-range", %d, %d]
+                    ["content-length-range", %d, %d],
+                    %s
                   ]
                 }
-                """.formatted(expiration, bucket, keyPrefix, contentTypePrefix, minSize, maxSize);
+                """.formatted(expiration, bucket, keyPrefix, contentTypePrefix, minSize, maxSize,
+                        SIGNING_FIELD_CONDITIONS);
     }
 
     @Test
@@ -1436,6 +1657,7 @@ class S3PresignedPostIntegrationTest {
                 .multiPart("Content-Type", contentType)
                 .multiPart("policy", policyBase64)
                 .multiPart("x-amz-algorithm", "AWS4-HMAC-SHA256")
+                .multiPart("x-amz-credential", "AKIAIOSFODNN7EXAMPLE/20260330/us-east-1/s3/aws4_request")
                 .multiPart("x-amz-date", AMZ_DATE_FORMAT.format(Instant.now()))
                 .multiPart("file", "versioned.txt",
                         "Hello from a versioned presigned POST!".getBytes(StandardCharsets.UTF_8), contentType)

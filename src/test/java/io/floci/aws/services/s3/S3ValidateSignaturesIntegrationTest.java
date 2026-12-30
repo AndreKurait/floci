@@ -32,6 +32,7 @@ import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import static io.floci.aws.testing.AccessKeyUploads.SIGNING_FIELD_CONDITIONS;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -476,12 +477,13 @@ class S3ValidateSignaturesIntegrationTest {
 
     private static String postPolicy(String key) {
         return encodePolicy("""
-                [{"bucket": "%s"}, {"key": "%s"}]""".formatted(BUCKET, key));
+                [{"bucket": "%s"}, {"key": "%s"}, %s]""".formatted(BUCKET, key, SIGNING_FIELD_CONDITIONS));
     }
 
     private static String postPolicy(String key, String sessionToken) {
         return encodePolicy("""
-                [{"bucket": "%s"}, {"key": "%s"}, {"x-amz-security-token": "%s"}]""".formatted(BUCKET, key, sessionToken));
+                [{"bucket": "%s"}, {"key": "%s"}, {"x-amz-security-token": "%s"}, %s]""".formatted(BUCKET, key, sessionToken,
+                SIGNING_FIELD_CONDITIONS));
     }
 
     private static String encodePolicy(String conditions) {
