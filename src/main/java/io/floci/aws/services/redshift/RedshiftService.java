@@ -4610,17 +4610,21 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         TagCommits.commit(() -> handle.save().accept(updated), handle.tags(), handle.restore());
     }
 
-    public List<TaggedResource> describeTags(String resourceName, String resourceType, List<String> tagKeysFilter) {
+    public List<TaggedResource> describeTags(String resourceName, String resourceType,
+                                             List<String> tagKeys, List<String> tagValues) {
+        BiPredicate<String, String> tagFilter = (key, value) ->
+                (tagKeys == null || tagKeys.isEmpty() || tagKeys.contains(key))
+                        && (tagValues == null || tagValues.isEmpty() || tagValues.contains(value));
         List<TaggedResource> result = new ArrayList<>();
         if (resourceName != null && !resourceName.isBlank()) {
             TagHandle handle = resolveTagHandle(resourceName);
             String type = arnResourceType(resourceName);
-            addTaggedResources(result, resourceName, type, handle.tags(), tagKeysFilter);
+            addTaggedResources(result, resourceName, type, handle.tags(), tagFilter);
             return result;
         }
         if (resourceType == null || RedshiftResourceType.CLUSTER.stem().equalsIgnoreCase(resourceType)) {
             for (Cluster c : regionalClusters()) {
-                addTaggedResources(result, clusterArn(c.getClusterIdentifier()), RedshiftResourceType.CLUSTER.stem(), c.getTags(), tagKeysFilter);
+                addTaggedResources(result, clusterArn(c.getClusterIdentifier()), RedshiftResourceType.CLUSTER.stem(), c.getTags(), tagFilter);
             }
         }
         if (resourceType == null || RedshiftResourceType.SNAPSHOT.stem().equalsIgnoreCase(resourceType)) {
@@ -4630,41 +4634,41 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
                     continue;
                 }
                 addTaggedResources(result, snapshotArn(s.getClusterIdentifier(), s.getSnapshotIdentifier()),
-                        RedshiftResourceType.SNAPSHOT.stem(), s.getTags(), tagKeysFilter);
+                        RedshiftResourceType.SNAPSHOT.stem(), s.getTags(), tagFilter);
             }
             for (Snapshot s : copiesInRegion(regionResolver.getRegion())) {
-                addTaggedResources(result, s.getSnapshotArn(), RedshiftResourceType.SNAPSHOT.stem(), s.getTags(), tagKeysFilter);
+                addTaggedResources(result, s.getSnapshotArn(), RedshiftResourceType.SNAPSHOT.stem(), s.getTags(), tagFilter);
             }
         }
         if (resourceType == null || RedshiftResourceType.PARAMETER_GROUP.stem().equalsIgnoreCase(resourceType)) {
             for (ClusterParameterGroup g : parameterGroups.scan(inRequestRegion())) {
                 addTaggedResources(result, parameterGroupArn(g.getParameterGroupName()),
-                        RedshiftResourceType.PARAMETER_GROUP.stem(), g.getTags(), tagKeysFilter);
+                        RedshiftResourceType.PARAMETER_GROUP.stem(), g.getTags(), tagFilter);
             }
         }
         if (resourceType == null || RedshiftResourceType.SUBNET_GROUP.stem().equalsIgnoreCase(resourceType)) {
             for (ClusterSubnetGroup g : subnetGroups.scan(inRequestRegion())) {
                 addTaggedResources(result, subnetGroupArn(g.getClusterSubnetGroupName()),
-                        RedshiftResourceType.SUBNET_GROUP.stem(), g.getTags(), tagKeysFilter);
+                        RedshiftResourceType.SUBNET_GROUP.stem(), g.getTags(), tagFilter);
             }
         }
         if (resourceType == null || RedshiftResourceType.SNAPSHOT_COPY_GRANT.stem().equalsIgnoreCase(resourceType)) {
             for (SnapshotCopyGrant g : snapshotCopyGrants.scan(inRequestRegion())) {
                 addTaggedResources(result, snapshotCopyGrantArn(g.getSnapshotCopyGrantName()),
-                        RedshiftResourceType.SNAPSHOT_COPY_GRANT.stem(), g.getTags(), tagKeysFilter);
+                        RedshiftResourceType.SNAPSHOT_COPY_GRANT.stem(), g.getTags(), tagFilter);
             }
         }
         if (resourceType == null || RedshiftResourceType.SNAPSHOT_SCHEDULE.stem().equalsIgnoreCase(resourceType)) {
             for (SnapshotSchedule s : snapshotSchedules.scan(inRequestRegion())) {
                 addTaggedResources(result, snapshotScheduleArn(s.getScheduleIdentifier()),
-                        RedshiftResourceType.SNAPSHOT_SCHEDULE.stem(), s.getTags(), tagKeysFilter);
+                        RedshiftResourceType.SNAPSHOT_SCHEDULE.stem(), s.getTags(), tagFilter);
             }
         }
         if (resourceType == null || RedshiftResourceType.INTEGRATION.stem().equalsIgnoreCase(resourceType)) {
             for (Integration integration : integrations.scan(k -> true)) {
                 if (isInRequestRegion(integration)) {
                     addTaggedResources(result, integration.getIntegrationArn(), RedshiftResourceType.INTEGRATION.stem(),
-                            integration.getTags(), tagKeysFilter);
+                            integration.getTags(), tagFilter);
                 }
             }
         }
@@ -4672,23 +4676,23 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             for (EventSubscription subscription : events.describeSubscriptions(null, null, null, null, null).items()) {
                 addTaggedResources(result, regionResolver.buildArn("redshift", regionResolver.getRegion(),
                                 RedshiftResourceType.EVENT_SUBSCRIPTION.resource(subscription.getCustSubscriptionId())),
-                        RedshiftResourceType.EVENT_SUBSCRIPTION.stem(), subscription.getTags(), tagKeysFilter);
+                        RedshiftResourceType.EVENT_SUBSCRIPTION.stem(), subscription.getTags(), tagFilter);
             }
         }
         for (Map.Entry<String, TagStore> store : tagStores.entrySet()) {
             if (resourceType == null || store.getKey().equalsIgnoreCase(resourceType)) {
                 store.getValue().tagsById().forEach((id, tags) -> addTaggedResources(result,
                         regionResolver.buildArn("redshift", regionResolver.getRegion(), store.getKey() + ":" + id),
-                        store.getKey(), tags, tagKeysFilter));
+                        store.getKey(), tags, tagFilter));
             }
         }
         return result;
     }
 
     private void addTaggedResources(List<TaggedResource> out, String arn, String type,
-                                     Map<String, String> tags, List<String> tagKeysFilter) {
+                                     Map<String, String> tags, BiPredicate<String, String> tagFilter) {
         for (Map.Entry<String, String> e : tags.entrySet()) {
-            if (tagKeysFilter != null && !tagKeysFilter.isEmpty() && !tagKeysFilter.contains(e.getKey())) {
+            if (!tagFilter.test(e.getKey(), e.getValue())) {
                 continue;
             }
             out.add(new TaggedResource(arn, type, e.getKey(), e.getValue()));
