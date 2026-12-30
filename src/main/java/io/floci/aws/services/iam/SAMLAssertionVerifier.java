@@ -30,7 +30,7 @@ import java.util.stream.Stream;
 
 /** Verifies the specific SAML assertion contract consumed by STS. */
 final class SAMLAssertionVerifier {
-    private static final String SAML = "urn:oasis:names:tc:SAML:2.0:assertion";
+    static final String SAML = SamlSignatures.ASSERTION;
     private static final String DS = "http://www.w3.org/2000/09/xmldsig#";
     private static final String AUDIENCE = "urn:amazon:webservices";
     private static final Pattern TEMPLATE_PLACEHOLDER = Pattern.compile("\\{(region|id)}");
@@ -72,9 +72,9 @@ final class SAMLAssertionVerifier {
      * accepted for, the endpoint a trust policy tests as {@code saml:aud}. {@code attributes} holds
      * every attribute of the assertion's statement, by its name, with the values it carries in order,
      * for an attribute a caller names itself: the source identity the generated table says an
-     * assertion carries.
+     * assertion carries. {@code keys} is the assertion as the {@code saml:} keys of the trust policy.
      */
-    record Verified(String issuer, String subject, String subjectType, String nameQualifier,
+    record Verified(String issuer, String subject, SamlClaimKeys keys,
                     Instant expiration, List<RolePair> roles, String roleSessionName,
                     Map<String, String> principalTags, List<String> transitiveTagKeys, String recipient,
                     Map<String, List<String>> attributes) {}
@@ -165,7 +165,7 @@ final class SAMLAssertionVerifier {
                 throw invalid("subject");
             }
             Element nameId = child(subject, SAML, "NameID");
-            String subjectType = nameId == null ? null : nameId.getAttribute("Format");
+            String format = nameId == null ? null : nameId.getAttribute("Format");
             List<Element> confirmations = subject == null ? List.of() : children(subject, SAML, "SubjectConfirmation");
             if (confirmations.isEmpty()) {
                 throw invalid("subject confirmation missing");
@@ -218,9 +218,9 @@ final class SAMLAssertionVerifier {
                 throw invalid("role pair missing");
             }
             String roleSessionName = roleSessionName(attributes);
-            String nameQualifier = Base64.getEncoder().encodeToString(
-                    Digests.sha1((issuer + provider.getArn()).getBytes(StandardCharsets.UTF_8)));
-            return new Verified(issuer, name, subjectType, nameQualifier, notOnOrAfter, roles,
+            SamlClaimKeys keys = SamlClaimKeys.of(issuer, name, format, acceptedRecipient, provider.getArn(),
+                    attributes);
+            return new Verified(issuer, name, keys, notOnOrAfter, roles,
                     roleSessionName, principalTags(attributes), transitiveTagKeys(attributes), acceptedRecipient,
                     attributeValues(attributes));
         } catch (InvalidAssertionException e) {
@@ -343,7 +343,7 @@ final class SAMLAssertionVerifier {
         return elements.isEmpty() ? null : elements.get(0);
     }
 
-    private static List<Element> children(Node parent, String namespace, String local) {
+    static List<Element> children(Node parent, String namespace, String local) {
         List<Element> elements = new ArrayList<>();
         for (Node node = parent.getFirstChild(); node != null; node = node.getNextSibling()) {
             if (node instanceof Element element && namespace.equals(element.getNamespaceURI())

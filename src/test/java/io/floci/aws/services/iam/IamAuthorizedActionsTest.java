@@ -1109,6 +1109,48 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of("azp", "aud"), claims.audience());
     }
 
+    /**
+     * The file reads a SAML assertion as the IAM User Guide's keys of a role's trust policy, each attribute as the key
+     * its table maps the attribute's name to, and lists the one key it names no attribute for.
+     */
+    @Test
+    void theFileGivesTheKeysOfASamlAssertion() {
+        IamAuthorizedActions.SamlClaims claims = IamAuthorizedActions.samlClaims();
+        assertEquals(List.of("aud", "doc", "iss", "namequalifier", "sub", "sub_type"), claims.claims());
+        assertEquals(List.of("primaryGroupSID"), claims.unmapped());
+        assertEquals(List.of("edupersonorgdn", "edupersonprimaryaffiliation", "edupersonprimaryorgunitdn",
+                "edupersonprincipalname"), claims.single());
+        assertEquals(List.of("namequalifier", "sub", "sub_type"), claims.session());
+        assertEquals("urn:oasis:names:tc:SAML:2.0:nameid-format", claims.subjectTypePrefix());
+        assertEquals("edupersonaffiliation", claims.attributes().get("urn:oid:1.3.6.1.4.1.5923.1.1.1.1"));
+        assertEquals("cn", claims.attributes().get("urn:oid:2.5.4.3"));
+        assertEquals("commonName", claims.attributes().get("2.5.4.3"));
+        assertEquals(List.of("cn", "commonName"), claims.identifiers().get("2.5.4.3"));
+        assertEquals(List.of("mail"), claims.identifiers().get("0.9.2342.19200300.100.1.3"));
+    }
+
+    @Test
+    void aMalformedSamlClaimMappingIsRefused() throws IOException {
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"samlClaims\": ";
+        String held = "{\"attributes\": {\"2.5.4.3\": \"cn\"}, \"identifiers\": {\"2.5.4.3\": [\"cn\"]}, "
+                + "\"claims\": [\"sub\"], \"unmapped\": [\"uid\"], "
+                + "\"single\": [\"cn\"], \"session\": [\"sub\"], \"subjectTypePrefix\": \"urn:x\"}";
+        assertEquals(new IamAuthorizedActions.SamlClaims(Map.of("2.5.4.3", "cn"), Map.of("2.5.4.3", List.of("cn")),
+                List.of("sub"), List.of("uid"), List.of("cn"), List.of("sub"), "urn:x"),
+                IamAuthorizedActions.parse(json("{" + base + held + "}")).samlClaims());
+        for (String[] broken : new String[][] {
+                {"{\"2.5.4.3\": \"cn\"}", "{}"}, {"{\"2.5.4.3\": \"cn\"}", "{\"2.5.4.3\": \"\"}"},
+                {"\"claims\": [\"sub\"]", "\"claims\": []"}, {"\"claims\": [\"sub\"]", "\"claims\": [\"sub\", \"CN\"]"},
+                {"[\"uid\"]", "[\"cn\"]"}, {"\"single\": [\"cn\"]", "\"single\": [\"sub\"]"},
+                {"\"session\": [\"sub\"]", "\"session\": [\"cn\"]"},
+                {"\"urn:x\"", "\"\""}}) {
+            String claims = held.replace(broken[0], broken[1]);
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json("{" + base + claims + "}")), claims);
+        }
+    }
+
     @Test
     void aMalformedWebIdentityClaimMappingIsRefused() throws IOException {
         String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "

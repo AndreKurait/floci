@@ -20,7 +20,7 @@ import java.util.Map;
 public class SAMLTrustPolicyEvaluator {
     private static final String SAML_ACTION = IamAuthorizedActions.actionFor("sts", "AssumeRoleWithSAML");
     /** The prefix of the keys the Service Authorization Reference gives a SAML assertion's claims, {@code saml:aud}. */
-    private static final String SAML_KEY_PREFIX = "saml:";
+    static final String SAML_KEY_PREFIX = "saml:";
     private final ObjectMapper mapper;
     private final IamPolicyEvaluator policyEvaluator;
 
@@ -38,8 +38,9 @@ public class SAMLTrustPolicyEvaluator {
      * holds every other key of the request under its full name: its global keys and its connection's,
      * none of them a signer's, the tags of the role being assumed under the keys the generated table
      * gives its type ({@code aws:ResourceTag/<key>}, {@code iam:ResourceTag/<key>}), the session tags
-     * the assertion passes, as {@code aws:RequestTag/<key>} and {@code aws:TagKeys}, and the source
-     * identity it sets, as {@code sts:SourceIdentity}.
+     * the assertion passes, as {@code aws:RequestTag/<key>} and {@code aws:TagKeys}, the source
+     * identity it sets, as {@code sts:SourceIdentity}, and the {@code saml:} keys whose value is not known
+     * ({@link IamPolicyEvaluator#UNKNOWN_KEYS}).
      */
     public boolean allows(String document, String providerArn, Map<String, List<String>> claims,
                           String roleSessionName, Map<String, List<String>> requestKeys) {

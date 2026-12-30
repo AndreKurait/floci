@@ -5896,14 +5896,16 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /**
      * Records the values {@code sessionAccessKeyId} was minted with that its requests carry, under the global keys
-     * they are carried as ({@link SessionCredential#getCarriedKeys}): its source identity as
-     * {@code aws:SourceIdentity}.
+     * they are carried as ({@link SessionCredential#getCarriedKeys}), beside those recorded before them: its source
+     * identity as {@code aws:SourceIdentity}, the keys of its SAML assertion under their own names.
      */
-    public void recordCarriedKeys(String sessionAccessKeyId, Map<String, String> keys) {
-        if (sessionAccessKeyId == null || keys == null || keys.isEmpty()) {
+    public void recordCarriedKeys(String sessionAccessKeyId, Map<String, String> values) {
+        if (sessionAccessKeyId == null || values == null || values.isEmpty()) {
             return;
         }
         sessions.get(sessionAccessKeyId).ifPresent(session -> {
+            Map<String, String> keys = new LinkedHashMap<>(session.getCarriedKeys());
+            keys.putAll(values);
             session.setCarriedKeys(keys);
             sessions.put(sessionAccessKeyId, session);
         });

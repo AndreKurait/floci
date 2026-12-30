@@ -47,14 +47,13 @@ final class CognitoSamlProtocol {
     static final String PROVIDER_TYPE = "SAML";
 
     private static final String PROTOCOL = "urn:oasis:names:tc:SAML:2.0:protocol";
-    private static final String ASSERTION = "urn:oasis:names:tc:SAML:2.0:assertion";
+    private static final String ASSERTION = SamlSignatures.ASSERTION;
     private static final String METADATA = "urn:oasis:names:tc:SAML:2.0:metadata";
     private static final String DS = "http://www.w3.org/2000/09/xmldsig#";
     private static final String REDIRECT_BINDING = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect";
     private static final String POST_BINDING = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST";
     private static final String SUCCESS = "urn:oasis:names:tc:SAML:2.0:status:Success";
     private static final String BEARER = "urn:oasis:names:tc:SAML:2.0:cm:bearer";
-    private static final String UNSPECIFIED_NAME_ID = "urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified";
     static final String INVALID_RESPONSE = "Invalid SAML response received";
     static final String IN_RESPONSE_TO_MISMATCH = "InResponseTo attribute in the SAML response does not match "
             + "the ID that was sent with the SAML authentication request ";
@@ -160,7 +159,7 @@ final class CognitoSamlProtocol {
                 + " AssertionConsumerServiceURL=\"" + escape(assertionConsumerServiceUrl) + "\""
                 + " ProtocolBinding=\"" + POST_BINDING + "\">"
                 + "<saml:Issuer>" + escape(spEntityId(userPoolId)) + "</saml:Issuer>"
-                + "<samlp:NameIDPolicy Format=\"" + UNSPECIFIED_NAME_ID + "\" AllowCreate=\"true\"/>"
+                + "<samlp:NameIDPolicy Format=\"" + SamlSignatures.UNSPECIFIED_NAME_ID + "\" AllowCreate=\"true\"/>"
                 + "</samlp:AuthnRequest>";
         String endpoint = metadata.singleSignOnUrl();
         return endpoint + (endpoint.contains("?") ? '&' : '?')

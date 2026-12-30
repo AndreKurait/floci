@@ -1754,4 +1754,47 @@ class IamPolicyEvaluatorTest {
         assertEquals(reaches, IamPolicyEvaluator.statementReachesNamespace(
                 JacksonConfig.jsonMapper().readTree(statement), "kafka-cluster"));
     }
+
+    /**
+     * A condition on a key whose value nothing gives can't be decided, so it lets no Allow through and no Deny pass by,
+     * whatever its operator: read as absent, the key would meet neither a Deny's {@code StringEquals} nor an Allow's.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"StringEquals", "StringNotEquals", "StringLike", "StringNotLike", "StringEqualsIfExists",
+            "StringNotEqualsIfExists", "ForAllValues:StringEquals", "ForAllValues:StringNotEquals",
+            "ForAnyValue:StringEquals", "ForAnyValue:StringNotEquals", "Null"})
+    void aConditionOnAnUnknownKeyHoldsForADenyAndFailsForAnAllow(String operator) {
+        for (String key : List.of("saml:primaryGroupSID", "SAML:primarygroupsid")) {
+            for (String value : List.of("true", "false")) {
+                assertUndecided("{\"" + operator + "\":{\"" + key + "\":\"" + value + "\"}}");
+            }
+        }
+        assertUndecided("{\"StringNotEquals\":{\"aws:username\":\"${saml:primaryGroupSID, 'none'}\"}}");
+    }
+
+    /** A statement's other conditions still decide it, and a key that is not among the unknown ones is absent. */
+    @Test
+    void anUnknownKeyLeavesEveryOtherConditionAsItIs() {
+        String both = "{\"StringEquals\":{\"saml:primaryGroupSID\":\"a\",\"aws:username\":\"%s\"}}";
+        assertEquals(Decision.DENY, decideUnknown("Deny", both.formatted("alice")));
+        assertEquals(Decision.ALLOW, decideUnknown("Deny", both.formatted("bob")));
+        assertEquals(Decision.ALLOW, decideUnknown("Deny", "{\"StringEquals\":{\"saml:mail\":\"a\"}}"));
+        assertEquals(Decision.ALLOW, decideUnknown("Allow", "{\"StringNotEquals\":{\"saml:mail\":\"a\"}}"));
+    }
+
+    private void assertUndecided(String condition) {
+        assertEquals(Decision.DENY, decideUnknown("Allow", condition), condition);
+        assertEquals(Decision.DENY, decideUnknown("Deny", condition), condition);
+    }
+
+    /** The decision of one conditional statement, a Deny beside an Allow of everything, on a request of alice's. */
+    private Decision decideUnknown(String effect, String condition) {
+        String statement = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"" + effect
+                + "\",\"Action\":\"*\",\"Resource\":\"*\",\"Condition\":" + condition + "}]}";
+        List<String> policies = "Deny".equals(effect) ? List.of(ALLOW_ALL, statement)
+                : List.of(statement);
+        return evaluator.evaluate(CallerContext.of(policies), List.of(), "sts:AssumeRole", "*",
+                Map.of("aws:username", List.of("alice"), IamPolicyEvaluator.UNKNOWN_KEYS,
+                        List.of("saml:primaryGroupSID")));
+    }
 }

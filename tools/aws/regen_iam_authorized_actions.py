@@ -129,6 +129,14 @@ names the claim the token's audience, which the provider's client IDs are checke
 use the value in the azp claim as the aud claim". Both are copied unchanged into
 tools/aws/sources/sts-oidc-claim-keys.json by tools/aws/fetch_sts_oidc_claim_keys.py (`webIdentityClaims`).
 
+A SAML assertion is read as the `saml:` keys of the role's trust policy, which the same page lists under "SAML role
+trust policies": some hold a part of the assertion (`saml:sub`), the others an attribute of it, and the page on
+configuring assertions maps each attribute's name to its key ("Mapping SAML attributes to AWS trust policy context
+keys"). A key of an attribute no row maps to is listed as such, since no page gives what it holds. The list under
+"Cross-service SAML-based AWS STS federation context keys" are the ones a session keeps, and the AWS STS API reference
+names the prefix a subject type is written without. tools/aws/fetch_sts_saml_claim_keys.py copies all of it unchanged
+into tools/aws/sources/sts-saml-claim-keys.json (`samlClaims`).
+
 The AWS STS API reference names the claims a web identity token names and limits its session with, beside the
 RoleSessionName and DurationSeconds parameters: "When the token carries that claim, its value names the session;
 otherwise the RoleSessionName parameter names it", the two having to agree, and "AWS STS uses the lower of the claim
@@ -374,6 +382,12 @@ SESSION_TAGS = REPO_ROOT / "tools/aws/sources/sts-session-tags.json"
 # The IAM user guide's Default mapping of OIDC claims to condition keys, and its sentence naming the claim a token's
 # audience is read from, as tools/aws/fetch_sts_oidc_claim_keys.py copies them.
 WEB_IDENTITY_CLAIMS = REPO_ROOT / "tools/aws/sources/sts-oidc-claim-keys.json"
+# The IAM user guide's condition keys of a SAML role's trust policy, the attributes they are read from, and how the AWS
+# STS API reference writes a subject type, as tools/aws/fetch_sts_saml_claim_keys.py vendors them.
+SAML_CLAIMS = REPO_ROOT / "tools/aws/sources/sts-saml-claim-keys.json"
+SAML_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+SAML_IDENTIFIER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)+$")
+SAML_FORMAT_RE = re.compile(r"^urn:[A-Za-z0-9:.-]*[A-Za-z0-9-]$")
 # The AWS STS API reference's sentences on the token claims naming, limiting and authorizing an AssumeRoleWithWebIdentity
 # session, and the IAM User Guide's on the key the roles claim sets, as tools/aws/fetch_sts_web_identity_session_claims.py
 # copies them.
@@ -1380,6 +1394,36 @@ def web_identity_claims(source: dict | None) -> dict:
     keys = [{"key": row["key"], "claim": row["claim"],
              **({"otherwise": row["otherwise"]} if "otherwise" in row else {})} for row in source["default"]["keys"]]
     return {"default": keys, "audience": [source["audience"]["preferred"], source["audience"]["claim"]]}
+
+
+def load_saml_claims(source: Path = SAML_CLAIMS) -> dict:
+    """The vendored condition keys of a SAML assertion. The file is required: without it a trust policy's condition on a
+    key it names would be read as one on a key the request does not carry."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def saml_claims(source: dict) -> dict:
+    """The `samlClaims` section, from the vendored pages (`source`, `load_saml_claims`): the key each attribute of an
+    assertion is read as (`attributes`), the keys an object identifier stands for, where the guide's rows or the RFC
+    defining an attribute of the key's name give it, with no `urn:oid:` before it (`identifiers`), the keys holding
+    another part of the assertion or of its provider (`claims`), those of an attribute the guide names no attribute for
+    (`unmapped`), those of an attribute it lists as holding one value (`single`), the ones a session keeps (`session`),
+    and the prefix a subject type is written without (`subjectTypePrefix`)."""
+    attributes = {row["attribute"]: row["key"] for row in source["attributes"]["rows"]}
+    mapped = set(attributes.values())
+    identified: dict[str, set[str]] = {}
+    for row in [*source["attributes"]["rows"], *source["identifiers"]]:
+        if "identifier" in row:
+            identified.setdefault(row["identifier"], set()).add(row["key"])
+    return {"attributes": dict(sorted(attributes.items())),
+            "identifiers": {identifier: sorted(keys) for identifier, keys in sorted(identified.items())},
+            "claims": sorted(row["key"] for row in source["keys"] if not row["attribute"]),
+            "unmapped": sorted(row["key"] for row in source["keys"]
+                               if row["attribute"] and row["key"] not in mapped),
+            "single": sorted(row["key"] for row in source["keys"]
+                             if row["attribute"] and row["key"] in mapped and not row["list"]),
+            "session": sorted(source["session"]["keys"]),
+            "subjectTypePrefix": source["subjectTypePrefix"]}
 
 
 def load_web_identity_session(source: Path = WEB_IDENTITY_SESSION) -> dict:
@@ -9455,6 +9499,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                                     load_eventbridge_dead_letter_codes()),
         "executionRole": execution_role(documents, load_stepfunctions_kms_permissions()),
         "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
+        "samlClaims": saml_claims(load_saml_claims()),
         "webIdentityClaims": web_identity_claims(load_web_identity_claims()),
         "webIdentitySession": web_identity_session(load_web_identity_session()),
         "functionUrlInvocation": function_url_invocation(documents, load_function_url_permissions()),
@@ -10107,6 +10152,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     if claims is not None and not _web_identity_claims_hold(claims):
         problems.append("webIdentityClaims is not each key with the claim it is read from, and the claims a token's "
                         "audience is read from, which one key reads")
+    if not _saml_claims_hold(document.get("samlClaims")):
+        problems.append("samlClaims is not the key each attribute of an assertion is read as, the keys holding its "
+                        "other parts, those no attribute is named for, the ones of its other parts a session keeps, "
+                        "and the prefix a subject type is written without")
     scopes = document.get("scopeNamespaces")
     if not isinstance(scopes, dict) or list(scopes) != sorted(scopes) or not all(
             isinstance(name, str) and SCOPE_NAME_RE.match(name) and isinstance(namespace, str)
@@ -10640,6 +10689,35 @@ def _stepfunctions_sync_hold(sync: object) -> bool:
         for own, needs in sync.items())
 
 
+def _saml_claims_hold(claims: object) -> bool:
+    """Whether the SAML claims are keys each held one way: read from an attribute, from another part of the assertion,
+    or from an attribute no page names; those of one value are attributes' keys, and a session keeps keys of the
+    assertion's other parts alone."""
+    if not isinstance(claims, dict) or set(claims) != {"attributes", "identifiers", "claims", "unmapped", "single",
+                                                       "session", "subjectTypePrefix"}:
+        return False
+    identifiers = claims["identifiers"]
+    if not isinstance(identifiers, dict) or not all(
+            SAML_IDENTIFIER_RE.match(identifier) and isinstance(keys, list)
+            and keys and all(isinstance(key, str) and SAML_KEY_RE.match(key) for key in keys)
+            for identifier, keys in identifiers.items()):
+        return False
+    attributes, prefix = claims["attributes"], claims["subjectTypePrefix"]
+    if not isinstance(attributes, dict) or not attributes or not isinstance(prefix, str) \
+            or not SAML_FORMAT_RE.match(prefix) \
+            or not all(name.strip() and isinstance(key, str) and SAML_KEY_RE.match(key)
+                       for name, key in attributes.items()):
+        return False
+    lists = [claims["claims"], claims["unmapped"], claims["single"], claims["session"]]
+    if not all(isinstance(names, list) and all(isinstance(key, str) and SAML_KEY_RE.match(key) for key in names)
+               and names == sorted(set(names)) for names in lists) or not claims["claims"] or not claims["session"]:
+        return False
+    held = [key.lower() for key in {*attributes.values()}] + [key.lower() for key in claims["claims"]] \
+        + [key.lower() for key in claims["unmapped"]]
+    return len(set(held)) == len(held) and set(claims["session"]) <= set(claims["claims"]) \
+        and set(claims["single"]) <= set(attributes.values())
+
+
 def _web_identity_claims_hold(claims: object) -> bool:
     """Whether the web identity claims are keys named once, each with the claim it is read from and the one it falls
     back to, and the two claims a token's audience is read from, which exactly one key reads in their order."""
@@ -11004,6 +11082,13 @@ def main(argv: list[str] | None = None) -> int:
                 if fetch_sts_oidc_claim_keys.stale(claim_keys, *fetch_sts_oidc_claim_keys.fetch_all()):
                     print(f"error: {WEB_IDENTITY_CLAIMS.relative_to(REPO_ROOT)} no longer says what the IAM user "
                           f"guide does (run tools/aws/fetch_sts_oidc_claim_keys.py)", file=sys.stderr)
+                    return 1
+            saml_keys = load_saml_claims()
+            if args.source_dir is None:
+                import fetch_sts_saml_claim_keys
+                if fetch_sts_saml_claim_keys.stale(saml_keys, *fetch_sts_saml_claim_keys.fetch_all()):
+                    print(f"error: {SAML_CLAIMS.relative_to(REPO_ROOT)} no longer says what the IAM user guide and the "
+                          f"AWS STS API reference do (run tools/aws/fetch_sts_saml_claim_keys.py)", file=sys.stderr)
                     return 1
             web_session = load_web_identity_session()
             if args.source_dir is None:
@@ -11466,6 +11551,7 @@ def main(argv: list[str] | None = None) -> int:
                                                 load_eventbridge_dead_letter_codes()),
                     "executionRole": execution_role(documents, stepfunctions_permissions),
                     "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
+                    "samlClaims": saml_claims(saml_keys),
                     "webIdentityClaims": web_identity_claims(claim_keys),
                     "webIdentitySession": web_identity_session(web_session),
                     "functionUrlInvocation": function_url_invocation(documents, function_url_permissions),

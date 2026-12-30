@@ -19,6 +19,8 @@ import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -91,6 +93,8 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     private static final String DS_NS = "http://www.w3.org/2000/09/xmldsig#";
     private static final String COMMERCIAL_RECIPIENT = "https://signin.aws.amazon.com/saml";
     private static final String EUSC_REGION = "eusc-de-east-1";
+    /** {@code BASE64 ( SHA1 ( ISSUER + ACCOUNT + "/" + PROVIDER_NAME ) )}, as the AWS STS API reference has it. */
+    private static final String NAME_QUALIFIER = "Fvr2KL7e9pfBgUEEPwkfU5lhbHM=";
     /** The attribute the IAM user guide names for an assertion's source identity. */
     private static final String SOURCE_IDENTITY_ATTRIBUTE = "https://aws.amazon.com/SAML/Attributes/SourceIdentity";
     @TestHTTPResource
@@ -209,6 +213,83 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         String role = createRoleWithCondition("{\"StringEquals\":{\"saml:aud\":\"https://signin.example.test/saml\"}}");
         assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true), PROVIDER)
                 .statusCode(403).body(containsString("AccessDenied"));
+    }
+
+    /**
+     * Every key the IAM User Guide lists for a SAML role's trust policy is read: a Deny on one refuses the assertion
+     * that gives the value it names, and no other.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "saml:sub_type, persistent, transient",
+            "saml:doc, 000000000000/greptile-saml, 000000000000/other",
+            "saml:namequalifier, " + NAME_QUALIFIER + ", b3RoZXI=",
+            "saml:edupersonaffiliation, student, faculty",
+            "saml:mail, alice@example.test, bob@example.test"})
+    void aDenyOnAKeyOfTheAssertionRefusesTheOneThatGivesIt(String key, String given, String other) {
+        Map<String, List<String>> attributes = Map.of("urn:oid:1.3.6.1.4.1.5923.1.1.1.1", List.of("staff", "student"),
+                "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress", List.of("alice@example.test"));
+        String refusing = createRoleDenying(key, given);
+        assume(refusing, assertionCarryingAttributes(refusing, attributes), PROVIDER)
+                .statusCode(403).body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
+        String allowing = createRoleDenying(key, other);
+        assume(allowing, assertionCarryingAttributes(allowing, attributes), PROVIDER).statusCode(200);
+    }
+
+    /** The guide names no attribute that {@code saml:primaryGroupSID} is read from, so a condition on it can't hold. */
+    @Test
+    void aConditionOnAKeyNoAttributeIsNamedForRefuses() {
+        String denying = createRoleDenying("saml:primaryGroupSID", "S-1-5-21");
+        assume(denying, assertionCarryingAttributes(denying, Map.of()), PROVIDER).statusCode(403);
+        String allowing = createRoleWithCondition("{\"StringNotEquals\":{\"saml:primaryGroupSID\":\"S-1-5-21\"}}");
+        assume(allowing, assertionCarryingAttributes(allowing, Map.of()), PROVIDER).statusCode(403);
+    }
+
+    /** An attribute may have no value, and then the request does not carry its key. */
+    @Test
+    void anAttributeWithoutAValueIsNoKeyOfTheRequest() {
+        String role = createRoleDenying("StringNotEquals", "saml:mail", "alice@example.test");
+        String attribute = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress";
+        assume(role, assertionCarryingAttributes(role, Map.of(attribute, List.of())), PROVIDER).statusCode(403);
+        assume(role, assertionCarryingAttributes(role, Map.of(attribute, List.of("alice@example.test"))), PROVIDER)
+                .statusCode(200);
+    }
+
+    private static String createRoleDenying(String key, String value) {
+        return createRoleDenying("ForAnyValue:StringEquals", key, value);
+    }
+
+    private static String createRoleDenying(String operator, String key, String value) {
+        String statement = "{\"Effect\":\"%s\",\"Principal\":{\"Federated\":\"" + PROVIDER
+                + "\"},\"Action\":\"sts:AssumeRoleWithSAML\"%s}";
+        return createRole("saml-key-", "{\"Version\":\"2012-10-17\",\"Statement\":[" + statement.formatted("Allow", "")
+                + "," + statement.formatted("Deny", ",\"Condition\":{\"" + operator + "\":{\"" + key + "\":\"" + value
+                + "\"}}") + "]}");
+    }
+
+    /**
+     * The keys of an assertion that "can be used in subsequent requests to authorize AWS operations in other services
+     * and AssumeRole calls" are read by the session's own policies.
+     */
+    @ParameterizedTest
+    @CsvSource({"saml:sub, saml-subject", "saml:sub_type, persistent", "saml:namequalifier, " + NAME_QUALIFIER})
+    void aSessionsRequestsCarryTheKeysOfItsAssertion(String key, String given) {
+        String role = createRole(true);
+        String accessKeyId = assumeRequest(role, assertionCarryingAttributes(role, Map.of()), PROVIDER)
+                .when().post("/").then().statusCode(200)
+                .extract().path("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.Credentials.AccessKeyId");
+        try {
+            for (String named : List.of(given, "other")) {
+                iamService.putRolePolicy(role.substring(role.lastIndexOf('/') + 1), "keyed",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\","
+                                + "\"Condition\":{\"StringEquals\":{\"" + key + "\":\"" + named + "\"}}}]}");
+                assertEquals(named.equals(given) ? IamPolicyEvaluator.Decision.ALLOW : IamPolicyEvaluator.Decision.DENY,
+                        policyEvaluator.evaluate(iamService.resolveCallerContext(accessKeyId), List.of(),
+                                "s3:ListAllMyBuckets", "*", Map.of()), named);
+            }
+        } finally {
+            iamService.unregisterSession(ACCOUNT, accessKeyId);
+        }
     }
 
     /** The session is restricted by the request's {@code Policy} and {@code PolicyArns} together. */
@@ -589,6 +670,12 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                 .body("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.Credentials.AccessKeyId", startsWith("ASIA"));
     }
 
+    /**
+     * The audience is "the value of the Recipient attribute of the SubjectConfirmationData element of the SAML
+     * assertion" (API_AssumeRoleWithSAML.html), and the subject type and the name qualifier are written as AWS's
+     * evaluation suite records them
+     * (behavioral/sts/check_saml_exchange_with_own_signed_assertion_vends_working_role_credentials.py).
+     */
     @Test
     void validSignedAssertionPreservesCallerIdentity() {
         String role = createRole(true);
@@ -597,7 +684,9 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                 .statusCode(200)
                 .body("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.Credentials.AccessKeyId", startsWith("ASIA"))
                 .body("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.Issuer", containsString(ISSUER))
-                .body("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.Audience", containsString(AUDIENCE))
+                .body("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.Audience", equalTo(COMMERCIAL_RECIPIENT))
+                .body("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.SubjectType", equalTo("persistent"))
+                .body("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.NameQualifier", equalTo(NAME_QUALIFIER))
                 .body("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.Subject", containsString("saml-subject"));
 
         String prefix = "AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.";
@@ -941,7 +1030,8 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                 .when().post("/").then().statusCode(200)
                 .body("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.SourceIdentity", equalTo("Diego"))
                 .extract().path("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.Credentials.AccessKeyId");
-        assertEquals(Map.of("aws:SourceIdentity", "Diego"), iamService.callerCarriedKeys(accessKeyId));
+        assertEquals(Map.of("aws:SourceIdentity", "Diego", "saml:sub", "saml-subject", "saml:sub_type", "persistent",
+                "saml:namequalifier", NAME_QUALIFIER), iamService.callerCarriedKeys(accessKeyId));
         assume(permitting, assertionCarryingAttributes(permitting, Map.of(SOURCE_IDENTITY_ATTRIBUTE,
                 List.of("Mateo"))), PROVIDER).statusCode(403)
                 .body("ErrorResponse.Error.Message", containsString("sts:SetSourceIdentity"));

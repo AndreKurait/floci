@@ -25,6 +25,10 @@ import java.util.Set;
  */
 public final class SamlSignatures {
 
+    /** The namespace of an assertion and what it is made of (SAML 2.0 core 1.2). */
+    public static final String ASSERTION = "urn:oasis:names:tc:SAML:2.0:assertion";
+    /** The format of a name ID whose reading is left to who gets it (SAML 2.0 core 8.3.1). */
+    public static final String UNSPECIFIED_NAME_ID = "urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified";
     private static final String DS = "http://www.w3.org/2000/09/xmldsig#";
     // SAML 2.0 core 5.4.4. AWS rejects any other reference transform as an invalid signature.
     private static final Set<String> ALLOWED_TRANSFORMS = Set.of(
