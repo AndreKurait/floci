@@ -2051,6 +2051,23 @@ class VpcPublicPeerRoutingTest {
                 () -> manager.register(identity("third", 4), "third", List.of()));
     }
 
+    /** Catches: an interface that cannot be attached to an instance because another instance is closed. */
+    @Test
+    void aNamespaceThatRefusesItsRoutesFailsNoChangeOfAnothersDevices() {
+        admit("first", 2, true);
+        admit("second", 3, true);
+        refuses("first", script -> script.contains("ip -4 route show"));
+        routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));
+        assertThrows(IllegalStateException.class, manager::reconcile);
+        ClosedDevices closed = new ClosedDevices(Set.of("eth3"), Set.of());
+
+        assertDoesNotThrow(() -> manager.closeDevices("second", closed));
+
+        assertTrue(latest("second").contains("eth3"), latest("second"));
+        assertFalse(latest("first").contains("accept"), "The one that refused its routes stays closed");
+        assertThrows(IllegalStateException.class, () -> manager.closeDevices("first", closed));
+    }
+
     /** One that takes no guard either is stopped, and no other namespace leads to its address any more. */
     @Test
     void aNamespaceThatCannotBeClosedIsStoppedAndLeftOut() {
