@@ -18,6 +18,7 @@ import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
+import io.floci.aws.testing.AwsRefusals;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -28,6 +29,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -299,6 +301,9 @@ class LambdaVersionAliasCfnProvisionerTest {
         real.createFunction("us-east-1", new HashMap<>(Map.of("FunctionName", "my-fn", "Runtime", "nodejs20.x",
                 "Role", "arn:aws:iam::000000000000:role/test-role", "Handler", "index.handler",
                 "Timeout", 10, "MemorySize", 256)));
+        for (String version : List.of("1", "2", "3")) {
+            assertEquals(version, real.publishVersion("us-east-1", "my-fn", "cut " + version).getVersion());
+        }
         return real;
     }
 
@@ -386,6 +391,25 @@ class LambdaVersionAliasCfnProvisionerTest {
         LambdaAlias stored = real.getAlias("us-east-1", "my-fn", "production");
         assertEquals("1", stored.getFunctionVersion());
         assertEquals(Map.of("2", 0.1), stored.getRoutingConfig());
+    }
+
+    @Test
+    void aWeightOfAVersionWithAnotherExecutionRoleIsRefusedAndTheAliasStays() throws Exception {
+        LambdaService real = realLambda();
+        real.updateFunctionConfiguration("us-east-1", "my-fn",
+                new HashMap<>(Map.of("Role", "arn:aws:iam::000000000000:role/other-role")));
+        String other = real.publishVersion("us-east-1", "my-fn", "another role").getVersion();
+        String mixed = WITH_DESCRIPTION.replace("\"2\"", "\"" + other + "\"");
+        String refusal = "Specified versions must be associated with the same execution role";
+
+        AwsRefusals.assertRefused("InvalidParameterValueException", refusal, () -> deployAlias(real, mixed));
+        AwsRefusals.assertRefused("ResourceNotFoundException", 404, "Alias not found: production",
+                () -> real.getAlias("us-east-1", "my-fn", "production"));
+
+        StackResource r = deployAlias(real, WITH_DESCRIPTION);
+        AwsRefusals.assertRefused("InvalidParameterValueException", refusal,
+                () -> updateAlias(real, r, WITH_DESCRIPTION, mixed));
+        assertEquals(Map.of("2", 0.1), real.getAlias("us-east-1", "my-fn", "production").getRoutingConfig());
     }
 
     // --- ProvisionedConcurrencyConfig ---

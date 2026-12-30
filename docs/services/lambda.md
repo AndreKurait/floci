@@ -682,6 +682,12 @@ rejected with `InvalidParameterValueException`. A version referenced by an alias
 version or in `AdditionalVersionWeights`, returns `ResourceConflictException`. Deleting a version that
 does not exist succeeds silently.
 
+`CreateAlias` and `UpdateAlias` join two versions with `AdditionalVersionWeights` only where
+[AWS does](https://docs.aws.amazon.com/lambda/latest/dg/configuring-alias-routing.html): both are published and
+have the same execution role and the same dead-letter queue, or none. Any other pair is refused with
+`InvalidParameterValueException`, and a version that does not exist with `ResourceNotFoundException`. An alias that
+already joins such a pair keeps it until its versions or weights change.
+
 Lambda [never reuses a version number](https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html),
 and neither does Floci. A function deleted and created again under the same name goes on with the
 number after the last one published, also after a restart with persistent storage. A stack that is
