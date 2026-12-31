@@ -104,6 +104,8 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 @ApplicationScoped
 public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, Resettable {
     private static final Logger LOG = Logger.getLogger(RedshiftService.class);
@@ -3853,6 +3855,32 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             throw new AwsException("SnapshotCopyAlreadyEnabledFault",
                     "Snapshot copy is already enabled on cluster " + clusterIdentifier + ".", 400);
         }
+        requireSnapshotCopyTarget(cluster, destinationRegion, retentionPeriod, manualRetentionPeriod,
+                snapshotCopyGrantName);
+        cluster.setSnapshotCopyDestinationRegion(destinationRegion);
+        cluster.setSnapshotCopyRetentionPeriod(retentionPeriod == null ? DEFAULT_SNAPSHOT_COPY_RETENTION_DAYS
+                : retentionPeriod);
+        cluster.setSnapshotCopyManualRetentionPeriod(manualRetentionPeriod == null
+                ? RETAIN_MANUAL_SNAPSHOTS_INDEFINITELY : manualRetentionPeriod);
+        cluster.setSnapshotCopyGrantName(blankToNull(snapshotCopyGrantName));
+        cluster.setSnapshotCopyEnabledAt(Instant.now());
+        clusters.put(clusterIdentifier, cluster);
+        clusters.flush();
+        return cluster;
+    }
+
+    /**
+     * Refuses what {@link #enableSnapshotCopy} refuses of the target, for an update that turns the copy to another
+     * one off first.
+     */
+    public void requireSnapshotCopyTarget(String clusterIdentifier, String destinationRegion, Integer retentionPeriod,
+                                          Integer manualRetentionPeriod, String snapshotCopyGrantName) {
+        requireSnapshotCopyTarget(requireCluster(clusterIdentifier), destinationRegion, retentionPeriod,
+                manualRetentionPeriod, snapshotCopyGrantName);
+    }
+
+    private void requireSnapshotCopyTarget(Cluster cluster, String destinationRegion, Integer retentionPeriod,
+                                           Integer manualRetentionPeriod, String snapshotCopyGrantName) {
         if (!AwsRegions.isRegionId(destinationRegion)) {
             throw new AwsException("UnknownSnapshotCopyRegionFault",
                     "Unknown destination region: " + destinationRegion, 404);
@@ -3862,24 +3890,17 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             throw new AwsException("UnknownSnapshotCopyRegionFault",
                     "The destination region must differ from the cluster's region: " + destinationRegion, 404);
         }
-        int retention = retentionPeriod == null ? DEFAULT_SNAPSHOT_COPY_RETENTION_DAYS : retentionPeriod;
-        int manualRetention = manualRetentionPeriod == null
-                ? RETAIN_MANUAL_SNAPSHOTS_INDEFINITELY : manualRetentionPeriod;
-        validateSnapshotCopyRetention(retention);
-        validateManualRetention(manualRetention);
-        boolean hasGrant = snapshotCopyGrantName != null && !snapshotCopyGrantName.isBlank();
-        if (hasGrant && snapshotCopyGrants.get(regionalKey(destinationRegion, snapshotCopyGrantName)).isEmpty()) {
+        if (retentionPeriod != null) {
+            validateSnapshotCopyRetention(retentionPeriod);
+        }
+        if (manualRetentionPeriod != null) {
+            validateManualRetention(manualRetentionPeriod);
+        }
+        if (blankToNull(snapshotCopyGrantName) != null
+                && snapshotCopyGrants.get(regionalKey(destinationRegion, snapshotCopyGrantName)).isEmpty()) {
             throw new AwsException("SnapshotCopyGrantNotFoundFault",
                     "Snapshot copy grant " + snapshotCopyGrantName + " not found", 400);
         }
-        cluster.setSnapshotCopyDestinationRegion(destinationRegion);
-        cluster.setSnapshotCopyRetentionPeriod(retention);
-        cluster.setSnapshotCopyManualRetentionPeriod(manualRetention);
-        cluster.setSnapshotCopyGrantName(hasGrant ? snapshotCopyGrantName : null);
-        cluster.setSnapshotCopyEnabledAt(Instant.now());
-        clusters.put(clusterIdentifier, cluster);
-        clusters.flush();
-        return cluster;
     }
 
     public Cluster disableSnapshotCopy(String clusterIdentifier) {

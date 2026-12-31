@@ -2174,6 +2174,7 @@ With IAM enforcement on, [giving a tag and taking one away](#permissions-for-a-s
   An update that shortens the `AutomatedSnapshotRetentionPeriod` or the `SnapshotCopyRetentionPeriod` of a cluster does
   so after everything else it changes in the cluster but a pause, so one that is refused there has removed no snapshot.
   A shorter period the cluster cannot have, and a pause it cannot take, are refused before the first change.
+  A new `DestinationRegion` or `SnapshotCopyGrantName` that is refused leaves the cluster copying to the one it had.
 
 ## Updates With Nothing to Change
 

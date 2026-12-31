@@ -99,7 +99,10 @@ class RedshiftCfnServiceTest {
             snapshot.setSnapshotCreateTime(Instant.now().minus(Duration.ofDays(days)));
             snapshot.setCopiedToRegions(Set.of(COPIES));
             snapshots.put(snapshot.getSnapshotIdentifier(), snapshot);
-            copies.put(RedshiftService.regionalKey(COPIES, snapshot.getSnapshotIdentifier()), new Snapshot(snapshot));
+            // Copied while the cluster kept its copies for 7 days, which is what counts once it copies no more.
+            Snapshot copy = new Snapshot(snapshot);
+            copy.setAutomatedSnapshotRetentionPeriod(7);
+            copies.put(RedshiftService.regionalKey(COPIES, snapshot.getSnapshotIdentifier()), copy);
         }
     }
 
@@ -145,6 +148,33 @@ class RedshiftCfnServiceTest {
 
         assertKept(ALL, ALL);
         assertEquals("dc2.large", clusters.get("warehouse").orElseThrow().getNodeType());
+    }
+
+    /** The copy to the former target is turned off only for a new one that can take its place. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            us-west-2 | missing | -1 | 400 | SnapshotCopyGrantNotFoundFault | Snapshot copy grant missing not found
+            us-moon-1 | former-grant | -1 | 404 | UnknownSnapshotCopyRegionFault | \
+            Unknown destination region: us-moon-1
+            us-east-1 | former-grant | -1 | 404 | UnknownSnapshotCopyRegionFault | \
+            The destination region must differ from the cluster's region: us-east-1
+            eu-west-1 | | 0 | 400 | InvalidRetentionPeriodFault | \
+            ManualSnapshotRetentionPeriod must be -1 or between 1 and 3653 days.
+            """, quoteCharacter = '`')
+    void aNewTargetThatIsRefusedLeavesTheSnapshotCopyOn(String region, String grant, int manualDays, int status,
+                                                        String code, String message) {
+        String target = """
+                , "AutomatedSnapshotRetentionPeriod": 30, "DestinationRegion": "%s", "SnapshotCopyRetentionPeriod": 30,
+                "ManualSnapshotRetentionPeriod": %d""".formatted(region, manualDays);
+
+        assertRefused(code, status, message, () -> update("dc2.large", target
+                + (grant == null ? "" : ", \"SnapshotCopyGrantName\": \"" + grant + "\"")));
+
+        assertKept(ALL, ALL);
+        Cluster cluster = clusters.get("warehouse").orElseThrow();
+        assertEquals(COPIES, cluster.getSnapshotCopyDestinationRegion());
+        assertEquals("former-grant", cluster.getSnapshotCopyGrantName());
+        assertEquals(30, cluster.getSnapshotCopyRetentionPeriod());
     }
 
     private static String shortened(Integer days, int copyDays, boolean keepsGrant) {

@@ -704,6 +704,10 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                 && (!region.equals(current.getSnapshotCopyDestinationRegion())
                 || !Objects.equals(grant, current.getSnapshotCopyGrantName()));
         if (retargeted) {
+            if (!ctx.takesFormerValues()) {
+                // No rollback turns the copy on again, so a new target that is refused leaves the old one.
+                redshiftService.requireSnapshotCopyTarget(id, region, automatedDays, manualDays, grant);
+            }
             current = redshiftService.disableSnapshotCopy(id);
         }
         if (targets && current.getSnapshotCopyDestinationRegion() == null) {
