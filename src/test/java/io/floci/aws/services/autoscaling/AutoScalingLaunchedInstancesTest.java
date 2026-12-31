@@ -122,6 +122,23 @@ class AutoScalingLaunchedInstancesTest {
         assertEquals("terminated", stored(unrecorded).getState().getName());
     }
 
+    // Catches: a member of one group ended with another that launched it, when Floci stopped before that one knew of it.
+    @Test
+    void anInstanceAttachedToAnotherGroupOutlivesTheOneThatLaunchedIt() {
+        AutoScalingGroup launcher = groupWithAnInstance();
+        String launched = onlyMember(launcher);
+        launcher.getInstances().clear();
+        createGroup("other", 0);
+
+        service.attachInstances(REGION, "other", List.of(launched));
+        service.deleteAutoScalingGroup(REGION, GROUP, true);
+
+        awaitGone();
+        assertEquals("running", stored(launched).getState().getName());
+        assertEquals("other", groupNameOn(launched));
+        assertNull(stored(launched).getLaunchingGroupArn());
+    }
+
     // Catches: an owner that is lost, or shown to somebody, on the way through the store.
     @Test
     void theOwnerIsPartOfTheRecord() {
@@ -134,12 +151,16 @@ class AutoScalingLaunchedInstancesTest {
     }
 
     private AutoScalingGroup groupWithAnInstance() {
-        service.createAutoScalingGroup(REGION, GROUP, "config", null, null, null, null, 0, 3, 1, 300,
-                List.of(REGION + "a"), List.of(), List.of(), List.of(), "EC2", 0, List.of("Default"), Map.of(), Map.of(),
-                AsgOptionalFields.none());
+        createGroup(GROUP, 1);
         AutoScalingGroup group = service.describeAutoScalingGroups(REGION, List.of(GROUP)).getFirst();
         reconciler.reconcile(group);
         return group;
+    }
+
+    private void createGroup(String name, int desiredCapacity) {
+        service.createAutoScalingGroup(REGION, name, "config", null, null, null, null, 0, 3, desiredCapacity, 300,
+                List.of(REGION + "a"), List.of(), List.of(), List.of(), "EC2", 0, List.of("Default"), Map.of(), Map.of(),
+                AsgOptionalFields.none());
     }
 
     private static String onlyMember(AutoScalingGroup group) {

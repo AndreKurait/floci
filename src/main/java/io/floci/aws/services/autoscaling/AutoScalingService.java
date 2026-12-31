@@ -2277,6 +2277,8 @@ public class AutoScalingService implements PassedRoleLookup {
                     throw capacityChangeError(asg, requested.size(), "attach");
                 }
                 Map<String, Instance> instances = attachmentInstances(region, asg, requested);
+                // One that another group launched and never heard of would otherwise end with that group.
+                ec2Service.releaseFromGroup(region, requested);
                 ec2Service.createSystemTags(region, requested, propagatedInstanceTags(asg, List.of()));
                 boolean registrationPending = !asg.getTargetGroupARNs().isEmpty()
                         || !asg.getLoadBalancerNames().isEmpty();
