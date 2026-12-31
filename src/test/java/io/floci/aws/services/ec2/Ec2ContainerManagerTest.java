@@ -293,7 +293,7 @@ class Ec2ContainerManagerTest {
         ExecutorService stopper = Executors.newSingleThreadExecutor();
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch interrupted = new CountDownLatch(1);
-        CountDownLatch finishCleanup = new CountDownLatch(1);
+        Semaphore finishCleanup = new Semaphore(0);
         try {
             LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(1));
             executor.submit(() -> {
@@ -301,13 +301,10 @@ class Ec2ContainerManagerTest {
                 try {
                     new CountDownLatch(1).await();
                 } catch (InterruptedException expected) {
-                    // Model a launch unwinding a Docker operation after shutdown interrupts it.
+                    // Model a launch unwinding a Docker operation after shutdown interrupts it. One pool stands in for
+                    // both the launches and the terminations here, and shutdown interrupts each of the two.
                     interrupted.countDown();
-                    try {
-                        finishCleanup.await();
-                    } catch (InterruptedException secondInterrupt) {
-                        Thread.currentThread().interrupt();
-                    }
+                    finishCleanup.acquireUninterruptibly();
                 }
             });
             assertTrue(entered.await(2, TimeUnit.SECONDS));
@@ -318,11 +315,11 @@ class Ec2ContainerManagerTest {
             // Shutdown is held in its wait for the launch workers, not merely slow to return.
             LockWaits.awaitTimedWaitIn(Ec2ContainerManager.class, "awaitShutdown", 1);
             assertFalse(stopping.isDone(), "shutdown returned while a launch was still cleaning up");
-            finishCleanup.countDown();
+            finishCleanup.release();
             stopping.get(2, TimeUnit.SECONDS);
             assertTrue(executor.isTerminated());
         } finally {
-            finishCleanup.countDown();
+            finishCleanup.release();
             executor.shutdownNow();
             stopper.shutdownNow();
         }
