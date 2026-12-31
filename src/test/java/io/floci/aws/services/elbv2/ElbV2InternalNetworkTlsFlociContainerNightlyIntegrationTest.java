@@ -15,6 +15,7 @@ import com.github.dockerjava.core.DefaultDockerClientConfig;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.testing.AlpineInstances;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.ParallelLocks;
@@ -40,7 +41,6 @@ import software.amazon.awssdk.services.acm.AcmClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.DnsEntry;
 import software.amazon.awssdk.services.ec2.model.Instance;
-import software.amazon.awssdk.services.ec2.model.InstanceStateName;
 import software.amazon.awssdk.services.ec2.model.InstanceType;
 import software.amazon.awssdk.services.ec2.model.IpPermission;
 import software.amazon.awssdk.services.ec2.model.ServiceConfiguration;
@@ -128,6 +128,7 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
         assertTrue(DockerAvailability.isAvailable(), "the nightly check needs a Docker daemon");
         docker = TestDockerClients.local();
         cleanup.add(this::closeDocker);
+        AlpineInstances.pullImage(docker);
         String network = "floci-nightly-" + namespace;
         // With masquerading Docker would put the bridge's address in the place of an instance's public one. Since
         // version 28 it drops what comes to that public address from another VPC, unless the network has this mode.
@@ -324,14 +325,19 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
                 .contains("could not connect to its target " + address + ":8081 (caller's address path)"));
     }
 
-    private String flociLog() throws InterruptedException {
+    private String flociLog() {
         StringBuilder log = new StringBuilder();
-        docker.logContainerCmd(floci).withStdOut(true).withStdErr(true).exec(new ResultCallback.Adapter<Frame>() {
-            @Override
-            public void onNext(Frame frame) {
-                log.append(new String(frame.getPayload(), StandardCharsets.UTF_8));
-            }
-        }).awaitCompletion(20, TimeUnit.SECONDS);
+        try {
+            docker.logContainerCmd(floci).withStdOut(true).withStdErr(true).exec(new ResultCallback.Adapter<Frame>() {
+                @Override
+                public void onNext(Frame frame) {
+                    log.append(new String(frame.getPayload(), StandardCharsets.UTF_8));
+                }
+            }).awaitCompletion(20, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
         return log.toString();
     }
 
@@ -417,12 +423,10 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
 
     /** An instance, whose server runs beside it in its network namespace, as its image has none. */
     private Server instance(String account, Ec2Client ec2, String subnet, String group) {
-        String id = ec2.runInstances(r -> r.imageId("ami-alpine").instanceType(InstanceType.T3_MICRO).minCount(1)
+        String id = ec2.runInstances(r -> r.imageId(AlpineInstances.AMI).instanceType(InstanceType.T3_MICRO).minCount(1)
                 .maxCount(1).networkInterfaces(n -> n.deviceIndex(0).subnetId(subnet).groups(group)
                         .associatePublicIpAddress(true))).instances().getFirst().instanceId();
-        Instance instance = await("the instance").atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofSeconds(1))
-                .until(() -> ec2.describeInstances(r -> r.instanceIds(id)).reservations().getFirst().instances()
-                        .getFirst(), found -> found.state().name() == InstanceStateName.RUNNING);
+        Instance instance = AlpineInstances.awaitRunning(ec2, id, this::flociLog);
         Map<String, String> helper = new HashMap<>(
                 ContainerStorageHelper.resourceIdentityLabels("ec2", id, account, REGION.id()));
         helper.put(ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true");
