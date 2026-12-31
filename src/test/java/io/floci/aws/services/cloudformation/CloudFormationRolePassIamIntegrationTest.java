@@ -239,7 +239,7 @@ class CloudFormationRolePassIamIntegrationTest {
         caller.updateStack(request -> request.stackName(name).templateBody(
                 protectedBy(guardrail(SECOND), "fourth").strip().replaceFirst("}}$", failsLater)));
         CfnStackWaits.awaitStatus(root, name, "UPDATE_ROLLBACK_COMPLETE");
-        assertTrue(reasons().contains("requires Addresses"), reasons());
+        assertTrue(reasons().contains("AWS::WAFv2::IPSet requires IPAddressVersion"), reasons());
         assertTrue(webAcl().contains(FIRST) && webAcl().contains("second"), webAcl());
 
         // Once it is taken off the web ACL outside the stack, the stack gives it a role again.
