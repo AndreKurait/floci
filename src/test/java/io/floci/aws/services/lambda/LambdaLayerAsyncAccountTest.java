@@ -1,8 +1,9 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import org.junit.jupiter.api.Test;
 
@@ -11,7 +12,6 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.mockito.Mockito.mock;
 
 class LambdaLayerAsyncAccountTest {
     private static final String DEFAULT_ACCOUNT = "000000000000";
@@ -54,8 +54,8 @@ class LambdaLayerAsyncAccountTest {
     void backgroundLookupInUnpublishedRegionUsesDeploymentPartition() {
         String region = "xx-nowhere-9";
         AccountAwareStorageBackend<LambdaLayerVersion> storage = AccountAwareStorageBackend.inMemory(DEFAULT_ACCOUNT);
-        LambdaLayerService service = new LambdaLayerService(new LambdaLayerStore(storage), null, null,
-                new RegionResolver("cn-north-1", DEFAULT_ACCOUNT), null, mock(ServiceConfigAccess.class));
+        LambdaLayerService service = new LambdaLayerService(new LambdaLayerStore(storage), new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>()), null, null,
+                new RegionResolver("cn-north-1", DEFAULT_ACCOUNT), null, null);
         LambdaLayerVersion ownerLayer = layer("arn:aws-cn:lambda:" + region + ":" + OWNER + ":layer:shared:1");
         storage.putForAccount(OWNER, "layer::" + region + "::shared::1", ownerLayer);
 
@@ -76,8 +76,8 @@ class LambdaLayerAsyncAccountTest {
     }
 
     private static LambdaLayerService service(AccountAwareStorageBackend<LambdaLayerVersion> storage) {
-        return new LambdaLayerService(new LambdaLayerStore(storage), null, null,
-                new RegionResolver("us-east-1", DEFAULT_ACCOUNT), null, mock(ServiceConfigAccess.class));
+        return new LambdaLayerService(new LambdaLayerStore(storage), new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>()), null, null,
+                new RegionResolver("us-east-1", DEFAULT_ACCOUNT), null, null);
     }
 
     private static LambdaLayerVersion layer(String arn) {

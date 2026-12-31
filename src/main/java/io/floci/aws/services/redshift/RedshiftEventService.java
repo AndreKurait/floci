@@ -202,7 +202,7 @@ public class RedshiftEventService {
             return;
         }
         String subscriptionArn = regionResolver.buildArn("redshift", region, accountId,
-                "eventsubscription:" + subscription.getCustSubscriptionId());
+                RedshiftResourceType.EVENT_SUBSCRIPTION.resource(subscription.getCustSubscriptionId()));
         // The topic's policy decides alone, as for any service publishing on its own behalf.
         if (serviceCallAuthorizer.authorize("redshift", IamAuthorizedActions.actionFor("sns", "Publish"), topicArn,
                 subscriptionArn, accountId)
@@ -513,14 +513,16 @@ public class RedshiftEventService {
 
     public synchronized void addSubscriptionTags(String name, Map<String, String> tags) {
         Map<String, String> updated = new LinkedHashMap<>(requireSubscription(name).getTags());
+        RedshiftTags.validate(tags);
         updated.putAll(tags);
-        replaceSubscriptionTags(name, updated);
+        RedshiftTags.requireCount(updated);
+        storeTags(name, updated);
     }
 
     public synchronized void deleteSubscriptionTags(String name, Collection<String> keys) {
         Map<String, String> updated = new LinkedHashMap<>(requireSubscription(name).getTags());
         keys.forEach(updated::remove);
-        replaceSubscriptionTags(name, updated);
+        storeTags(name, updated);
     }
 
     public synchronized EventSubscription reconcileSubscription(String name, String snsTopicArn, String sourceType,
@@ -541,8 +543,13 @@ public class RedshiftEventService {
     }
 
     public synchronized void replaceSubscriptionTags(String name, Map<String, String> tags) {
-        EventSubscription subscription = requireSubscription(name);
+        requireSubscription(name);
         RedshiftTags.validate(tags);
+        storeTags(name, tags);
+    }
+
+    private void storeTags(String name, Map<String, String> tags) {
+        EventSubscription subscription = requireSubscription(name);
         subscription.setTags(new LinkedHashMap<>(tags));
         subscriptions.put(key(name), subscription);
         subscriptions.flush();

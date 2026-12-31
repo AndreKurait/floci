@@ -131,7 +131,7 @@ class ElbV2AccessLogsIntegrationTest {
         targetGroupArn = createTargetGroup("access-logs-tg", "ip", backend.actualPort());
         registerTarget(targetGroupArn, "127.0.0.1", backend.actualPort());
         listenerArns.add(createListener(loadBalancerArn, targetGroupArn, listenerPort));
-        await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> given()
+        await().atMost(Duration.ofSeconds(3)).ignoreExceptionsInstanceOf(IOException.class).untilAsserted(() -> given()
                 .baseUri("http://127.0.0.1").port(listenerPort)
                 .get("/").then().statusCode(200));
     }
@@ -191,6 +191,53 @@ class ElbV2AccessLogsIntegrationTest {
         // The node that handled the request, which also names the file.
         assertTrue(keys.get(0).contains("Z_" + logged.get(33) + "_"), logged.get(33));
         assertEquals(List.of("-", "-"), logged.subList(34, 36));
+    }
+
+    @Test
+    void anEntryNamesTheHostAndUriATransformMadeAndATransformThatFailed() throws Exception {
+        createRewritingRule("1", "/dp/*", "^/dp/([A-Za-z0-9]+)/?$", "/product.php?id=$1");
+        createRewritingRule("2", "/bad/*", "^/bad/", "no-path");
+        given().put("/alb-logs-transform").then().statusCode(200);
+        enableAccessLogs("alb-logs-transform", "").then().statusCode(200);
+
+        for (String path : List.of("/dp/B09G3HRMW", "/dp/a/b", "/bad/x")) {
+            given().baseUri("http://127.0.0.1").port(listenerPort).header("Host", "shop.example.com")
+                    .header("User-Agent", "access-log-test" + path).get(path)
+                    .then().statusCode(path.startsWith("/bad") ? 500 : 200);
+        }
+
+        List<List<String>> entries = entries("alb-logs-transform",
+                delivered("alb-logs-transform", "AWSLogs/" + ACCOUNT + "/elasticloadbalancing/").get(0));
+        assertEquals(List.of("shop.internal.example.com:" + listenerPort, "/product.php?id=B09G3HRMW",
+                "TransformSuccess"), transformed(entries, "/dp/B09G3HRMW"));
+        assertEquals(List.of("shop.internal.example.com:" + listenerPort, "-", "TransformSuccess"),
+                transformed(entries, "/dp/a/b"));
+        assertEquals(List.of("-", "-", "TransformInvalidPath"), transformed(entries, "/bad/x"));
+    }
+
+    private void createRewritingRule(String priority, String path, String regex, String replace) {
+        given().formParam("Action", "CreateRule")
+                .formParam("ListenerArn", listenerArns.getFirst())
+                .formParam("Priority", priority)
+                .formParam("Conditions.member.1.Field", "path-pattern")
+                .formParam("Conditions.member.1.Values.member.1", path)
+                .formParam("Actions.member.1.Type", "forward")
+                .formParam("Actions.member.1.TargetGroupArn", targetGroupArn)
+                .formParam("Transforms.member.1.Type", "url-rewrite")
+                .formParam("Transforms.member.1.UrlRewriteConfig.Rewrites.member.1.Regex", regex)
+                .formParam("Transforms.member.1.UrlRewriteConfig.Rewrites.member.1.Replace", replace)
+                .formParam("Transforms.member.2.Type", "host-header-rewrite")
+                .formParam("Transforms.member.2.HostHeaderRewriteConfig.Rewrites.member.1.Regex", "[.]example[.]com$")
+                .formParam("Transforms.member.2.HostHeaderRewriteConfig.Rewrites.member.1.Replace",
+                        ".internal.example.com")
+                .header("Authorization", AUTH)
+                .post("/").then().statusCode(200);
+    }
+
+    /** The transformed host, transformed URI and transform status of the entry of a request for {@code path}. */
+    private static List<String> transformed(List<List<String>> entries, String path) {
+        return entries.stream().filter(fields -> fields.get(13).equals("access-log-test" + path)).findFirst()
+                .orElseThrow().subList(30, 33);
     }
 
     @Test
@@ -341,6 +388,7 @@ class ElbV2AccessLogsIntegrationTest {
                 .formParam("ProtocolVersion", protocolVersion)
                 .formParam("Port", targetPort)
                 .formParam("TargetType", "ip")
+                .formParam("VpcId", "vpc-0a1b2c3d4e5f60718")
                 .formParam("HealthCheckPath", HEALTH_CHECK_PATH)
                 .formParam("HealthCheckPort", backend.actualPort())
                 .formParam("HealthCheckProtocol", "HTTP")

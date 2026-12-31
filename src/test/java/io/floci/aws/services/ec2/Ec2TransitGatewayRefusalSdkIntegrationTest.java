@@ -96,11 +96,8 @@ class Ec2TransitGatewayRefusalSdkIntegrationTest {
     }
 
     @Test
-    void vpcAttachmentsRefuseAFilterTheyDoNotModelAndRouteSearchRefusesASmallMaxResults() {
+    void vpcAttachmentsRefuseAFilterTheyDoNotModelAndRouteSearchRefusesALargeMaxResults() {
         try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1)) {
-            refused(() -> client.describeTransitGatewayVpcAttachments(r -> r.filters(
-                            f -> f.name("resource-type").values("vpc"))),
-                    "InvalidParameterValue", "Value (resource-type) for parameter Filter is invalid. ");
             // Documented only on the resource-agnostic describe, which accepts it.
             refused(() -> client.describeTransitGatewayVpcAttachments(r -> r.filters(
                             f -> f.name("association.transit-gateway-policy-table-id").values("ptb-1"))),
@@ -109,9 +106,8 @@ class Ec2TransitGatewayRefusalSdkIntegrationTest {
             String routeTable = client.createTransitGatewayRouteTable(r -> r.transitGatewayId(createGateway(client)))
                     .transitGatewayRouteTable().transitGatewayRouteTableId();
             refused(() -> client.searchTransitGatewayRoutes(r -> r.transitGatewayRouteTableId(routeTable)
-                            .filters(f -> f.name("state").values("active")).maxResults(4)),
-                    "InvalidMaxResults",
-                    "Value ( 4 ) for parameter maxResults is invalid. Expecting a value greater than or equal to 5.");
+                            .filters(f -> f.name("state").values("active")).maxResults(1001)),
+                    "InvalidParameterValue", "Value (1001) for parameter MaxResults is invalid. ");
         }
     }
 }

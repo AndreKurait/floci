@@ -222,6 +222,30 @@ class Ec2TransitGatewayPeeringRoutingTest {
                         STRANGER, EAST, null, List.of())).getErrorCode());
     }
 
+    /**
+     * The same request for a third account is taken, as create looks only the caller's own peer up. It is no
+     * peering of the named gateway's owner: its tables don't find it, as they find no other account's attachment.
+     */
+    @Test
+    void aRequestNamingTheCallersGatewayForAThirdAccountIsNoPeeringOfTheCallers() {
+        RequestContext context = new RequestContext();
+        context.setAccountId(ACCOUNT);
+        Ec2Service accounts = Ec2ServiceFixtures.mockModeService(context, mock(RamService.class));
+        TransitGateway own = accounts.createTransitGateway(EAST, "own", null, List.of());
+        context.setAccountId(STRANGER);
+        String strangers = accounts.createTransitGateway(EAST, "strangers", null, List.of()).getTransitGatewayId();
+        String request = accounts.createTransitGatewayPeeringAttachment(EAST, strangers, own.getTransitGatewayId(),
+                "333333333333", EAST, null, List.of()).getTransitGatewayAttachmentId();
+        context.setAccountId(ACCOUNT);
+        String ownTable = own.getOptions().getAssociationDefaultRouteTableId();
+
+        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
+                () -> accounts.associateTransitGatewayRouteTable(EAST, ownTable, request)).getErrorCode());
+        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
+                () -> accounts.createTransitGatewayRoute(EAST, ownTable, "10.13.0.0/16", request, false))
+                .getErrorCode());
+    }
+
     /** Requested from another account naming the caller's, and accepted, each account works its own side. */
     @Test
     void acrossAccountsEachSideAssociatesAndRoutesFromItsOwnAccount() {

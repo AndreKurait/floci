@@ -1,16 +1,21 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.MemoryRunDirectory;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
+import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.DeploymentPackage;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.s3.S3Service;
@@ -20,6 +25,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -38,20 +44,11 @@ import java.util.stream.Collectors;
  * Business logic for Lambda Layer management.
  */
 @ApplicationScoped
-public class LambdaLayerService {
+public class LambdaLayerService implements AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(LambdaLayerService.class);
 
-    /**
-     * Arn constraint GetLayerVersionByArn enforces. Taken from the live service's own
-     * ValidationException rather than the API reference, which publishes a laxer pattern and
-     * omits the AWS-managed {@code awslayer} form entirely.
-     */
-    private static final String LAYER_VERSION_ARN_PATTERN =
-            "((arn:(aws[a-zA-Z-]*)?:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}"
-                    + ":\\d{12}:layer:[a-zA-Z0-9-_]+:[0-9]+)"
-                    + "|(arn:[a-zA-Z0-9-]+:lambda:::awslayer:[a-zA-Z0-9-_]+))";
-    private static final Pattern LAYER_VERSION_ARN = Pattern.compile(LAYER_VERSION_ARN_PATTERN);
+    private static final Pattern LAYER_VERSION_ARN = Pattern.compile(LambdaArnUtils.LAYER_VERSION_ARN_PATTERN);
     private static final int MAX_LAYER_VERSION_ARN_LENGTH = 140;
     private static final int MAX_ITEMS_LIMIT = 50;
 
@@ -86,28 +83,70 @@ public class LambdaLayerService {
             "arn:aws-us-gov:greengrass:::runtime/function/executable"); // partition-literal: the Runtime enum lists these three ids verbatim
 
     private final LambdaLayerStore layerStore;
-    /** The lock of each layer version, keyed by its ARN ({@link #versionLock}). */
+    private final LambdaFunctionStore functionStore;
+    /** The lock of each layer version, keyed by its ARN ({@link #versionLock}), and of each layer that is published. */
     private final Map<String, Object> versionLocks = new ConcurrentHashMap<>();
     private final ZipExtractor zipExtractor;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final S3Service s3Service;
+    private final LambdaPackageAccess packageAccess;
+    /** Decides which layers of other accounts are shared with a caller; null shares none. */
+    private final LambdaSharedLayers sharedLayers;
     /** Whether the layers' records are in memory. */
     private final boolean inMemory;
 
-    @Inject
     public LambdaLayerService(LambdaLayerStore layerStore,
                               ZipExtractor zipExtractor,
                               EmulatorConfig config,
                               RegionResolver regionResolver,
                               S3Service s3Service,
+                              LambdaPackageAccess packageAccess) {
+        this(layerStore, null, zipExtractor, config, regionResolver, s3Service, packageAccess);
+    }
+
+    LambdaLayerService(LambdaLayerStore layerStore,
+                       LambdaFunctionStore functionStore,
+                       ZipExtractor zipExtractor,
+                       EmulatorConfig config,
+                       RegionResolver regionResolver,
+                       S3Service s3Service,
+                       LambdaPackageAccess packageAccess) {
+        this(layerStore, functionStore, zipExtractor, config, regionResolver, s3Service, packageAccess, null, false);
+    }
+
+    @Inject
+    public LambdaLayerService(LambdaLayerStore layerStore,
+                              LambdaFunctionStore functionStore,
+                              ZipExtractor zipExtractor,
+                              EmulatorConfig config,
+                              RegionResolver regionResolver,
+                              S3Service s3Service,
+                              LambdaPackageAccess packageAccess,
+                              LambdaSharedLayers sharedLayers,
                               ServiceConfigAccess serviceConfigAccess) {
+        this(layerStore, functionStore, zipExtractor, config, regionResolver, s3Service, packageAccess, sharedLayers,
+                StorageSettings.MEMORY.equals(serviceConfigAccess.storageMode("lambda")));
+    }
+
+    LambdaLayerService(LambdaLayerStore layerStore,
+                       LambdaFunctionStore functionStore,
+                       ZipExtractor zipExtractor,
+                       EmulatorConfig config,
+                       RegionResolver regionResolver,
+                       S3Service s3Service,
+                       LambdaPackageAccess packageAccess,
+                       LambdaSharedLayers sharedLayers,
+                       boolean inMemory) {
         this.layerStore = layerStore;
+        this.functionStore = functionStore;
         this.zipExtractor = zipExtractor;
         this.config = config;
         this.regionResolver = regionResolver;
         this.s3Service = s3Service;
-        this.inMemory = StorageSettings.MEMORY.equals(serviceConfigAccess.storageMode("lambda"));
+        this.packageAccess = packageAccess;
+        this.sharedLayers = sharedLayers;
+        this.inMemory = inMemory;
     }
 
     /** The caller's stored layer version a layer version ARN selects; empty for another ARN or no such version. */
@@ -120,10 +159,12 @@ public class LambdaLayerService {
     }
 
     /**
-     * Publishes a new layer version. Each call with the same layer name creates a new version.
+     * Publishes a new layer version. Each call with the same layer name creates a new version. {@code caller}, null
+     * only with IAM enforcement off, is who Lambda reads an archive in S3 as ({@link LambdaPackageAccess}).
      */
     @SuppressWarnings("unchecked")
-    public LambdaLayerVersion publishLayerVersion(String region, String layerName, Map<String, Object> request) {
+    public LambdaLayerVersion publishLayerVersion(String region, String layerName, Map<String, Object> request,
+                                                  Caller caller) {
         if (layerName == null || layerName.isBlank()) {
             throw new AwsException("InvalidParameterValueException", "LayerName is required", 400);
         }
@@ -147,7 +188,7 @@ public class LambdaLayerService {
                 ? (List<String>) request.get("CompatibleArchitectures") : null;
 
         // Resolve the zip content
-        try (DeploymentPackage zip = resolveLayerContent(content, layersRoot())) {
+        try (DeploymentPackage zip = resolveLayerContent(content, layersRoot(), region, caller)) {
             if (content.get("ZipFile") != null
                     && zip.size() > ZipExtractor.DIRECT_UPLOAD_MAX_COMPRESSED_BYTES) {
                 throw new AwsException("RequestEntityTooLargeException",
@@ -156,53 +197,54 @@ public class LambdaLayerService {
 
             String accountId = regionResolver.getAccountId();
 
-            // Determine the next version number
-            long nextVersion = layerStore.getLatestVersion(region, layerName) + 1;
-
-            // Extract the layer zip to disk
-            Path layerPath = getLayerCodePath(accountId, region, layerName, nextVersion);
-            try {
-                zip.extractTo(zipExtractor, layerPath, configuredZipMaxEntries(), null);
-            } catch (IOException e) {
-                throw new AwsException("InvalidParameterValueException",
-                        "Failed to extract layer archive: " + e.getMessage(), 400);
-            }
-
-            // Compute SHA-256
-            String codeSha256 = zip.sha256();
-
             // Build the layer version
-            String layerArn = AwsArnUtils.Arn.of("lambda", region, accountId, "layer:" + layerName).toString();
-            String layerVersionArn = layerArn + ":" + nextVersion;
+            String layerArn = AwsArnUtils.Arn.of("lambda", region, accountId, LambdaResourceType.LAYER.prefix() + layerName).toString();
 
             LambdaLayerVersion layerVersion = new LambdaLayerVersion();
             layerVersion.setLayerName(layerName);
             layerVersion.setLayerArn(layerArn);
-            layerVersion.setLayerVersionArn(layerVersionArn);
-            layerVersion.setVersion(nextVersion);
             layerVersion.setDescription(description);
             layerVersion.setLicenseInfo(licenseInfo);
             layerVersion.setCompatibleRuntimes(compatibleRuntimes != null ? new ArrayList<>(compatibleRuntimes) : null);
             layerVersion.setCompatibleArchitectures(compatibleArchitectures != null ? new ArrayList<>(compatibleArchitectures) : null);
             layerVersion.setCreatedDate(DateTimeFormatter.ISO_INSTANT.format(Instant.now().atOffset(ZoneOffset.UTC)));
             layerVersion.setCodeSizeBytes(zip.size());
-            layerVersion.setCodeSha256(codeSha256);
-            layerVersion.setCodeLocalPath(layerPath.toAbsolutePath().normalize().toString());
-
-            // Store the archive before persisting the version so a load-bearing store failure
-            // (kubernetes executor) fails the publish instead of leaving a version pods cannot use.
-            boolean stored = storeLayerArchive(region, accountId, layerName, nextVersion, zip);
-            if (!stored && LambdaService.requiresStoredTasksObject(config)) {
-                throw new AwsException("ServiceException",
-                        "Could not store the layer archive for '" + layerName + "' v" + nextVersion
-                                + " in Floci's S3, which the kubernetes Lambda executor needs. The "
-                                + "layer version was not published.", 500);
+            layerVersion.setCodeSha256(zip.sha256());
+            // Another publish of the layer waits for this one's number, which a failed one leaves to the next.
+            synchronized (versionLock(layerArn)) {
+                publishAs(layerStore.nextVersion(region, layerName), layerVersion, zip, accountId, region);
             }
-            layerVersion.setArchiveStored(stored);
-            layerStore.save(region, layerVersion);
-            LOG.infov("Published layer version: {0} v{1} in region {2}", layerName, nextVersion, region);
+            LOG.infov("Published layer version: {0} v{1} in region {2}", layerName, layerVersion.getVersion(), region);
             return layerVersion;
         }
+    }
+
+    private void publishAs(long version, LambdaLayerVersion layerVersion, DeploymentPackage zip, String accountId,
+                           String region) {
+        String layerName = layerVersion.getLayerName();
+        // Extract the layer zip to disk
+        Path layerPath = getLayerCodePath(accountId, region, layerName, version);
+        try {
+            zip.extractTo(zipExtractor, layerPath, configuredZipMaxEntries(), null);
+        } catch (IOException e) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Failed to extract layer archive: " + e.getMessage(), 400);
+        }
+        layerVersion.setVersion(version);
+        layerVersion.setLayerVersionArn(layerVersion.getLayerArn() + ":" + version);
+        layerVersion.setCodeLocalPath(layerPath.toAbsolutePath().normalize().toString());
+
+        // Store the archive before persisting the version so a load-bearing store failure
+        // (kubernetes executor) fails the publish instead of leaving a version pods cannot use.
+        boolean stored = storeLayerArchive(region, accountId, layerName, version, zip);
+        if (!stored && LambdaService.requiresStoredTasksObject(config)) {
+            throw new AwsException("ServiceException",
+                    "Could not store the layer archive for '" + layerName + "' v" + version
+                            + " in Floci's S3, which the kubernetes Lambda executor needs. The "
+                            + "layer version was not published.", 500);
+        }
+        layerVersion.setArchiveStored(stored);
+        layerStore.save(region, layerVersion);
     }
 
     private int configuredZipMaxEntries() {
@@ -228,7 +270,8 @@ public class LambdaLayerService {
     }
 
     /**
-     * Returns information about a specific layer version.
+     * Returns information about a specific layer version: the caller's own, or, named by its ARN, one of another
+     * account its policy shares with the caller ({@link LambdaSharedLayers}).
      */
     public LambdaLayerVersion getLayerVersion(String region, String layerName, long versionNumber) {
         if (AwsArnUtils.looksLikeArn(layerName)) {
@@ -237,6 +280,21 @@ public class LambdaLayerService {
         return layerStore.get(region, layerName, versionNumber)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Layer version " + versionNumber + " for layer " + layerName + " not found.", 404));
+    }
+
+    /**
+     * The caller's own layer version, found as {@link #getLayerVersion} finds it but never one shared by another
+     * account: what changes or reads a layer version's policy, which only the account that owns it may do.
+     */
+    public LambdaLayerVersion getOwnLayerVersion(String region, String layerName, long versionNumber) {
+        if (AwsArnUtils.looksLikeArn(layerName)) {
+            LambdaLayerVersion own = findOwnLayerVersionByArn(layerName + ":" + versionNumber);
+            if (own == null) {
+                throw new AwsException("ResourceNotFoundException", "The resource you requested does not exist.", 404);
+            }
+            return own;
+        }
+        return getLayerVersion(region, layerName, versionNumber);
     }
 
     /**
@@ -344,11 +402,13 @@ public class LambdaLayerService {
     }
 
     /**
-     * Deletes a specific layer version, holding its lock ({@link #versionLock}) while it goes.
+     * Deletes a specific layer version, holding its lock ({@link #versionLock}) while it goes. Functions and published
+     * versions that have it keep its content: "any Event Function that already references the deleted layer version
+     * continues to run with that layer content" (Lambda Developer Guide, "Deleting a layer version").
      */
     public void deleteLayerVersion(String region, String layerName, long versionNumber) {
         LambdaLayerVersion lv = AwsArnUtils.looksLikeArn(layerName)
-                ? findLayerVersionByArn(layerName + ":" + versionNumber)
+                ? findOwnLayerVersionByArn(layerName + ":" + versionNumber)
                 : layerStore.get(region, layerName, versionNumber).orElse(null);
         if (lv == null) {
             // AWS returns 204 even if the layer version doesn't exist
@@ -356,29 +416,128 @@ public class LambdaLayerService {
         }
         String layerRegion = AwsArnUtils.parse(lv.getLayerVersionArn()).region();
         synchronized (versionLock(lv.getLayerVersionArn())) {
-            // Delete the extracted code from disk
-            if (lv.getCodeLocalPath() != null) {
-                Path codePath = Path.of(lv.getCodeLocalPath()).toAbsolutePath().normalize();
-                // In memory mode a seeded record names what another run kept.
-                if (!inMemory || codePath.startsWith(layersRoot().toAbsolutePath().normalize())) {
-                    deleteDirectory(codePath);
-                }
+            if (isInUse(lv, null)) {
+                keepForHolders(lv);
+                lv.setDeleted(true);
+                layerStore.save(layerRegion, lv);
+            } else {
+                remove(layerRegion, lv);
             }
-
-            layerStore.delete(layerRegion, lv.getLayerName(), versionNumber);
-            deleteLayerArchive(layerRegion, lv);
         }
         LOG.infov("Deleted layer version: {0} v{1} in region {2}", lv.getLayerName(), versionNumber, layerRegion);
+    }
+
+    /**
+     * Records the accounts whose functions have {@code lv} and that its policy shares it with now, so that they keep
+     * it once the owner takes the permission back or deletes the version: "Event Functions that already use the layer
+     * version can continue to use it" (Lambda Developer Guide, "Providing access to layers"). Called, holding the
+     * lock of the version ({@link #versionLock}), before the policy statement goes or the version is marked deleted,
+     * and saved by the caller. A function that only has the ARN, as one created with an unresolved external layer
+     * ARN does, is not recorded: the layer was never shared with it.
+     */
+    void keepForHolders(LambdaLayerVersion lv) {
+        if (sharedLayers == null || functionStore == null) {
+            return;
+        }
+        String owner = AwsArnUtils.accountOrDefault(lv.getLayerVersionArn(), "");
+        List<String> kept = new ArrayList<>(lv.getKeptForAccounts() == null ? List.of() : lv.getKeptForAccounts());
+        for (LambdaFunction fn : functionStore.listAll()) {
+            String account = LambdaService.ownerAccount(fn);
+            if (!holds(fn, lv.getLayerVersionArn()) || account.equals(owner) || kept.contains(account)) {
+                continue;
+            }
+            String functionRegion = AwsArnUtils.regionOrDefault(fn.getFunctionArn(), regionResolver.getRegion());
+            if (sharedLayers.sharedWithAccount(lv.getLayerVersionArn(), account, functionRegion).isPresent()) {
+                kept.add(account);
+            }
+        }
+        if (!kept.isEmpty()) {
+            lv.setKeptForAccounts(kept);
+        }
+    }
+
+    /**
+     * Removes those of {@code layerVersionArns} that are deleted and that no function has any more, in the account
+     * that owns each. Called once a function or version of {@code accountId} that had them is gone, or has other
+     * layers. A version that is not deleted, which {@code accountId} had the owner's permission to keep, stops being
+     * kept for the account with its last function there.
+     */
+    void release(List<String> layerVersionArns, String accountId, String functionRegion) {
+        for (String arn : layerVersionArns) {
+            // Also for one that is not deleted: its deletion may be under way and have seen the function still.
+            synchronized (versionLock(arn)) {
+                LambdaLayerVersion lv = storedVersion(arn, functionRegion);
+                if (lv == null) {
+                    continue;
+                }
+                if (lv.isDeleted() && !isInUse(lv, null)) {
+                    remove(AwsArnUtils.parse(arn).region(), lv);
+                } else if (!isInUseBy(lv, accountId)) {
+                    stopKeeping(lv, accountId);
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether a function of an account other than {@code ignoredAccount} has the version, in any of its versions of
+     * the function. Functions of every account count: a layer version is kept for the functions that have it wherever
+     * they are, and one of another account has it through the permission its owner gave.
+     */
+    private boolean isInUse(LambdaLayerVersion lv, String ignoredAccount) {
+        return functionStore != null && functionStore.listAll().stream()
+                .anyMatch(fn -> holds(fn, lv.getLayerVersionArn())
+                        && !LambdaService.ownerAccount(fn).equals(ignoredAccount));
+    }
+
+    private static boolean holds(LambdaFunction fn, String layerVersionArn) {
+        return fn.getLayers() != null && fn.getLayers().contains(layerVersionArn);
+    }
+
+    private boolean isInUseBy(LambdaLayerVersion lv, String accountId) {
+        return functionStore == null || functionStore.listAll().stream()
+                .anyMatch(fn -> holds(fn, lv.getLayerVersionArn()) && LambdaService.ownerAccount(fn).equals(accountId));
+    }
+
+    /** Drops {@code accountId} from the accounts {@code lv} is kept for, in the account that owns the version. */
+    private void stopKeeping(LambdaLayerVersion lv, String accountId) {
+        if (lv.getKeptForAccounts() == null || !lv.getKeptForAccounts().contains(accountId)) {
+            return;
+        }
+        List<String> remaining = new ArrayList<>(lv.getKeptForAccounts());
+        remaining.remove(accountId);
+        lv.setKeptForAccounts(remaining);
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(lv.getLayerVersionArn());
+        layerStore.saveForAccount(arn.accountId(), arn.region(), lv);
+    }
+
+    private void remove(String layerRegion, LambdaLayerVersion lv) {
+        // Delete the extracted code from disk
+        if (lv.getCodeLocalPath() != null) {
+            Path codePath = Path.of(lv.getCodeLocalPath()).toAbsolutePath().normalize();
+            // In memory mode a seeded record names what another run kept.
+            if (!inMemory || codePath.startsWith(layersRoot().toAbsolutePath().normalize())) {
+                deleteDirectory(codePath);
+            }
+        }
+
+        layerStore.deleteForAccount(AwsArnUtils.parse(lv.getLayerVersionArn()).accountId(), layerRegion,
+                lv.getLayerName(), lv.getVersion());
+        deleteLayerArchive(layerRegion, lv);
     }
 
     private void deleteLayerArchive(String region, LambdaLayerVersion lv) {
         if (s3Service == null) {
             return;
         }
+        String account = AwsArnUtils.accountOrDefault(lv.getLayerVersionArn(), "000000000000");
         try {
-            String account = AwsArnUtils.accountOrDefault(lv.getLayerVersionArn(), "000000000000");
-            s3Service.deleteObject(LambdaService.tasksBucketName(region),
-                    LambdaService.layerObjectKey(account, lv.getLayerName(), lv.getVersion()));
+            // The archive is in the tasks bucket of the account that owns the version, whoever releases it.
+            RequestScopes.callInAccount(account, region, () -> {
+                s3Service.deleteObject(LambdaService.tasksBucketName(region),
+                        LambdaService.layerObjectKey(account, lv.getLayerName(), lv.getVersion()));
+                return null;
+            });
         } catch (Exception e) {
             LOG.debugv("Could not delete stored layer archive for {0} v{1}: {2}",
                     lv.getLayerName(), lv.getVersion(), e.getMessage());
@@ -400,6 +559,14 @@ public class LambdaLayerService {
     }
 
     private LambdaLayerVersion findLayerVersionByArn(String layerVersionArn) {
+        LambdaLayerVersion own = findOwnLayerVersionByArn(layerVersionArn);
+        if (own != null || sharedLayers == null) {
+            return own;
+        }
+        return sharedLayers.sharedWithCaller(layerVersionArn).orElse(null);
+    }
+
+    private LambdaLayerVersion findOwnLayerVersionByArn(String layerVersionArn) {
         if (layerVersionArn == null || layerVersionArn.isEmpty()) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull("arn"));
@@ -409,7 +576,7 @@ public class LambdaLayerService {
             throw SmithyValidationErrors.validationException(
                     "Value '" + layerVersionArn + "' at 'arn' failed to satisfy"
                             + " constraint: Member must satisfy regular expression pattern: "
-                            + LAYER_VERSION_ARN_PATTERN);
+                            + LambdaArnUtils.LAYER_VERSION_ARN_PATTERN);
         }
         // The live service rejects a layer from another partition outright, and with a different
         // error than an unresolvable ARN, so this precedes the lookup.
@@ -418,8 +585,7 @@ public class LambdaLayerService {
                     "Invalid layer version " + layerVersionArn, 400);
         }
         // A foreign account is a miss rather than a substitution: resolveLayerByArn scopes the
-        // lookup to the caller's own account. This is where cross-account sharing would hook in
-        // if layer permissions were ever implemented.
+        // lookup to the caller's own account.
         return resolveLayerByArn(layerVersionArn);
     }
 
@@ -436,7 +602,7 @@ public class LambdaLayerService {
             return null;
         }
         String[] resourceParts = arn.resource().split(":");
-        if (resourceParts.length < 3 || !"layer".equals(resourceParts[0])) {
+        if (resourceParts.length < 3 || !LambdaResourceType.LAYER.stem().equals(resourceParts[0])) {
             return null;
         }
         if (isForeignLayerArn(arn)) {
@@ -455,19 +621,43 @@ public class LambdaLayerService {
 
     /**
      * Resolves initialization input against the stored function's scope. Provisioned workers
-     * run outside a request; the ambient account must not select another account's layer.
-     * Cross-account sharing remains unsupported.
+     * run outside a request; the ambient account must not select another account's layer. A layer of another
+     * account resolves when its policy shares it with the root of {@code accountId}
+     * ({@link LambdaSharedLayers#sharedWithAccount}), and when its owner keeps it for the account because a function
+     * there had it when the permission was taken back or the version deleted
+     * ({@link LambdaSharedLayers#keptForAccount}). Finds a version of the account's own that was deleted since the
+     * function got it, too.
      */
     public LambdaLayerVersion resolveLayerByArnForAccount(
             String layerVersionArn, String accountId, String functionRegion) {
-        AwsArnUtils.Arn arn = parseLayerVersionArn(layerVersionArn);
-        if (arn == null || accountId == null || accountId.isBlank()
-                || functionRegion == null || functionRegion.isBlank()
-                || !"lambda".equals(arn.service())
-                || AwsArnUtils.isForeignPartition(arn, regionResolver.partitionForRegion(functionRegion))
-                || AwsArnUtils.isForeignAccount(arn, accountId)) {
+        if (accountId == null || accountId.isBlank()) {
             return null;
         }
+        AwsArnUtils.Arn arn = layerVersionArnIn(layerVersionArn, functionRegion);
+        if (arn == null) {
+            return null;
+        }
+        if (AwsArnUtils.isForeignAccount(arn, accountId)) {
+            return sharedLayers == null ? null
+                    : sharedLayers.sharedWithAccount(layerVersionArn, accountId, functionRegion)
+                            .or(() -> sharedLayers.keptForAccount(layerVersionArn, accountId, functionRegion))
+                            .orElse(null);
+        }
+        return storedVersion(layerVersionArn, arn, accountId);
+    }
+
+    /**
+     * The layer version a function in {@code functionRegion} has, in the account that owns it, deleted or not and
+     * whoever it is shared with, for the bookkeeping of the functions that have it ({@link #release}); null for an ARN
+     * that is not a layer version of the function's partition or a version that is not stored.
+     */
+    private LambdaLayerVersion storedVersion(String layerVersionArn, String functionRegion) {
+        AwsArnUtils.Arn arn = layerVersionArnIn(layerVersionArn, functionRegion);
+        return arn == null || arn.accountId().isEmpty() ? null
+                : storedVersion(layerVersionArn, arn, arn.accountId());
+    }
+
+    private LambdaLayerVersion storedVersion(String layerVersionArn, AwsArnUtils.Arn arn, String accountId) {
         String[] resourceParts = arn.resource().split(":");
         if (resourceParts.length != 3) {
             return null;
@@ -478,9 +668,20 @@ public class LambdaLayerService {
         } catch (NumberFormatException e) {
             return null;
         }
-        return layerStore.getForAccount(accountId, arn.region(), resourceParts[1], version)
+        return layerStore.getForFunction(accountId, arn.region(), resourceParts[1], version)
                 .filter(layer -> layerVersionArn.equals(layer.getLayerVersionArn()))
                 .orElse(null);
+    }
+
+    /** The parsed ARN of a layer version in the partition of {@code functionRegion}; null for any other value. */
+    private AwsArnUtils.Arn layerVersionArnIn(String layerVersionArn, String functionRegion) {
+        AwsArnUtils.Arn arn = parseLayerVersionArn(layerVersionArn);
+        if (arn == null || functionRegion == null || functionRegion.isBlank()
+                || !"lambda".equals(arn.service())
+                || AwsArnUtils.isForeignPartition(arn, regionResolver.partitionForRegion(functionRegion))) {
+            return null;
+        }
+        return arn;
     }
 
     /**
@@ -488,8 +689,8 @@ public class LambdaLayerService {
      * than the caller's, so Floci cannot decide whether it exists. On the live service such a
      * layer resolves through its resource policy, measured against ap-southeast-1: an ARN in
      * another account whose name and version match a layer of the caller's own is
-     * {@code AccessDeniedException}, never a substitution. Floci does not yet resolve another
-     * account's layer its owner granted with AddLayerVersionPermission, so it treats every foreign
+     * {@code AccessDeniedException}, never a substitution. Floci resolves such a layer only when its
+     * owner shared it with the caller ({@link #isSharedWithCaller}), and treats every other foreign
      * ARN as unknowable rather than resolving it inside the caller's own partition.
      */
     public boolean isForeignLayerArn(String layerVersionArn) {
@@ -498,6 +699,27 @@ public class LambdaLayerService {
             return false;
         }
         return isForeignLayerArn(arn);
+    }
+
+    /**
+     * Whether the layer version ARN names a layer of another account of the caller's partition whose
+     * resource-based policy, added by its owner with AddLayerVersionPermission, allows the caller of the
+     * current request {@code lambda:GetLayerVersion}: the layer a function may use and GetLayerVersion
+     * returns. A layer with no policy, one that names other principals or a condition the caller does
+     * not meet, and one that does not exist, are not shared.
+     */
+    public boolean isSharedWithCaller(String layerVersionArn) {
+        return sharedLayers != null && sharedLayers.sharedWithCaller(layerVersionArn).isPresent();
+    }
+
+    /**
+     * Whether the layer version ARN names a layer version of another account that its owner keeps for the functions of
+     * the caller's account ({@link LambdaSharedLayers#keptForAccount}): a function there has it although the owner took
+     * the permission back or deleted the version, so a function that is created or updated now must not get it too.
+     */
+    public boolean isKeptForCaller(String layerVersionArn) {
+        return sharedLayers != null && sharedLayers.keptForAccount(layerVersionArn, regionResolver.getAccountId(),
+                regionResolver.getRegion()).isPresent();
     }
 
     /**
@@ -532,7 +754,7 @@ public class LambdaLayerService {
             return null;
         }
         String[] resourceParts = arn.resource().split(":");
-        if (resourceParts.length < 3 || !"layer".equals(resourceParts[0])) {
+        if (resourceParts.length < 3 || !LambdaResourceType.LAYER.stem().equals(resourceParts[0])) {
             return null;
         }
         return arn;
@@ -543,7 +765,8 @@ public class LambdaLayerService {
                 || AwsArnUtils.isForeignAccount(arn, regionResolver.getAccountId());
     }
 
-    private DeploymentPackage resolveLayerContent(Map<String, Object> content, Path stagingDir) {
+    private DeploymentPackage resolveLayerContent(Map<String, Object> content, Path stagingDir, String region,
+                                                  Caller caller) {
         String zipFileBase64 = (String) content.get("ZipFile");
         if (zipFileBase64 != null) {
             return DeploymentPackage.of(Base64.getDecoder().decode(zipFileBase64));
@@ -555,13 +778,9 @@ public class LambdaLayerService {
             if (s3Service == null) {
                 throw new AwsException("ServiceUnavailableException", "S3 service not available", 503);
             }
-            String s3ObjectVersion = (String) content.get("S3ObjectVersion");
-            try {
-                return DeploymentPackage.read(s3Service.openObject(s3Bucket, s3Key, s3ObjectVersion), stagingDir);
-            } catch (Exception e) {
-                throw new AwsException("InvalidParameterValueException",
-                        "Unable to fetch layer content from s3://" + s3Bucket + "/" + s3Key + ": " + e.getMessage(), 400);
-            }
+            return packageAccess.read(caller, "layer content", s3Bucket, s3Key,
+                    (String) content.get("S3ObjectVersion"), region,
+                    object -> DeploymentPackage.read(object, stagingDir));
         }
 
         throw new AwsException("InvalidParameterValueException",
@@ -569,7 +788,8 @@ public class LambdaLayerService {
     }
 
     private Path layersRoot() {
-        return MemoryRunDirectory.of(Path.of(config.services().lambda().codePath()), inMemory).resolve("layers");
+        return MemoryRunDirectory.of(Path.of(config.services().lambda().codePath()), inMemory)
+                .resolve(CodeStore.LAYERS_DIR);
     }
 
     private Path getLayerCodePath(String accountId, String region, String layerName, long version) {
@@ -584,6 +804,59 @@ public class LambdaLayerService {
     private static String pathSegment(String value) {
         String sanitized = value.replaceAll("[^a-zA-Z0-9_\\-.]", "_");
         return sanitized.isEmpty() || sanitized.chars().allMatch(c -> c == '.') ? "_" : sanitized;
+    }
+
+    /**
+     * Deletes the content of every layer version of the account, and lets go of the versions of other accounts that its
+     * functions have ({@link #releaseUnheldVersions}): a version their owner deleted goes with the last function that
+     * had it, and the account is no longer kept as one that may use a version that is not deleted. The records of the
+     * account's own layer versions and of their deleted numbers go with the rest of its storage, once every purge hook
+     * has run.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        releaseUnheldVersions(accountId);
+        try {
+            FileTrees.delete(layersRoot().resolve(pathSegment(accountId)));
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not delete the layers of account " + accountId, e);
+        }
+    }
+
+    /**
+     * Lets go of what the stored layer versions of every account keep for functions that are not there: a deleted
+     * version that no function has any more is removed, and an account that has no function with a version stops being
+     * kept for it. It looks from the versions to the functions, not from the functions of an account to their layers,
+     * because a purge that runs again after a restart finds the storage of the account purged and none of its
+     * functions to start from. {@code closedAccount}, the account being purged, counts for no function, and its own
+     * versions are left to its storage; null at a start, which lets go of what such a purge or a crash left.
+     */
+    public void releaseUnheldVersions(String closedAccount) {
+        if (functionStore == null) {
+            return;
+        }
+        for (LambdaLayerVersion candidate : layerStore.listKeptForFunctions()) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(candidate.getLayerVersionArn());
+            if (arn.accountId().equals(closedAccount)) {
+                continue;
+            }
+            synchronized (versionLock(candidate.getLayerVersionArn())) {
+                LambdaLayerVersion lv = storedVersion(candidate.getLayerVersionArn(), arn.region());
+                if (lv == null) {
+                    continue;
+                }
+                if (lv.isDeleted() && !isInUse(lv, closedAccount)) {
+                    remove(arn.region(), lv);
+                    continue;
+                }
+                for (String account : List.copyOf(lv.getKeptForAccounts() == null ? List.of()
+                        : lv.getKeptForAccounts())) {
+                    if (account.equals(closedAccount) || !isInUseBy(lv, account)) {
+                        stopKeeping(lv, account);
+                    }
+                }
+            }
+        }
     }
 
     private void deleteDirectory(Path dir) {

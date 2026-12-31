@@ -61,6 +61,12 @@ write and query data against it.
   clusters get their containers back without running setup again.
 - When no Docker daemon is reachable, resources still reach `AVAILABLE` without a container so the
   management API keeps working.
+- `POST /_floci/state/reset` removes the containers of every account, their volumes as a delete does, and the
+  backup files. While it runs, requests that change an instance, a cluster, a backup, a parameter group or tags
+  answer `ServiceUnavailable` (503). It waits up to 15 seconds for containers still starting and backups being
+  taken and answers 503 when they take longer. What cannot be removed fails the reset and stays on record with the
+  rest of the state, and the reset can be sent again. The container and volumes of an earlier run of Floci are
+  left behind, with a warning in the log, when no Docker daemon answers.
 
 ## Clusters
 
@@ -99,7 +105,7 @@ write and query data against it.
 | --- | --- | --- |
 | `FLOCI_SERVICES_TIMESTREAM_INFLUXDB_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_TIMESTREAM_INFLUXDB_MOCK` | `false` | `true` keeps metadata only, without containers |
-| `FLOCI_SERVICES_TIMESTREAM_INFLUXDB_DEFAULT_IMAGE` | `influxdb:2.7` | InfluxDB 2.x image for DB instances |
+| `FLOCI_SERVICES_TIMESTREAM_INFLUXDB_DEFAULT_IMAGE` | `influxdb:2.7@sha256:b8d940ca9376f85118260f5b6bd236b8a00b1749c3350c5578d4cde8e27f31f2` | InfluxDB 2.x image for DB instances |
 | `FLOCI_SERVICES_TIMESTREAM_INFLUXDB_HOST_PORT_BASE` | `8086` | Lowest published host port |
 | `FLOCI_SERVICES_TIMESTREAM_INFLUXDB_HOST_PORT_MAX` | `8185` | Highest published host port |
 | `FLOCI_SERVICES_TIMESTREAM_INFLUXDB_READINESS_TIMEOUT_SECONDS` | `120` | Time to wait for the container health check |

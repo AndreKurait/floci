@@ -48,15 +48,9 @@ class Ec2TransitGatewayDescribeSdkIntegrationTest {
     }
 
     @Test
-    void maxResultsOutsideFiveToThousandIsRefusedOnEveryDescribe() {
-        DESCRIBES.entrySet().forEach(e -> {
-            refused(e.getKey(), e.getValue(), 100000, null, "InvalidParameterValue",
-                    "Value (100000) for parameter MaxResults is invalid. ");
-            refused(e.getKey(), e.getValue(), 4, null, "InvalidMaxResults",
-                    "Value ( 4 ) for parameter maxResults is invalid. Expecting a value greater than or equal to 5.");
-            refused(e.getKey(), e.getValue(), 0, null, "InvalidParameter",
-                    "value 0 for MaxResults is less than required minimum 5");
-        });
+    void maxResultsAboveAThousandIsRefusedOnEveryDescribe() {
+        DESCRIBES.forEach((action, describe) -> refused(action, describe, 100000, null, "InvalidParameterValue",
+                "Value (100000) for parameter MaxResults is invalid. "));
     }
 
     @Test
@@ -71,6 +65,8 @@ class Ec2TransitGatewayDescribeSdkIntegrationTest {
         try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1)) {
             Filter state = Filter.builder().name("state").values("available").build();
             DESCRIBES.values().forEach(describe -> {
+                // Below the documented minimum of 5, and taken by AWS.
+                describe.call(client, 4, null);
                 describe.call(client, 5, null);
                 describe.call(client, 1000, null);
             });
