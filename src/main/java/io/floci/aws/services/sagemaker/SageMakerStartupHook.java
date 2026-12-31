@@ -9,9 +9,9 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 /**
- * Restores endpoints and finishes interrupted training jobs. A bean of its own rather than {@link SageMakerService}, so the
- * lifecycle reading its order does not create the service ahead of the storage load; the service is created by {@link
- * #onStartup()}, as before.
+ * Restarts the SageMaker endpoints restored from disk and takes up the training jobs. A bean of its own rather than
+ * {@link SageMakerService}, so the lifecycle reading its order does not create the service ahead of the storage load;
+ * the service is created by {@link #onStartup()}, as before.
  */
 @ApplicationScoped
 public class SageMakerStartupHook implements StartupHook {
@@ -41,11 +41,11 @@ public class SageMakerStartupHook implements StartupHook {
     @Override
     public void onStartup() {
         if (config.services().sagemaker().enabled()) {
-            // Restores every endpoint it can and throws the ones it could not, which must not stop Floci starting.
+            // Restores all it can and throws what it could not, which must not stop Floci starting.
             try {
                 sageMakerService.restorePersistedRuntime();
             } catch (RuntimeException e) {
-                LOG.error("Failed to restore persisted SageMaker endpoints at startup", e);
+                LOG.error("Failed to restore persisted SageMaker endpoints and training jobs at startup", e);
             }
         }
     }

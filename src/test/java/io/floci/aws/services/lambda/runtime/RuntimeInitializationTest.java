@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda.runtime;
 
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Vertx;
 import io.vertx.core.json.JsonObject;
 import org.junit.jupiter.api.AfterEach;
@@ -9,7 +10,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
-import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -35,13 +35,13 @@ class RuntimeInitializationTest {
     @BeforeEach
     void setUp() throws Exception {
         vertx = Vertx.vertx();
-        int port;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            port = socket.getLocalPort();
-        }
-        base = "http://127.0.0.1:" + port;
-        server = new RuntimeApiServer(vertx, port);
-        server.start().get(5, TimeUnit.SECONDS);
+        // The server binds its port itself, so a number is all the test can choose; another JVM may take it first.
+        server = FreePorts.startOnApplicationPort(port -> {
+            RuntimeApiServer started = new RuntimeApiServer(vertx, port);
+            started.start().get(5, TimeUnit.SECONDS);
+            base = "http://127.0.0.1:" + port;
+            return started;
+        });
         client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
         extensions = new ExtensionApiClient(client, server);
     }
@@ -71,7 +71,9 @@ class RuntimeInitializationTest {
     @Test
     void runtimeNextBeforeExtensionDiscoveryCannotCompleteInitialization() throws Exception {
         CompletableFuture<HttpResponse<String>> pending = next();
-        await().atMost(Duration.ofSeconds(2)).until(() -> server.waitingContextsSize() == 1);
+        await().atMost(Duration.ofSeconds(2))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> server.waitingContextsSize() == 1);
         assertThrows(TimeoutException.class, () -> server.awaitInitialization(20));
         server.expectExtensions(1);
         String extension = extensions.register("example-extension", "INVOKE", "SHUTDOWN");

@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -13,7 +14,6 @@ public class Snapshot {
     private String snapshotIdentifier;
     private String clusterIdentifier;
     private String status;
-    private int numberOfNodes = 1;
     private int port;
     private String masterUsername;
     private String masterPassword;
@@ -29,6 +29,9 @@ public class Snapshot {
     private String sourceSnapshotArn;
     private Instant sourceSnapshotCreateTime;
     private String kmsKeyId;
+    /** How many nodes the cluster had; null for a snapshot stored without it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Integer numberOfNodes;
     private Set<String> copiedToRegions = new LinkedHashSet<>();
     private Set<String> accountsWithRestoreAccess = new LinkedHashSet<>();
 
@@ -40,6 +43,8 @@ public class Snapshot {
     public void setSourceSnapshotCreateTime(Instant value) { sourceSnapshotCreateTime = value; }
     public String getKmsKeyId() { return kmsKeyId; }
     public void setKmsKeyId(String value) { kmsKeyId = value; }
+    public Integer getNumberOfNodes() { return numberOfNodes; }
+    public void setNumberOfNodes(Integer value) { numberOfNodes = value; }
     /** Regions this snapshot has been carried to, kept so a copy that was deleted there stays gone. */
     public Set<String> getCopiedToRegions() { return copiedToRegions; }
     public void setCopiedToRegions(Set<String> value) {
@@ -62,7 +67,6 @@ public class Snapshot {
         this.snapshotIdentifier = other.snapshotIdentifier;
         this.clusterIdentifier = other.clusterIdentifier;
         this.status = other.status;
-        this.numberOfNodes = other.numberOfNodes;
         this.port = other.port;
         this.masterUsername = other.masterUsername;
         this.masterPassword = other.masterPassword;
@@ -78,6 +82,7 @@ public class Snapshot {
         this.sourceSnapshotArn = other.sourceSnapshotArn;
         this.sourceSnapshotCreateTime = other.sourceSnapshotCreateTime;
         this.kmsKeyId = other.kmsKeyId;
+        this.numberOfNodes = other.numberOfNodes;
         this.copiedToRegions = new LinkedHashSet<>(other.copiedToRegions);
         this.accountsWithRestoreAccess = new LinkedHashSet<>(other.accountsWithRestoreAccess);
         this.tags = new LinkedHashMap<>(other.tags);
@@ -122,14 +127,6 @@ public class Snapshot {
 
     public void setStatus(String status) {
         this.status = status;
-    }
-
-    public int getNumberOfNodes() {
-        return numberOfNodes <= 0 ? 1 : numberOfNodes;
-    }
-
-    public void setNumberOfNodes(int numberOfNodes) {
-        this.numberOfNodes = numberOfNodes;
     }
 
     public int getPort() {

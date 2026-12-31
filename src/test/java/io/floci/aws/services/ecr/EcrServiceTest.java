@@ -17,16 +17,22 @@ import io.floci.aws.services.ecr.model.PullThroughCacheRule;
 import io.floci.aws.services.ecr.model.RegistrySettings;
 import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.model.RepositoryCreationTemplate;
+import io.floci.aws.services.ecr.registry.EcrRegistryAuthorization;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.aws.testing.StartGate;
+import io.floci.aws.testing.ThreadStates;
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 
@@ -35,10 +41,12 @@ import java.io.OutputStream;
 import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -79,6 +87,8 @@ class EcrServiceTest {
 
     private EcrService service;
     private EcrRegistryManager registryManager;
+    private static final String HUB_SECRET =
+            "arn:aws:secretsmanager:us-east-1:000000000000:secret:ecr-pullthroughcache/docker-hub";
     private InMemoryStorage<String, PullThroughCacheRule> pullThroughCacheRuleStore;
 
     @BeforeEach
@@ -106,6 +116,12 @@ class EcrServiceTest {
                 registryManager,
                 config,
                 regionResolver);
+        service.registryAuthorization = Mockito.mock(
+                EcrRegistryAuthorization.class);
+        when(service.registryAuthorization.issue(REGION)).thenReturn(
+                new EcrRegistryAuthorization.IssuedToken(
+                        Base64.getEncoder().encodeToString("AWS:issued-test-token".getBytes(StandardCharsets.UTF_8)),
+                        Instant.now().plusSeconds(43200)));
     }
 
     // ------------------------------------------------------------
@@ -179,7 +195,7 @@ class EcrServiceTest {
     void createPullThroughCacheRule_roundTripsDefaults() {
         PullThroughCacheRule rule = service.createPullThroughCacheRule(
                 "docker-hub/", "registry-1.docker.io", null, null,
-                null, null, null, REGION);
+                HUB_SECRET, null, null, REGION);
 
         assertEquals("docker-hub", rule.getEcrRepositoryPrefix());
         assertEquals("registry-1.docker.io", rule.getUpstreamRegistryUrl());
@@ -222,11 +238,11 @@ class EcrServiceTest {
     @Test
     void createPullThroughCacheRule_duplicate_throwsAlreadyExists() {
         service.createPullThroughCacheRule("docker-hub", "registry-1.docker.io", null,
-                null, null, null, null, REGION);
+                null, HUB_SECRET, null, null, REGION);
 
         AwsException exception = assertThrows(AwsException.class,
                 () -> service.createPullThroughCacheRule("docker-hub/", "registry-1.docker.io", null,
-                        null, null, null, null, REGION));
+                        null, HUB_SECRET, null, null, REGION));
 
         assertEquals("PullThroughCacheRuleAlreadyExistsException", exception.getErrorCode());
     }
@@ -234,7 +250,7 @@ class EcrServiceTest {
     @Test
     void describePullThroughCacheRules_filtersAndPaginates() {
         service.createPullThroughCacheRule("cache/alpha", "registry-1.docker.io", null,
-                "docker-hub", null, null, "library", REGION);
+                "docker-hub", HUB_SECRET, null, "library", REGION);
         service.createPullThroughCacheRule("cache/beta", "quay.io", null,
                 null, null, null, null, REGION);
         service.createPullThroughCacheRule("cache/gamma", "registry.k8s.io", null,
@@ -261,7 +277,7 @@ class EcrServiceTest {
         service.createPullThroughCacheRule("shared/cache", "registry.k8s.io", otherAccount,
                 null, null, null, null, REGION);
         service.createPullThroughCacheRule("shared/cache", "ghcr.io", null,
-                null, null, null, null, "eu-west-1");
+                null, HUB_SECRET, null, null, "eu-west-1");
 
         assertEquals("quay.io", service.describePullThroughCacheRules(
                 null, null, null, null, REGION).items().getFirst().getUpstreamRegistryUrl());
@@ -372,6 +388,55 @@ class EcrServiceTest {
                         null, null, null, null, null, REGION)).getErrorCode());
     }
 
+    // Catches: a rule that AWS refuses because it can't read the upstream registry without a secret.
+    @ParameterizedTest
+    @ValueSource(strings = {"registry-1.docker.io", "ghcr.io", "registry.gitlab.com", "team.azurecr.io", "cgr.dev"})
+    void aRuleForARegistryThatAsksForCredentialsNamesASecret(String upstream) {
+        AwsException refused = assertThrows(AwsException.class, () -> service.createPullThroughCacheRule(
+                "needs-secret", upstream, null, null, null, null, null, REGION));
+
+        assertEquals("UnsupportedUpstreamRegistryException", refused.getErrorCode());
+        assertEquals("The specified upstream registry requires authentication. Specify a valid Secrets Manager ARN "
+                + "containing the upstream registry credentials and try again.", refused.getMessage());
+        assertEquals(HUB_SECRET, service.createPullThroughCacheRule("needs-secret", upstream, null, null, HUB_SECRET,
+                null, null, REGION).getCredentialArn());
+    }
+
+    // Catches: a registry that is to cache from itself.
+    @Test
+    void aRuleForTheRegistryItselfIsRefusedAndOneForAnotherRegionTaken() {
+        AwsException refused = assertThrows(AwsException.class, () -> service.createPullThroughCacheRule(
+                "own", ACCOUNT + ".dkr.ecr.us-east-1.amazonaws.com", null, "ecr", null, null, null, REGION));
+
+        assertEquals("UnsupportedUpstreamRegistryException", refused.getErrorCode());
+        assertEquals("Upstream registry URL cannot be the same as the cache registry.", refused.getMessage());
+        assertEquals("ecr", service.createPullThroughCacheRule("own", ACCOUNT + ".dkr.ecr.us-west-2.amazonaws.com",
+                null, "ecr", null, null, null, REGION).getUpstreamRegistry());
+    }
+
+    @Test
+    void aRuleForARegistryWithoutCredentialsGetsNone() {
+        String role = "arn:aws:iam::000000000000:role/EcrPullThroughCache";
+        service.createPullThroughCacheRule("open", "quay.io", null, null, null, null, null, REGION);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.updatePullThroughCacheRule("open", null, null, role, REGION));
+
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertEquals("Invalid input: Please create an authenticated pull through cache rule to update the credentials",
+                refused.getMessage());
+        assertNull(service.validatePullThroughCacheRule("open", null, REGION).getCustomRoleArn());
+    }
+
+    @Test
+    void aRuleThatIsNotThereIsNamedAsAsked() {
+        AwsException missing = assertThrows(AwsException.class,
+                () -> service.deletePullThroughCacheRule("absent/", null, REGION));
+
+        assertEquals("A pull-through cache rule with repository prefix 'absent/' does not exist in the registry with "
+                + "id '" + ACCOUNT + "'", missing.getMessage());
+    }
+
     @Test
     void pullThroughCacheRule_rejectsInvalidInputs() {
         assertEquals("InvalidParameterException", assertThrows(AwsException.class,
@@ -420,6 +485,23 @@ class EcrServiceTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> service.createRepository("Invalid_Caps", null, null, null, null, null, null, REGION));
         assertEquals("InvalidParameterException", ex.getErrorCode());
+    }
+
+    // Catches: a name with two underscores or several hyphens in a row, which ECR takes, refused.
+    @ParameterizedTest
+    @ValueSource(strings = {"edge__scan", "edge--scan", "edge---scan", "team/edge__v1.0-rc", "team--a/scan_1"})
+    void aRepositoryNameMayHaveTwoUnderscoresOrSeveralHyphensInARow(String name) {
+        assertEquals(name, service.createRepository(name, null, null, null, null, null, null, REGION)
+                .getRepositoryName());
+        assertEquals(name, service.describeRepositories(List.of(name), null, REGION).getFirst().getRepositoryName());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"edge___scan", "edge..scan", "edge._scan", "edge_", "-edge", "team//scan", "team/"})
+    void aRepositoryNameEcrDoesNotTakeIsRefused(String name) {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.createRepository(name, null, null, null, null, null, null, REGION));
+        assertEquals("InvalidParameterException", refused.getErrorCode());
     }
 
     @Test
@@ -471,6 +553,77 @@ class EcrServiceTest {
         service.createRepository(REPO, null, "MUTABLE", null, null, null, null, REGION);
 
         assertFalse(service.isImageTagImmutable(REPO, ACCOUNT, REGION, "v1"));
+    }
+
+    @Test
+    void registryLookupReadsDefaultAccountLegacyEntryWithoutMigratingIt() {
+        InMemoryStorage<String, Repository> delegate = new InMemoryStorage<>();
+        Repository legacy = new Repository();
+        String key = REGION + "::" + ACCOUNT + "::" + REPO;
+        delegate.put(key, legacy);
+        EcrService accountAwareService = registryLookupService(delegate);
+
+        assertSame(legacy, accountAwareService.registryRepository(REPO, ACCOUNT, REGION).orElseThrow());
+        assertEquals(List.of(key), List.copyOf(delegate.keys()));
+        assertSame(legacy, delegate.get(key).orElseThrow());
+    }
+
+    @Test
+    void registryLookupPrefersExplicitAccountEntryOverLegacyEntry() {
+        InMemoryStorage<String, Repository> delegate = new InMemoryStorage<>();
+        Repository legacy = new Repository();
+        Repository scoped = new Repository();
+        String key = REGION + "::" + ACCOUNT + "::" + REPO;
+        delegate.put(key, legacy);
+        delegate.put(ACCOUNT + "/" + key, scoped);
+        EcrService accountAwareService = registryLookupService(delegate);
+
+        assertSame(scoped, accountAwareService.registryRepository(REPO, ACCOUNT, REGION).orElseThrow());
+        assertSame(legacy, delegate.get(key).orElseThrow());
+        assertEquals(2, delegate.keys().size());
+    }
+
+    @Test
+    void registryLookupRejectsForeignLegacyEntryButReadsItsExplicitAccountEntry() {
+        String foreign = "111111111111";
+        InMemoryStorage<String, Repository> delegate = new InMemoryStorage<>();
+        Repository legacy = new Repository();
+        Repository scoped = new Repository();
+        String key = REGION + "::" + foreign + "::" + REPO;
+        delegate.put(key, legacy);
+        EcrService accountAwareService = registryLookupService(delegate);
+
+        assertTrue(accountAwareService.registryRepository(REPO, foreign, REGION).isEmpty());
+        delegate.put(foreign + "/" + key, scoped);
+        assertSame(scoped, accountAwareService.registryRepository(REPO, foreign, REGION).orElseThrow());
+        assertTrue(accountAwareService.registryRepository(REPO, ACCOUNT, REGION).isEmpty());
+        assertTrue(accountAwareService.registryRepository(REPO, foreign, "eu-west-1").isEmpty());
+        assertSame(legacy, delegate.get(key).orElseThrow());
+        assertEquals(2, delegate.keys().size());
+    }
+
+    /**
+     * The digest of an image in the account's own registry is read from a reference as Floci's pulls read one: a
+     * path-style reference on a host Floci serves names the account's image too, and one on another host names none.
+     */
+    @Test
+    void ownImageDigestReadsAPathStyleReferenceOnAHostFlociServes() {
+        EmulatorConfig served = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(served.port()).thenReturn(4566);
+        when(served.hostname()).thenReturn(Optional.of("floci"));
+        EcrService onFloci = new EcrService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                registryManager, served, new RegionResolver(REGION, ACCOUNT));
+        String digest = "sha256:" + "a".repeat(64);
+        String image = "/" + ACCOUNT + "/" + REGION + "/app@" + digest;
+
+        assertEquals(Optional.of(digest), onFloci.ownImageDigest("floci:4566" + image, ACCOUNT));
+        assertEquals(Optional.empty(), onFloci.ownImageDigest("registry.example:4566" + image, ACCOUNT));
+    }
+
+    private EcrService registryLookupService(InMemoryStorage<String, Repository> delegate) {
+        return new EcrService(new AccountAwareStorageBackend<>(delegate, null, ACCOUNT),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), registryManager,
+                Mockito.mock(EmulatorConfig.class), new RegionResolver(REGION, ACCOUNT));
     }
 
     @Test
@@ -586,9 +739,11 @@ class EcrServiceTest {
     void dataPlaneOperationsFailWithServerExceptionWhenRegistryIsUnavailable() {
         service.createRepository(REPO, null, null, null, null, null, null, REGION);
         when(registryManager.tryEnsureStarted()).thenReturn(false);
+        when(registryManager.unavailableReason()).thenReturn("Could not pull image registry:2");
 
-        assertEquals("ServerException",
-                assertThrows(AwsException.class, () -> service.listImages(REPO, null, REGION, null, null)).getErrorCode());
+        AwsException failure = assertThrows(AwsException.class, () -> service.listImages(REPO, null, REGION, null, null));
+        assertEquals("ServerException", failure.getErrorCode());
+        assertTrue(failure.getMessage().contains("unavailable: Could not pull image registry:2."), failure.getMessage());
         assertEquals("ServerException",
                 assertThrows(AwsException.class,
                         () -> service.describeImages(REPO, null, null, REGION)).getErrorCode());
@@ -637,6 +792,26 @@ class EcrServiceTest {
         List<Repository> repos = service.describeRepositories(List.of(REPO), null, REGION);
         assertEquals(1, repos.size());
         assertEquals(REPO, repos.get(0).getRepositoryName());
+    }
+
+    @Test
+    void describeRepositories_overlappingADelete_doesNotWriteTheRepositoryBack() {
+        InMemoryStorage<String, Repository> repositories = new InMemoryStorage<>();
+        EcrService racing = new EcrService(repositories, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                registryManager, Mockito.mock(EmulatorConfig.class), new RegionResolver(REGION, ACCOUNT));
+        racing.createRepository(REPO, null, null, null, null, null, null, REGION);
+        AtomicBoolean deleteDuringTheRead = new AtomicBoolean(true);
+        when(registryManager.getRepositoryUri(anyString(), anyString(), anyString())).thenAnswer(inv -> {
+            if (deleteDuringTheRead.compareAndSet(true, false)) {
+                // The delete lands after the describe read the repository and before it returns.
+                racing.deleteRepository(REPO, null, false, REGION);
+            }
+            return inv.getArgument(0) + ".dkr.ecr." + inv.getArgument(1) + ".localhost:4566/" + inv.getArgument(2);
+        });
+
+        racing.describeRepositories(List.of(REPO), null, REGION);
+
+        assertTrue(repositories.keys().isEmpty(), "the deleted repository stays deleted");
     }
 
     @Test
@@ -707,6 +882,32 @@ class EcrServiceTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> service.deleteRepository(REPO, null, false, REGION));
         assertEquals("RepositoryNotFoundException", ex.getErrorCode());
+    }
+
+    @Test
+    void putImage_replacingAGuardedTagAnswersEcrsMessage() throws Exception {
+        // Measured on ECR: the refusal says "the tag is immutable" in every mode that
+        // guards the tag, IMMUTABLE as well as IMMUTABLE_WITH_EXCLUSION and MUTABLE_WITH_EXCLUSION.
+        String manifest = """
+                {
+                  "schemaVersion": 2,
+                  "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+                  "config": {"mediaType": "application/vnd.docker.container.image.v1+json", "size": 1, "digest": "sha256:c"},
+                  "layers": []
+                }
+                """;
+        RegistryHttpClient http = Mockito.mock(RegistryHttpClient.class);
+        when(registryManager.httpClient()).thenReturn(http);
+        when(http.headManifestDigestStrict(anyString(), anyString(), any()))
+                .thenReturn("sha256:2222222222222222222222222222222222222222222222222222222222222222");
+        service.createRepository(REPO, null, "IMMUTABLE", null, null, null, null, REGION);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.putImage(REPO, manifest, null, "v1", null, null, REGION));
+
+        assertEquals("ImageTagAlreadyExistsException", refused.getErrorCode());
+        assertEquals("The image tag 'v1' already exists in the '" + REPO
+                + "' repository and cannot be overwritten because the tag is immutable.", refused.getMessage());
     }
 
     @Test
@@ -1111,6 +1312,14 @@ class EcrServiceTest {
                     throw new IllegalStateException("metadata store unavailable");
                 }
                 super.put(key, metadata);
+            }
+
+            @Override
+            public void putAllAtomically(Map<String, ImageMetadata> values) {
+                if (unavailable.get()) {
+                    throw new IllegalStateException("metadata store unavailable");
+                }
+                super.putAllAtomically(values);
             }
         };
         EcrService withMeta = new EcrService(new InMemoryStorage<>(), metaStore, pullThroughCacheRuleStore,
@@ -1517,14 +1726,10 @@ class EcrServiceTest {
         }
     }
 
-    /** Polls until the waiter is parked on the lock's semaphore, so it holds the entry. */
-    private static void awaitParkedOnTheLock(Thread waiter) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + 5_000;
-        while (waiter.getState() != Thread.State.WAITING) {
-            assertTrue(System.currentTimeMillis() < deadline,
-                    "the waiting writer never parked on the lock");
-            Thread.sleep(5);
-        }
+    /** Returns once the waiter is parked on the lock's semaphore, so it holds the entry. */
+    private static void awaitParkedOnTheLock(Thread waiter) {
+        ThreadStates.awaitState(waiter, EnumSet.of(Thread.State.WAITING), Duration.ofSeconds(5),
+                "the waiting writer");
     }
 
     @Test
@@ -1691,6 +1896,169 @@ class EcrServiceTest {
                 () -> service.putImageTagMutability(REPO, null, "WHATEVER", null, REGION));
     }
 
+    private static RepositoryCreationTemplate.ExclusionFilter wildcard(String filter) {
+        return new RepositoryCreationTemplate.ExclusionFilter("WILDCARD", filter);
+    }
+
+    @Test
+    void putImageTagMutability_acceptsAnExclusionModeWithFilters() {
+        service.createRepository(REPO, null, null, null, null, null, null, REGION);
+        Repository updated = service.putImageTagMutability(REPO, null, "IMMUTABLE_WITH_EXCLUSION",
+                List.of(wildcard("latest*"), wildcard("dev-*")), REGION);
+        assertEquals("IMMUTABLE_WITH_EXCLUSION", updated.getImageTagMutability());
+        assertEquals(List.of(wildcard("latest*"), wildcard("dev-*")), updated.getImageTagMutabilityExclusionFilters());
+        assertEquals(List.of(wildcard("latest*"), wildcard("dev-*")),
+                service.describeRepositories(List.of(REPO), null, REGION).get(0).getImageTagMutabilityExclusionFilters());
+
+        Repository plain = service.putImageTagMutability(REPO, null, "MUTABLE", REGION);
+        assertEquals(List.of(), plain.getImageTagMutabilityExclusionFilters(), "a plain mode drops the stored filters");
+    }
+
+    @Test
+    void anExclusionModeNeedsFiltersAndLeavesTheRepositoryAsItWas() {
+        service.createRepository(REPO, null, null, null, null, null, null, REGION);
+        for (String mode : List.of("IMMUTABLE_WITH_EXCLUSION", "MUTABLE_WITH_EXCLUSION")) {
+            assertInvalid("Invalid parameter at 'imageTagMutabilityExclusionFilters' failed to satisfy constraint: "
+                            + "'ImageTagMutabilityExclusionFilters can't be null when imageTagMutability is set as "
+                            + mode + "'",
+                    () -> service.putImageTagMutability(REPO, null, mode, REGION));
+            assertInvalid("Invalid parameter at 'imageTagMutabilityExclusionFilters' failed to satisfy constraint: "
+                            + "'ImageTagMutabilityExclusionFilters can't be null when imageTagMutability is set as "
+                            + mode + "'",
+                    () -> service.createRepository("other", null, mode, null, null, null, null, REGION));
+        }
+        assertEquals("MUTABLE", service.describeRepositories(List.of(REPO), null, REGION).get(0)
+                .getImageTagMutability());
+    }
+
+    private static void assertInvalid(String message, Executable call) {
+        AwsException e = assertThrows(AwsException.class, call);
+        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals(message, e.getMessage());
+    }
+
+    @Test
+    void createRepository_storesTheExclusionFilters() {
+        Repository repo = service.createRepository(REPO, null, "MUTABLE_WITH_EXCLUSION", List.of(wildcard("release-*")),
+                null, null, null, null, REGION);
+        assertEquals("MUTABLE_WITH_EXCLUSION", repo.getImageTagMutability());
+        assertEquals(List.of(wildcard("release-*")), repo.getImageTagMutabilityExclusionFilters());
+    }
+
+    @Test
+    void createRepository_refusesAnUnknownMutabilityAndLeavesNoRepository() {
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.createRepository(REPO, null, "WHATEVER", null, null, null, null, REGION));
+        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals("Invalid parameter at 'imageTagMutability' failed to satisfy constraint: 'Member must satisfy "
+                + "enum value set: [IMMUTABLE, MUTABLE, MUTABLE_WITH_EXCLUSION, IMMUTABLE_WITH_EXCLUSION]'",
+                e.getMessage());
+        assertTrue(service.describeRepositories(null, null, REGION).isEmpty());
+    }
+
+    @Test
+    void exclusionFilters_failAsEcrWordsIt() {
+        service.createRepository(REPO, null, null, null, null, null, null, REGION);
+        String mode = "IMMUTABLE_WITH_EXCLUSION";
+        String filters = "imageTagMutabilityExclusionFilters";
+        String pattern = "Member must satisfy regular expression pattern: ^[0-9a-zA-Z._*-]{1,128}$";
+        assertInvalid("Invalid parameter at '" + filters + "' failed to satisfy constraint: "
+                        + "'Member must have length greater than or equal to 1'",
+                // A request's own empty list, which the API handler checks before the service treats one as none.
+                () -> EcrService.validateTagMutability(mode, List.of()));
+        assertInvalid("Invalid parameter at '" + filters + "' failed to satisfy constraint: "
+                        + "'Member must have length less than or equal to 5'",
+                () -> service.putImageTagMutability(REPO, null, mode, List.of(wildcard("a"), wildcard("b"),
+                        wildcard("c"), wildcard("d"), wildcard("e"), wildcard("f")), REGION));
+        assertInvalid("Invalid parameter at '" + filters + ".1.member.filterType' failed to satisfy constraint: "
+                        + "'Member must satisfy enum value set: [WILDCARD]'",
+                () -> service.putImageTagMutability(REPO, null, mode,
+                        List.of(new RepositoryCreationTemplate.ExclusionFilter("REGEX", "a")), REGION));
+        assertInvalid("Invalid parameter at '" + filters + ".1.member.filter' failed to satisfy constraint: "
+                        + "'Member must not be null'",
+                () -> service.putImageTagMutability(REPO, null, mode,
+                        List.of(new RepositoryCreationTemplate.ExclusionFilter("WILDCARD", null)), REGION));
+        assertInvalid("Invalid parameter at '" + filters + ".2.member.filter' failed to satisfy constraint: '"
+                        + pattern + "'",
+                () -> service.putImageTagMutability(REPO, null, mode, List.of(wildcard("ok"), wildcard("a/b")),
+                        REGION));
+        assertInvalid("Invalid parameter at '" + filters + ".1.member.filter' failed to satisfy constraint: '"
+                        + pattern + "'; Invalid parameter at '" + filters + ".1.member.filter' failed to satisfy "
+                        + "constraint: 'Member must have length less than or equal to 128'",
+                () -> service.putImageTagMutability(REPO, null, mode, List.of(wildcard("a".repeat(129))), REGION));
+        assertInvalid("Invalid parameter at '" + filters + ".1.member.filter' failed to satisfy constraint: '"
+                        + pattern + "'; Invalid parameter at '" + filters + ".1.member.filter' failed to satisfy "
+                        + "constraint: 'Member must have length greater than or equal to 1'",
+                () -> service.putImageTagMutability(REPO, null, mode, List.of(wildcard("")), REGION));
+        assertInvalid("Invalid parameter at '" + filters + "' failed to satisfy constraint: 'Found 1 invalid filters "
+                        + "in " + filters + ": ImageTagMutabilityExclusionFilter at index 1: Invalid filter "
+                        + "provided.'*' intend to exclude all tags. Please change the ImageTagMutability to MUTABLE "
+                        + "or IMMUTABLE instead.'",
+                () -> service.putImageTagMutability(REPO, null, mode, List.of(wildcard("a"), wildcard("*")),
+                        REGION));
+        assertEquals("MUTABLE", service.describeRepositories(List.of(REPO), null, REGION).get(0)
+                .getImageTagMutability(), "a refused request changes nothing");
+        // Five filters of 128 characters from the allowed set, a "*" inside a pattern and duplicates are all taken.
+        service.putImageTagMutability(REPO, null, mode, List.of(wildcard("a".repeat(128)), wildcard("A.b_c-*"),
+                wildcard("0"), wildcard("x*"), wildcard("x*")), REGION);
+        assertEquals(5, service.describeRepositories(List.of(REPO), null, REGION).get(0)
+                .getImageTagMutabilityExclusionFilters().size());
+    }
+
+    @Test
+    void exclusionFilters_belongToAnExclusionMode() {
+        service.createRepository(REPO, null, null, null, null, null, null, REGION);
+        for (String mode : List.of("MUTABLE", "IMMUTABLE")) {
+            String message = "Invalid parameter at 'imageTagMutabilityExclusionFilters' failed to satisfy "
+                    + "constraint: 'ImageTagMutabilityExclusionFilters are not allowed when imageTagMutability is "
+                    + "set as " + mode + "'";
+            assertInvalid(message,
+                    () -> service.putImageTagMutability(REPO, null, mode, List.of(wildcard("latest")), REGION));
+            assertInvalid(message, () -> service.createRepository("other", null, mode,
+                    List.of(wildcard("latest")), null, null, null, null, REGION));
+        }
+    }
+
+    @Test
+    void exclusionModes_matchWildcardsAsEcrDoes() {
+        service.createRepository(REPO, null, "IMMUTABLE_WITH_EXCLUSION", List.of(wildcard("dev-*")),
+                null, null, null, null, REGION);
+        assertFalse(immutable("dev-1"));
+        assertFalse(immutable("dev-"), "* matches an empty run");
+        assertTrue(immutable("xdev-1"), "anchored");
+        assertTrue(immutable("DEV-1"), "case-sensitive");
+        service.putImageTagMutability(REPO, null, "IMMUTABLE_WITH_EXCLUSION", List.of(wildcard("a*z")), REGION);
+        assertFalse(immutable("az"));
+        assertFalse(immutable("abz"));
+        assertTrue(immutable("abzq"));
+        service.putImageTagMutability(REPO, null, "MUTABLE_WITH_EXCLUSION", List.of(wildcard("rel-*")), REGION);
+        assertTrue(immutable("rel-1"));
+        assertFalse(immutable("x-1"));
+    }
+
+    @Test
+    void exclusionModes_decideWhichTagsAreImmutable() {
+        service.createRepository(REPO, null, "IMMUTABLE_WITH_EXCLUSION", List.of(wildcard("latest"), wildcard("dev-*")),
+                null, null, null, null, REGION);
+        assertFalse(immutable("latest"));
+        assertFalse(immutable("dev-1"));
+        assertTrue(immutable("v1"));
+        assertTrue(immutable("latest2"), "no partial match");
+
+        service.putImageTagMutability(REPO, null, "MUTABLE_WITH_EXCLUSION", List.of(wildcard("release-*")), REGION);
+        assertTrue(immutable("release-1"));
+        assertFalse(immutable("latest"));
+
+        service.putImageTagMutability(REPO, null, "MUTABLE", REGION);
+        assertFalse(immutable("release-1"));
+    }
+
+    /** Whether the registry data plane refuses a second write of {@code tag} in the test repository. */
+    private boolean immutable(String tag) {
+        return service.isImageTagImmutable(REPO, ACCOUNT, REGION, tag);
+    }
+
     // ------------------------------------------------------------
     // Resource tags
     // ------------------------------------------------------------
@@ -1749,7 +2117,9 @@ class EcrServiceTest {
 
     @Test
     void repositoryPolicy_roundTrip() {
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\","
+                + "\"Action\":\"ecr:BatchGetImage\"}]}";
+        service.policies = new EcrPolicies(Mockito.mock(IamService.class));
         service.createRepository(REPO, null, null, null, null, null, null, REGION);
         service.setRepositoryPolicy(REPO, null, policy, REGION);
         Repository fetched = service.getRepositoryPolicy(REPO, null, REGION);
@@ -1815,7 +2185,7 @@ class EcrServiceTest {
             this.tag = tag;
             this.digest = digest;
             this.manifest = manifest;
-            this.server = HttpServer.create(new InetSocketAddress(0), 0);
+            this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             this.server.createContext("/v2/", this::handle);
             this.server.start();
         }
@@ -1853,7 +2223,8 @@ class EcrServiceTest {
                 sendJson(exchange, 200, "{\"name\":\"" + repository + "\",\"tags\":[\"" + tag + "\"]}");
                 return;
             }
-            if (("/v2/" + repository + "/manifests/" + tag).equals(path) && "HEAD".equals(method)) {
+            if ((("/v2/" + repository + "/manifests/" + tag).equals(path)
+                    || ("/v2/" + repository + "/manifests/" + digest).equals(path)) && "HEAD".equals(method)) {
                 exchange.getResponseHeaders().add("Docker-Content-Digest", digest);
                 exchange.sendResponseHeaders(200, -1);
                 exchange.close();
@@ -1909,7 +2280,7 @@ class EcrServiceTest {
                 f.add(String.format("filler/%03d", i));
             }
             this.filler = f;
-            this.server = HttpServer.create(new InetSocketAddress(0), 0);
+            this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             this.server.createContext("/v2/", this::handle);
             this.server.start();
         }
@@ -1988,7 +2359,7 @@ class EcrServiceTest {
         private UntaggedRegistryServer(String repository, String digest) throws IOException {
             this.repository = repository;
             this.digest = digest;
-            this.server = HttpServer.create(new InetSocketAddress(0), 0);
+            this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             this.server.createContext("/v2/", this::handle);
             this.server.start();
         }
@@ -2056,7 +2427,7 @@ class EcrServiceTest {
 
         private CatalogOnlyRegistryServer(List<String> repositories) throws IOException {
             this.repositories = repositories;
-            this.server = HttpServer.create(new InetSocketAddress(0), 0);
+            this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             this.server.createContext("/v2/", this::handle);
             this.server.start();
         }
@@ -2120,7 +2491,7 @@ class EcrServiceTest {
             this.digest = digest;
             this.manifest = manifest;
             this.tags.addAll(List.of(tags));
-            this.server = HttpServer.create(new InetSocketAddress(0), 0);
+            this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             this.server.createContext("/v2/", this::handle);
             this.server.start();
         }
@@ -2265,7 +2636,7 @@ class EcrServiceTest {
             for (String tag : tags) {
                 this.tags.put(tag, digest);
             }
-            this.server = HttpServer.create(new InetSocketAddress(0), 0);
+            this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             this.server.createContext("/v2/", this::handle);
             this.server.start();
         }
@@ -2390,7 +2761,8 @@ class EcrServiceTest {
     // Registry settings
     // ------------------------------------------------------------
 
-    private static final String REGISTRY_POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+    private static final String REGISTRY_POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+            + "\"Principal\":{\"AWS\":\"111111111111\"},\"Action\":\"ecr:ReplicateImage\",\"Resource\":\"*\"}]}";
 
     private static RegistrySettings.ReplicationRule replicateTo(String region, String registryId, String prefix) {
         return new RegistrySettings.ReplicationRule(
@@ -2717,9 +3089,29 @@ class EcrServiceTest {
         assertTrue(templates.describeRepositoryCreationTemplates(null, null, null, REGION).items().isEmpty());
     }
 
-    private EcrService templateService(InMemoryStorage<String, RepositoryCreationTemplate> store) {
+    private EcrService templateService(StorageBackend<String, RepositoryCreationTemplate> store) {
         return new EcrService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), store, registryManager, Mockito.mock(EmulatorConfig.class),
                 new RegionResolver(REGION, ACCOUNT));
     }
+    @Test
+    void requestedRegistryIdsEachReceiveTheirOwnEndpointWithoutStartingRegistry() {
+        when(registryManager.getProxyEndpoint("111111111111", REGION)).thenReturn("https://111111111111.dkr.ecr.us-east-1.amazonaws.com");
+        when(registryManager.getProxyEndpoint("222222222222", REGION)).thenReturn("https://222222222222.dkr.ecr.us-east-1.amazonaws.com");
+        List<AuthorizationData> tokens = service.getAuthorizationToken(List.of("111111111111", "222222222222"));
+        assertEquals(2, tokens.size());
+        assertTrue(tokens.get(0).getProxyEndpoint().contains("111111111111"));
+        assertTrue(tokens.get(1).getProxyEndpoint().contains("222222222222"));
+        Mockito.verify(registryManager, Mockito.never()).ensureStarted();
+    }
+
+    @Test
+    void invalidRegistryIdListsFailBeforeRegistryAccess() {
+        for (List<String> ids : List.of(List.<String>of(), List.of("bad"), List.of("12345678901"),
+                Collections.nCopies(11, "111111111111"))) {
+            assertThrows(AwsException.class, () -> service.getAuthorizationToken(ids));
+        }
+        Mockito.verify(registryManager, Mockito.never()).getProxyEndpoint(anyString(), anyString());
+    }
+
 }

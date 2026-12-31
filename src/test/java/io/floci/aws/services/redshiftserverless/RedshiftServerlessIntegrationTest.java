@@ -6,6 +6,7 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -47,7 +48,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
 
@@ -79,9 +79,13 @@ class RedshiftServerlessIntegrationTest {
     RedshiftServerlessRuntime runtime;
 
     @BeforeEach
-    void stubRuntime() {
-        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
-        when(runtime.issueCredential(any(), any(), any(), any(), anyInt()))
+    void installRuntime() {
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, this::stubRuntime);
+    }
+
+    private void stubRuntime(RedshiftServerlessRuntime mock) {
+        RedshiftServerlessRuntimeMocks.startWithoutDocker(mock);
+        when(mock.issueCredential(any(), any(), any(), any(), anyInt()))
                 .thenAnswer(invocation -> new TempCredential(invocation.getArgument(3), "temporary-password",
                         Instant.now().plusSeconds(900), List.of()));
     }
@@ -98,9 +102,6 @@ class RedshiftServerlessIntegrationTest {
                 .replace("us-east-1", region);
         String caller = EnforcementFixtures.createUser(cleanup, endpoint.getPort(),
                 EnforcementFixtures.auth("000000000000", "iam"), user).accessKeyId();
-        when(runtime.issueCredential(anyString(), anyString(), anyString(), anyString(), anyInt()))
-                .thenAnswer(invocation -> new TempCredential(invocation.getArgument(3), "temporary-password",
-                        Instant.now().plusSeconds(900), List.of()));
         given().header("Authorization", root).header("X-Amz-Target", TARGET_PREFIX + "CreateNamespace")
                 .contentType(CONTENT_TYPE).body(Map.of("namespaceName", namespace, "adminUsername", "admin"))
                 .when().post("/").then().statusCode(200);
@@ -265,14 +266,17 @@ class RedshiftServerlessIntegrationTest {
 
     @Test
     void snapshotLifecycleIsVisibleThroughSeparateReads() {
-        doAnswer(invocation -> {
-            invocation.getArgument(6, Runnable.class).run();
-            return null;
-        }).when(runtime).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
-        doAnswer(invocation -> {
-            Files.writeString(invocation.getArgument(5, Path.class), "-- dump");
-            return null;
-        }).when(runtime).takeSnapshot(any(), any(), any(), any(), any(), any());
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> {
+            stubRuntime(mock);
+            doAnswer(invocation -> {
+                invocation.getArgument(7, Runnable.class).run();
+                return null;
+            }).when(mock).restoreSnapshot(any(), any(), any(), any(), any(), any(), any(), any());
+            doAnswer(invocation -> {
+                Files.writeString(invocation.getArgument(5, Path.class), "-- dump");
+                return null;
+            }).when(mock).takeSnapshot(any(), any(), any(), any(), any(), any());
+        });
         call("CreateNamespace", "{\"namespaceName\":\"snap-life-ns\",\"adminUsername\":\"admin\"}").statusCode(200);
         call("CreateWorkgroup", "{\"workgroupName\":\"snap-life-wg\",\"namespaceName\":\"snap-life-ns\"}")
                 .statusCode(200);

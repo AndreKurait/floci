@@ -2,19 +2,26 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.redshift.RedshiftScheduledActionService;
 import io.floci.aws.services.redshift.model.ScheduledAction;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.json;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -24,11 +31,12 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -46,7 +54,13 @@ class RedshiftScheduledActionCfnProvisionerTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RedshiftScheduledActionService scheduledActions = mock(RedshiftScheduledActionService.class);
     private final RedshiftScheduledActionCfnProvisioner provisioner =
-            new RedshiftScheduledActionCfnProvisioner(scheduledActions);
+            new RedshiftScheduledActionCfnProvisioner(scheduledActions, CfnResourceAccesses.unchecked());
+    private final CfnResourceAccess access = CfnResourceAccesses.enforcing("""
+            {"Statement": [{"Effect": "Allow", "Resource": "*", "Action": "*"}, {"Effect": "Deny",
+            "Action": "redshift:PauseCluster", "Resource": "arn:aws:redshift:*:*:cluster:prod"}]}""");
+    private final CfnResourceDispatcher checked = new CfnResourceDispatcher(mapper,
+            new CloudFormationResourceRegistry(List.of(new RedshiftScheduledActionCfnProvisioner(scheduledActions,
+                    access))), mock(CfnDynamicReferences.class), null, access);
 
     RedshiftScheduledActionCfnProvisionerTest() {
         when(scheduledActions.createScheduledAction(any()))
@@ -71,7 +85,8 @@ class RedshiftScheduledActionCfnProvisionerTest {
         assertEquals("analytics", request.getClusterIdentifier());
         assertTrue(request.isEnabled());
         assertEquals("nightly", resource.getPhysicalId());
-        assertEquals(Set.of("State", "NextInvocations"), resource.getAttributes().keySet());
+        assertEquals(Set.of("State", "NextInvocations"), resource.getAttributes().keySet().stream()
+                .filter(attribute -> !attribute.startsWith("__Floci")).collect(Collectors.toSet()));
         assertEquals("ACTIVE", resource.getAttributes().get("State"));
         assertEquals(json("[\"2026-11-20T22:00:00Z\", \"2026-11-21T22:00:00Z\"]"),
                 provisioner.attributeValue(TYPE, "NextInvocations", resource.getAttributes().get("NextInvocations")));
@@ -173,8 +188,7 @@ class RedshiftScheduledActionCfnProvisionerTest {
 
     @Test
     void anUpdateOfAnActionDeletedOutsideTheStackFailsAsNotFound() throws Exception {
-        when(scheduledActions.describeScheduledActions(eq("nightly"), isNull(), isNull(), isNull(), isNull(),
-                eq(List.of()), eq(List.of()), isNull(), isNull()))
+        when(scheduledActions.getScheduledAction("nightly"))
                 .thenThrow(new AwsException("ScheduledActionNotFound", "gone", 400));
         StackResource resource = resource();
         resource.setPhysicalId("nightly");
@@ -231,8 +245,57 @@ class RedshiftScheduledActionCfnProvisionerTest {
     }
 
     @Test
-    void rollbackOfAnUpdateThatRecordedNothingIsNotHandled() {
-        assertFalse(provisioner.rollbackUpdate(provisioned("nightly")));
+    void anUpdateThatChangesNothingLeavesTheActionAndHasNothingToUndo() throws Exception {
+        StackResource resource = resource();
+        provisioner.provision(resource, props("nightly", NIGHTLY), create());
+
+        provisioner.provision(resource, props("nightly", NIGHTLY), update("nightly", props("nightly", NIGHTLY)));
+
+        verify(scheduledActions, never()).modifyScheduledAction(any(), any());
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(scheduledActions, never()).restoreScheduledAction(any());
+    }
+
+    @Test
+    void aNameInUseFailsTheCreateAsAnyTypesDoes() {
+        doThrow(new AwsException("ScheduledActionAlreadyExists", "taken", 400))
+                .when(scheduledActions).createScheduledAction(any());
+
+        assertEquals("AlreadyExists", refusal(props("nightly", NIGHTLY)));
+    }
+
+    /** A scheduled action needs the right to the operation it runs, on its cluster, where the stack sets either. */
+    @ParameterizedTest
+    @CsvSource({"PauseCluster, prod, , , false", "PauseCluster, dev, , , true", "ResumeCluster, prod, , , true",
+            "PauseCluster, prod, PauseCluster, prod, true", "PauseCluster, prod, PauseCluster, dev, false",
+            "PauseCluster, prod, ResumeCluster, prod, false"})
+    void aScheduledActionIsCheckedOnTheOperationItRuns(String type, String cluster, String heldType,
+                                                       String heldCluster, boolean allowed) {
+        when(scheduledActions.getScheduledAction(anyString())).thenReturn(target(heldType, heldCluster));
+
+        StackResource made = provisionChecked(type, cluster, heldType, heldCluster);
+
+        assertEquals(allowed ? "CREATE_COMPLETE" : "CREATE_FAILED", made.getStatus(), made.getStatusReason());
+        if (!allowed) {
+            assertTrue(made.getStatusReason().contains("is not authorized to perform: redshift:PauseCluster on "
+                    + "resource: arn:aws:redshift:us-east-1:000000000000:cluster:prod"), made.getStatusReason());
+        }
+    }
+
+    /** A rollback that gives the action its former operation needs the right to it as an update does. */
+    @ParameterizedTest
+    @CsvSource({"PauseCluster, false", "ResumeCluster, true"})
+    void aRollbackIsCheckedOnTheOperationItGivesBack(String heldType, boolean allowed) {
+        when(scheduledActions.getScheduledAction(anyString())).thenReturn(target(heldType, "prod"));
+        StackResource changed = provisionChecked("PauseCluster", "dev", heldType, "prod");
+        when(scheduledActions.getScheduledAction(anyString())).thenReturn(target("PauseCluster", "dev"));
+
+        if (allowed) {
+            assertTrue(checked.rollbackUpdate(changed));
+        } else {
+            assertThrows(AwsException.class, () -> checked.rollbackUpdate(changed));
+        }
+        verify(scheduledActions, times(allowed ? 1 : 0)).restoreScheduledAction(any());
     }
 
     @Test
@@ -244,6 +307,29 @@ class RedshiftScheduledActionCfnProvisionerTest {
 
         assertDoesNotThrow(() -> provisioner.delete(TYPE, "gone", REGION));
         assertThrows(AwsException.class, () -> provisioner.delete(TYPE, "broken", REGION));
+    }
+
+    private StackResource provisionChecked(String type, String cluster, String heldType, String heldCluster) {
+        when(scheduledActions.modifyScheduledAction(any(), any()))
+                .thenAnswer(call -> new ScheduledAction(call.getArgument(0, ScheduledAction.class)));
+        return checked.provision("Nightly", TYPE, targeting(type, cluster), CloudFormationTemplateEngine.standalone(
+                        ACCOUNT, REGION, "test-stack", mapper, value -> value), REGION, ACCOUNT, "test-stack",
+                heldType == null ? null : "nightly", Map.of(), event -> { },
+                heldType == null ? null : targeting(heldType, heldCluster), null, null, null, null, null, null);
+    }
+
+    private static ScheduledAction target(String type, String cluster) {
+        ScheduledAction action = new ScheduledAction();
+        action.setScheduledActionName("nightly");
+        action.setTargetActionType(type);
+        action.setClusterIdentifier(cluster);
+        return action;
+    }
+
+    private JsonNode targeting(String type, String cluster) {
+        return mapper.readTree("""
+                {"ScheduledActionName": "nightly", "Schedule": "cron(0 1 * * ? *)",
+                "TargetAction": {"%s": {"ClusterIdentifier": "%s"}}}""".formatted(type, cluster));
     }
 
     private String refusal(ObjectNode props) {
@@ -262,11 +348,9 @@ class RedshiftScheduledActionCfnProvisionerTest {
         return changes.getValue();
     }
 
-    /** The action DescribeScheduledActions answers with when the provisioner reads the one it is about to modify. */
+    /** The action the provisioner reads before it modifies it. */
     private void stored(ScheduledAction action) {
-        when(scheduledActions.describeScheduledActions(eq(action.getScheduledActionName()), isNull(), isNull(),
-                isNull(), isNull(), eq(List.of()), eq(List.of()), isNull(), isNull()))
-                .thenReturn(new PaginatedResult<>(List.of(action), null));
+        when(scheduledActions.getScheduledAction(action.getScheduledActionName())).thenReturn(action);
     }
 
     private static ScheduledAction action(String name, String schedule, boolean enabled) {
@@ -303,7 +387,7 @@ class RedshiftScheduledActionCfnProvisionerTest {
         StackResource resource = resource();
         resource.setPhysicalId(name);
         resource.getAttributes().put("State", "ACTIVE");
-        resource.getAttributes().put("NextInvocations", "[]");
+        resource.getAttributes().put("NextInvocations", "");
         return resource;
     }
 

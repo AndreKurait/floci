@@ -210,6 +210,10 @@ public class RedshiftScheduledActionService implements Resettable {
         });
     }
 
+    public ScheduledAction getScheduledAction(String name) {
+        return mutate(name, () -> new ScheduledAction(require(name)));
+    }
+
     public void deleteScheduledAction(String name) {
         mutate(name, () -> {
             require(name);
