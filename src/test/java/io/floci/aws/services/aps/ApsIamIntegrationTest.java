@@ -255,20 +255,25 @@ class ApsIamIntegrationTest {
                 + "{\"Effect\":\"Allow\",\"Action\":\"aps:CreateWorkspace\",\"Resource\":\"*\"},"
                 + "{\"Effect\":\"Allow\",\"Action\":\"aps:TagResource\","
                 + "\"Resource\":\"arn:aws:aps:*:*:workspace/*\"}]}";
+        String onOwnTag = onWorkspaces.replace("workspace/*\"", "/workspaces\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/SageMaker\":\"true\"}}");
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-iam-");
-                SignedIamUsers.User other = SignedIamUsers.createUser(endpoint, "aps-iam-", "access", onWorkspaces)) {
+                SignedIamUsers.User other = SignedIamUsers.createUser(endpoint, "aps-iam-", "access", onWorkspaces);
+                SignedIamUsers.User byTag = SignedIamUsers.createUser(endpoint, "aps-iam-", "access", onOwnTag)) {
             Map<String, String> managed = Map.of("UserName", user.name(), "PolicyArn",
                     "arn:aws:iam::aws:policy/AmazonSageMakerHyperPodObservabilityAdminAccess");
             SignedIamUsers.iam(endpoint, "AttachUserPolicy", managed).then().statusCode(200);
             try {
                 deleteWorkspace(send(user, "POST", "/workspaces", tags).then().statusCode(202)
                         .body("tags.SageMaker", equalTo("true")).extract().path("workspaceId"));
-                // Under another name the workspace would not get the tag.
-                denied(send(user, "POST", "/workspaces", tags.replace("tags", "Tags")), "aps:TagResource");
             } finally {
                 SignedIamUsers.iam(endpoint, "DetachUserPolicy", managed).then().statusCode(200);
             }
             denied(send(other, "POST", "/workspaces", tags), "aps:TagResource");
+            deleteWorkspace(send(byTag, "POST", "/workspaces", tags).then().statusCode(202)
+                    .extract().path("workspaceId"));
+            // Under another name the workspace would not get the tag.
+            denied(send(byTag, "POST", "/workspaces", tags.replace("tags", "Tags")), "aps:TagResource");
         }
     }
 
