@@ -37,6 +37,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +47,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -191,6 +193,8 @@ class ManageConnectionsIamIntegrationTest {
             try {
                 String id = registered.get(10, TimeUnit.SECONDS);
                 assertNotNull(client.getConnection(b -> b.connectionId(id)).identity());
+                // Registered before the client has the 101; the server attaches the socket just after it.
+                await("socket attached").atMost(Duration.ofSeconds(10)).until(() -> connections.isConnected(id));
                 setPolicy(user, IamTestPolicies.deny(c.policy("*")));
                 assertStatus(403, () -> post(client, id, "denied"));
                 assertStatus(403, () -> client.deleteConnection(b -> b.connectionId(id)));
