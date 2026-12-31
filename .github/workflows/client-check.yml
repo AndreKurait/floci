@@ -1,0 +1,43 @@
+name: Client check
+'on':
+  push:
+    branches:
+    - candidate/client-check-*
+permissions:
+  contents: read
+  packages: read
+jobs:
+  appsync:
+    name: AppSync client test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      IMAGE: ghcr.io/andrekurait/floci@sha256:436cfd8f999736eb3b8652f67d2bac35d44f6fc6a193580ff40eebb77d0204c0
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        sparse-checkout: compatibility-tests/sdk-test-java
+    - name: Pull the image
+      run: |
+        echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+        docker pull "$IMAGE"
+    - name: Start Floci
+      run: |
+        docker network create compat-net
+        docker run -d --name floci --network compat-net \
+          -v /var/run/docker.sock:/var/run/docker.sock \
+          --group-add "$(stat -c '%g' /var/run/docker.sock)" \
+          -e FLOCI_BASE_URL=http://floci:4566 -e FLOCI_DOCKER_NETWORK=compat-net \
+          -e FLOCI_HOSTNAME=floci -e FLOCI_SERVICES_EC2_MOCK=true "$IMAGE"
+        for _ in $(seq 1 60); do
+          [ "$(docker inspect -f '{{.State.Health.Status}}' floci)" = healthy ] && exit 0
+          sleep 1
+        done
+        docker logs --tail 50 floci
+        exit 1
+    - name: Run the test
+      run: |
+        docker build -t client-check compatibility-tests/sdk-test-java
+        docker run --rm --network compat-net \
+          --dns "$(docker inspect -f '{{(index .NetworkSettings.Networks "compat-net").IPAddress}}' floci)" \
+          -e FLOCI_ENDPOINT=http://floci:4566 --entrypoint mvn client-check test -B -Dtest=AppSyncTest
