@@ -20904,6 +20904,9 @@
     "workspaces": {
       "account": "workspaces:AllowVendedLogDeliveryForResource",
       "workspaceimage": "workspaces:AllowVendedLogDeliveryForResource"
+    },
+    "workspaces-instances": {
+      "WorkspaceInstanceId": "workspaces-instances:ModifyWorkspaceInstance"
     }
   },
   "authTokens": {
