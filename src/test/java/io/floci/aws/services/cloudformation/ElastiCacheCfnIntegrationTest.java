@@ -15,6 +15,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.elasticache.ElastiCacheClient;
 import software.amazon.awssdk.services.elasticache.model.CacheCluster;
 import software.amazon.awssdk.services.elasticache.model.CacheClusterNotFoundException;
+import software.amazon.awssdk.services.elasticache.model.CacheParameterGroupNotFoundException;
 import software.amazon.awssdk.services.elasticache.model.CacheSubnetGroupNotFoundException;
 import software.amazon.awssdk.services.elasticache.model.ElastiCacheException;
 import software.amazon.awssdk.services.elasticache.model.Endpoint;
@@ -473,6 +474,52 @@ class ElastiCacheCfnIntegrationTest {
         assertEquals(userGroups, group.userGroupIds());
         assertEquals(retention, group.snapshotRetentionLimit());
         assertEquals(nodes, group.memberClusters().size());
+    }
+
+    @Test
+    void aReplicationGroupUsesTheParameterGroupOfItsStackAndIsDeletedBeforeIt() {
+        String stack = "elasticache-cfn-parameters-it";
+        String template = """
+            {
+              "Resources": {
+                "Params": {"Type": "AWS::ElastiCache::ParameterGroup",
+                           "Properties": {"CacheParameterGroupFamily": "valkey8", "Description": "cache parameters",
+                                          "Properties": {"maxmemory-policy": "allkeys-lru"}}},
+                "Cache": {"Type": "AWS::ElastiCache::ReplicationGroup",
+                          "Properties": {"ReplicationGroupId": "cfn-it-params", "ReplicationGroupDescription": "cache",
+                                         "Engine": "valkey", "CacheNodeType": "cache.t4g.small",
+                                         "NumCacheClusters": 1, "AutomaticFailoverEnabled": false,
+                                         "CacheParameterGroupName": {"Ref": "Params"}}}
+              },
+              "Outputs": {"Params": {"Value": {"Ref": "Params"}}}
+            }
+            """;
+        cloudFormation(stack, "CreateStack", template);
+        String name = outputValue(describeStacks(stack, "CREATE_COMPLETE"), "Params");
+        try (ElastiCacheClient client = client()) {
+            assertParameterGroupOfTheCache(client, name, "allkeys-lru");
+
+            cloudFormation(stack, "UpdateStack", template.replace("allkeys-lru", "volatile-lru"));
+            assertEquals(name, outputValue(describeStacks(stack, "UPDATE_COMPLETE"), "Params"));
+            assertParameterGroupOfTheCache(client, name, "volatile-lru");
+
+            // A parameter group that a cache still uses cannot be deleted, so the other order fails the deletion.
+            cloudFormation(stack, "DeleteStack", null);
+            awaitDeleted(stack);
+            assertThrows(ReplicationGroupNotFoundException.class,
+                    () -> client.describeReplicationGroups(r -> r.replicationGroupId("cfn-it-params")));
+            assertThrows(CacheParameterGroupNotFoundException.class,
+                    () -> client.describeCacheParameterGroups(r -> r.cacheParameterGroupName(name)));
+        }
+    }
+
+    private static void assertParameterGroupOfTheCache(ElastiCacheClient client, String name, String policy) {
+        String member = client.describeReplicationGroups(r -> r.replicationGroupId("cfn-it-params"))
+                .replicationGroups().getFirst().memberClusters().getFirst();
+        assertEquals(name, client.describeCacheClusters(r -> r.cacheClusterId(member)).cacheClusters().getFirst()
+                .cacheParameterGroup().cacheParameterGroupName());
+        assertEquals(List.of(policy), client.describeCacheParameters(r -> r.cacheParameterGroupName(name))
+                .parameters().stream().map(parameter -> parameter.parameterValue()).toList());
     }
 
     @Test
