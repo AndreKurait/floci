@@ -281,7 +281,7 @@ class RedshiftDataApiIntegrationTest {
                  "Parameters": [{"name": "i", "value": "1"}, {"name": "x", "value": "2"}]}
                 """.formatted(clusterId)).then().statusCode(400)
                 .body("__type", equalTo("ValidationException"))
-                .body("message", equalTo("Parameters list contains unused parameters. Unused parameters: [x]"));
+                .body("Message", equalTo("Parameters list contains unused parameters. Unused parameters: [x]"));
     }
 
     @Test
