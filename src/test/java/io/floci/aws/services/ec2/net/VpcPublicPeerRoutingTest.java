@@ -1143,6 +1143,159 @@ class VpcPublicPeerRoutingTest {
         assertEquals("198.51.100.1", frontend("next", 5), "the addresses are free again");
     }
 
+    // Catches: a deleted load balancer whose interface stays in use for as long as other namespaces' routes are written.
+    @Test
+    void anInterfaceThatIsDeletedDoesNotWaitForThePassThatForgetsIt() throws Exception {
+        frontend("zone-a", 2);
+        frontend("zone-b", 3);
+        frontend("peer", 9);
+        manager.prepareNamespaceRemovals(Set.of("zone-a", "zone-b"));
+        missing("zone-a");
+        missing("zone-b");
+        Thread call;
+        synchronized (manager) {
+            call = Thread.ofPlatform().start(() -> {
+                manager.unregisterForGood(List.of("zone-a", "zone-b"), eni -> true);
+                manager.unregisterRestForGood(ACCOUNT, REGION, List.of("zone-a", "zone-b"));
+            });
+            call.join(TimeUnit.SECONDS.toMillis(15));
+            assertFalse(call.isAlive(), "a pass of others holds the monitor, and the interface is free all the same");
+            assertTrue(latest("peer").contains("egress ip daddr 198.51.100.1 counter drop"));
+            assertEquals(Optional.of("198.51.100.1"), manager.publicAddress(ACCOUNT, REGION, "zone-a"));
+        }
+        awaitForgotten("zone-a");
+        awaitForgotten("zone-b");
+        assertFalse(latest("peer").contains("198.51.100.1 "), latest("peer"));
+        assertFalse(latest("peer").contains("198.51.100.2 "), latest("peer"));
+    }
+
+    // Catches: an address that is given to a new load balancer while others still refuse it for the one before, or
+    // whose new routes the late pass takes away.
+    @Test
+    void anAddressIsFreeOnlyOnceThePassThatForgetsItsInterfaceIsWritten() throws Exception {
+        frontend("zone-a", 2);
+        frontend("peer", 9);
+        manager.prepareNamespaceRemoval("zone-a");
+        missing("zone-a");
+        synchronized (manager) {
+            Thread call = Thread.ofPlatform().start(() -> manager.unregisterForGood(List.of("zone-a"), eni -> true));
+            call.join(TimeUnit.SECONDS.toMillis(15));
+            assertFalse(call.isAlive());
+            assertEquals("198.51.100.3", frontend("early", 5), "the first address is still refused");
+        }
+        awaitForgotten("zone-a");
+
+        assertEquals("198.51.100.1", frontend("late", 6));
+
+        assertTrue(latest("peer").contains("\n198.51.100.1 via 240.0.0.6 "), latest("peer"));
+        assertTrue(latest("peer").contains("\n198.51.100.3 via 240.0.0.5 "), latest("peer"));
+        assertFalse(latest("peer").contains("egress ip daddr 198.51.100.1 counter drop"), latest("peer"));
+    }
+
+    // Catches: a new load balancer at an address that others still refuse because the pass that was to forget it failed.
+    @Test
+    void anAddressWhoseLastPassFailedIsRefusedNowhereOnceItsNextInterfaceIsRouted() throws Exception {
+        frontend("zone-a", 2);
+        frontend("peer", 9);
+        manager.prepareNamespaceRemoval("zone-a");
+        missing("zone-a");
+        when(ec2.describeInternetGateways(REGION, List.of(), Map.of()))
+                .thenThrow(new IllegalStateException("topology unavailable")).thenReturn(List.of(gateway));
+
+        manager.unregisterForGood(List.of("zone-a"), eni -> true);
+        awaitForgotten("zone-a");
+
+        assertFalse(latest("peer").contains("accept"), "it is closed until its routes can be written");
+        assertEquals("198.51.100.1", frontend("next", 5));
+        assertTrue(latest("peer").contains("\n198.51.100.1 via 240.0.0.5 "), latest("peer"));
+        assertFalse(latest("peer").contains("egress ip daddr 198.51.100.1 counter drop"), latest("peer"));
+    }
+
+    @Test
+    void anInterfaceThatIsDeletedWaitsWhileItsNamespaceIsThereOrIsNotKnownToBeRefused() throws Exception {
+        frontend("there", 2);
+        frontend("unasked", 3);
+        manager.prepareNamespaceRemoval("there");
+        missing("unasked");
+
+        assertThrows(IllegalStateException.class, () -> manager.unregisterForGood(List.of("there"), eni -> true));
+        assertTrue(manager.publicAddress(ACCOUNT, REGION, "there").isPresent());
+        Thread call;
+        synchronized (manager) {
+            call = Thread.ofPlatform().start(() -> manager.unregisterForGood(List.of("unasked"), eni -> true));
+            awaitWaiting(call);
+            assertTrue(call.isAlive(), "no pass has withdrawn it from the others");
+        }
+        call.join(TimeUnit.SECONDS.toMillis(15));
+        assertTrue(manager.publicAddress(ACCOUNT, REGION, "unasked").isEmpty());
+    }
+
+    // Catches: an interface that is free although the pass that was to withdraw its routes has failed.
+    @Test
+    void anInterfaceWhoseWithdrawalFailedWaitsForItsPass() throws Exception {
+        frontend("zone-a", 2);
+        frontend("peer", 9);
+        RuntimeException failure = new IllegalStateException("route tables unavailable");
+        doThrow(failure).when(ec2).describeRouteTables(any(), any(), any());
+        assertThrows(IllegalStateException.class, () -> manager.prepareNamespaceRemoval("zone-a"));
+        missing("zone-a");
+
+        assertThrows(IllegalStateException.class, () -> manager.unregisterForGood(List.of("zone-a"), eni -> true));
+    }
+
+    // Catches: a withdrawal that a reset or a shutdown left out and that passes for written.
+    @ParameterizedTest
+    @ValueSource(strings = {"reset", "shutdown"})
+    void anInterfaceWhoseWithdrawalWasLeftOutWaitsForItsPass(String end) throws Exception {
+        frontend("zone-a", 2);
+        frontend("peer", 9);
+        if (end.equals("reset")) {
+            manager.beforeReset();
+            manager.prepareNamespaceRemoval("zone-a");
+            manager.afterReset();
+        } else {
+            manager.beginShutdown();
+            manager.prepareNamespaceRemoval("zone-a");
+        }
+        assertFalse(latest("peer").contains("egress ip daddr 198.51.100.1 counter drop"), latest("peer"));
+        missing("zone-a");
+
+        Thread call;
+        synchronized (manager) {
+            call = Thread.ofPlatform().start(() -> manager.unregisterForGood(List.of("zone-a"), eni -> true));
+            awaitWaiting(call);
+            assertTrue(call.isAlive(), "the peer still has its route");
+        }
+        call.join(TimeUnit.SECONDS.toMillis(15));
+        assertTrue(manager.publicAddress(ACCOUNT, REGION, "zone-a").isEmpty());
+    }
+
+    @Test
+    void aResetFindsNothingOfAnInterfaceWhoseDeletionDidNotWait() throws Exception {
+        frontend("zone-a", 2);
+        manager.prepareNamespaceRemoval("zone-a");
+        missing("zone-a");
+        gateway.setAttachments(List.of());
+        synchronized (manager) {
+            Thread call = Thread.ofPlatform().start(() -> manager.unregisterForGood(List.of("zone-a"), eni -> true));
+            call.join(TimeUnit.SECONDS.toMillis(15));
+            assertFalse(call.isAlive());
+            manager.beforeReset();
+            manager.stopManagedContainers();
+            assertDoesNotThrow(manager::clear);
+        }
+    }
+
+    private void awaitForgotten(String eni) throws InterruptedException {
+        for (int attempt = 0; attempt < 3000 && manager.publicAddress(ACCOUNT, REGION, eni).isPresent(); attempt++) {
+            Thread.sleep(5);
+        }
+        synchronized (manager) {
+            // The pass that forgot it has ended.
+            assertTrue(manager.publicAddress(ACCOUNT, REGION, eni).isEmpty());
+        }
+    }
+
     @Test
     void theRestOfInterfacesThatHaveLeftIsGivenUpInOnePassOrInNone() {
         frontend("zone-a", 2);
