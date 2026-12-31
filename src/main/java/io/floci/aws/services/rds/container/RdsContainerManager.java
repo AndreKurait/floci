@@ -2592,11 +2592,14 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                   *MariaDB*) CHECK="$CHECK OR $(ESCAPED authentication_string) UNION $PROXIES /*!100400 UNION
                     $OF.global_priv WHERE $(ESCAPED "JSON_EXTRACT(priv, '\\$**.authentication_string')") */" ;;
                 esac
-                REFUSED=$(SQL "$CHECK")
-                if [ -n "$REFUSED" ]; then
-                  echo "Cannot copy accounts with a name, text or plugin the server cannot print as SQL: $REFUSED" >&2
-                  exit 1
-                fi
+                refuse() {
+                  REFUSED=$(SQL "$CHECK")
+                  if [ -n "$REFUSED" ]; then
+                    echo "Cannot copy accounts with a name, text or plugin the server cannot print as SQL: $REFUSED" >&2
+                    exit 1
+                  fi
+                }
+                refuse
                 DBS=$(NAMES "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN \\
                   ('mysql','sys','performance_schema','information_schema')")
                 set --
@@ -2652,6 +2655,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 $ROLES
                 $ACCOUNTS
                 EOF
+                # An account can have been made or changed while the rows were copied.
+                refuse
                 echo "FLUSH PRIVILEGES;"
                 """;
     }

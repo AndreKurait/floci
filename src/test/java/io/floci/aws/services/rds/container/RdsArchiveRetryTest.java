@@ -68,7 +68,8 @@ class RdsArchiveRetryTest {
     private static final String NOTHING_TO_DUMP = "#!/bin/sh\nexit 0\n";
     /**
      * A MySQL client on a server of version SERVER with one account. The server names an account when the script asks
-     * for those with ASKED, if set, and refuses SHOW GRANTS if NO_GRANTS is set.
+     * for those with ASKED, if set, and if GRANTED is set only once its file is there, which SHOW GRANTS makes. It
+     * refuses SHOW GRANTS if NO_GRANTS is set.
      */
     private static final String ONE_ACCOUNT_CLIENT = """
             #!/bin/sh
@@ -78,11 +79,13 @@ class RdsArchiveRetryTest {
               5.*mysql.role_edges*|5.*print_identified_with_as_hex*|5.6.*"SHOW CREATE USER"*) exit 1 ;;
               *"SELECT VERSION()") echo "$SERVER" ;;
               *"<> CONCAT('''', "*|*REGEXP*)
+                  [ -n "$GRANTED" ] && [ ! -e "$GRANTED" ] && exit 0
                   case "$last" in *"${ASKED:-none}"*) echo "'o\\'brien'@'%'" ;; esac ;;
               *"IDENTIFIED BY PASSWORD"*) echo "GRANT USAGE ON *.* TO 'iam'@'%' IDENTIFIED BY PASSWORD '*0';" ;;
               *CONCAT*QUOTE*) echo "'reader'@'%'" ;;
               *"SHOW CREATE USER"*) echo "CREATE USER 'reader'@'%' IDENTIFIED WITH 'native' AS '*F'" ;;
-              *"SHOW GRANTS"*) [ -z "$NO_GRANTS" ] && echo "GRANT USAGE ON *.* TO 'reader'@'%'" ;;
+              *"SHOW GRANTS"*) [ -n "$GRANTED" ] && : > "$GRANTED"
+                  [ -z "$NO_GRANTS" ] && echo "GRANT USAGE ON *.* TO 'reader'@'%'" ;;
             esac
             """;
     private static final String CONTAINER = "rds-retry-id";
@@ -420,6 +423,16 @@ class RdsArchiveRetryTest {
     }
 
     @Test
+    void mysqlDumpScriptCopiesNoSuchAccountMadeWhileItRuns(@TempDir Path dir) throws Exception {
+        ScriptRun run = mysqlDumpScript(dir, ONE_ACCOUNT_CLIENT, NOTHING_TO_DUMP,
+                Map.of("SERVER", "8.0.36", "ASKED", "x509_subject", "GRANTED", dir.resolve("granted").toString()));
+
+        assertEquals(1, run.exit(), run.output());
+        assertTrue(run.output().endsWith("Cannot copy accounts with a name, text or plugin the server cannot print "
+                + "as SQL: 'o\\'brien'@'%'\n"), run.output());
+    }
+
+    @Test
     void mysqlDumpScriptFailsWhenTheGrantsOfAnAccountCannotBeRead(@TempDir Path dir) throws Exception {
         ScriptRun run = mysqlDumpScript(dir, ONE_ACCOUNT_CLIENT, NOTHING_TO_DUMP,
                 Map.of("SERVER", "8.0.36", "NO_GRANTS", "1"));
@@ -559,7 +572,7 @@ class RdsArchiveRetryTest {
                 Map.of("CALLS", calls.toString()));
 
         List<String> statements = Files.readAllLines(calls);
-        assertEquals(5, statements.size(), statements.toString());
+        assertEquals(6, statements.size(), statements.toString());
         assertTrue(statements.stream().allMatch(call -> call.startsWith("--binary-mode ")), statements.toString());
     }
 
