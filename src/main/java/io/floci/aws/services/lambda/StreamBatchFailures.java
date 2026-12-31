@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
+import io.floci.aws.services.lambda.launcher.HostStartFailure;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.s3.S3Service;
@@ -102,6 +103,18 @@ public class StreamBatchFailures {
      */
     public static boolean retryAttemptsExhausted(Integer maximumRetryAttempts, int invokeCount) {
         return maximumRetryAttempts != null && maximumRetryAttempts >= 0 && invokeCount > maximumRetryAttempts;
+    }
+
+    static boolean isThrottle(AwsException refusal) {
+        return "TooManyRequestsException".equals(refusal.getErrorCode());
+    }
+
+    /**
+     * Whether a batch that Lambda refused with {@code refusal} is given up at its {@code MaximumRecordAgeInSeconds}: the
+     * function never had it, as it is throttled or the host could not start it, so no attempt is ever used up.
+     */
+    static boolean expiresByAge(AwsException refusal) {
+        return isThrottle(refusal) || refusal instanceof HostStartFailure;
     }
 
     /** An unset or {@code -1} limit never expires a batch. */

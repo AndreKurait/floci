@@ -467,6 +467,8 @@ public class SqsEventSourcePoller implements Resettable, AccountPurgeable {
                 return;
             }
             activity.failedInvoke(esm.getUuid(), matched.size());
+            // The function has not run, so nothing is gained by hiding them for as long as it could have.
+            returnMessagesToQueue(esm, matched, receivedById);
             throw e;
         }
 

@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda;
 
+import com.github.dockerjava.api.exception.InternalServerErrorException;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DelayedTaskScheduler;
 import io.floci.aws.core.common.JacksonConfig;
@@ -1149,6 +1150,24 @@ class LambdaExecutorServiceTest {
         assertSame(failure, ended.getNow(null));
     }
 
+    // Catches: a stack that waits an hour for its custom resource, and never learns why, while the host starts nothing.
+    @Test
+    void theFutureOfAnEventThatTheHostCannotStartEndsAfterItsAttemptsWithTheReason() {
+        LambdaExecutorService retryExecutor = retryingExecutor(null, eventInvokeConfig(2, 21600), RETRY_DELAY);
+        when(warmPool.acquire(any(), any())).thenThrow(lostSystemd());
+
+        CompletableFuture<InvokeResult> ended = retryExecutor.invokeEvent(fn, "{}".getBytes(), null);
+        time.advance(RETRY_DELAY.multipliedBy(3).minus(TICK));
+        assertFalse(ended.isDone(), "one more attempt follows");
+        time.advance(TICK);
+
+        verify(warmPool, times(3)).acquire(any(), any());
+        InvokeResult result = ended.getNow(null);
+        assertEquals("Unhandled", result.getFunctionError());
+        String payload = new String(result.getPayload());
+        assertTrue(payload.contains("ServiceException") && payload.contains("launch failed"), payload);
+    }
+
     @Test
     void theFutureOfAnEventEndsWhenItsFunctionIsDeleted() {
         LambdaService lambdaService = eventInvokeConfig(2, 21600);
@@ -1558,6 +1577,55 @@ class LambdaExecutorServiceTest {
         assertEquals(List.of(1000L), retries.delays);
         assertEquals(1, enqueuedAt.size());
         verify(router).route(eq(fn), eq(payload), any(InvokeResult.class), eq(1), eq(0), isNull());
+    }
+
+    private static RuntimeException lostSystemd() {
+        return new IllegalStateException("launch failed", new InternalServerErrorException("runc create failed: unable to "
+                + "start container process: unable to apply cgroup configuration: unable to start unit \"docker-1.scope\" "
+                + "(properties []): Remote peer disconnected: unknown"));
+    }
+
+    // Catches: a start that failed for the host's sake answered as an error of the function, which callers do not retry.
+    @Test
+    void syncInvocation_thatTheHostCouldNotStart_answersServiceException() {
+        when(warmPool.acquire(eq(fn), any())).thenThrow(lostSystemd());
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> executor.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse));
+
+        assertEquals("ServiceException", ex.getErrorCode());
+        assertEquals(500, ex.getHttpStatus());
+        verify(warmPool).acquire(eq(fn), any());
+    }
+
+    @Test
+    void syncInvocation_whoseStartFailsForAnotherReason_staysAnInitError() {
+        when(warmPool.acquire(eq(fn), any())).thenThrow(new IllegalStateException("launch failed",
+                new InternalServerErrorException("runc create failed: exec format error: unknown")));
+
+        InvokeResult result = executor.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse);
+
+        assertEquals("Unhandled", result.getFunctionError());
+        assertTrue(new String(result.getPayload()).contains("Lambda.InitError"));
+    }
+
+    // Catches: an event dropped, or one of its attempts spent, because the host could not start its function for a while.
+    @Test
+    void eventInvocation_thatTheHostCannotStartForAWhile_runsAfterwardsWithoutSpendingAnAttempt() throws Exception {
+        AsyncInvokeDestinationRouter router = mock(AsyncInvokeDestinationRouter.class);
+        ManualRetries retries = new ManualRetries();
+        LambdaExecutorService retryExecutor = manualRetryExecutor(router, eventInvokeConfig(0, 21600), retries);
+        List<Instant> enqueuedAt = failEveryAttempt(mock(RuntimeApiServer.class), failedAttempt("req-host"));
+        ContainerHandle handle = warmPool.acquire(fn, null);
+        when(warmPool.acquire(any(), any())).thenThrow(lostSystemd(), lostSystemd()).thenReturn(handle);
+        CountDownLatch routed = countRoutes(router);
+
+        retryExecutor.invoke(fn, "{}".getBytes(), InvocationType.Event);
+        retries.runUntil(routed);
+
+        assertEquals(List.of(1000L, 2000L), retries.delays);
+        assertEquals(1, enqueuedAt.size());
+        verify(router).route(eq(fn), any(), any(InvokeResult.class), eq(1), eq(0), isNull());
     }
 
     // Catches: a launch refused by Lambda's Docker budget answered as an Unhandled function error

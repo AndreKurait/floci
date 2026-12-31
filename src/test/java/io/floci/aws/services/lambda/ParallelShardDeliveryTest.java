@@ -1,12 +1,14 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.lambda.launcher.HostStartFailure;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
@@ -312,13 +314,19 @@ class ParallelShardDeliveryTest {
                 argThat(batch -> batch.batchSize() == 1), any(), eq(1), eq(StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED));
     }
 
-    @Test
-    void aThrottleUsesNoAttemptAndGivesTheBatchUpOncePastItsRecordAge() {
+    static List<AwsException> refusalsBeforeTheFunctionRuns() {
+        return List.of(new AwsException("TooManyRequestsException", "Rate Exceeded.", 429),
+                new HostStartFailure("Docker is not reachable"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("refusalsBeforeTheFunctionRuns")
+    void aBatchTheFunctionNeverHadUsesNoAttemptAndIsGivenUpPastItsRecordAge(AwsException refusal) {
         esm.setMaximumRetryAttempts(0);
         write("a1", "b1");
         function = batch -> {
             if (batch.contains("a1")) {
-                throw new AwsException("TooManyRequestsException", "Rate Exceeded.", 429);
+                throw refusal;
             }
             return new InvokeResult();
         };
@@ -332,7 +340,7 @@ class ParallelShardDeliveryTest {
         poll();
         assertEquals(2, checkpoint);
         verify(batchFailures).sendToOnFailureDestination(eq(esm), eq(ROLE_ARN), any(),
-                argThat(result -> result.getStatusCode() == 429), eq(0), eq(StreamBatchFailures.MAXIMUM_RECORD_AGE_EXCEEDED));
+                argThat(result -> result.getStatusCode() == refusal.getHttpStatus()), eq(0), eq(StreamBatchFailures.MAXIMUM_RECORD_AGE_EXCEEDED));
     }
 
     @Test

@@ -350,16 +350,17 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
         try {
             invokeResult = invoke(esm, fn, shardId, matched, window, false);
         } catch (AwsException e) {
-            if (!"TooManyRequestsException".equals(e.getErrorCode())) {
-                throw e;
-            }
-            // A throttled batch is retried until it is older than MaximumRecordAgeInSeconds, as on AWS.
-            if (stillActive(esm) && StreamBatchFailures.maximumRecordAgeExceeded(
+            // A batch the function never had is retried until it is older than MaximumRecordAgeInSeconds, as on AWS.
+            if (StreamBatchFailures.expiresByAge(e) && stillActive(esm) && StreamBatchFailures.maximumRecordAgeExceeded(
                     esm, matched.get(0).getApproximateArrivalTimestamp(), clock.getAsLong())) {
-                discard(esm, fn, shardId, batchKey, matched, window, new InvokeResult(429, null, null, null, null),
+                discard(esm, fn, shardId, batchKey, matched, window,
+                        new InvokeResult(e.getHttpStatus(), null, null, null, null),
                         retryCounts.getOrDefault(batchKey, 0), StreamBatchFailures.MAXIMUM_RECORD_AGE_EXCEEDED,
                         newestFetchedSeq);
                 return;
+            }
+            if (!StreamBatchFailures.isThrottle(e)) {
+                throw e;
             }
             LOG.infov("Kinesis ESM {0}: function {1} throttled, shard iterator not advanced",
                     esm.getUuid(), fn.getFunctionName());
