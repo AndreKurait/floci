@@ -9,6 +9,7 @@ import io.floci.aws.services.lambda.launcher.EnvironmentKeyRefusedException;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
 import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.aws.services.lambda.runtime.RuntimeApiPortsExhaustedException;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testing.TimelineDeadlineWaits;
@@ -1415,10 +1416,17 @@ class WarmPoolTest {
         pool.shutdown();
     }
 
-    // Catches: other functions' idle warm containers holding every slot of Lambda's Docker budget, so a
-    // new function is throttled while nothing runs, or the refusal surviving when an idle one could go.
-    @Test
-    void aFullDockerBudgetStopsTheLeastRecentlyUsedIdleContainerAndLaunchesAgain() {
+    static Stream<RuntimeException> fullLimits() {
+        return Stream.of(new DockerCapacityExceededException("lambda", 2),
+                new RuntimeApiPortsExhaustedException("no free ports"));
+    }
+
+    // Catches: other functions' idle warm containers holding every slot of Lambda's Docker budget or every
+    // Runtime API port, so a new function is refused while nothing runs, or the refusal surviving when an
+    // idle one could go.
+    @ParameterizedTest
+    @MethodSource("fullLimits")
+    void aFullLimitStopsTheLeastRecentlyUsedIdleContainerAndLaunchesAgain(RuntimeException full) {
         WarmPool pool = buildPool();
         pool.init();
         LambdaFunction fnA = function("fn-a");
@@ -1434,7 +1442,7 @@ class WarmPoolTest {
         nextMillisecond();
         pool.release(leasedA2);
         when(containerLauncher.launch(fnB))
-                .thenThrow(new IllegalStateException("launch failed", new DockerCapacityExceededException("lambda", 2)))
+                .thenThrow(new IllegalStateException("launch failed", full))
                 .thenReturn(b1);
 
         assertSame(b1, pool.acquire(fnB));
@@ -1445,18 +1453,79 @@ class WarmPoolTest {
         pool.shutdown();
     }
 
-    // Catches: a budget refusal swallowed, or retried, when no idle container could make room.
-    @Test
-    void aFullDockerBudgetWithNothingIdleStillRefuses() {
+    // Catches: a call refused because another launch took the room that its first stopped container left.
+    @ParameterizedTest
+    @MethodSource("fullLimits")
+    void aLaunchThatLosesTheRoomToAnotherOneStopsTheNextIdleContainer(RuntimeException full) {
         WarmPool pool = buildPool();
         pool.init();
+        LambdaFunction fnA = function("fn-a");
         LambdaFunction fnB = function("fn-b");
-        DockerCapacityExceededException full = new DockerCapacityExceededException("lambda", 2);
-        when(containerLauncher.launch(fnB)).thenThrow(full);
+        ContainerHandle a1 = new ContainerHandle("cid-a1", "fn-a", null, ContainerState.WARM);
+        ContainerHandle a2 = new ContainerHandle("cid-a2", "fn-a", null, ContainerState.WARM);
+        ContainerHandle b1 = new ContainerHandle("cid-b1", "fn-b", null, ContainerState.WARM);
+        when(containerLauncher.launch(fnA)).thenReturn(a1, a2);
+        ContainerHandle leasedA1 = pool.acquire(fnA);
+        ContainerHandle leasedA2 = pool.acquire(fnA);
+        pool.keepOwn(leasedA2);
+        pool.release(leasedA1);
+        pool.release(leasedA2);
+        when(containerLauncher.launch(fnB)).thenThrow(full, full).thenReturn(b1);
 
-        assertSame(full, assertThrows(DockerCapacityExceededException.class, () -> pool.acquire(fnB)));
+        assertSame(b1, pool.acquire(fnB));
+
+        verify(containerLauncher).stop(a1);
+        verify(containerLauncher).stop(a2);
+        pool.shutdown();
+    }
+
+    // Catches: one start that takes every idle container out of the pool while Docker stops none of them.
+    @ParameterizedTest
+    @MethodSource("fullLimits")
+    void aContainerThatCannotBeStoppedCostsNoFurtherIdleContainer(RuntimeException full) {
+        WarmPool pool = buildPool();
+        pool.init();
+        LambdaFunction fnA = function("fn-a");
+        LambdaFunction fnB = function("fn-b");
+        ContainerHandle a1 = new ContainerHandle("cid-a1", "fn-a", null, ContainerState.WARM);
+        ContainerHandle a2 = new ContainerHandle("cid-a2", "fn-a", null, ContainerState.WARM);
+        when(containerLauncher.launch(fnA)).thenReturn(a1, a2);
+        ContainerHandle leasedA1 = pool.acquire(fnA);
+        ContainerHandle leasedA2 = pool.acquire(fnA);
+        pool.keepOwn(leasedA2);
+        pool.release(leasedA1);
+        nextMillisecond();
+        pool.release(leasedA2);
+        when(containerLauncher.launch(fnB)).thenThrow(full);
+        doThrow(new IllegalStateException("Docker does not answer")).when(containerLauncher).stop(a1);
+
+        assertSame(full, assertThrows(full.getClass(), () -> pool.acquire(fnB)));
 
         verify(containerLauncher, times(1)).launch(fnB);
+        verify(containerLauncher, never()).stop(a2);
+        when(containerLauncher.isAlive(a2)).thenReturn(true);
+        assertSame(a2, pool.acquire(fnA));
+        pool.shutdown();
+    }
+
+    // Catches: a refusal swallowed, or retried, when no idle container could make room, or a container that
+    // serves a call stopped for another one.
+    @ParameterizedTest
+    @MethodSource("fullLimits")
+    void aFullLimitWithEveryContainerAtWorkStillRefuses(RuntimeException full) {
+        WarmPool pool = buildPool();
+        pool.init();
+        LambdaFunction fnA = function("fn-a");
+        LambdaFunction fnB = function("fn-b");
+        ContainerHandle busy = new ContainerHandle("cid-a1", "fn-a", null, ContainerState.WARM);
+        when(containerLauncher.launch(fnA)).thenReturn(busy);
+        pool.acquire(fnA);
+        when(containerLauncher.launch(fnB)).thenThrow(full);
+
+        assertSame(full, assertThrows(full.getClass(), () -> pool.acquire(fnB)));
+
+        verify(containerLauncher, times(1)).launch(fnB);
+        verify(containerLauncher, never()).stop(busy);
         pool.shutdown();
     }
 
