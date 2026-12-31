@@ -24,6 +24,7 @@ import java.security.Signature;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.Date;
@@ -688,9 +689,9 @@ class SignerServiceTest {
                 objectMapper.readTree(jobRequest("token-default")), REGION);
 
         assertNotNull(job.getSignatureExpiresAt());
-        long days = (job.getSignatureExpiresAt().longValue() - job.getCreatedAt().longValue()) / 86_400L;
         // 135 calendar months, whichever day they start on.
-        assertTrue(days >= 4_108L && days <= 4_111L, "expected the 135 month default, got " + days + " days");
+        assertEquals(Instant.ofEpochSecond(job.getCreatedAt()).atOffset(ZoneOffset.UTC).plusMonths(135).toEpochSecond(),
+                job.getSignatureExpiresAt());
     }
 
     @Test
