@@ -124,6 +124,15 @@ class VpcIpv6FrontendPacketIntegrationTest {
         firewall.beforeHelperRemoval(helper -> router.withdraw(helper));
     }
 
+    /**
+     * With br_netfilter, Docker's rules apply to the IPv6 between two members of a VPC's network, and since this class'
+     * own network has IPv6, Docker may have set them to drop it. The module stays once any network here needed it.
+     */
+    private void assumeTheHostLeavesBridgedIpv6Alone() {
+        assumeTrue(new BridgedIpv6Filter(docker).filteredBridge(control).isEmpty(),
+                "This host filters IPv6 on Docker bridges (br_netfilter), see Guest IPv6 in docs/services/ec2.md");
+    }
+
     @AfterEach
     void retireOwnedResources() {
         assertAll("IPv6 frontend packet resources", cleanup);
@@ -132,6 +141,7 @@ class VpcIpv6FrontendPacketIntegrationTest {
 
     @Test
     void guestsReachTheNodeByTheirRoutesAndGroupsAndNothingElseOnTheDockerNetwork() {
+        assumeTheHostLeavesBridgedIpv6Alone();
         Vpc theirs = vpc(OTHER_ACCOUNT, "10.86");
         Vpc own = vpc(ACCOUNT, "10.87");
         Member node = member(own, true, true);
@@ -293,6 +303,7 @@ class VpcIpv6FrontendPacketIntegrationTest {
 
     @Test
     void aRouterThatAKilledFlociLeftGivesWayToTheNewOne() {
+        assumeTheHostLeavesBridgedIpv6Alone();
         Vpc own = vpc(ACCOUNT, "10.88");
         member(own, true, false);
         String left = routerId();

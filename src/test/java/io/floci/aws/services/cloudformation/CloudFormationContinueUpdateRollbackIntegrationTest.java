@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.RestAssured;
@@ -23,7 +24,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatcher;
-import org.mockito.Mockito;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
 
@@ -90,8 +90,9 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
 
     @BeforeEach
     void refuseToRestoreAStream() {
-        doThrow(new AwsException("LimitExceededException", "The stream cannot be restored", 400))
-                .when(kinesisService).restoreStreamSettings(any(), anyString());
+        kinesisService = StubbedMocks.installSpy(KinesisService.class, kinesisService, spy ->
+                doThrow(new AwsException("LimitExceededException", "The stream cannot be restored", 400))
+                        .when(spy).restoreStreamSettings(any(), anyString()));
     }
 
     @Test
@@ -296,13 +297,12 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
             .when().post("/").then().statusCode(200);
             assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
 
-            // The create wrote the pre-update body too; only the restores are counted below.
-            Mockito.clearInvocations(dashboardsService);
+            // The create wrote the pre-update body too; the new spy counts only the restores below.
             ArgumentMatcher<String> preUpdateBody = body -> body != null && body.contains("Before");
-            Mockito.doThrow(new IllegalStateException("simulated restore failure"))
-                    .doCallRealMethod()
-                    .when(dashboardsService)
-                    .putDashboard(eq(dashboardName), argThat(preUpdateBody), anyMap(), anyString());
+            dashboardsService = StubbedMocks.installSpy(CloudWatchDashboardsService.class, dashboardsService, spy ->
+                    doThrow(new IllegalStateException("simulated restore failure"))
+                            .doCallRealMethod()
+                            .when(spy).putDashboard(eq(dashboardName), argThat(preUpdateBody), anyMap(), anyString()));
 
             cfn("UpdateStack", stackName)
                 .formParam("TemplateBody", dashboardTemplate(dashboardName, "After", true))
@@ -347,16 +347,17 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
                     .formParam("TemplateBody", dashboardTemplate(stackName, "Before", false))
                     .when().post("/").then().statusCode(200).extract().asString(), "StackId", null);
             CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
-            doThrow(new IllegalStateException("first restore fails"))
-                    .doAnswer(invocation -> {
-                        restoring.countDown();
-                        assertTrue(release.await(10, TimeUnit.SECONDS), "the test never released the restore");
-                        if (restoreFailsAgain) {
-                            throw new IllegalStateException("continued restore also fails");
-                        }
-                        return invocation.callRealMethod();
-                    })
-                    .when(dashboardsService).putDashboard(eq(stackName), argThat(preUpdateBody), anyMap(), anyString());
+            dashboardsService = StubbedMocks.installSpy(CloudWatchDashboardsService.class, dashboardsService, spy ->
+                    doThrow(new IllegalStateException("first restore fails"))
+                            .doAnswer(invocation -> {
+                                restoring.countDown();
+                                assertTrue(release.await(10, TimeUnit.SECONDS), "the test never released the restore");
+                                if (restoreFailsAgain) {
+                                    throw new IllegalStateException("continued restore also fails");
+                                }
+                                return invocation.callRealMethod();
+                            })
+                            .when(spy).putDashboard(eq(stackName), argThat(preUpdateBody), anyMap(), anyString()));
             cfn("UpdateStack", stackName).formParam("TemplateBody", dashboardTemplate(stackName, "After", true))
                     .when().post("/").then().statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_FAILED");
@@ -400,6 +401,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
     void continueUpdateRollbackRetriesAnAlarmRestoreWithPreviousProperties(boolean parameterOnly) {
         String stackName = "cur-alarm-retry-" + Long.toString(System.nanoTime(), 36);
         String restoreFailure = "simulated alarm restore failure";
+        String retryFailure = "simulated alarm restore retry failure";
         String createTemplate = parameterOnly ? parameterizedAlarmTemplate(stackName)
                 : ROLLBACK_TEMPLATE.formatted(stackName, 10, "", "");
         String updateTemplate = parameterOnly ? createTemplate : ROLLBACK_TEMPLATE.formatted(stackName, 20, "",
@@ -410,12 +412,15 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
                 .when().post("/").then().statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
             String physicalId = physicalIdUnauthenticated(stackName, "Alarm");
-            Mockito.clearInvocations(metricsService);
             ArgumentMatcher<MetricAlarm> previousAlarm = alarm -> alarm != null
                     && stackName.equals(alarm.getAlarmName()) && alarm.getThreshold() == 10.0;
-            Mockito.doThrow(new IllegalStateException(restoreFailure))
-                    .doCallRealMethod().when(metricsService)
-                    .putMetricAlarm(argThat(previousAlarm), anyString(), any(AlarmEvaluation.class));
+            // The first rollback's restore and its retry, then the second rollback's with two retries.
+            metricsService = StubbedMocks.installSpy(CloudWatchMetricsService.class, metricsService, spy ->
+                    doThrow(new IllegalStateException(restoreFailure))
+                            .doCallRealMethod()
+                            .doThrow(new IllegalStateException(restoreFailure), new IllegalStateException(retryFailure))
+                            .doCallRealMethod()
+                            .when(spy).putMetricAlarm(argThat(previousAlarm), anyString(), any(AlarmEvaluation.class)));
 
             updateAlarmAndAwaitFailedRollback(stackName, updateTemplate, parameterOnly);
             assertEquals(restoreFailure, alarmStatusReason(stackName));
@@ -436,10 +441,6 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
             if (parameterOnly) {
                 return;
             }
-            String retryFailure = "simulated alarm restore retry failure";
-            Mockito.doThrow(new IllegalStateException(restoreFailure), new IllegalStateException(retryFailure))
-                    .doCallRealMethod().when(metricsService)
-                    .putMetricAlarm(argThat(previousAlarm), anyString(), any(AlarmEvaluation.class));
             updateAlarmAndAwaitFailedRollback(stackName, updateTemplate, false);
             cfn("ContinueUpdateRollback", stackName).when().post("/").then().statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_FAILED");

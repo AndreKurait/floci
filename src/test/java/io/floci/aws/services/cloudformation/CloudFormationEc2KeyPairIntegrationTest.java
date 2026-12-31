@@ -6,6 +6,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.path.json.JsonPath;
@@ -119,11 +120,11 @@ class CloudFormationEc2KeyPairIntegrationTest {
         String stack = unique("cfn-key-partial-write");
         String name = stack + "-key";
         String failureReason = "simulated failure after saving the private key";
-        doAnswer(invocation -> {
+        ssmService = StubbedMocks.installSpy(SsmService.class, ssmService, spy -> doAnswer(invocation -> {
             invocation.callRealMethod();
             throw new IllegalStateException(failureReason);
-        }).when(ssmService).putParameter(startsWith("/ec2/keypair/"), anyString(),
-                eq("SecureString"), isNull(), eq(false), eq(REGION));
+        }).when(spy).putParameter(startsWith("/ec2/keypair/"), anyString(),
+                eq("SecureString"), isNull(), eq(false), eq(REGION)));
 
         deploy("CreateStack", stack, template(Key.named(name), false));
         assertStatus(stack, "ROLLBACK_COMPLETE");
@@ -145,7 +146,7 @@ class CloudFormationEc2KeyPairIntegrationTest {
         String name = stack + "-key";
         String outsideValue = "another-client-value";
         AtomicReference<String> outsideParameter = new AtomicReference<>();
-        doAnswer(invocation -> {
+        ssmService = StubbedMocks.installSpy(SsmService.class, ssmService, spy -> doAnswer(invocation -> {
             String parameterName = invocation.getArgument(0);
             assertEquals("/ec2/keypair/" + keyPairId(name), parameterName,
                     "the newly generated key ID is already visible through DescribeKeyPairs");
@@ -153,8 +154,8 @@ class CloudFormationEc2KeyPairIntegrationTest {
                     "Type", "SecureString", "Overwrite", false)).then().statusCode(200);
             outsideParameter.set(parameterName);
             return invocation.callRealMethod();
-        }).when(ssmService).putParameter(startsWith("/ec2/keypair/"), anyString(),
-                eq("SecureString"), isNull(), eq(false), eq(REGION));
+        }).when(spy).putParameter(startsWith("/ec2/keypair/"), anyString(),
+                eq("SecureString"), isNull(), eq(false), eq(REGION)));
 
         deploy("CreateStack", stack, template(Key.named(name), false));
         try {

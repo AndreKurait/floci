@@ -504,6 +504,7 @@ floci:
     ecs:
       enabled: true
       mock: true
+      cloudwatch-metrics-enabled: false   # tests publish themselves, so no tick calls another test's mocked service behind its back
       dynamic-awsvpc-host-ports: false
       host-volume-roots: []
       allow-unsafe-host-volumes: false

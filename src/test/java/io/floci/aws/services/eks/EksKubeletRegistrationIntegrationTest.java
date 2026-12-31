@@ -6,6 +6,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.CreateClusterRequest;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
+import io.floci.aws.testing.StubbedMocks;
 import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -54,8 +55,9 @@ class EksKubeletRegistrationIntegrationTest {
         request.setRoleArn("arn:aws:iam::" + account + ":role/EksClusterRole");
         Cluster cluster = RequestScopes.callAs(account, region, () -> eksService.createCluster(request));
         cluster.setContainerId("mock-kubelet-control-plane");
-        doReturn(new ContainerExec.Result(0L, "", "", false)).when(manager)
-                .execInContainerForResult(anyString(), any(), anyInt());
+        manager = StubbedMocks.installSpy(EksClusterManager.class, manager, spy ->
+                doReturn(new ContainerExec.Result(0L, "", "", false)).when(spy)
+                        .execInContainerForResult(anyString(), any(), anyInt()));
         String script = "#!/bin/bash\n/etc/eks/bootstrap.sh " + clusterName;
         String instanceId = null;
         try {
