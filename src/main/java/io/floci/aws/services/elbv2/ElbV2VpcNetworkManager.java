@@ -23,7 +23,6 @@ import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.Ipv6Range;
 import io.floci.aws.services.ec2.model.NetworkInterface;
-import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.net.InterfaceLaunches;
@@ -68,7 +67,6 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /** Owns the ALB's backend connections in its VPC, including its health-check traffic. */
 @ApplicationScoped
@@ -830,14 +828,6 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         List<String> groupIds = launch.groups();
         List<SecurityGroup> groups = groupIds.isEmpty() ? List.of(unfiltered(account, eni.getVpcId()))
                 : securityGroups(region, groupIds);
-        Map<String, List<String>> prefixLists = new LinkedHashMap<>();
-        for (SecurityGroup group : groups) {
-            Stream.concat(group.getIpPermissions().stream(), group.getIpPermissionsEgress().stream())
-                    .flatMap(permission -> permission.getPrefixListIds().stream())
-                    .map(reference -> reference.getPrefixListId()).distinct()
-                    .forEach(id -> prefixLists.put(id, ec2.getManagedPrefixListEntries(region, id, null)
-                            .stream().map(PrefixListEntry::getCidr).toList()));
-        }
         return new SecurityGroupFirewallManager.Protection(new SecurityGroupNftCompiler.Endpoint(account, region,
                 eni.getVpcId(), eni.getNetworkInterfaceId(), eni.getPrivateIpAddress(), eni.getIpv6Addresses(),
                 attachment.transportAddress(), attachment.transportIpv6Address(),
@@ -846,7 +836,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                                 config.tls().httpsPort())) : List.of(), false, Set.of(eni.getPrivateIpAddress()),
                 List.of(new SecurityGroupNftCompiler.ControlListener(attachment.controllerAddress(), PROXY_PORT)),
                 Map.of(), launch.ipv6InDns(), attachment.guestsReachIpv6()),
-                attachment.helperId(), prefixLists);
+                attachment.helperId(), ec2.policyPrefixLists(account, region, groups));
     }
 
     private final PrivateLinkFrontends privateLinks = new PrivateLinkFrontends(this);

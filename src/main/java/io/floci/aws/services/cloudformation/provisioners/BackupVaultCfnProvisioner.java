@@ -11,7 +11,6 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -59,8 +58,6 @@ import static io.floci.aws.core.common.Strings.blankToNull;
  */
 @ApplicationScoped
 public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
-
-    private static final Logger LOG = Logger.getLogger(BackupVaultCfnProvisioner.class);
 
     private static final String TYPE = "AWS::Backup::BackupVault";
     private static final String NOT_FOUND = "ResourceNotFoundException";
@@ -358,15 +355,8 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private BackupVault findVault(String name, String region) {
-        try {
-            return backupService.describeBackupVault(name, region);
-        } catch (AwsException e) {
-            if (!NOT_FOUND.equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("Backup vault {0} from the previous provision is gone, creating it again", name);
-            return null;
-        }
+        return CfnLookups.findOrNull("Backup vault", name,
+                () -> backupService.describeBackupVault(name, region), NOT_FOUND);
     }
 
     /**

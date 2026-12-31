@@ -17,7 +17,6 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.NetworkInterface;
-import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -25,7 +24,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -36,7 +34,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /** Owns an execution environment's ENI and its protected Docker network namespace. */
 @ApplicationScoped
@@ -122,14 +119,7 @@ public class LambdaVpcNetworkManager {
                     .collect(Collectors.toSet()))) {
                 throw new IllegalStateException("A Lambda execution environment's security group disappeared");
             }
-            Map<String, List<String>> prefixLists = new LinkedHashMap<>();
-            for (SecurityGroup group : groups) {
-                Stream.concat(group.getIpPermissions().stream(), group.getIpPermissionsEgress().stream())
-                        .flatMap(permission -> permission.getPrefixListIds().stream())
-                        .map(reference -> reference.getPrefixListId()).distinct()
-                        .forEach(id -> prefixLists.put(id, ec2.getManagedPrefixListEntries(region, id, null)
-                                .stream().map(PrefixListEntry::getCidr).toList()));
-            }
+            Map<String, List<String>> prefixLists = ec2.policyPrefixLists(account, region, groups);
             String transportAddress = namespace.transportAddress();
             Function<List<SecurityGroupNftCompiler.ControlConnection>, SecurityGroupNftCompiler.Endpoint> identity =
                     control -> new SecurityGroupNftCompiler.Endpoint(account, region, eni.getVpcId(), eniId,

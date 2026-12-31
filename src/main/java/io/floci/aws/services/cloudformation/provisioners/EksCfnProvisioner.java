@@ -55,7 +55,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -292,19 +291,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
 
     /** The cluster an update starts from, or null when it is gone and the update creates one. */
     private Cluster liveCluster(String name) {
-        return orNullWhenGone(() -> eksService.describeCluster(name));
-    }
-
-    /** What {@code lookup} returns, or null when it reports the entity gone; any other failure is thrown. */
-    private static <T> T orNullWhenGone(Supplier<T> lookup) {
-        try {
-            return lookup.get();
-        } catch (AwsException e) {
-            if ("ResourceNotFoundException".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
-        }
+        return CfnLookups.findOrNull("EKS cluster", name, () -> eksService.describeCluster(name),
+                "ResourceNotFoundException");
     }
 
     /**
@@ -1061,7 +1049,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
 
     /** The nodegroup an update starts from, or null when it or its cluster is gone and the update creates one. */
     private Nodegroup liveNodegroup(String clusterName, String nodegroupName) {
-        return orNullWhenGone(() -> eksService.describeNodeGroup(clusterName, nodegroupName));
+        return CfnLookups.findOrNull("EKS nodegroup", nodegroupName,
+                () -> eksService.describeNodeGroup(clusterName, nodegroupName), "ResourceNotFoundException");
     }
 
     /**
