@@ -508,6 +508,19 @@ changed `DBInstanceParameterGroupName` with it. `DBClusterParameterGroupName` is
 rollback leaves the new version, as AWS's handler sends none then, and puts the parameter group of the previous template
 back. The stack ends in `UPDATE_ROLLBACK_FAILED` when that is one of the former major version, which RDS refuses.
 
+## Instance parameter groups
+
+Instance DB parameter groups also include the read-only `default.<family>` groups AWS provides in
+every account. `DescribeDBParameterGroups` lists them, and an instance can name one. Modifying or
+resetting any `default.*` group is refused with `InvalidParameterValue`, deleting one with
+`InvalidDBParameterGroupState`. A default group is not stored, so it cannot be tagged.
+A group with such a name that an earlier version of Floci let you create stays yours: it keeps its
+parameters and can be modified, tagged and deleted.
+An instance created without a parameter group reports the AWS family name, for example `default.mysql8.0`,
+`default.postgres16`, `default.oracle-ee-19`, `default.sqlserver-se-15.0` and `default.db2-ae-11.5`.
+A default group of another version family is refused on create and modify with `InvalidParameterCombination`,
+except for SQL Server, where the family is not checked.
+
 ## Cluster parameter groups
 
 `DescribeDBClusterParameterGroups` includes `DBClusterParameterGroupArn` for managed `default.*`
