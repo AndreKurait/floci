@@ -1,6 +1,7 @@
 package io.floci.aws.services.ssm.session;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -10,6 +11,7 @@ import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.ssm.session.SessionDocumentResolver.ResolvedDocument;
 import io.floci.aws.services.ssmmessages.SsmMessageGateway;
 import io.floci.aws.services.ssmmessages.SsmMessageGateway.Node;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
@@ -27,6 +29,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -81,6 +84,32 @@ class SsmSessionServiceTest {
         assertEquals("AccessDeniedException", error.getErrorCode());
         assertTrue(service.describe(region, "Active", List.of(), null, null).items().isEmpty());
         assertTrue(service.describe(region, "History", List.of(), null, null).items().isEmpty());
+    }
+
+    @Test
+    void aCallerWhoseSessionHasEndedStartsNone() {
+        String account = "123456789012";
+        String region = "us-east-1";
+        String target = "i-fedcba98765432100";
+        RequestContext context = mock(RequestContext.class);
+        IamService iam = mock(IamService.class);
+        SsmMessageGateway gateway = mock(SsmMessageGateway.class);
+        SessionDocumentResolver documents = mock(SessionDocumentResolver.class);
+        when(context.getAccessKeyId()).thenReturn("ASIAENDED");
+        doThrow(new AwsException("ExpiredTokenException", IamEnforcementFilter.EXPIRED_TOKEN, 403)).when(iam)
+                .refuseEndedSession("ASIAENDED");
+        when(gateway.isConnected(new Node(account, region, target))).thenReturn(true);
+        when(documents.resolve(region, null, Map.of())).thenReturn(new ResolvedDocument(
+                "SSM-SessionManagerRunShell", "arn:aws:ssm:us-east-1:123456789012:document/SSM-SessionManagerRunShell",
+                JacksonConfig.jsonMapper().createObjectNode(), Map.of()));
+        SsmSessionService service = new SsmSessionService(AccountAwareStorageBackend.inMemory(account), gateway,
+                documents, new RegionResolver(region, account), context, iam, Clock.systemUTC(),
+                URI.create("http://localhost:4566"));
+
+        AwsRefusals.assertRefused("ExpiredTokenException", 403, IamEnforcementFilter.EXPIRED_TOKEN,
+                () -> service.start(region, target, null, null, Map.of(), null));
+
+        assertTrue(service.describe(region, "Active", List.of(), null, null).items().isEmpty());
     }
 
     @Test

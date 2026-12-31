@@ -2271,7 +2271,11 @@ public class StsQueryHandler {
         }
         // "For a role session, this is the ARN of the role": the principal's ARN, path included,
         // rather than the assumed-role session ARN
-        String subject = iamService.resolvePrincipalArn(accessKeyId).orElseGet(() ->
+        Optional<String> principal = iamService.resolvePrincipalArn(accessKeyId);
+        if (principal.isEmpty() && iamService.sessionEnded(accessKeyId)) {
+            return expiredToken();
+        }
+        String subject = principal.orElseGet(() ->
                 regionResolver.buildGlobalArn("iam", regionResolver.getAccountId(), IamResourceType.ROOT.prefix()));
         String token = tokenIssuer.mint(
                 WebIdentityTokenIssuer.Algorithm.valueOf(params.getFirst("SigningAlgorithm")),

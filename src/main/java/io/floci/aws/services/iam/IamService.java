@@ -14,6 +14,7 @@ import io.floci.aws.core.common.CertificateMaterialException;
 import io.floci.aws.core.common.ClosedAccountLookup;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.IamResourceType;
@@ -9345,6 +9346,19 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
         Optional<SessionCredential> session = currentSession(accessKeyId);
         return session.isEmpty() || sessionEnded(session.get().getForwardedAccessKeyId());
+    }
+
+    /**
+     * Refuses the caller of a request let in already whose session has ended since ({@link #sessionEnded}), for whoever
+     * finds no identity for {@code accessKeyId} and takes the account's root in its place. Without IAM enforcement a
+     * temporary key that names no session is let in too, and is the root.
+     *
+     * @throws AwsException {@code ExpiredTokenException} for a session that has ended
+     */
+    public void refuseEndedSession(String accessKeyId) {
+        if (enforcementEnabled && sessionEnded(accessKeyId)) {
+            throw new AwsException("ExpiredTokenException", IamEnforcementFilter.EXPIRED_TOKEN, 403);
+        }
     }
 
     private Optional<SessionCredential> findSessionForCallerContext(String accessKeyId) {

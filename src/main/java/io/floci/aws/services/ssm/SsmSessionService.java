@@ -608,8 +608,11 @@ public class SsmSessionService implements Resettable, AccountPurgeable {
     /** Who starts a session, the account's root user when no identity holds the request's access key. */
     private CallerArns caller(String account) {
         String accessKey = requestContext != null ? requestContext.getAccessKeyId() : null;
-        return iam.resolveCallerArns(accessKey).orElseGet(() -> CallerArns.accountRoot(
-                regions.buildGlobalArn("iam", account, IamResourceType.ROOT.prefix()), account));
+        return iam.resolveCallerArns(accessKey).orElseGet(() -> {
+            iam.refuseEndedSession(accessKey);
+            return CallerArns.accountRoot(
+                    regions.buildGlobalArn("iam", account, IamResourceType.ROOT.prefix()), account);
+        });
     }
 
     /** As the message gateway's service gives them ({@code session.SsmSessionService#storedTags}), for a session here. */

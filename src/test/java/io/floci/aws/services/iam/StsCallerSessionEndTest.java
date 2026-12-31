@@ -37,6 +37,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** The session that signs AssumeRole or AssumeRoot, up to the moment the new session is registered. */
@@ -63,6 +64,7 @@ class StsCallerSessionEndTest {
             new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
             sessions, regions, false, clock));
     private final CentralRootAccess centralRootAccess = mock(CentralRootAccess.class);
+    private final WebIdentityTokenIssuer tokens = mock(WebIdentityTokenIssuer.class);
 
     private IamRole callerRole;
 
@@ -116,6 +118,24 @@ class StsCallerSessionEndTest {
         assertEquals(200, root.getStatus(), String.valueOf(root.getEntity()));
         assertTrue(String.valueOf(root.getEntity()).contains("<SourceIdentity>alice</SourceIdentity>"),
                 String.valueOf(root.getEntity()));
+    }
+
+    /** The token would name the account's root as its subject, which another service may trust with more. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void noWebIdentityTokenIsIssuedToACallerWhoseSessionEndsMeanwhile(boolean enforced) {
+        iam.enableOutboundWebIdentityFederation();
+        doAnswer(call -> {
+            clock.advance(Duration.ofMinutes(16));
+            return call.callRealMethod();
+        }).when(iam).resolvePrincipalArn(any());
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("Audience.member.1", "https://api.example.com");
+        params.putSingle("SigningAlgorithm", "RS256");
+
+        assertExpired(handler(CALLER, enforced).handle("GetWebIdentityToken", params));
+
+        verifyNoInteractions(tokens);
     }
 
     /** Enforcement lets no temporary key in that names no session, so there one was a session's until just now. */
@@ -194,7 +214,7 @@ class StsCallerSessionEndTest {
                 mock(WebIdentityTrustPolicyEvaluator.class), mock(WebIdentityTokenVerifier.class),
                 mock(OidcIssuerKeyLookup.class), mock(JwtSignatureVerifier.class), mock(SAMLProviderService.class),
                 mock(SAMLTrustPolicyEvaluator.class), mock(DelegationRequestService.class), centralRootAccess,
-                mock(WebIdentityTokenIssuer.class), new RequestContext(), mock(CurrentVertxRequest.class), ownPolicies,
+                tokens, new RequestContext(), mock(CurrentVertxRequest.class), ownPolicies,
                 mock(IdentityContexts.class), clock);
         handler.headers = mock(HttpHeaders.class);
         when(handler.headers.getHeaderString("Authorization")).thenReturn("AWS4-HMAC-SHA256 Credential=" + accessKeyId

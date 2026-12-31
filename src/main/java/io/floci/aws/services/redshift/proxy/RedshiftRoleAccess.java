@@ -423,8 +423,9 @@ public final class RedshiftRoleAccess {
         Optional<CallerArns> callerArns = iamService.resolveCallerArns(session.accessKeyId());
         callerArns.ifPresent(arns -> arns.putPrincipalKeys(context));
         String accountId = iamService.findAccountForAccessKeyId(session.accessKeyId()).orElse(null);
-        if (!allowedUnderOrganizationPolicies(s3, iamService, caller, RequestPrincipal.caller(callerArns.orElse(null)),
-                accountId, action, resourceArn, context)) {
+        boolean ended = callerArns.isEmpty() && iamService.sessionEnded(session.accessKeyId());
+        if (ended || !allowedUnderOrganizationPolicies(s3, iamService, caller,
+                RequestPrincipal.caller(callerArns.orElse(null)), accountId, action, resourceArn, context)) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "S3 access denied for access key '" + session.accessKeyId() + "': " + action + " on "
                             + resourceArn, null);

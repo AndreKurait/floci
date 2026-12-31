@@ -2624,7 +2624,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (connection == null || connection.endpoint() == null) {
             return;
         }
-        CallerArns caller = resolveCaller(authorization.accessKeyId()).orElse(null);
+        CallerArns caller = resolveDecidedCaller(authorization.accessKeyId());
         String resourceArn = bucketName == null ? "*" : S3ResourceArns.bucket(requestPartition(), bucketName);
         Map<String, List<String>> context = new HashMap<>(bucketPolicyContext(caller, ownerId(), action,
                 withRequestKeys(authorization, action, null), connection, authorization));
@@ -2949,7 +2949,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         Bucket bucket = ownedBucketEntry.value();
         String bucketOwner = ownedBucketEntry.account();
 
-        CallerArns caller = resolveCaller(authorization.accessKeyId()).orElse(null);
+        CallerArns caller = resolveDecidedCaller(authorization.accessKeyId());
         String principalArn = caller == null ? null : caller.callerArn();
         boolean sameAccountAsOwner = isSameAccountAsBucketOwner(authorization.accessKeyId(), principalArn, bucketOwner);
 
@@ -3147,6 +3147,18 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         CallerArns root = CallerArns.accountRoot(rootArn, account);
         return Optional.of(iamService == null ? root
                 : root.withOrganization(iamService.organizationContextOf(account).orElse(null)));
+    }
+
+    /**
+     * As {@link #resolveCaller}, for the check of a request whose key was found to be held: a session that has ended
+     * since is refused as expired, where it would be read as its account's root.
+     */
+    private CallerArns resolveDecidedCaller(String accessKeyId) {
+        CallerArns caller = resolveCaller(accessKeyId).orElse(null);
+        if (iamService != null && iamService.sessionEnded(accessKeyId)) {
+            throw new AwsException("ExpiredToken", S3PostPolicySigner.EXPIRED_TOKEN_MESSAGE, 400);
+        }
+        return caller;
     }
 
     /**

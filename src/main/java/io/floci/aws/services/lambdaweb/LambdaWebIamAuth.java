@@ -224,6 +224,9 @@ public class LambdaWebIamAuth {
         Map<String, List<String>> context = resourceContext(target);
         context.putAll(IamConditionContextResolver.connectionContext(connection));
         Optional<CallerArns> callerArns = iamService.resolveCallerArns(accessKeyId);
+        if (callerArns.isEmpty() && iamService.sessionEnded(accessKeyId)) {
+            return false;
+        }
         if (callerArns.isPresent()) {
             caller = caller.withPrincipalArn(callerArns.get().callerArn());
             callerArns.get().putPrincipalKeys(context);

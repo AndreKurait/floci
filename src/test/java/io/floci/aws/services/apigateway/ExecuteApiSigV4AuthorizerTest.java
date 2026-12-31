@@ -304,6 +304,21 @@ class ExecuteApiSigV4AuthorizerTest {
         assertEquals(ExecuteApiSigV4Authorizer.Failure.UNKNOWN_KEY, result.failure());
     }
 
+    /** The session is alive when its signature is checked and has ended when its caller is read. */
+    @Test
+    void aSessionThatEndsWhileItsRequestIsCheckedIsNotTheAccountsRoot() throws Exception {
+        liveSession("ASIAENDED", ISSUED_TOKEN);
+        when(iamService.sessionEnded("ASIAENDED")).thenReturn(true);
+        Map<String, String> signed = new LinkedHashMap<>(ExecuteApiRequestSigner.signedHeaders(
+                "GET", PATH, Map.of(), HOST, null, "ASIAENDED", "session-secret", REGION, Instant.now()));
+        signed.put("X-Amz-Security-Token", ISSUED_TOKEN);
+
+        ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(
+                REGION, "GET", headers(signed), uriInfo(PATH, null), null, null);
+
+        assertEquals(ExecuteApiSigV4Authorizer.Failure.UNKNOWN_KEY, result.failure());
+    }
+
     @Test
     void liveSessionCredentialIsAccepted() throws Exception {
         // The mirror of the case above: a session that has not lapsed still authenticates, so the
