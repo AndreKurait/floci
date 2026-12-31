@@ -66,9 +66,14 @@ public class BackgroundLaunches {
         } finally {
             lock.unlock();
         }
-        Thread.ofVirtual().name("lambda-background-launches").start(() -> {
+        lookAfter("lambda-background-launches", this::look);
+    }
+
+    /** Has one thread of its own ask {@code look} again and again, for work that waits for its moment, until it says that none is left. */
+    static void lookAfter(String threadName, BooleanSupplier look) {
+        Thread.ofVirtual().name(threadName).start(() -> {
             try {
-                while (look()) {
+                while (look.getAsBoolean()) {
                     Thread.sleep(LOOK_MILLIS);
                 }
             } catch (InterruptedException e) {

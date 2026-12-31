@@ -796,6 +796,46 @@ class SecurityGroupFirewallRetirementTest {
         verify(fixture.lifecycle).removeIfExistsStrict(fixture.helper(0));
     }
 
+    // Catches: a load balancer that is deleted and waits for the monitor as another instance's address came or went.
+    @Test
+    void anInterfaceThatIsDeletedDoesNotWaitBecauseTheAddressOfAnotherChanges() throws Exception {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        for (int index = 0; index < 2; index++) {
+            manager.register(fixture.endpoint(index), fixture.helper(index), Map.of());
+        }
+        VpcRoutingManager routing = routing(manager);
+        AtomicBoolean changed = new AtomicBoolean();
+        when(routing.publicInstanceAddresses()).thenAnswer(ignored ->
+                changed.get() ? Set.of("198.51.100.7") : Set.of());
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch retired = new CountDownLatch(1);
+        AtomicBoolean retiredInTime = new AtomicBoolean();
+        Thread pass = new Thread(() -> {
+            synchronized (manager) {
+                held.countDown();
+                try {
+                    retiredInTime.set(retired.await(10, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        doAnswer(ignored -> {
+            changed.set(true);
+            pass.start();
+            assertTrue(held.await(10, TimeUnit.SECONDS));
+            return null;
+        }).when(routing).unregisterForGood(any(), any());
+
+        manager.unregisterForGood(List.of("eni-0"));
+        retired.countDown();
+        pass.join();
+
+        assertTrue(retiredInTime.get(), "the release waited for the monitor");
+        verify(fixture.lifecycle).removeIfExistsStrict(fixture.helper(0));
+    }
+
     // Catches: a peer that still admits a public address which went with the routes of what left.
     @Test
     void aPublicAddressThatGoesWithTheRoutesRefreshesThePeers() {

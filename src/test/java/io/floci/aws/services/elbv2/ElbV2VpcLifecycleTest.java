@@ -11,11 +11,13 @@ import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.SubnetAddresses;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -281,6 +283,62 @@ class ElbV2VpcLifecycleTest {
         service.startLoadBalancerDeletion(REGION, balancer.getLoadBalancerArn());
 
         verify(networks, timeout(20_000).times(2)).release(eq(balancer), any());
+    }
+
+    // Catches: an interface that stays in use for minutes while the log says nothing, or not which one.
+    @Test
+    void anInterfaceThatIsReleasedLateIsNamedInTheLog() {
+        LoadBalancer balancer = create();
+        balancer.getBackendNetworkInterfaceIds().addAll(List.of("eni-first", "eni-second"));
+        service.slowRelease = Duration.ZERO;
+        CountDownLatch ended = new CountDownLatch(1);
+        doAnswer(call -> {
+            balancer.getBackendNetworkInterfaceIds().remove("eni-first");
+            call.<Runnable>getArgument(1).run();
+            throw new IllegalStateException("Docker unavailable");
+        }).doAnswer(call -> {
+            balancer.getBackendNetworkInterfaceIds().remove("eni-second");
+            call.<Runnable>getArgument(1).run();
+            ended.countDown();
+            return null;
+        }).when(networks).release(eq(balancer), any());
+
+        List<String> logged = LogCapture.formattedCalling(ElbV2Service.class, () -> {
+            service.startLoadBalancerDeletion(REGION, balancer.getLoadBalancerArn());
+            assertTrue(ended.await(20, TimeUnit.SECONDS));
+            return null;
+        });
+
+        String free = "The network interfaces [%s] of the deleted load balancer " + balancer.getLoadBalancerArn()
+                + " became free after ";
+        assertEquals(1, logged.stream().filter(line -> line.startsWith(free.formatted("eni-first"))).count(),
+                logged::toString);
+        assertEquals(1, logged.stream().filter(line -> line.startsWith(free.formatted("eni-second"))).count(),
+                logged::toString);
+        assertEquals(1, logged.stream().filter(line -> line.startsWith("The network interfaces [eni-second] of the deleted"
+                + " load balancer " + balancer.getLoadBalancerArn() + " are still in use after ")).count(),
+                logged::toString);
+    }
+
+    @Test
+    void anInterfaceThatIsReleasedAtOnceIsNotInTheLog() {
+        LoadBalancer balancer = create();
+        balancer.getBackendNetworkInterfaceIds().add("eni-owned");
+        CountDownLatch ended = new CountDownLatch(1);
+        doAnswer(call -> {
+            balancer.getBackendNetworkInterfaceIds().clear();
+            call.<Runnable>getArgument(1).run();
+            ended.countDown();
+            return null;
+        }).when(networks).release(eq(balancer), any());
+
+        List<String> logged = LogCapture.formattedCalling(ElbV2Service.class, () -> {
+            service.startLoadBalancerDeletion(REGION, balancer.getLoadBalancerArn());
+            assertTrue(ended.await(20, TimeUnit.SECONDS));
+            return null;
+        });
+
+        assertTrue(logged.stream().noneMatch(line -> line.contains("eni-owned")), logged::toString);
     }
 
     @Test

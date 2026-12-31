@@ -98,8 +98,6 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             "skip_networking", "socket");
     /** RDS parameters whose server option has another name: {@code time_zone} has no option of its own. */
     private static final Map<String, String> MYSQL_OPTION_NAMES = Map.of("time_zone", "default-time-zone");
-    /** How long a server gets to start listening. */
-    private static final int SERVER_START_SECONDS = 120;
     /** Seconds a database is given to stop before its container is removed: the default of stopAndRemoveStrict. */
     private static final int STOP_TIMEOUT_SECONDS = 5;
     private static final long SERVER_START_POLL_MILLIS = 200;
@@ -164,6 +162,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             });
     private final ExecutorService autoPauseEvents = Executors.newSingleThreadExecutor(
             Thread.ofVirtual().name("rds-auto-pause-events").factory());
+    /** How long a server gets to start listening. */
+    Duration serverStartLimit = Duration.ofSeconds(120);
     private final AutoPauseController.Freezer dockerFreezer = new AutoPauseController.Freezer() {
         @Override
         public void pause(String containerId) {
@@ -2190,7 +2190,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * starting when the wait ends is left to finish, as one started without a group is.
      */
     private void awaitServerWithParameterGroup(String containerName, String containerId, int enginePort) {
-        if (!awaitServer(containerName, containerId, enginePort, () -> true, true)) {
+        if (awaitServer(containerName, containerId, enginePort, () -> true, true) == ServerWait.STOPPED) {
             throw new ParameterGroupRefusedException(serverErrors(containerId));
         }
     }
@@ -2202,44 +2202,48 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * wait ends is left to finish, and one whose image has no bash for the probe is not waited for.
      *
      * @param wanted asked before each probe; the wait ends without an error once it says no
+     * @return false when the server was still starting when its time ran out
      * @throws IllegalStateException when the server stopped or its container was removed instead
      */
-    public void awaitListening(String containerId, DatabaseEngine engine, BooleanSupplier wanted) {
+    public boolean awaitListening(String containerId, DatabaseEngine engine, BooleanSupplier wanted) {
         if (containerId == null || engine != DatabaseEngine.MYSQL && engine != DatabaseEngine.MARIADB) {
-            return;
+            return true;
         }
-        if (!awaitServer(containerId, containerId, engine.defaultPort(), wanted, false)) {
+        ServerWait end = awaitServer(containerId, containerId, engine.defaultPort(), wanted, false);
+        if (end == ServerWait.STOPPED) {
             throw new IllegalStateException("The database server stopped while starting: " + serverErrors(containerId));
         }
+        return end != ServerWait.TIMED_OUT;
     }
 
+    /** How a wait for a server ended; {@code OVER} when it accepted a connection or was not waited for any longer. */
+    private enum ServerWait { OVER, STOPPED, TIMED_OUT }
+
     /**
-     * False when the container stopped before its server accepted a connection.
-     *
      * @param watchWithoutBash whether to look for the stop alone, for the whole wait, when the image has no bash for
      *                         the probe
      */
-    private boolean awaitServer(String containerName, String containerId, int enginePort, BooleanSupplier wanted,
-                                boolean watchWithoutBash) {
+    private ServerWait awaitServer(String containerName, String containerId, int enginePort, BooleanSupplier wanted,
+                                   boolean watchWithoutBash) {
         String[] probe = {"bash", "-c", ": < /dev/tcp/127.0.0.1/" + enginePort};
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(SERVER_START_SECONDS);
+        long deadline = System.nanoTime() + serverStartLimit.toNanos();
         String lastProbeError = null;
         do {
             if (!wanted.getAsBoolean()) {
-                return true;
+                return ServerWait.OVER;
             }
             if (hasStopped(containerId)) {
-                return false;
+                return ServerWait.STOPPED;
             }
             try {
                 long exitCode = execInContainer(containerId, probe, 5).exitCode();
                 if (exitCode == 0) {
-                    return true;
+                    return ServerWait.OVER;
                 }
                 if (!watchWithoutBash && (exitCode == 126 || exitCode == 127)) {
                     LOG.warnv("RDS container {0} has no bash to ask with whether its server accepts connections:"
                             + " it may still be starting", containerName);
-                    return true;
+                    return ServerWait.OVER;
                 }
             } catch (RuntimeException e) {
                 // Logged only when the reason changes: the probe repeats five times a second.
@@ -2257,8 +2261,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             }
         } while (System.nanoTime() < deadline);
         LOG.warnv("The server in RDS container {0} was still starting after {1} s", containerName,
-                SERVER_START_SECONDS);
-        return true;
+                serverStartLimit.toSeconds());
+        return ServerWait.TIMED_OUT;
     }
 
     /**

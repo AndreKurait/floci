@@ -390,7 +390,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                     throw failure;
                 }
                 // A previous deletion can finish before its updated owner record is saved.
-                withdraw(arn, List.of(eniId), withdrawn -> { });
+                withdraw(arn, List.of(eniId), false, withdrawn -> { });
                 balancer.getBackendNetworkInterfaceIds().remove(eniId);
                 persist.run();
             }
@@ -517,7 +517,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
     private void connect(LoadBalancer balancer, Plan plan, Runnable persist, long waited) {
         String arn = balancer.getLoadBalancerArn();
         String account = AwsArnUtils.parse(arn).accountId();
-        withdraw(arn, plan.recovered(), eniId -> { });
+        withdraw(arn, plan.recovered(), false, eniId -> { });
         if (!plan.launches().isEmpty()) {
             StartTimes.logged(arn, plan.launches().size(), waited,
                             () -> connect(balancer, account, balancer.getRegion(), plan.launches()))
@@ -751,12 +751,20 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
      * False leaves all of it to the caller, one by one: the batch failed, and what fails again is the caller's error.
      */
     private boolean withdrawTogether(List<String> enis) {
+        return withdrawTogether(enis, false);
+    }
+
+    private boolean withdrawTogether(List<String> enis, boolean forGood) {
         if (enis.size() < 2) {
             return false;
         }
         try {
             retireFrontends(enis);
-            firewall.unregisterAll(enis);
+            if (forGood) {
+                firewall.unregisterForGood(enis);
+            } else {
+                firewall.unregisterAll(enis);
+            }
             return true;
         } catch (RuntimeException failure) {
             LOG.debugv(failure, "Could not withdraw interfaces {0} together, taking them one by one", enis);
@@ -764,28 +772,40 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         }
     }
 
-    /** Withdraws the load balancer's interfaces and leaves nothing of them but the interfaces themselves. */
-    private void withdraw(String arn, List<String> enis, Consumer<String> withdrawn) {
-        if (withdrawTogether(enis)) {
-            releaseRest(arn, enis);
+    /**
+     * Withdraws the load balancer's interfaces and leaves nothing of them but the interfaces themselves. With
+     * {@code forGood} they are deleted next, and nobody waits until every other namespace has forgotten addresses that
+     * it refuses already.
+     */
+    private void withdraw(String arn, List<String> enis, boolean forGood, Consumer<String> withdrawn) {
+        if (withdrawTogether(enis, forGood)) {
+            releaseRest(arn, enis, forGood);
             enis.forEach(withdrawn);
             return;
         }
         for (String eniId : enis) {
             retireFrontend(eniId);
-            firewall.unregister(eniId);
-            releaseRest(arn, List.of(eniId));
+            if (forGood) {
+                firewall.unregisterForGood(List.of(eniId));
+            } else {
+                firewall.unregister(eniId);
+            }
+            releaseRest(arn, List.of(eniId), forGood);
             withdrawn.accept(eniId);
         }
     }
 
     /** What the firewall did not know, such as after a restart of Floci: helpers, routes and public addresses. */
-    private void releaseRest(String arn, List<String> enis) {
+    private void releaseRest(String arn, List<String> enis, boolean forGood) {
         enis.forEach(eniId -> removeSavedHelpers(arn, eniId));
         if (frontends != null) {
             AwsArnUtils.Arn owner = AwsArnUtils.parse(arn);
             // One call for all, as each can wait for a pass over the routes of every namespace.
-            frontends.releaseRoutes(owner.accountId(), owner.region(), enis);
+            if (forGood) {
+                frontends.releaseRoutesForGood(owner.accountId(), owner.region(), enis);
+            } else {
+                frontends.releaseRoutes(owner.accountId(), owner.region(), enis);
+            }
         }
     }
 
@@ -894,7 +914,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
     }
 
     private void releaseInterfaces(LoadBalancer balancer, List<String> enis, Runnable persist) {
-        withdraw(balancer.getLoadBalancerArn(), enis, eniId -> {
+        withdraw(balancer.getLoadBalancerArn(), enis, true, eniId -> {
             ec2.releaseNetworkInterfaceFromService(balancer.getRegion(), eniId);
             try {
                 ec2.deleteNetworkInterface(balancer.getRegion(), eniId);

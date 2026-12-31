@@ -2,18 +2,22 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.docker.DockerCapacityExceededException;
+import io.floci.aws.core.common.docker.LaunchActivity;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.EnvironmentKeyCheckedLauncher;
 import io.floci.aws.services.lambda.launcher.EnvironmentKeyRefusedException;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
 import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.aws.services.lambda.runtime.RuntimeApiPortsExhaustedException;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
@@ -26,12 +30,15 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -396,5 +403,68 @@ class PreInitializedEnvironmentsTest {
         verify(launcher).stop(used);
         assertSame(waiting, pool.acquire(orders));
         assertSame(usedLater, pool.acquire(called));
+    }
+
+    // Catches: a function that starts cold at each of its calls, because its environment is the only one that is not
+    // waiting for a first call.
+    @Test
+    void theEnvironmentThatWasUsedLastStaysWhenAllOthersWaitForTheirFirstCall() {
+        start(4, "orders=4");
+        LambdaFunction orders = function("orders");
+        LambdaFunction called = function("called");
+        List<ContainerHandle> waiting = List.of(environment("a"), environment("b"), environment("c"), environment("d"));
+        ContainerHandle used = environment("used");
+        when(launcher.launch(orders)).thenReturn(waiting.get(0), waiting.get(1), waiting.get(2), waiting.get(3));
+        when(launcher.launch(called)).thenReturn(used);
+        pool.deployed(orders, null);
+        waiting.forEach(PreInitializedEnvironmentsTest::awaitWaiting);
+        clock.advance(Duration.ofMillis(1));
+
+        pool.release(pool.acquire(called));
+
+        verify(launcher, timeout(5000)).stop(argThat(waiting::contains));
+        verify(launcher, after(200).never()).stop(used);
+        assertSame(used, pool.acquire(called));
+        verify(launcher, times(1)).launch(called);
+    }
+
+    // Catches: an environment that no call waits for and that does not start for want of a port or of Docker budget,
+    // while an idle one is over the overall limit; or one that costs another function an environment within it.
+    @ParameterizedTest
+    @CsvSource({"5,true", "5,false", "4,true"})
+    void aFullLimitTakesAnIdleEnvironmentFromOverTheOverallLimitAlone(int idle, boolean noPort) throws Exception {
+        start(4, "orders");
+        LaunchActivity busy = new LaunchActivity();
+        pool.starts = busy;
+        CountDownLatch begun = new CountDownLatch(1);
+        CountDownLatch end = new CountDownLatch(1);
+        Thread.ofVirtual().start(() -> busy.track(() -> {
+            begun.countDown();
+            return assertDoesNotThrow(() -> end.await(20, TimeUnit.SECONDS));
+        }));
+        assertTrue(begun.await(5, TimeUnit.SECONDS));
+        for (int i = 1; i <= idle; i++) {
+            LambdaFunction called = function("called-" + i);
+            ContainerHandle environment = environment("called-" + i);
+            when(launcher.launch(called)).thenReturn(environment);
+            pool.release(pool.acquire(called));
+            clock.advance(Duration.ofMillis(1));
+        }
+        LambdaFunction orders = function("orders");
+        ContainerHandle ahead = environment("ahead");
+        when(launcher.launch(orders)).thenThrow(noPort ? new RuntimeApiPortsExhaustedException("no free ports")
+                : new DockerCapacityExceededException("lambda", idle)).thenReturn(ahead);
+
+        pool.deployed(orders, null);
+
+        if (idle > 4) {
+            awaitWaiting(ahead);
+            verify(launcher).stop(argThat(environment -> environment.getContainerId().equals("called-1")));
+        } else {
+            verify(launcher, timeout(5000)).launch(orders);
+            verify(launcher, after(200).never()).stop(any());
+            verify(launcher, times(1)).launch(orders);
+        }
+        end.countDown();
     }
 }

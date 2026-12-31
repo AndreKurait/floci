@@ -1704,14 +1704,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      */
     private boolean awaitListening(DbInstance instance, DbInstance started) {
         AtomicBoolean wanted = new AtomicBoolean(true);
-        containerManager.awaitListening(started.getContainerId(), started.getEngine(), () -> {
+        boolean inTime = containerManager.awaitListening(started.getContainerId(), started.getEngine(), () -> {
             synchronized (instanceCreationLock) {
                 wanted.set(instanceStartDrain == null && instance.getStatus() == DbInstanceStatus.CREATING);
                 return wanted.get();
             }
         });
+        // Docker is asked only when the time ran out: one failed ping says nothing against a server that answers.
         if (wanted.get() && volumeBeingSetUp(instance).isPresent() && !started.isBackendRefusedFirstStart()
-                && (started.getContainerId() == null || !containerManager.isDockerReachable())) {
+                && (started.getContainerId() == null || !inTime && !containerManager.isDockerReachable())) {
             throw new IllegalStateException("Docker went away while the server set up the volume "
                     + instance.getDockerVolumeName());
         }
@@ -1756,11 +1757,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         try {
             containerManager.stopByRuntimeId(starting.getDbInstanceArn());
             starting.setContainerId(null);
-            starting.setContainerHost(null);
-            starting.setContainerPort(0);
         } catch (RuntimeException cleanup) {
             failure.addSuppressed(cleanup);
         }
+        // Even if its container still runs: whoever had its address could write to a volume the next start replaces.
+        starting.setContainerHost(null);
+        starting.setContainerPort(0);
         starting.setStatus(DbInstanceStatus.FAILED);
         LOG.errorv(failure, "Failed to start DB instance {0}", starting.getDbInstanceArn());
     }
@@ -15913,6 +15915,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * ready. Nobody was let into it until then. The server's image takes a volume whose set-up was cut off for a
      * finished one, without the master user, so the instance gets a new volume; the old one stays, for the user to
      * remove. An instance whose volume Docker does not have, as after a stop just before it was made, is set up on it.
+     * One that an earlier version left with the address of its server keeps its volume: a client may have used it.
      *
      * @return false for every other instance, which starts on the volume it has
      */
@@ -15931,6 +15934,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 .filter(volume -> status == DbInstanceStatus.CREATING || status == DbInstanceStatus.FAILED);
         Optional<String> unfinished = begun.filter(volume -> volumeSetups.noteOf(account, instance.getDbiResourceId())
                 .filter(volume::equals).isPresent());
+        if (begun.isPresent() && hasBackend(instance.getContainerHost(), instance.getContainerPort())) {
+            LOG.warnv("The first start of DB instance {0} failed, but a client may have used its database since. It"
+                    + " starts on its volume {1}, which may be unfinished. If nobody can sign in to it, delete it and"
+                    + " create it again.", arn, begun.get());
+            unfinished = Optional.empty();
+            // It may hold data: a deletion asks for a snapshot or a backup of it.
+            instance.setBackendRefusedFirstStart(false);
+        }
         boolean neverMade = !mock && (begun.isPresent() || status == DbInstanceStatus.CREATING)
                 && containerManager.setsUpNewVolume(instance.getEngine(), instance.getDockerVolumeName());
         if (unfinished.isEmpty() && !neverMade) {
@@ -15967,8 +15978,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             putInstanceForScope(account, region, instance.getDbInstanceIdentifier(), instance);
             StorageOperations.flushOrThrow(instances);
             replaced.ifPresent(volume -> LOG.warnv("DB instance {0} is set up again on the volume {1}: its first set-up"
-                    + " did not end. Its former volume {2} may be unfinished and is kept. Unless an earlier version of"
-                    + " Floci has run since, nobody was let into it, and you can remove it: docker volume rm {2}",
+                    + " did not end. Its former volume {2} may be unfinished and is kept. Look into it before you"
+                    + " remove it: docker volume rm {2}",
                     arn, instance.getDockerVolumeName(), volume));
             beginVolumeSetup(instance, account);
             String image = imageForEngine(instance.getEngine(), instance.getEngineVersion());
