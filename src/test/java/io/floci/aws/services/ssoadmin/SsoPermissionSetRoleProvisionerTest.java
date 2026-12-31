@@ -64,7 +64,7 @@ class SsoPermissionSetRoleProvisionerTest {
         verify(iam).createIdentityCenterRole(startsWith("ReadOnly_"), eq(subPath),
                 contains("\"Principal\":{\"Federated\":\"" + provider + "\"}"));
         PermissionSetProvisioning mapping = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS,
-                role.getArn());
+                role.getArn(), role.getRoleId());
         when(iam.findRole(ACCOUNT, role.getRoleName())).thenReturn(Optional.of(role));
         assertSame(role, provisioner.forPortal(mapping, region));
     }
@@ -79,7 +79,7 @@ class SsoPermissionSetRoleProvisionerTest {
 
         IamRole role = provisioner.provision(permissionSet(), instance("us-east-1"), ACCOUNT, legacy);
         PermissionSetProvisioning migrated = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS,
-                role.getArn());
+                role.getArn(), role.getRoleId());
         when(iam.findRole(ACCOUNT, role.getRoleName())).thenReturn(Optional.of(role));
 
         assertSame(role, provisioner.forPortal(migrated, "us-east-1"));
@@ -91,7 +91,8 @@ class SsoPermissionSetRoleProvisionerTest {
      */
     @Test
     void theRoleOfTheNameTheMappingGivesIsTheOneUpdatedUsedAndDeleted() {
-        PermissionSetProvisioning original = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS, ARN);
+        PermissionSetProvisioning original = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS, ARN,
+                "original-role-id");
         IamRole role = new IamRole("current-role-id", NAME, PATH, ARN, "{}");
         role.setIdentityCenterRole(true);
         when(iam.findRole(ACCOUNT, NAME)).thenReturn(Optional.of(role));
@@ -110,7 +111,8 @@ class SsoPermissionSetRoleProvisionerTest {
     /** A role of that name the account made itself is not the one Identity Center made: no credentials come of it. */
     @Test
     void aRoleOfTheNameTheAccountMadeIsNotTheOneIdentityCenterMade() {
-        PermissionSetProvisioning original = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS, ARN);
+        PermissionSetProvisioning original = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS, ARN,
+                "original-role-id");
         IamRole theAccounts = new IamRole("account-role-id", NAME, PATH, ARN, "{}");
         when(iam.findRole(ACCOUNT, NAME)).thenReturn(Optional.of(theAccounts));
 
@@ -193,7 +195,7 @@ class SsoPermissionSetRoleProvisionerTest {
     @Test
     void anAssignmentWhoseRoleAProfileHoldsKeepsItsPolicies() {
         PermissionSetProvisioning provisioning = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS,
-                ARN);
+                ARN, "role-id");
         IamRole role = new IamRole("role-id", NAME, PATH, ARN, "{}");
         role.setIdentityCenterRole(true);
         when(iam.findRole(ACCOUNT, NAME)).thenReturn(Optional.of(role));
@@ -211,7 +213,8 @@ class SsoPermissionSetRoleProvisionerTest {
     @Test
     void provisioningJsonPreservesItsRoleAndAcceptsEarlierRecords() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
-        PermissionSetProvisioning original = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS, ARN);
+        PermissionSetProvisioning original = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS, ARN,
+                "original-role-id");
 
         assertEquals(original, mapper.readValue(mapper.writeValueAsString(original), PermissionSetProvisioning.class));
         PermissionSetProvisioning legacy = mapper.readValue("""
@@ -222,7 +225,7 @@ class SsoPermissionSetRoleProvisionerTest {
         assertEquals(ACCOUNT, legacy.accountId());
         assertEquals(STATUS, legacy.status());
         assertNull(legacy.roleArn());
-        assertFalse(mapper.writeValueAsString(original).contains("roleId"));
+        assertFalse(mapper.writeValueAsString(legacy).contains("roleId"));
         PermissionSetProvisioning withRoleId = mapper.readValue("""
                 {"permissionSetArn":"permission-set","accountId":"123456789012",
                 "status":"LATEST_PERMISSION_SET_PROVISIONED",
@@ -246,7 +249,7 @@ class SsoPermissionSetRoleProvisionerTest {
     }
 
     private PermissionSet permissionSet() {
-        return new PermissionSet("permission-set", "ReadOnly", null, "PT1H", Map.of(), Map.of(),
+        return new PermissionSet("permission-set", "ReadOnly", null, "PT1H", null, Map.of(), Map.of(),
                 null, null, Map.of(), 0L);
     }
 

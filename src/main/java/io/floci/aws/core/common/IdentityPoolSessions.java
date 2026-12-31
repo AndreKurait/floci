@@ -15,11 +15,8 @@ public interface IdentityPoolSessions {
      */
     Optional<Session> open(String roleArn, String token, boolean guest);
 
-    /**
-     * The provider whose token opened the session {@code accessKeyId}, its issuer's name for an identity pool's. Empty
-     * for a key no web identity token opened.
-     */
-    Optional<String> providerOf(String accessKeyId);
+    /** Whether {@code accessKeyId} is of a session {@link #open} gave, which one an application opened at STS is not. */
+    boolean opened(String accessKeyId);
 
     record Session(String accessKeyId, String secretKey, String sessionToken, Instant expiration) {
     }

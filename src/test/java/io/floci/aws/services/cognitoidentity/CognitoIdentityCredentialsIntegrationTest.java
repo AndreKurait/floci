@@ -1,5 +1,6 @@
 package io.floci.aws.services.cognitoidentity;
 
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CognitoRequests;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -7,7 +8,9 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
 import io.restassured.path.json.JsonPath;
+import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -59,27 +62,60 @@ class CognitoIdentityCredentialsIntegrationTest {
         listBucket(guestSession).statusCode(404);
         describeVpcs(guestSession).statusCode(403);
 
-        JsonPath user = cognito("GetOpenIdTokenForDeveloperIdentity", """
-                {"IdentityPoolId":"%s","Logins":{"%s":"user"}}""".formatted(poolId, DEVELOPER))
-                .statusCode(200).extract().jsonPath();
-        JsonPath memberSession = credentials(user.getString("IdentityId"), """
-                ,"Logins":{"%s":"%s"}""".formatted(ISSUER, user.getString("Token")));
+        JsonPath memberSession = memberSession(developer());
         listBucket(memberSession).statusCode(404);
         describeVpcs(memberSession).statusCode(200);
     }
 
+    // Catches: a session of the basic flow, which its role alone limits, refused as one of the enhanced flow is.
     @Test
-    void theSessionCallsNoSignedOperationOfCognitoIdentity() {
-        setRoles(role("unauthenticated", ""), null);
-        JsonPath session = credentials(guest(), "");
+    void onlyASessionOfTheEnhancedFlowCallsNoSignedOperationOfCognitoIdentity() {
+        String role = role("authenticated", "");
+        setRoles(role, role);
+        JsonPath user = developer();
+        JsonPath session = memberSession(user);
 
-        given().header("Authorization", auth(session.getString("Credentials.AccessKeyId"), "cognito-identity"))
-                .header("X-Amz-Security-Token", session.getString("Credentials.SessionToken"))
-                .header("X-Amz-Target", "AWSCognitoIdentityService.ListIdentityPools")
-                .contentType("application/x-amz-json-1.1").body("{\"MaxResults\":1}").post("/").then()
+        listPools(session.getString("Credentials.AccessKeyId"), session.getString("Credentials.SessionToken"))
                 .statusCode(400)
                 .body("__type", equalTo("AccessDeniedException"))
-                .body("message", equalTo("These credentials are not valid for accessing this resource"));
+                .body("Message", equalTo("These credentials are not valid for accessing this resource"));
+
+        XmlPath basic = given().formParam("Action", "AssumeRoleWithWebIdentity").formParam("Version", "2011-06-15")
+                .formParam("RoleArn", role).formParam("RoleSessionName", "web")
+                .formParam("WebIdentityToken", user.getString("Token")).post("/").then()
+                .statusCode(200).extract().xmlPath();
+        String issued = "AssumeRoleWithWebIdentityResponse.AssumeRoleWithWebIdentityResult.Credentials.";
+        listPools(basic.getString(issued + "AccessKeyId"), basic.getString(issued + "SessionToken"))
+                .statusCode(200).body("IdentityPools", hasSize(1));
+    }
+
+    // Catches: an operation of Cognito Identity the service refuses these credentials, made for them by another one.
+    @Test
+    void noOtherServiceCallsCognitoIdentityForTheSession() {
+        String role = role("authenticated", "");
+        setRoles(role, role);
+        JsonPath session = memberSession(developer());
+        String token = session.getString("Credentials.SessionToken");
+        String key = session.getString("Credentials.AccessKeyId");
+        String pool = "arn:aws:cognito-identity:us-east-1:" + ACCOUNT + ":identitypool/" + poolId;
+
+        given().header("Authorization", auth(key, "tagging")).header("X-Amz-Security-Token", token)
+                .header("X-Amz-Target", "ResourceGroupsTaggingAPI_20170126.TagResources")
+                .contentType("application/x-amz-json-1.1")
+                .body("{\"ResourceARNList\":[\"" + pool + "\"],\"Tags\":{\"team\":\"a\"}}").post("/").then()
+                .statusCode(200)
+                .body("FailedResourcesMap.'" + pool + "'.ErrorMessage",
+                        containsString("is not authorized to perform: cognito-identity:TagResource"));
+
+        String stack = uniqueName("enhanced");
+        cleanup.register(() -> stacks(ACCOUNT, "", "DeleteStack", stack, null));
+        stacks(key, token, "CreateStack", stack, """
+                {"Resources":{"Pool":{"Type":"AWS::Cognito::IdentityPool",
+                  "Properties":{"AllowUnauthenticatedIdentities":true}}}}""").statusCode(200);
+        assertThat(CfnStackWaits.awaitTerminal(stack, auth(ACCOUNT, "cloudformation")).status(),
+                equalTo("ROLLBACK_COMPLETE"));
+        stacks(ACCOUNT, "", "DescribeStackEvents", stack, null).statusCode(200)
+                .body(containsString("is not authorized to perform: cognito-identity:CreateIdentityPool"));
     }
 
     @Test
@@ -135,6 +171,34 @@ class CognitoIdentityCredentialsIntegrationTest {
         cognito("SetIdentityPoolRoles", """
                 {"IdentityPoolId":"%s","Roles":{"unauthenticated":"%s"%s}}""".formatted(poolId, guestRole, member))
                 .statusCode(200);
+    }
+
+    private JsonPath developer() {
+        return cognito("GetOpenIdTokenForDeveloperIdentity", """
+                {"IdentityPoolId":"%s","Logins":{"%s":"user"}}""".formatted(poolId, DEVELOPER))
+                .statusCode(200).extract().jsonPath();
+    }
+
+    private static JsonPath memberSession(JsonPath user) {
+        return credentials(user.getString("IdentityId"), """
+                ,"Logins":{"%s":"%s"}""".formatted(ISSUER, user.getString("Token")));
+    }
+
+    private static ValidatableResponse listPools(String accessKeyId, String sessionToken) {
+        return given().header("Authorization", auth(accessKeyId, "cognito-identity"))
+                .header("X-Amz-Security-Token", sessionToken)
+                .header("X-Amz-Target", "AWSCognitoIdentityService.ListIdentityPools")
+                .contentType("application/x-amz-json-1.1").body("{\"MaxResults\":1}").post("/").then();
+    }
+
+    private static ValidatableResponse stacks(String accessKeyId, String sessionToken, String action, String stack,
+                                              String template) {
+        RequestSpecification request = given().header("Authorization", auth(accessKeyId, "cloudformation"))
+                .formParam("Action", action).formParam("Version", "2010-05-15").formParam("StackName", stack);
+        if (!sessionToken.isEmpty()) {
+            request.header("X-Amz-Security-Token", sessionToken);
+        }
+        return (template == null ? request : request.formParam("TemplateBody", template)).post("/").then();
     }
 
     private String guest() {

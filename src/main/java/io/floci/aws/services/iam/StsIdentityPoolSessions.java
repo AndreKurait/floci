@@ -28,7 +28,7 @@ public class StsIdentityPoolSessions implements IdentityPoolSessions {
     private static final Logger LOG = Logger.getLogger(StsIdentityPoolSessions.class);
     private static final String ACTION = "AssumeRoleWithWebIdentity";
     /** The name AWS gives every session it opens for an identity. */
-    private static final String SESSION_NAME = "CognitoIdentityCredentials";
+    static final String SESSION_NAME = "CognitoIdentityCredentials";
     private static final String SERVICE = ServicePrincipals.of("cognito-identity");
 
     private final StsQueryHandler sts;
@@ -86,8 +86,8 @@ public class StsIdentityPoolSessions implements IdentityPoolSessions {
     }
 
     @Override
-    public Optional<String> providerOf(String accessKeyId) {
-        return iamService.findSessionOrigin(accessKeyId).map(IamService.SessionOrigin::webIdentityProvider);
+    public boolean opened(String accessKeyId) {
+        return iamService.isIdentityCredentials(accessKeyId);
     }
 
     /** Whether an account has to enable {@code region}, one of those the guide calls "all other Regions". */

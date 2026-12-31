@@ -3,7 +3,9 @@ package io.floci.aws.services.ssoadmin;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.services.identitystore.IdentityStoreService;
+import io.floci.aws.services.identitystore.model.User;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
 import io.floci.aws.services.ssoadmin.model.ApplicationAccessScope;
@@ -27,6 +29,8 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -112,7 +116,7 @@ class SsoAdminServiceTest {
                 organizationsService,
                 ACCOUNT_ID,
                 "us-east-1",
-                clock, roleProvisioner);
+                clock, roleProvisioner, new SsoAdminRequestContext());
         service.ensureBootstrapInstance(ACCOUNT_ID, "us-east-1");
     }
 
@@ -1139,6 +1143,72 @@ class SsoAdminServiceTest {
     }
 
     @Test
+    void anApplicationIsForItsAssignedUsersUnlessItNeedsNoAssignment() {
+        String application = createApplication("Use App", "use-app-token").applicationArn();
+        String store = service.getIdentityStoreId();
+        String group = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        ObjectNode user = mapper.createObjectNode().put("ApplicationArn", application)
+                .put("PrincipalId", PRINCIPAL_ID).put("PrincipalType", "USER");
+        ObjectNode asGroup = user.deepCopy().put("PrincipalType", "GROUP");
+        assertFalse(service.mayUseApplication(application, PRINCIPAL_ID));
+
+        service.createApplicationAssignment(asGroup);
+        assertFalse(service.mayUseApplication(application, PRINCIPAL_ID));
+        service.createApplicationAssignment(user);
+        assertTrue(service.mayUseApplication(application, PRINCIPAL_ID));
+        service.deleteApplicationAssignment(user);
+        assertFalse(service.mayUseApplication(application, PRINCIPAL_ID));
+
+        service.createApplicationAssignment(asGroup.deepCopy().put("PrincipalId", group));
+        Mockito.when(identityStoreService.groupIdsForUser(store, PRINCIPAL_ID)).thenReturn(Set.of(group));
+        assertFalse(service.mayUseApplication(application, PRINCIPAL_ID), "A user the store does not hold");
+        Mockito.when(identityStoreService.findUser(store, PRINCIPAL_ID))
+                .thenReturn(Optional.of(Mockito.mock(User.class)));
+        assertTrue(service.mayUseApplication(application, PRINCIPAL_ID));
+        Mockito.when(identityStoreService.groupIdsForUser(store, PRINCIPAL_ID)).thenReturn(Set.of());
+        assertFalse(service.mayUseApplication(application, PRINCIPAL_ID));
+
+        service.putApplicationAssignmentConfiguration(mapper.createObjectNode().put("ApplicationArn", application)
+                .put("AssignmentRequired", false));
+        assertTrue(service.mayUseApplication(application, PRINCIPAL_ID));
+    }
+
+    @Test
+    void anApplicationIsNotForTheUsersOfAnotherInstance() {
+        String application = createApplication("Own Users App", "own-users-app-token").applicationArn();
+        ObjectNode configuration = mapper.createObjectNode().put("ApplicationArn", application);
+        User user = Mockito.mock(User.class);
+        Mockito.when(user.identityStoreId()).thenReturn("d-0987654321");
+        Mockito.when(identityStoreService.findUser(PRINCIPAL_ID)).thenReturn(Optional.of(user));
+        service.createApplicationAssignment(configuration.deepCopy().put("PrincipalId", PRINCIPAL_ID)
+                .put("PrincipalType", "USER"));
+        service.putApplicationAssignmentConfiguration(configuration.put("AssignmentRequired", false));
+
+        assertFalse(service.mayUseApplication(application, PRINCIPAL_ID));
+        Mockito.when(user.identityStoreId()).thenReturn(service.getIdentityStoreId());
+        assertTrue(service.mayUseApplication(application, PRINCIPAL_ID));
+    }
+
+    @Test
+    void aTokensUserIsTheOneTheIssuersMappingNames() {
+        ObjectNode request = trustedTokenIssuerRequest("Mapped", "mapped-token");
+        request.withObject("TrustedTokenIssuerConfiguration").withObject("OidcJwtConfiguration")
+                .put("ClaimAttributePath", "profile.email").put("IdentityStoreAttributePath", "emails.value");
+        TrustedTokenIssuer issuer = service.createTrustedTokenIssuer(request, ACCOUNT_ID);
+        User user = Mockito.mock(User.class);
+        Mockito.when(user.userId()).thenReturn(PRINCIPAL_ID);
+        Mockito.when(identityStoreService.findOnlyUser(service.getIdentityStoreId(), "emails.value", "ada@example.com"))
+                .thenReturn(Optional.of(user));
+
+        ObjectNode claims = mapper.createObjectNode().put("email", "ada@example.com");
+        assertTrue(service.userOfToken(issuer, claims).isEmpty());
+        claims.putObject("profile").putArray("email").add("ada@example.com");
+        assertTrue(service.userOfToken(issuer, claims).isEmpty());
+        claims.putObject("profile").put("email", "ada@example.com");
+        assertEquals(Optional.of(PRINCIPAL_ID), service.userOfToken(issuer, claims));
+    }
+
+    @Test
     void deleteApplicationAssignmentRevokesDirectAssignmentAndValidatesPrincipal() {
         SsoApplication application = createApplication("Delete Assignment App", "delete-assignment-app-token");
         ObjectNode request = mapper.createObjectNode();
@@ -1252,6 +1322,42 @@ class SsoAdminServiceTest {
         request.remove("Tags");
         request.put("ApplicationProviderArn", "arn:aws:sso::aws:applicationProvider/aws-managed");
         assertError("ResourceNotFoundException", () -> service.createApplication(request, ACCOUNT_ID, "us-east-1"));
+    }
+
+    @Test
+    void createApplicationAdmitsOnlyTheConfiguredAwsManagedProviders() {
+        SsoAdminService emptyService = emptyService();
+        SsoInstance instance = emptyService.createInstance(mapper.createObjectNode(), ACCOUNT_ID, "eu-west-1");
+        ObjectNode request = mapper.createObjectNode();
+        request.put("InstanceArn", instance.instanceArn());
+        request.put("Name", "ServiceApplication");
+        request.put("ApplicationProviderArn", "arn:aws:sso::aws:applicationProvider/example-service");
+        assertError("ResourceNotFoundException", () -> emptyService.createApplication(request, ACCOUNT_ID, "eu-west-1"));
+
+        emptyService.additionalApplicationProviders(List.of(" example-service ", "custom", "", "example/team", "example/team"));
+
+        SsoApplication application = emptyService.createApplication(request, ACCOUNT_ID, "eu-west-1");
+        assertEquals("arn:aws:sso::aws:applicationProvider/example-service", application.applicationProviderArn());
+        request.put("Name", "TeamApplication");
+        request.put("ApplicationProviderArn", "arn:aws:sso::aws:applicationProvider/example/team");
+        assertEquals("arn:aws:sso::aws:applicationProvider/example/team",
+                emptyService.createApplication(request, ACCOUNT_ID, "eu-west-1").applicationProviderArn());
+        for (String missing : List.of("arn:aws:sso::aws:applicationProvider/other-service",
+                "arn:aws-cn:sso::aws:applicationProvider/example-service")) {
+            request.put("ApplicationProviderArn", missing);
+            assertError("ResourceNotFoundException", () -> emptyService.createApplication(request, ACCOUNT_ID, "eu-west-1"));
+        }
+        ObjectNode describe = mapper.createObjectNode()
+                .put("ApplicationProviderArn", "arn:aws:sso::aws:applicationProvider/example-service");
+        assertError("ResourceNotFoundException", () -> emptyService.describeApplicationProvider(describe, "eu-west-1"));
+    }
+
+    @Test
+    void additionalApplicationProvidersRefuseAnIdThatIsNotAProviderResourceId() {
+        SsoAdminService emptyService = emptyService();
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> emptyService.additionalApplicationProviders(List.of("not a provider")));
+        assertTrue(refused.getMessage().contains("not a provider"));
     }
 
     @Test
@@ -1663,6 +1769,36 @@ class SsoAdminServiceTest {
     }
 
     @Test
+    void allProvisionedAccountsAreTheOnesThePermissionCheckFound() {
+        PermissionSet permissionSet = createPermissionSet("PinnedAccounts");
+        service.createAssignment(assignmentRequest(permissionSet.arn()));
+        assertEquals(List.of("arn:aws:sso:::account/" + ACCOUNT_ID),
+                service.through("PermissionSetArn", permissionSet.arn(), "us-east-1"));
+
+        ObjectNode other = assignmentRequest(permissionSet.arn());
+        other.put("TargetId", "222222222222");
+        service.createAssignment(other);
+        service.attachPolicy(service.getInstanceArn(), permissionSet.arn(), "arn:aws:iam::aws:policy/ReadOnlyAccess");
+        ObjectNode all = mapper.createObjectNode();
+        all.put("InstanceArn", service.getInstanceArn());
+        all.put("PermissionSetArn", permissionSet.arn());
+        all.put("TargetType", "ALL_PROVISIONED_ACCOUNTS");
+        service.provisionPermissionSet(all);
+
+        assertEquals(List.of(ACCOUNT_ID), accountsProvisioned(permissionSet.arn(), "LATEST_PERMISSION_SET_PROVISIONED"));
+        assertEquals(List.of("222222222222"),
+                accountsProvisioned(permissionSet.arn(), "LATEST_PERMISSION_SET_NOT_PROVISIONED"));
+    }
+
+    private List<String> accountsProvisioned(String permissionSetArn, String status) {
+        ObjectNode request = mapper.createObjectNode();
+        request.put("InstanceArn", service.getInstanceArn());
+        request.put("PermissionSetArn", permissionSetArn);
+        request.put("ProvisioningStatus", status);
+        return service.listAccountsForProvisionedPermissionSet(request).items();
+    }
+
+    @Test
     void provisionPermissionSetSupportsSingleAndAllProvisionedAccounts() {
         PermissionSet permissionSet = createPermissionSet("ProvisionAdmins");
 
@@ -1713,6 +1849,46 @@ class SsoAdminServiceTest {
         ObjectNode accountInstanceRequest = single.deepCopy();
         accountInstanceRequest.put("InstanceArn", accountInstance.instanceArn());
         assertError("AccessDeniedException", () -> accountInstanceService.provisionPermissionSet(accountInstanceRequest));
+    }
+
+    /**
+     * Bulk provisioning is authorized on exactly the accounts the permission set is provisioned to, as stored. Which
+     * accounts AWS evaluates for {@code ALL_PROVISIONED_ACCOUNTS} is unmeasured; this reading is stricter than or equal
+     * to AWS's by design.
+     */
+    @ParameterizedTest
+    @CsvSource({"aws,us-east-1", "aws-cn,cn-north-1", "aws-us-gov,us-gov-west-1"})
+    void bulkProvisioningAuthorizationNamesExactlyTheStoredAccounts(String partition, String region) {
+        SsoAdminService regional = emptyService(region);
+        PermissionSet selected = regional.createPermissionSet(mapper.createObjectNode()
+                .put("InstanceArn", regional.getInstanceArn()).put("Name", "Selected"));
+        PermissionSet other = regional.createPermissionSet(mapper.createObjectNode()
+                .put("InstanceArn", regional.getInstanceArn()).put("Name", "Other"));
+        ObjectNode request = mapper.createObjectNode().put("InstanceArn", regional.getInstanceArn())
+                .put("PermissionSetArn", selected.arn()).put("TargetType", "AWS_ACCOUNT");
+        for (String account : List.of("111122223333", "444455556666")) {
+            request.put("TargetId", account);
+            assertEquals("SUCCEEDED", regional.provisionPermissionSet(request).status());
+        }
+        request.put("PermissionSetArn", other.arn()).put("TargetId", "777788889999");
+        assertEquals("SUCCEEDED", regional.provisionPermissionSet(request).status());
+        request.put("PermissionSetArn", selected.arn()).put("TargetType", "ALL_PROVISIONED_ACCOUNTS");
+        request.remove("TargetId");
+        Set<String> accounts = Set.of("arn:" + partition + ":sso:::account/111122223333",
+                "arn:" + partition + ":sso:::account/444455556666");
+        assertEquals(accounts, Set.copyOf(regional.through("PermissionSetArn", selected.arn(), region)));
+        assertEquals(Set.of(regional.getInstanceArn(), selected.arn(),
+                        "arn:" + partition + ":sso:::account/111122223333",
+                        "arn:" + partition + ":sso:::account/444455556666"),
+                Set.copyOf(RequestResources.ofBody("sso:ProvisionPermissionSet", request,
+                        partition, region, ACCOUNT_ID, regional)));
+        request.put("TargetType", "AWS_ACCOUNT").put("TargetId", "111122223333");
+        assertEquals(Set.of(regional.getInstanceArn(), selected.arn(),
+                        "arn:" + partition + ":sso:::account/111122223333"),
+                Set.copyOf(RequestResources.ofBody("sso:ProvisionPermissionSet", request,
+                        partition, region, ACCOUNT_ID, regional)));
+        assertEquals(List.of(), regional.through("InstanceArn", selected.arn(), region));
+        assertEquals(List.of(), regional.through("PermissionSetArn", "invalid", region));
     }
 
     @Test
@@ -1998,7 +2174,8 @@ class SsoAdminServiceTest {
                 organizationsService,
                 "999999999999",
                 defaultRegion,
-                Clock.systemUTC(), Mockito.mock(SsoPermissionSetRoleProvisioner.class, Mockito.RETURNS_MOCKS));
+                Clock.systemUTC(), Mockito.mock(SsoPermissionSetRoleProvisioner.class, Mockito.RETURNS_MOCKS),
+                new SsoAdminRequestContext());
     }
 
     private ObjectNode trustedTokenIssuerRequest(String name, String clientToken) {
@@ -2046,11 +2223,31 @@ class SsoAdminServiceTest {
     }
 
     @Test
+    void permissionSetKeepsItsRelayStateUntilItIsGivenAnother() {
+        ObjectNode request = mapper.createObjectNode().put("InstanceArn", service.getInstanceArn())
+                .put("Name", "Relayed").put("RelayState", "https://console.aws.amazon.com/s3?region=us-east-1");
+        String arn = service.createPermissionSet(request).arn();
+        ObjectNode update = mapper.createObjectNode().put("InstanceArn", service.getInstanceArn())
+                .put("PermissionSetArn", arn);
+
+        service.updatePermissionSet(update.deepCopy().put("Description", "updated"));
+        service.putInlinePolicy(service.getInstanceArn(), arn, "{}");
+        assertEquals("https://console.aws.amazon.com/s3?region=us-east-1",
+                service.getPermissionSet(service.getInstanceArn(), arn).relayState());
+
+        service.updatePermissionSet(update.deepCopy().put("RelayState", "https://example.com/"));
+        assertEquals("https://example.com/", service.getPermissionSet(service.getInstanceArn(), arn).relayState());
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.updatePermissionSet(update.deepCopy().put("RelayState", "<script>")));
+        assertEquals("ValidationException", refused.getErrorCode());
+    }
+
+    @Test
     void permissionSetPersistedWithoutCreationTimeReportsItsInstanceCreationTime() {
         PermissionSet stored = createPermissionSet("LegacyAdmins");
         PermissionSet legacy = new PermissionSet(stored.arn(), stored.name(), stored.description(),
-                stored.sessionDuration(), stored.managedPolicies(), stored.customerManagedPolicies(),
-                stored.inlinePolicy(), stored.permissionsBoundary(), stored.tags(), null);
+                stored.sessionDuration(), stored.relayState(), stored.managedPolicies(),
+                stored.customerManagedPolicies(), stored.inlinePolicy(), stored.permissionsBoundary(), stored.tags(), null);
         long instanceCreated = instances.scan(key -> true).stream()
                 .filter(instance -> instance.instanceArn().equals(service.getInstanceArn()))
                 .findFirst().orElseThrow().createdDateEpochMillis();

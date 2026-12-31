@@ -5,10 +5,9 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
- * A provisioning and the role it made. {@code roleId} is held only by a record stored before IAM marked Identity
- * Center's roles, which named its role by ARN and ID: it is read at startup to mark that very role
- * ({@code SsoLegacyRoleStartupHook}). A new provisioning is written without it; marking a legacy record stale
- * ({@code SsoAdminService#markPermissionSetProvisioningStale}) keeps it, so the role is still matched by its ID.
+ * A provisioning and the role it made. {@code roleId} tells the role of one stored before IAM marked Identity Center's
+ * roles, which is marked at startup ({@code SsoLegacyRoleStartupHook}), and an image from before then finds every role
+ * by it. A record that an image without it has written back has none.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -19,6 +18,6 @@ public record PermissionSetProvisioning(String permissionSetArn, String accountI
     }
 
     public PermissionSetProvisioning(String permissionSetArn, String accountId, String status) {
-        this(permissionSetArn, accountId, status, null);
+        this(permissionSetArn, accountId, status, null, null);
     }
 }

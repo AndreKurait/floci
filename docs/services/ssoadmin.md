@@ -60,7 +60,7 @@ Floci supports the SSO Admin operations used to manage IAM Identity Center permi
 | `PutApplicationGrant` | Creates or updates a supported OAuth 2.0 grant configuration for an IAM Identity Center application. |
 | `DeleteApplicationGrant` | Deletes a supported OAuth 2.0 grant configuration from an IAM Identity Center application. |
 | `ListPermissionSets` | Lists permission sets with AWS-compatible pagination. |
-| `CreatePermissionSet` | Creates a permission set. |
+| `CreatePermissionSet` | Creates a permission set. A `RelayState` is kept and described, and the access portal does not redirect to it. |
 | `DeletePermissionSet` | Deletes a permission set and removes its local account-assignment and provisioning state. |
 | `DescribePermissionSet` | Describes a permission set. |
 | `UpdatePermissionSet` | Updates mutable permission-set settings. |
@@ -90,6 +90,10 @@ Floci supports the SSO Admin operations used to manage IAM Identity Center permi
 | `DescribeAccountAssignmentDeletionStatus` | Describes a persisted account-assignment deletion request by its AWS-compatible UUID request identifier. |
 | `ListAccountAssignmentDeletionStatus` | Lists account-assignment deletion request metadata with optional operation-status filtering and AWS-compatible pagination. |
 <!-- floci:actions:end -->
+
+## Application providers
+
+`CreateApplication` admits the customer-managed provider `arn:<partition>:sso::aws:applicationProvider/custom`. An AWS service that creates its own IAM Identity Center application in a customer's instance names an AWS-managed provider instead. To emulate such a service, list its provider ids in `floci.services.ssoadmin.additional-application-providers` (`FLOCI_SERVICES_SSOADMIN_ADDITIONAL_APPLICATION_PROVIDERS`, comma-separated). `CreateApplication` then admits `arn:<partition>:sso::aws:applicationProvider/<id>` for each listed id in the request Region's partition. Any other well-formed provider is still `ResourceNotFoundException`. `DescribeApplicationProvider` and `ListApplicationProviders` describe only the custom provider. AWS admits an AWS-managed provider only through its owning service; Floci does not model that distinction, so any caller may use a listed provider.
 
 State is isolated by caller account through Floci storage.
 
@@ -144,7 +148,40 @@ and [AWS customer managed policy requirements](https://docs.aws.amazon.com/singl
 
 ## CloudFormation
 
-`AWS::SSO::Instance` creates an account instance through `CreateInstance` in the stack's account and Region. `Ref` and `Fn::GetAtt InstanceArn` return the instance ARN; `IdentityStoreId`, `OwnerAccountId` and `Status` are also available. An update renames the instance through `UpdateInstance` and brings its tags to the template's set; a template that drops `Name` keeps the current name. A failed update puts the previous `Name` and `Tags` back. Deleting the stack deletes the instance.
+`AWS::SSO::Instance` creates an account instance through `CreateInstance` in the stack's account and Region, and deleting the stack removes it through `DeleteInstance`. `Ref` and `Fn::GetAtt InstanceArn` return the instance ARN; `IdentityStoreId`, `OwnerAccountId` and `Status` are also available. `Name` and `Tags` update in place: a changed name through `UpdateInstance`, and the tags driven to the template's set. A dropped `Name` keeps the current name, as `UpdateInstance` cannot clear one. The account limit of one instance still applies, so a stack in an account that already has one fails with `ServiceQuotaExceededException`. Updates use stack rollback and replacement cleanup, including migration of resources saved as legacy stubs.
+
+[`AWS::SSO::PermissionSet`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sso-permissionset.html)
+makes a permission set with its policies, boundary, tags, session duration and relay state. `Ref` returns the ARNs of
+the permission set and the instance, joined by `|`, and `Fn::GetAtt PermissionSetArn` the first of them. An update
+attaches and detaches until the permission set has the template's policies and boundary and no others, one attached
+outside the stack included; a dropped `Description`, `SessionDuration` or `RelayStateType` stays as it is. The update
+then reprovisions the permission set to every account that has it: the
+[type's schema](https://schema.cloudformation.us-east-1.amazonaws.com/aws-sso-permissionset.json) lists
+`sso:ProvisionPermissionSet` for its update, though the page doesn't mention it. An account whose role can't get the
+policies fails the update. A failed update puts the permission set and those roles back. Changes someone made and didn't
+provision before the update aren't put in force by that.
+
+[`AWS::SSO::Assignment`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sso-assignment.html)
+assigns a user or group to an account with a permission set. Every property requires replacement, and an assignment that
+is there already fails the create. `Ref` returns the properties in the order `InstanceArn`, `TargetId`, `TargetType`,
+`PermissionSetArn`, `PrincipalType` and `PrincipalId`, joined by `|`.
+
+[`AWS::SSO::Application`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sso-application.html)
+makes a customer managed application. `Ref` and `Fn::GetAtt ApplicationArn` return its ARN. `Name`, `Description`,
+`Status`, the sign-in options and the tags change in place; a dropped setting stays as it is, and so does the portal's
+`Visibility`, which
+[`UpdateApplication`](https://docs.aws.amazon.com/singlesignon/latest/APIReference/API_UpdateApplication.html) doesn't
+take. [`AWS::SSO::ApplicationAssignment`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sso-applicationassignment.html)
+gives a user or group access to it; every property requires replacement, and `Ref` returns the `ApplicationArn`,
+`PrincipalType` and `PrincipalId`, joined by `|`.
+
+[`AWS::SSO::InstanceAccessControlAttributeConfiguration`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sso-instanceaccesscontrolattributeconfiguration.html)
+sets the attributes an instance controls access by. An instance that has a configuration already fails the create. The
+list may also be given in the older `InstanceAccessControlAttributeConfiguration` structure, and an update that drops
+it leaves it. The page doesn't say what `Ref` returns; it's the instance's ARN, the type's identifier.
+
+They make their requests with the permissions of the stack's service role or caller; see
+[IAM enforcement](cloudformation.md#iam-enforcement).
 
 ## AWS-compatible failures and state
 

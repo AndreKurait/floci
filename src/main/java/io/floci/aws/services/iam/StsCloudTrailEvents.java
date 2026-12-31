@@ -13,6 +13,7 @@ import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudtrail.CloudTrailShapes;
+import io.floci.aws.services.iam.model.SAMLProvider;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.ext.web.RoutingContext;
@@ -122,16 +123,18 @@ public class StsCloudTrailEvents {
     private final RequestContext requestContext;
     private final CurrentVertxRequest currentRequest;
     private final IamService iamService;
+    private final SAMLProviderService samlProviders;
 
     @Inject
     public StsCloudTrailEvents(CloudTrailService cloudTrail, AccountResolver accounts,
                                RequestContext requestContext, CurrentVertxRequest currentRequest,
-                               IamService iamService) {
+                               IamService iamService, SAMLProviderService samlProviders) {
         this.cloudTrail = cloudTrail;
         this.accounts = accounts;
         this.requestContext = requestContext;
         this.currentRequest = currentRequest;
         this.iamService = iamService;
+        this.samlProviders = samlProviders;
     }
 
     /**
@@ -183,7 +186,8 @@ public class StsCloudTrailEvents {
         }
         ObjectNode requestParameters = requestParameters(action, params, errorCode);
         if ("AssumeRoleWithSAML".equals(action) && result != null) {
-            requestParameters = samlRequestParameters(requestParameters, params, result);
+            requestParameters = samlRequestParameters(requestParameters, params, result,
+                    samlProviders.find(params.getFirst("PrincipalArn")).orElse(null));
         }
         HttpServerRequest request = service == null ? request(currentRequest.getCurrent()) : null;
         String region = requestContext.getRegion();
@@ -246,10 +250,10 @@ public class StsCloudTrailEvents {
      * which the assertion rather than the request names.
      */
     static ObjectNode samlRequestParameters(ObjectNode read, MultivaluedMap<String, String> params,
-                                            ObjectNode result) {
+                                            ObjectNode result, SAMLProvider provider) {
         ObjectNode parameters = read == null ? MAPPER.createObjectNode() : read;
-        String assertionId = params == null || params.getFirst("SAMLAssertion") == null ? null
-                : SAMLAssertionVerifier.assertionId(params.getFirst("SAMLAssertion"));
+        String assertionId = params == null || params.getFirst("SAMLAssertion") == null || provider == null ? null
+                : SAMLAssertionVerifier.assertionId(params.getFirst("SAMLAssertion"), provider);
         if (assertionId != null) {
             parameters.put("sAMLAssertionID", assertionId);
         }

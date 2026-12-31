@@ -138,6 +138,7 @@ class CognitoIdentityIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
+            .header("x-amzn-ErrorType", equalTo("ResourceNotFoundException:"))
             .body("__type", equalTo("ResourceNotFoundException"));
     }
 
@@ -253,6 +254,24 @@ class CognitoIdentityIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @Test
+    @Order(9)
+    void setIdentityPoolRolesRefusesRolesThatAreNoMapAndKeepsTheEarlierOnes() {
+        action("SetIdentityPoolRoles").body("{\"IdentityPoolId\": \"" + identityPoolId + "\", \"Roles\": []}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("SerializationException"));
+
+        action("GetIdentityPoolRoles").body("{\"IdentityPoolId\": \"" + identityPoolId + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Roles.authenticated", equalTo("arn:aws:iam::000000000000:role/authenticated"));
     }
 
     @Test
@@ -640,6 +659,7 @@ class CognitoIdentityIntegrationTest {
                 {
                   "IdentityPoolId": "%s",
                   "IdentityPoolName": "floci integration pool renamed",
+                  "DeveloperProviderName": "login.floci.test",
                   "AllowUnauthenticatedIdentities": false
                 }
                 """.formatted(identityPoolId))
@@ -649,6 +669,7 @@ class CognitoIdentityIntegrationTest {
             .statusCode(200)
             .body("IdentityPoolId", equalTo(identityPoolId))
             .body("IdentityPoolName", equalTo("floci integration pool renamed"))
+            .body("DeveloperProviderName", equalTo("login.floci.test"))
             .body("AllowUnauthenticatedIdentities", equalTo(false))
             .body("AllowClassicFlow", nullValue())
             .body("CognitoIdentityProviders", emptyIterable())
@@ -666,9 +687,9 @@ class CognitoIdentityIntegrationTest {
 
     @Test
     @Order(15)
-    void unimplementedOperationReturnsUnknownOperation() {
+    void anOperationTheServiceDoesNotHaveReturnsUnknownOperation() {
         action("NoSuchOperation")
-            .body("{}")
+            .body("{\"IdentityId\": \"us-east-1:00000000-0000-0000-0000-000000000000\"}")
         .when()
             .post("/")
         .then()
@@ -940,7 +961,7 @@ class CognitoIdentityIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("SerializationException"))
-            .body("message", equalTo("AllowUnauthenticatedIdentities must be a boolean."));
+            .body("Message", equalTo("AllowUnauthenticatedIdentities must be a boolean."));
     }
 
     @Test

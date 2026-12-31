@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftdata;
 
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -128,13 +129,18 @@ class RedshiftDataStatementStore {
      * sub-statement ({@code <batch id>:<n>}) belongs to its batch's Region.
      */
     StoredStatement get(String id) {
+        return get(id, regions.getRegion());
+    }
+
+    /** {@link #get(String)} in {@code region}. */
+    StoredStatement get(String id, String region) {
         StoredStatement stored = statements.get(id).map(StoredStatement::snapshot).orElse(null);
         if (stored == null) {
             return null;
         }
         int childSuffix = id.indexOf(':');
         StoredStatement owner = childSuffix < 0 ? stored : statements.get(id.substring(0, childSuffix)).orElse(null);
-        return owner != null && inRequestRegion(owner) ? stored : null;
+        return owner != null && ranIn(region, owner) ? stored : null;
     }
 
     StoredStatement getForAccount(String accountId, String id) {
@@ -143,8 +149,9 @@ class RedshiftDataStatementStore {
 
     /** The request's account's statements that ran in the request's Region, batches' sub-statements left out. */
     List<StoredStatement> values() {
+        String region = regions.getRegion();
         return statements.scan(k -> k.indexOf(':') < 0).stream()
-                .filter(this::inRequestRegion)
+                .filter(statement -> ranIn(region, statement))
                 .map(StoredStatement::summary).toList();
     }
 
@@ -156,9 +163,8 @@ class RedshiftDataStatementStore {
      * Statement ids are random, so a statement keeps its key and is placed by the Region it records. One stored before
      * statements recorded a Region is the default Region's, as {@code RegionScopedStorage} reads a regionless key.
      */
-    private boolean inRequestRegion(StoredStatement statement) {
-        String region = statement.region == null ? regions.getDefaultRegion() : statement.region;
-        return region.equals(regions.getRegion());
+    private boolean ranIn(String region, StoredStatement statement) {
+        return region.equals(statement.region == null ? regions.getDefaultRegion() : statement.region);
     }
 
     String accountId() {
@@ -209,6 +215,9 @@ class RedshiftDataStatementStore {
         String clusterIdentifier;
         /** Set instead of {@code clusterIdentifier} for a statement run against a serverless workgroup. */
         String workgroupName;
+        /** The name of the workgroup {@code workgroupName} gives the name or the ARN of. */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        String workgroup;
         String database;
         String dbUser;
         List<String> dbGroups = List.of();
@@ -232,6 +241,9 @@ class RedshiftDataStatementStore {
         String region;
         String resourceArn;
         String principal;
+        /** Whose statement it is; null for one stored before statements recorded it. */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        RedshiftDataOwner owner;
         boolean withEvent;
         Instant expiresAt;
 
@@ -257,6 +269,7 @@ class RedshiftDataStatementStore {
             copy.statementName = statementName;
             copy.clusterIdentifier = clusterIdentifier;
             copy.workgroupName = workgroupName;
+            copy.workgroup = workgroup;
             copy.database = database;
             copy.dbUser = dbUser;
             copy.dbGroups = dbGroups;
@@ -281,6 +294,7 @@ class RedshiftDataStatementStore {
             copy.region = region;
             copy.resourceArn = resourceArn;
             copy.principal = principal;
+            copy.owner = owner;
             copy.withEvent = withEvent;
             copy.expiresAt = expiresAt;
             return copy;

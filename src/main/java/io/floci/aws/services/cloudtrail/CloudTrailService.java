@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudtrail;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -10,19 +11,25 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudtrail.model.AdvancedEventSelector;
 import io.floci.aws.services.cloudtrail.model.AdvancedFieldSelector;
+import io.floci.aws.services.cloudtrail.model.AggregationConfiguration;
 import io.floci.aws.services.cloudtrail.model.DataResource;
 import io.floci.aws.services.cloudtrail.model.EventSelector;
+import io.floci.aws.services.cloudtrail.model.InsightSelector;
 import io.floci.aws.services.cloudtrail.model.Trail;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
@@ -50,22 +57,24 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.core.common.Strings.blankToNull;
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 
 @ApplicationScoped
-public class CloudTrailService implements StoredResourceArns, Resettable {
+public class CloudTrailService implements StoredResourceArns, Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(CloudTrailService.class);
 
     private static final String EVENT_VERSION = "1.11";
     private static final String S3_EVENT_SOURCE = ServicePrincipals.of("s3");
     /** What a trail's ARN resource starts with, its name following. */
-    private static final String TRAIL_RESOURCE = "trail/";
+    private static final String TRAIL_RESOURCE = CloudTrailResourceType.TRAIL.prefix();
     /** The global key a session's source identity is carried as ({@link IamService.CallerArns#carriedKeys}). */
     private static final String SOURCE_IDENTITY_KEY = IamGlobalConditionKeys.key(ValueSource.SOURCE_IDENTITY);
+    private static final String LOG_GROUP_AND_ROLE = "You must specify a log group and a role ARN.";
     static final int MAX_PENDING_RECORDS_PER_TRAIL = 1024;
     static final long MAX_PENDING_BYTES_PER_TRAIL = 4L * 1024L * 1024L;
 
@@ -73,6 +82,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     private final RegionResolver regionResolver;
     private final IamService iamService;
     private final ObjectMapper mapper;
+    private final TrailBucketAccess bucketAccess;
+    private final TrailLogGroupAccess logGroupAccess;
 
     /** Per-trail pending record buffers: ephemeral, never persisted. */
     private final ConcurrentHashMap<PendingTrailKey, PendingRecordBuffer> pendingRecordsByTrail =
@@ -91,12 +102,15 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
 
     @Inject
     public CloudTrailService(StorageFactory storageFactory, RegionResolver regionResolver,
-                             IamService iamService, ObjectMapper mapper) {
+                             IamService iamService, ObjectMapper mapper, TrailBucketAccess bucketAccess,
+                             TrailLogGroupAccess logGroupAccess) {
         this.store = storageFactory.create("cloudtrail", "cloudtrail-trails.json",
                 new TypeReference<Map<String, CloudTrailEntry>>() {});
         this.regionResolver = regionResolver;
         this.iamService = iamService;
         this.mapper = mapper;
+        this.bucketAccess = bucketAccess;
+        this.logGroupAccess = logGroupAccess;
     }
 
     // --- Control plane ---
@@ -125,9 +139,9 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     }
 
     /**
-     * @param kmsKeyId                  the key the trail's log files are encrypted with, recorded and
-     *                                  reported back; Floci writes the files unencrypted
-     * @param cloudWatchLogsLogGroupArn the log group events are also delivered to, recorded only
+     * @param kmsKeyId                  the key the trail's log files are encrypted with, by its id, its
+     *                                  ARN or an alias; the trail returned has its ARN
+     * @param cloudWatchLogsLogGroupArn the log group events are also delivered to
      * @param cloudWatchLogsRoleArn     the role CloudTrail assumes for that delivery
      */
     public Trail createTrail(String region, String name, String s3BucketName, String s3KeyPrefix,
@@ -141,7 +155,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             throw new AwsException("S3BucketDoesNotExistException", "S3 bucket name is required.", 400);
         }
         Map<String, String> initialTags = tags == null ? Map.of() : tags;
-        if (initialTags.size() > MAX_TAGS_PER_RESOURCE) {
+        if (SystemTags.counted(initialTags) > MAX_TAGS_PER_RESOURCE) {
             throw new AwsException("TagsLimitExceededException",
                     "Tag limit exceeded for trail " + name
                             + ". Maximum allowed: " + MAX_TAGS_PER_RESOURCE + ".", 400);
@@ -153,14 +167,27 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         }
         String arn = AwsArnUtils.Arn.of("cloudtrail", region, regionResolver.getAccountId(),
                 TRAIL_RESOURCE + name).toString();
-        Trail trail = new Trail(
+        Trail trail = deliverable(new Trail(
                 name, arn, s3BucketName, s3KeyPrefix, snsTopicArn,
                 includeGlobalServiceEvents, isMultiRegionTrail, region,
                 enableLogFileValidation, false, false, isOrganizationTrail,
-                blankToNull(kmsKeyId), blankToNull(cloudWatchLogsLogGroupArn), blankToNull(cloudWatchLogsRoleArn));
-        store.put(key, new CloudTrailEntry(trail, List.of(), List.of(), false, null, null,
-                initialTags, null, null));
+                blankToNull(kmsKeyId), blankToNull(cloudWatchLogsLogGroupArn), blankToNull(cloudWatchLogsRoleArn)));
+        requireLogGroupDeliverable(trail);
+        store.put(key, new CloudTrailEntry(trail, List.of(), List.of(), false, null, null, initialTags));
         return trail;
+    }
+
+    /** {@code requested} as it is stored, with the ARN of the key it names, once its log files can be delivered. */
+    private Trail deliverable(Trail requested) {
+        Trail trail = bucketAccess.findKeyArn(requested).map(requested::withKmsKeyId).orElse(requested);
+        bucketAccess.requireDeliverable(trail);
+        return trail;
+    }
+
+    private void requireLogGroupDeliverable(Trail trail) {
+        if (trail.cloudWatchLogsLogGroupArn() != null) {
+            logGroupAccess.requireDeliverable(trail);
+        }
     }
 
     /** CloudTrail needs both halves of CloudWatch Logs delivery, or neither. */
@@ -169,11 +196,11 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         boolean role = roleArn != null && !roleArn.isBlank();
         if (group && !role) {
             throw new AwsException("InvalidCloudWatchLogsRoleArnException",
-                    "You must specify a role ARN when you specify a CloudWatch Logs log group.", 400);
+                    LOG_GROUP_AND_ROLE, 400);
         }
         if (role && !group) {
             throw new AwsException("InvalidCloudWatchLogsLogGroupArnException",
-                    "You must specify a log group ARN when you specify a CloudWatch Logs role.", 400);
+                    LOG_GROUP_AND_ROLE, 400);
         }
     }
 
@@ -208,7 +235,11 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                     includeGlobalServiceEvents, isMultiRegionTrail, enableLogFileValidation, isOrganizationTrail,
                     kmsKeyId, cloudWatchLogsLogGroupArn, cloudWatchLogsRoleArn);
             validateCloudWatchLogs(updated.cloudWatchLogsLogGroupArn(), updated.cloudWatchLogsRoleArn());
-            return updated;
+            if (cloudWatchLogsLogGroupArn != null || cloudWatchLogsRoleArn != null) {
+                requireLogGroupDeliverable(updated);
+            }
+            return s3BucketName != null || s3KeyPrefix != null || kmsKeyId != null
+                    ? deliverable(updated) : updated;
         });
     }
 
@@ -217,19 +248,46 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      * "keep". Only a CloudFormation update that drops the prefix calls it.
      */
     public Trail replaceTrailS3KeyPrefix(String region, String trailNameOrArn, String s3KeyPrefix) {
-        return rewriteTrail(region, trailNameOrArn, existing -> withSettings(existing, true, s3KeyPrefix,
-                null, null, null, null, null, null, null, null, null));
+        return rewriteTrail(region, trailNameOrArn, existing -> deliverable(
+                withSettings(existing, true, s3KeyPrefix, null, null, null, null, null, null, null, null, null)));
+    }
+
+    /** The trail as it is stored, which {@link #restoreTrail} puts back. */
+    public CloudTrailEntry storedTrail(String region, String trailNameOrArn) {
+        Trail trail = findTrailOrThrow(region, trailNameOrArn);
+        return store.get(regionKey(trail.homeRegion(), trail.name())).orElseThrow(() -> new AwsException(
+                "TrailNotFoundException", "Unknown trail: " + trailNameOrArn, 400));
+    }
+
+    /**
+     * Undoes what changed on a trail since it was {@code before}, and with {@code logging} also whether it logs. It
+     * keeps when it last delivered.
+     */
+    public void restoreTrail(String region, String trailNameOrArn, CloudTrailEntry before, boolean logging) {
+        rewriteEntry(region, trailNameOrArn, entry -> {
+            CloudTrailEntry restored = entry.withSettingsOf(before);
+            if (!logging || before.logging() == entry.logging()) {
+                return restored;
+            }
+            long now = System.currentTimeMillis();
+            return before.logging() ? restored.startLogging(now) : restored.stopLogging(now);
+        });
     }
 
     /** Reads the stored trail under its lock, stores what {@code change} returns for it, and returns that. */
     private Trail rewriteTrail(String region, String trailNameOrArn, Function<Trail, Trail> change) {
+        return rewriteEntry(region, trailNameOrArn, entry -> entry.withTrail(change.apply(entry.trail()))).trail();
+    }
+
+    private CloudTrailEntry rewriteEntry(String region, String trailNameOrArn,
+                                         UnaryOperator<CloudTrailEntry> change) {
         Trail resolved = findTrailOrThrow(region, trailNameOrArn);
         String key = regionKey(resolved.homeRegion(), resolved.name());
         return withTrailLock(key, () -> {
             CloudTrailEntry entry = store.get(key).orElseThrow(() -> new AwsException(
                     "TrailNotFoundException", "Unknown trail: " + trailNameOrArn, 400));
-            Trail updated = change.apply(entry.trail());
-            store.put(key, entry.withTrail(updated));
+            CloudTrailEntry updated = change.apply(entry);
+            store.put(key, updated);
             return updated;
         });
     }
@@ -294,16 +352,19 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         return results;
     }
 
-    /**
-     * The settings of the one trail {@code GetTrail} names: by name in the caller's Region, or by ARN
-     * in any Region of the account. A request naming none is refused before the lookup, where a null
-     * name would read the key of a trail called {@code null}.
-     */
-    public Trail describeTrail(String region, String trailNameOrArn) {
-        if (trailNameOrArn == null || trailNameOrArn.isEmpty()) {
-            throw new AwsException("InvalidTrailNameException", "Trail name is required.", 400);
+    /** Public GetTrail lookup; the log writer retains its nullable home-region lookup. */
+    public Trail getTrailDetails(String region, String nameOrArn) {
+        if (AwsArnUtils.looksLikeArn(nameOrArn)) {
+            validateTrailArn(nameOrArn);
+        } else {
+            validateTrailName(nameOrArn);
         }
-        return findTrailOrThrow(region, trailNameOrArn);
+        return findTrailOrThrow(region, nameOrArn);
+    }
+
+    /** GetTrail service entry point, retaining validated name and ARN lookups. */
+    public Trail describeTrail(String region, String trailNameOrArn) {
+        return getTrailDetails(region, trailNameOrArn);
     }
 
     public List<EventSelector> putEventSelectors(String region, String trailNameOrArn, List<EventSelector> selectors) {
@@ -312,6 +373,17 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         String key = regionKey(trail.homeRegion(), trail.name());
         withTrailLock(key, () -> store.get(key).ifPresent(entry -> store.put(key, entry.withSelectors(normalized, true))));
         return normalized;
+    }
+
+    /**
+     * Puts the trail back to the selectors a trail has when none were put: no stored selectors, so it logs
+     * all read and write management events and no data events. Only a CloudFormation update that drops
+     * the template's EventSelectors calls it.
+     */
+    public void resetEventSelectors(String region, String trailNameOrArn) {
+        Trail trail = findTrailOrThrow(region, trailNameOrArn);
+        String key = regionKey(trail.homeRegion(), trail.name());
+        withTrailLock(key, () -> store.get(key).ifPresent(entry -> store.put(key, entry.withSelectors(List.of(), false))));
     }
 
     public List<EventSelector> getEventSelectors(String region, String trailNameOrArn) {
@@ -335,6 +407,35 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         return store.get(regionKey(trail.homeRegion(), trail.name()))
                 .map(e -> e.advancedSelectors() != null ? e.advancedSelectors() : List.<AdvancedEventSelector>of())
                 .orElse(List.of());
+    }
+
+    /**
+     * Enables Insights on the trail, or turns it off "by passing an empty list of Insights types":
+     * https://docs.aws.amazon.com/awscloudtrail/latest/APIReference/API_PutInsightSelectors.html. The selectors are
+     * only kept, as Floci computes no Insights events.
+     */
+    public void putInsightSelectors(String region, String trailNameOrArn, List<InsightSelector> selectors) {
+        rewriteEntry(region, trailNameOrArn,
+                entry -> entry.withInsightSelectors(selectors.isEmpty() ? null : List.copyOf(selectors)));
+    }
+
+    /** The trail's Insights selectors; empty when it has none enabled. */
+    public List<InsightSelector> getInsightSelectors(String region, String trailNameOrArn) {
+        List<InsightSelector> selectors = storedTrail(region, trailNameOrArn).insightSelectors();
+        return selectors == null ? List.of() : selectors;
+    }
+
+    /** Sets how the trail's data events are to be aggregated, which is only kept too. */
+    public void putAggregationConfigurations(String region, String trailNameOrArn,
+                                             List<AggregationConfiguration> configurations) {
+        rewriteEntry(region, trailNameOrArn,
+                entry -> entry.withAggregationConfigurations(
+                        configurations.isEmpty() ? null : List.copyOf(configurations)));
+    }
+
+    public List<AggregationConfiguration> getAggregationConfigurations(String region, String trailNameOrArn) {
+        List<AggregationConfiguration> configurations = storedTrail(region, trailNameOrArn).aggregationConfigurations();
+        return configurations == null ? List.of() : configurations;
     }
 
     public List<TrailInfo> listTrails(String region) {
@@ -375,8 +476,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         Trail trail = findTrailOrThrow(region, trailNameOrArn);
         return store.get(regionKey(trail.homeRegion(), trail.name()))
                 .map(e -> new TrailStatus(e.logging(), e.startLoggingTime(), e.stopLoggingTime(),
-                        e.latestDeliveryTime(), e.latestDeliveryError()))
-                .orElse(new TrailStatus(false, null, null, null, null));
+                        e.latestDeliveryTime(), e.latestDeliveryError(), e.logGroupDelivery()))
+                .orElse(new TrailStatus(false, null, null, null, null, null));
     }
 
     // --- Tagging ---
@@ -394,7 +495,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                     "ResourceNotFoundException", "Resource not found: " + resourceId, 400));
             Map<String, String> merged = entry.mutableTags();
             merged.putAll(tagsToAdd);
-            if (merged.size() > MAX_TAGS_PER_RESOURCE) {
+            if (SystemTags.counted(merged) > MAX_TAGS_PER_RESOURCE) {
                 throw new AwsException("TagsLimitExceededException",
                         "Tag limit exceeded for resource " + resourceId
                                 + ". Maximum allowed: " + MAX_TAGS_PER_RESOURCE + ".", 400);
@@ -430,9 +531,10 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     }
 
     /**
-     * The tags of the trail whose ARN is {@code arn}, in the request's account, where the tag handlers read: an ARN of
-     * another account names none. Read in place under the trail's home Region, which its ARN names, and its name, a
-     * trail stored before storage was account-aware included, and matched on the whole ARN. A tag CloudTrail holds
+     * The tags of the trail whose ARN is {@code arn}, in the account the ARN names, whichever account the request is
+     * made in, so a Deny on the trail's tags holds for a request of another account too. Read in place under the
+     * trail's home Region, which its ARN names, and its name, a trail stored before storage was account-aware
+     * included, and matched on the whole ARN. A tag CloudTrail holds
      * with no value, which AddTags allows, reads as the empty string, so a condition compares a string. A trail is
      * stored whole and its tags never change in place, so the read is of one whole set.
      */
@@ -442,8 +544,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId())
-                || !parsed.resource().startsWith(TRAIL_RESOURCE)) {
+        if (parsed.accountId().isBlank() || !parsed.resource().startsWith(TRAIL_RESOURCE)) {
             return Map.of();
         }
         Map<String, String> tags = new LinkedHashMap<>();
@@ -464,6 +565,18 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      *  reading the entry itself. Callers that go on to mutate the entry must re-read it inside
      *  {@link #withTrailLock} rather than reuse a value read here. */
     private String findKeyByArnOrThrow(String resourceId) {
+        validateTrailArn(resourceId);
+        for (String k : store.keys()) {
+            CloudTrailEntry entry = store.get(k).orElse(null);
+            if (entry != null && resourceId.equals(entry.trail().trailArn())) {
+                return k;
+            }
+        }
+        throw new AwsException("ResourceNotFoundException",
+                "Resource not found: " + resourceId, 400);
+    }
+
+    private static void validateTrailArn(String resourceId) {
         AwsArnUtils.Arn arn;
         try {
             arn = AwsArnUtils.parse(resourceId);
@@ -475,14 +588,6 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             throw new AwsException("CloudTrailARNInvalidException",
                     resourceId + " is not a valid trail ARN.", 400);
         }
-        for (String k : store.keys()) {
-            CloudTrailEntry entry = store.get(k).orElse(null);
-            if (entry != null && resourceId.equals(entry.trail().trailArn())) {
-                return k;
-            }
-        }
-        throw new AwsException("ResourceNotFoundException",
-                "Resource not found: " + resourceId, 400);
     }
 
     /**
@@ -651,7 +756,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                 return Optional.empty();
             }
             for (MatchedTrail trail : matched) {
-                append(new TrailKey(trail.region(), trail.trail().name(), region), record.deepCopy());
+                queue(trail, region, record.deepCopy());
             }
             return Optional.of(record);
         } catch (RuntimeException e) {
@@ -676,6 +781,19 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         eventHistory.clear();
     }
 
+    /**
+     * Drops the account's event history and the records its trails have waiting for delivery, so a new
+     * account with the same ID, and a trail of the same name, delivers none of them to its own bucket.
+     * Trails live in storage, which the storage purge deletes. A delivery already under way when this
+     * runs ends by itself: a failed one re-queues its records, and the next flush drops them as the
+     * trail is gone.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        eventHistory.purgeAccount(accountId);
+        pendingRecordsByTrail.keySet().removeIf(key -> accountId.equals(key.accountId()));
+    }
+
     /** Whether the current account has a trail, so a caller can skip building an event. */
     public boolean hasTrails() {
         return !store.isEmpty();
@@ -695,7 +813,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             for (MatchedTrail mt : matched) {
                 ObjectNode copy = record.deepCopy();
                 copy.put("recipientAccountId", regionResolver.getAccountId());
-                boolean accepted = append(new TrailKey(mt.region(), mt.trail().name(), region), copy);
+                boolean accepted = queue(mt, region, copy);
                 if (accepted) {
                     LOG.tracev("Emitted CloudTrail event {0} for trail {1}", in.eventName(), mt.trail().name());
                 } else {
@@ -760,7 +878,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         List<TrailKey> result = new ArrayList<>();
         for (Map.Entry<PendingTrailKey, PendingRecordBuffer> e : pendingRecordsByTrail.entrySet()) {
             for (String eventRegion : e.getValue().eventRegions()) {
-                result.add(new TrailKey(e.getKey().region(), e.getKey().trailName(), eventRegion, e.getKey().accountId()));
+                result.add(new TrailKey(e.getKey().region(), e.getKey().trailName(), eventRegion,
+                        e.getKey().accountId(), e.getKey().destination()));
             }
         }
         return result;
@@ -778,16 +897,32 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     }
 
     public void recordDeliveryFailure(TrailKey key, String error) {
-        updateDeliveryStatus(key, entry -> entry.withDeliveryFailure(error));
+        updateDeliveryStatus(key, entry -> key.destination() == Destination.LOG_GROUP
+                ? entry.withLogGroupDeliveryFailure(error) : entry.withDeliveryFailure(error));
     }
 
     public void recordDeliverySuccess(TrailKey key, long time) {
-        updateDeliveryStatus(key, entry -> entry.withDeliverySuccess(time));
+        updateDeliveryStatus(key, entry -> key.destination() == Destination.LOG_GROUP
+                ? entry.withLogGroupDeliverySuccess(time) : entry.withDeliverySuccess(time));
     }
 
     private void updateDeliveryStatus(TrailKey key, Function<CloudTrailEntry, CloudTrailEntry> update) {
         String storeKey = regionKey(key.region(), key.trailName());
         withTrailLock(storeKey, () -> store.get(storeKey).ifPresent(entry -> store.put(storeKey, update.apply(entry))));
+    }
+
+    /**
+     * Queues {@code record} for each destination of the trail, so that one that takes no events holds back none for the
+     * other, and says whether the bucket's queue took it.
+     */
+    private boolean queue(MatchedTrail matched, String eventRegion, ObjectNode record) {
+        TrailKey bucket = new TrailKey(matched.region(), matched.trail().name(), eventRegion);
+        boolean accepted = append(bucket, record);
+        if (matched.trail().cloudWatchLogsLogGroupArn() != null && !append(bucket.to(Destination.LOG_GROUP), record)) {
+            LOG.tracev("Dropped a CloudTrail event for the log group of trail {0}: retry buffer is full",
+                    matched.trail().name());
+        }
+        return accepted;
     }
 
     private boolean append(TrailKey key, ObjectNode record) {
@@ -815,14 +950,29 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      * {@code eventRegion} is the region where the event occurred (used for the S3 delivery path).
      * For single-region trails these are the same; for multi-region trails they differ.
      * {@code accountId} preserves the owning account for background delivery.
+     * {@code destination} is where the queue's records go: each destination of a trail has its own.
      */
-    public record TrailKey(String region, String trailName, String eventRegion, String accountId) {
+    public record TrailKey(String region, String trailName, String eventRegion, String accountId,
+                           Destination destination) {
         public TrailKey(String region, String trailName, String eventRegion) {
             this(region, trailName, eventRegion, null);
         }
+
+        public TrailKey(String region, String trailName, String eventRegion, String accountId) {
+            this(region, trailName, eventRegion, accountId, Destination.BUCKET);
+        }
+
+        TrailKey to(Destination other) {
+            return new TrailKey(region, trailName, eventRegion, accountId, other);
+        }
     }
 
-    private record PendingTrailKey(String region, String trailName, String accountId) {}
+    /** Where a trail's events go. */
+    public enum Destination {
+        BUCKET, LOG_GROUP
+    }
+
+    private record PendingTrailKey(String region, String trailName, String accountId, Destination destination) {}
 
     private record PendingRecord(ObjectNode record, long byteCount) {}
 
@@ -951,7 +1101,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
 
     private PendingTrailKey pendingTrailKey(TrailKey key) {
         return new PendingTrailKey(key.region(), key.trailName(),
-                key.accountId() != null ? key.accountId() : regionResolver.getAccountId());
+                key.accountId() != null ? key.accountId() : regionResolver.getAccountId(), key.destination());
     }
 
     // --- Helpers ---
@@ -1272,20 +1422,34 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      * or the user that requested it as its {@code sessionIssuer}. Credentials that are temporary carry
      * a {@code sessionContext}: "If the request was made with temporary security credentials,
      * sessionContext provides information about the session created for those credentials."
+     *
+     * <p>The legacy {@code test} credential retains its historical IAMUser/root stand-in. Account-id
+     * credentials and resolved root sessions use the Root identity above.
      */
     private ObjectNode buildUserIdentity(String accessKeyId) {
         ObjectNode identity = mapper.createObjectNode();
         String accountId = regionResolver.getAccountId();
 
-        if (accessKeyId == null) {
+        if (accessKeyId == null || LEGACY_ACCESS_KEY_ID.equals(accessKeyId)) {
             principal(identity, "IAMUser", "AIDA" + repeat('A', 17),
-                    regionResolver.buildGlobalArn("iam", accountId, "root"), accountId, "");
+                    regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()), accountId, accessKeyId == null ? "" : accessKeyId);
             identity.put("userName", "root");
             return identity;
         }
-        if (LEGACY_ACCESS_KEY_ID.equals(accessKeyId) || AccountResolver.isAccountId(accessKeyId)) {
+        if (AccountResolver.isAccountId(accessKeyId)) {
             return rootIdentity(identity, AccountResolver.isAccountId(accessKeyId) ? accessKeyId : accountId,
                     accessKeyId);
+        }
+
+        AccessKey key = iamService.findAccessKey(accessKeyId).orElse(null);
+        if (key != null) {
+            IamUser user = iamService.findUser(key.getUserName()).orElse(null);
+            if (user != null) {
+                principal(identity, "IAMUser", user.getUserId(), user.getArn(),
+                        AwsArnUtils.accountOrDefault(user.getArn(), accountId), accessKeyId);
+                identity.put("userName", user.getUserName());
+                return identity;
+            }
         }
 
         IamService.CallerArns caller = iamService.resolveCallerArns(accessKeyId).orElse(null);
@@ -1317,7 +1481,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                 issuer.put("principalId", userId.contains(":") ? userId.substring(0, userId.indexOf(':')) : userId);
                 issuer.put("arn", caller.principalArn());
                 issuer.put("accountId", AwsArnUtils.accountOrDefault(caller.principalArn(), callerAccount));
-                issuer.put("userName", AwsArnUtils.parse(caller.principalArn()).resourceId());
+                issuer.put("userName", issuerUserName(caller.principalArn()));
                 ObjectNode sessionContext = sessionContext(identity, caller, origin, issuer);
                 if (sessionContext != null && origin != null && origin.webIdentityProvider() != null) {
                     ObjectNode federation = sessionContext.putObject("webIdFederationData");
@@ -1335,8 +1499,38 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         }
 
         principal(identity, "IAMUser", "AIDA" + repeat('A', 17),
-                regionResolver.buildGlobalArn("iam", accountId, "user/anonymous"), accountId, accessKeyId);
+                regionResolver.buildGlobalArn("iam", accountId, IamResourceType.USER.resource("anonymous")), accountId, accessKeyId);
         identity.put("userName", "anonymous");
+        return identity;
+    }
+
+    /**
+     * The identity AWS records for a role session's request: the session's assumed-role ARN and
+     * {@code RoleId:SessionName} principal, with the role that issued it as the session issuer.
+     */
+    private ObjectNode assumedRoleIdentity(IamService.CallerArns session, String accessKeyId) {
+        String roleArn = session.principalArn();
+        String accountId = AwsArnUtils.accountOrDefault(session.callerArn(), regionResolver.getAccountId());
+        String principalId = session.userId() == null ? "" : session.userId();
+        int separator = principalId.indexOf(':');
+        ObjectNode identity = mapper.createObjectNode();
+        identity.put("type", "AssumedRole");
+        identity.put("principalId", principalId);
+        identity.put("arn", session.callerArn());
+        identity.put("accountId", accountId);
+        identity.put("accessKeyId", accessKeyId);
+        ObjectNode context = identity.putObject("sessionContext");
+        ObjectNode issuer = context.putObject("sessionIssuer");
+        issuer.put("type", "Role");
+        issuer.put("principalId", separator < 0 ? principalId : principalId.substring(0, separator));
+        issuer.put("arn", roleArn);
+        issuer.put("accountId", AwsArnUtils.accountOrDefault(roleArn, accountId));
+        issuer.put("userName", issuerUserName(roleArn));
+        ObjectNode attributes = context.putObject("attributes");
+        if (session.tokenIssueTime() != null) {
+            attributes.put("creationDate", session.tokenIssueTime().truncatedTo(ChronoUnit.SECONDS).toString());
+        }
+        attributes.put("mfaAuthenticated", String.valueOf(Boolean.TRUE.equals(session.multiFactorAuthPresent())));
         return identity;
     }
 
@@ -1355,7 +1549,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      * the userName field contains your account alias"; without one there is no {@code userName}.
      */
     private ObjectNode rootIdentity(ObjectNode identity, String accountId, String accessKeyId) {
-        principal(identity, "Root", accountId, regionResolver.buildGlobalArn("iam", accountId, "root"),
+        principal(identity, "Root", accountId, regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()),
                 accountId, accessKeyId);
         accountAlias(accountId).ifPresent(alias -> identity.put("userName", alias));
         return identity;
@@ -1364,6 +1558,16 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     /** The alias of {@code accountId}, which IAM holds for the account a request is made in. */
     private Optional<String> accountAlias(String accountId) {
         return accountId.equals(regionResolver.getAccountId()) ? iamService.getAccountAlias() : Optional.empty();
+    }
+
+    private static String issuerUserName(String value) {
+        if (AwsArnUtils.isArn(value)) {
+            AwsArnUtils.Arn parsed = AwsArnUtils.parse(value);
+            if (parsed.resource().indexOf('/') >= 0) {
+                return parsed.resourceId();
+            }
+        }
+        return value.substring(value.lastIndexOf('/') + 1);
     }
 
     /**
@@ -1377,8 +1581,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             return null;
         }
         String issuerAccount = AwsArnUtils.accountOrDefault(origin.issuerArn(), regionResolver.getAccountId());
-        AwsArnUtils.Arn issuerArn = AwsArnUtils.parse(origin.issuerArn());
-        boolean root = AwsArnShapes.isAccountRoot(issuerArn);
+        boolean root = AwsArnShapes.isAccountRoot(origin.issuerArn());
         ObjectNode issuer = mapper.createObjectNode();
         issuer.put("type", root ? "Root" : "IAMUser");
         if (origin.issuerId() != null) {
@@ -1389,7 +1592,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         if (root) {
             accountAlias(issuerAccount).ifPresent(alias -> issuer.put("userName", alias));
         } else {
-            issuer.put("userName", issuerArn.resourceId());
+            issuer.put("userName", issuerUserName(origin.issuerArn()));
         }
         return issuer;
     }
@@ -1506,9 +1709,10 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     }
 
     public record TrailStatus(boolean logging, Long startLoggingTime, Long stopLoggingTime,
-                              Long latestDeliveryTime, String latestDeliveryError) {
+                              Long latestDeliveryTime, String latestDeliveryError,
+                              CloudTrailEntry.LogGroupDelivery logGroupDelivery) {
         public TrailStatus(boolean logging, Long startLoggingTime, Long stopLoggingTime) {
-            this(logging, startLoggingTime, stopLoggingTime, null, null);
+            this(logging, startLoggingTime, stopLoggingTime, null, null, null);
         }
     }
 
