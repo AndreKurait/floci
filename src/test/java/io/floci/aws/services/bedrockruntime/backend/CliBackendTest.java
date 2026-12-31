@@ -908,13 +908,16 @@ class CliBackendTest {
         Path pidFile = dir.resolve("child.pid");
         CliBackend backend = backend("echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"partial\"}}}'\n"
                 + "sleep 60 &\necho $! > '" + pidFile + "'\nwait\n", DEADLINE, () -> false);
-        CompletableFuture<byte[]> call = CompletableFuture.supplyAsync(
-                () -> invokeStream(backend, ANTHROPIC_MODEL_ID, ANTHROPIC_BODY), virtualThreads());
+        // Returns with the first content read: a deadline that passes before that fails the call instead.
+        Consumer<OutputStream> stream = backend.invokeModelWithResponseStream(ANTHROPIC_MODEL_ID, utf8(ANTHROPIC_BODY));
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        CompletableFuture<Void> writing = CompletableFuture.runAsync(() -> stream.accept(out), virtualThreads());
         awaitPid(pidFile);
 
         advanceClock(DEADLINE);
-        List<InvokeModelStreamEvents.Event> events = InvokeModelStreamEvents.decode(call.get(30, TimeUnit.SECONDS));
+        writing.get(30, TimeUnit.SECONDS);
 
+        List<InvokeModelStreamEvents.Event> events = InvokeModelStreamEvents.decode(out.toByteArray());
         assertEquals("modelTimeoutException", events.get(events.size() - 1).type());
         assertProcessGone(pidFile);
     }
@@ -1498,12 +1501,16 @@ class CliBackendTest {
         Path pidFile = dir.resolve("child.pid");
         CliBackend backend = backend("echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"partial\"}}}'\n"
                 + "sleep 60 &\necho $! > '" + pidFile + "'\nwait\n", DEADLINE, () -> false);
-        CompletableFuture<List<Frame>> call = CompletableFuture.supplyAsync(() -> stream(backend), virtualThreads());
+        // Returns with the first content read: a deadline that passes before that fails the call instead.
+        Consumer<OutputStream> stream = backend.converseStream(MODEL_ID, request());
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        CompletableFuture<Void> writing = CompletableFuture.runAsync(() -> stream.accept(out), virtualThreads());
         awaitPid(pidFile);
 
         advanceClock(DEADLINE);
-        List<Frame> frames = call.get(30, TimeUnit.SECONDS);
+        writing.get(30, TimeUnit.SECONDS);
 
+        List<Frame> frames = decode(out.toByteArray());
         assertEquals("modelStreamErrorException", frames.get(frames.size() - 1).type());
         assertProcessGone(pidFile);
     }
