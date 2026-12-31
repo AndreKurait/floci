@@ -1731,6 +1731,10 @@ An update changes only the properties of the table that the template changed. A 
 time to live or another setting that was changed outside the stack stays as it is until the template changes that
 property. A vector index that the table lacks is made again.
 
+An update that turns point-in-time recovery off or shortens its `RecoveryPeriodInDays` does so after everything else it
+changes in the table, so one that is refused there has dropped no history. When another resource fails later, the
+rollback puts the setting back, but the table cannot be restored to a time that the update has given up.
+
 ## A DynamoDB table imported from S3
 
 An `AWS::DynamoDB::Table` with an
