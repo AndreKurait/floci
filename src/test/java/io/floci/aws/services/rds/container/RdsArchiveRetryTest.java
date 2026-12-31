@@ -62,6 +62,32 @@ import static org.mockito.Mockito.when;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class RdsArchiveRetryTest {
+
+    private static final String NOTHING_TO_DUMP = "#!/bin/sh\nexit 0\n";
+    /**
+     * A MySQL client on a server of version SERVER with one account. The server names an account when the script asks
+     * for those with ASKED, if set, and if GRANTED is set only once its file is there, which SHOW GRANTS makes. It
+     * refuses SHOW GRANTS if NO_GRANTS is set. The accounts of an image are left out of what it is asked.
+     */
+    private static final String ONE_ACCOUNT_CLIENT = """
+            #!/bin/sh
+            for last; do :; done
+            case "$SERVER" in 5.*) last=$(printf '%s' "$last" | sed 's,/[*]!80000 .*[*]/,,') ;; esac
+            case "$SERVER $last" in
+              5.*mysql.role_edges*|5.*print_identified_with_as_hex*|5.6.*"SHOW CREATE USER"*) exit 1 ;;
+              *"SELECT VERSION()") echo "$SERVER" ;;
+              *"<> CONCAT('''', "*|*REGEXP*)
+                  [ -n "$GRANTED" ] && [ ! -e "$GRANTED" ] && exit 0
+                  case "$last" in *"${ASKED:-none}"*) echo "'o\\'brien'@'%'" ;; esac ;;
+              *"IDENTIFIED BY PASSWORD"*"'healthcheck','PUBLIC')"*)
+                  echo "GRANT USAGE ON *.* TO 'iam'@'%' IDENTIFIED BY PASSWORD '*0';" ;;
+              *"PASSWORD EXPIRE"*"'healthcheck','PUBLIC')"*) echo "ALTER USER 'old'@'%' PASSWORD EXPIRE;" ;;
+              *CONCAT*QUOTE*) echo "'reader'@'%'" ;;
+              *"SHOW CREATE USER"*) echo "CREATE USER 'reader'@'%' IDENTIFIED WITH 'native' AS '*F'" ;;
+              *"SHOW GRANTS"*) [ -n "$GRANTED" ] && : > "$GRANTED"
+                  [ -z "$NO_GRANTS" ] && echo "GRANT USAGE ON *.* TO 'reader'@'%'" ;;
+            esac
+            """;
     private static final String CONTAINER = "rds-retry-id";
 
     /** A client by {@code MODE}: down, no server answers; fail, one answers but the replay fails; up, all well. */
@@ -336,6 +362,55 @@ class RdsArchiveRetryTest {
                 + "SET DEFAULT ROLE r FOR 'u\nser'@'%';\n"), output);
     }
 
+    /**
+     * A server before MySQL 8 has no tables of roles, and one before 5.7 no {@code SHOW CREATE USER}, so there the
+     * account comes with its grants, which make one without a password in the empty SQL mode alone. A versioned
+     * comment is run by a server of that version and later.
+     */
+    @ParameterizedTest
+    @CsvSource({"5.6.51, false", "5.7.44, true", "8.0.36, true"})
+    void mysqlDumpScriptCopiesTheAccountsOfEveryVersion(String version, boolean creates, @TempDir Path dir)
+            throws Exception {
+        String output = runMysqlDumpScript(dir, ONE_ACCOUNT_CLIENT, NOTHING_TO_DUMP, Map.of("SERVER", version));
+
+        assertEquals((creates ? "CREATE USER IF NOT EXISTS 'reader'@'%' IDENTIFIED WITH 'native' AS '*F';\n"
+                : "SET SESSION sql_mode = '';\nGRANT USAGE ON *.* TO 'iam'@'%' IDENTIFIED BY PASSWORD '*0';\n")
+                + "GRANT USAGE ON *.* TO 'reader'@'%';\n"
+                + (creates ? "" : "ALTER USER 'old'@'%' PASSWORD EXPIRE;\n") + "FLUSH PRIVILEGES;\n", output);
+    }
+
+    /** What the script asks for is up to the version: a later one escapes, or prints, what an older one does not. */
+    @ParameterizedTest
+    @CsvSource({"5.6.51, 'user, host, authentication_string'", "5.6.51, 'proxied_user, proxied_host'",
+            "5.6.51, column_name", "5.6.51, '''mysql_old_password'')'", "5.7.44, column_name"})
+    void mysqlDumpScriptCopiesNoAccountTheServerDoesNotPrintAsItIs(String version, String asked, @TempDir Path dir)
+            throws Exception {
+        ScriptRun run = mysqlDumpScript(dir, ONE_ACCOUNT_CLIENT, NOTHING_TO_DUMP,
+                Map.of("SERVER", version, "ASKED", asked));
+
+        assertEquals(new ScriptRun(1, "Cannot copy accounts with a name, text or plugin the server cannot print "
+                + "as SQL: 'o\\'brien'@'%'\n"), run);
+    }
+
+    @Test
+    void mysqlDumpScriptCopiesNoSuchAccountMadeWhileItRuns(@TempDir Path dir) throws Exception {
+        ScriptRun run = mysqlDumpScript(dir, ONE_ACCOUNT_CLIENT, NOTHING_TO_DUMP,
+                Map.of("SERVER", "5.7.44", "ASKED", "column_name", "GRANTED", dir.resolve("granted").toString()));
+
+        assertEquals(1, run.exit(), run.output());
+        assertTrue(run.output().endsWith("Cannot copy accounts with a name, text or plugin the server cannot print "
+                + "as SQL: 'o\\'brien'@'%'\n"), run.output());
+    }
+
+    @Test
+    void mysqlDumpScriptFailsWhenTheGrantsOfAnAccountCannotBeRead(@TempDir Path dir) throws Exception {
+        ScriptRun run = mysqlDumpScript(dir, ONE_ACCOUNT_CLIENT, NOTHING_TO_DUMP,
+                Map.of("SERVER", "8.0.36", "NO_GRANTS", "1"));
+
+        assertEquals(1, run.exit(), run.output());
+        assertFalse(run.output().contains("GRANT"), run.output());
+    }
+
     @Test
     void restoreRemovesTheDumpEvenWhenItsExecDiesBeforeTheScriptCanClean() {
         failingUploads(0, 0);
@@ -378,20 +453,31 @@ class RdsArchiveRetryTest {
         return new Restore(process.waitFor(), Files.exists(dump));
     }
 
+    /** What a script printed, its errors included, and its exit code. */
+    private record ScriptRun(int exit, String output) {
+    }
+
     /** Runs the MySQL dump script with stubs for the client and the dump tool, and returns what it prints. */
     private static String runMysqlDumpScript(Path dir, String clientStub, String dumpStub,
+            Map<String, String> environment) throws Exception {
+        ScriptRun run = mysqlDumpScript(dir, clientStub, dumpStub, environment);
+        assertEquals(0, run.exit(), run.output());
+        return run.output();
+    }
+
+    private static ScriptRun mysqlDumpScript(Path dir, String clientStub, String dumpStub,
             Map<String, String> environment) throws Exception {
         Path client = writeStub(dir, "client", clientStub);
         Path dump = writeStub(dir, "dump", dumpStub);
         Path script = dir.resolve("dump.sh");
         Files.writeString(script, RdsContainerManager.mysqlDumpScript());
+        RdsContainerManager.MysqlTools tools = RdsContainerManager.MysqlTools.of(DatabaseEngine.MYSQL);
         ProcessBuilder pb = new ProcessBuilder("sh", script.toString(), client.toString(), dump.toString(), "admin",
-                "", "", "FALSE").redirectErrorStream(true);
+                tools.dumpFlags(), tools.accountClause(), tools.roleFilter()).redirectErrorStream(true);
         pb.environment().putAll(environment);
         Process process = pb.start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertEquals(0, process.waitFor(), output);
-        return output;
+        return new ScriptRun(process.waitFor(), output);
     }
 
     private static Path writeStub(Path dir, String name, String content) throws IOException {
