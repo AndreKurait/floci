@@ -112,7 +112,7 @@ class RedshiftServerlessAdminSecretsServiceTest {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(tempDir.toString());
         service = new RedshiftServerlessService(storageFactory, regions, endpoints, runtime, config,
-                new RedshiftServerlessAdminSecrets(secrets, mapper));
+                new RedshiftServerlessAdminSecrets(secrets, mapper), false);
     }
 
     @Test
@@ -240,7 +240,7 @@ class RedshiftServerlessAdminSecretsServiceTest {
         AwsException refused = new AwsException("AccessDeniedException", "The caller may not delete the secret", 403);
         doThrow(refused).when(access).requireCallerMayDelete(caller, "redshift-serverless", SECRET_ARN);
         RedshiftServerlessService checked = new RedshiftServerlessService(storageFactory, regions, endpoints, runtime,
-                config, new RedshiftServerlessAdminSecrets(secrets, mapper, access));
+                config, new RedshiftServerlessAdminSecrets(secrets, mapper, access), false);
 
         assertSame(refused, assertThrows(AwsException.class, () -> checked.deleteNamespace(NAME, REGION, caller)));
 
@@ -411,7 +411,7 @@ class RedshiftServerlessAdminSecretsServiceTest {
         RedshiftServerlessRuntime realRuntime = new RedshiftServerlessRuntime(containers,
                 mock(RedshiftProxyManager.class), mock(RedshiftCredentialBroker.class));
         service = new RedshiftServerlessService(storageFactory, regions, endpoints, realRuntime, config,
-                new RedshiftServerlessAdminSecrets(secrets, mapper));
+                new RedshiftServerlessAdminSecrets(secrets, mapper), false);
         AwsException failure = new AwsException("InvalidRequestException", "Secret has replicas", 400);
         doThrow(failure).when(secrets).deleteSecret(SECRET_ARN, null, true, REGION);
 

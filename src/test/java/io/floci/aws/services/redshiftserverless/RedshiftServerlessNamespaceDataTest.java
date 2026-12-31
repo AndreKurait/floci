@@ -77,6 +77,7 @@ class RedshiftServerlessNamespaceDataTest {
     private final AccountAwareStorageBackend<RedshiftServerlessSnapshot> snapshots =
             AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final EmulatorConfig config = mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+    private boolean inMemory;
     private RedshiftServerlessService service;
 
     @TempDir
@@ -174,7 +175,7 @@ class RedshiftServerlessNamespaceDataTest {
         RedshiftServerlessService started = new RedshiftServerlessService(storage,
                 new RegionResolver(REGION, ACCOUNT), endpoints,
                 new RedshiftServerlessRuntime(manager, mock(RedshiftProxyManager.class),
-                        new RedshiftCredentialBroker()), config);
+                        new RedshiftCredentialBroker()), config, null, inMemory);
         started.registerWorkgroupVpcs();
         return started;
     }
@@ -419,7 +420,8 @@ class RedshiftServerlessNamespaceDataTest {
         service.onStop(new ShutdownEvent());
         assertEquals(kept, files());
 
-        when(config.storage().mode()).thenReturn("memory");
+        inMemory = true;
+        service = start();
         createWorkgroup(WORKGROUP);
         service.deleteWorkgroup(WORKGROUP, REGION);
         Path own = saved(kept);
@@ -444,7 +446,7 @@ class RedshiftServerlessNamespaceDataTest {
         List<Path> kept = files();
         assertEquals(3, kept.size());
         Path nightly = Path.of(service.getSnapshot("nightly", REGION).getSqlDump());
-        when(config.storage().mode()).thenReturn("memory");
+        inMemory = true;
         RedshiftContainerManager manager = mock(RedshiftContainerManager.class, containers);
         service = start(manager);
 

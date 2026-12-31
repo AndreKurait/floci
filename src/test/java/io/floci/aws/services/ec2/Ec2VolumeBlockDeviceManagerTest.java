@@ -36,7 +36,9 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
@@ -55,6 +57,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -72,8 +75,11 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -1444,7 +1450,7 @@ class Ec2VolumeBlockDeviceManagerTest {
         if (shutdown) {
             manager.beginShutdown();
             manager.attachedAtShutdown(Map.of());
-            manager.forgottenAtShutdown(List.of("vol-own", "vol-seed", "vol-managed"), List.of("snap-own", "snap-seed"));
+            manager.forgottenAtShutdown();
         }
         manager.stopManagedContainers();
         if (!shutdown) {
@@ -1482,12 +1488,15 @@ class Ec2VolumeBlockDeviceManagerTest {
         });
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
         when(lifecycleManager.probeContainer("node")).thenReturn(ContainerLiveness.RUNNING);
+        manager.createVolume("vol-used", 1);
+        manager.createVolume("vol-refused", 1);
+        commands.clear();
 
         manager.beginShutdown();
         manager.attachedAtShutdown(Map.of("vol-used", "node"));
         List<String> volumeIds = List.of("vol-used", "vol-released", "vol-refused", "vol-plain", "vol-stuck");
         manager.stored(volumeIds, List.of("snap-1"));
-        manager.forgottenAtShutdown(volumeIds, List.of("snap-1"));
+        manager.forgottenAtShutdown();
         manager.stopManagedContainers();
 
         assertEquals(List.of(released.getName()), removed);
@@ -1522,6 +1531,82 @@ class Ec2VolumeBlockDeviceManagerTest {
             assertEquals(List.of("vol-plain.raw.detached", "vol-released.raw.detached"),
                     left.stream().filter(file -> file.endsWith(".detached") && !file.startsWith("snapshots")).toList());
         }
+    }
+
+    /**
+     * Every Floci without a resource namespace of its own uses the same helper, so another one's shutdown takes it
+     * away. This one's files end with its records all the same. A run that wrote none creates no helper for them.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void shutdownCreatesTheHelperToDeleteTheFilesItWrote(boolean wrote, @TempDir Path directory) {
+        listedVolumes(List.of());
+        ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        if (wrote) {
+            manager.createVolume("vol-own", 1);
+        }
+        helperToBeCreatedOn(directory);
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, CREATED_HELPER_ID, 0, "", "");
+        InspectContainerResponse created = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(created.getState().getRunning()).thenReturn(true);
+        when(created.getId()).thenReturn(CREATED_HELPER_ID);
+        InspectContainerCmd inspect = dockerClient.inspectContainerCmd("floci-aws-ec2-volume-helper");
+        doThrow(new NotFoundException("no such container")).doReturn(created).when(inspect).exec();
+
+        manager.beginShutdown();
+        manager.attachedAtShutdown(Map.of());
+        manager.stored(List.of("vol-own"), List.of());
+        manager.forgottenAtShutdown();
+        manager.stopManagedContainers();
+
+        verify(lifecycleManager, wrote ? times(1) : never()).stopAndRemove(CREATED_HELPER_ID, null, 0);
+        assertEquals(wrote ? List.of("/volumes/vol-own.raw") : List.of(), commands.stream()
+                .filter(command -> "forget".equals(command.get(3)))
+                .flatMap(command -> command.stream().skip(4)).toList());
+    }
+
+    /**
+     * The record of a volume with a Docker volume of its own goes with a reset, which leaves both, also when it ran
+     * while a launch made them. The end of a run in memory finds them all the same, and the file of a preparation that
+     * failed. Those of a deleted one are gone.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"made", "reset", "failed", "deleted"})
+    void shutdownDeletesAManagedVolumeWithoutARecordOfIt(String outcome) {
+        Instance instance = managedInstance();
+        Volume volume = managedVolume(instance);
+        InspectVolumeResponse binding = managedBinding(volume, instance);
+        InspectVolumeResponse own = ownVolume("vol-abc");
+        when(dockerClient.inspectVolumeCmd(anyString()).exec())
+                .thenThrow(new NotFoundException("not yet created")).thenReturn(binding);
+        int exitCode = "failed".equals(outcome) ? 1 : 0;
+        ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, exitCode, "/dev/loop7", "");
+        Ec2ImageCatalog.VolumeMount mount = new Ec2ImageCatalog.VolumeMount("sdf", "/data", "ext4");
+        if ("failed".equals(outcome)) {
+            assertThrows(AwsException.class, () -> manager.prepareMount(volume, instance, mount));
+        } else {
+            manager.prepareMount(volume, instance, mount);
+        }
+        if ("deleted".equals(outcome)) {
+            manager.deleteManagedVolume(volume, instance.getOwnerId());
+        }
+        listedVolumes(List.of("made", "reset").contains(outcome) ? List.of(own) : List.of());
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        if ("reset".equals(outcome)) {
+            manager.stored(List.of("vol-abc"), List.of());
+            manager.clear();
+            commands.clear();
+        }
+
+        manager.beginShutdown();
+        manager.attachedAtShutdown(Map.of());
+        manager.stored(List.of(), List.of());
+        manager.forgottenAtShutdown();
+        manager.stopManagedContainers();
+
+        verify(dockerClient, "failed".equals(outcome) ? never() : times(1)).removeVolumeCmd(own.getName());
+        assertEquals("deleted".equals(outcome) ? List.of() : List.of("forget", "/volumes/vol-abc.raw"),
+                commands.stream().flatMap(command -> command.stream().skip(3)).toList());
     }
 
     private InspectVolumeResponse ownVolume(String volumeId) {
@@ -1814,12 +1899,108 @@ class Ec2VolumeBlockDeviceManagerTest {
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
         assertTrue(manager.deleteVolume("vol-2"));
 
-        manager.clear();
-        manager.clear();
+        for (int reset = 0; reset < 2; reset++) {
+            manager.stored(List.of(), List.of());
+            manager.clear();
+        }
 
         assertEquals(2, commands.size());
         assertEquals(List.of("/volumes/snapshots/snap-1.raw.zst", "/volumes/vol-1.raw"),
                 commands.getLast().subList(5, commands.getLast().size()));
+    }
+
+    static Stream<Arguments> writes() {
+        String volume = "/volumes/vol-late.raw";
+        String snapshot = "/volumes/snapshots/snap-late.raw.zst";
+        return Stream.of(
+                write("create", volume, manager -> manager.createVolume("vol-late", 1)),
+                write("resize", volume, manager -> manager.resizeVolume("vol-late", 2)),
+                write("restore", volume, manager -> manager.restoreVolume("snap-1", "vol-late", 1, false)),
+                write("pin of a restore", volume, manager -> manager.pinForRestore("snap-1", "vol-late")),
+                write("pins of a launch", volume, manager -> manager.pinForRestores(Map.of("vol-late", "snap-1"))),
+                write("snapshot", snapshot, manager -> manager.snapshotVolume("vol-1", null, "snap-late", 1)),
+                write("pin of a snapshot", snapshot, manager -> manager.pinForSnapshot("vol-1", null, "snap-late")),
+                write("copy", snapshot, manager -> manager.copySnapshotData("snap-1", "snap-late", 1)),
+                write("link", snapshot, manager -> manager.linkSnapshotData("snap-1", "snap-late")));
+    }
+
+    private static Arguments write(String name, String file, Consumer<Ec2VolumeBlockDeviceManager> call) {
+        return Arguments.of(name, file, call);
+    }
+
+    /**
+     * The record of a volume or snapshot made while a reset runs can go with the reset or outlive it. So its file
+     * stays, and the next reset deletes it, also without a record.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("writes")
+    void theFileOfAWriteDuringAResetGoesWithTheNextReset(String name, String file,
+                                                         Consumer<Ec2VolumeBlockDeviceManager> call) {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        manager.stored(List.of(), List.of());
+        call.accept(manager);
+        commands.clear();
+
+        manager.clear();
+        assertTrue(commands.isEmpty(), commands::toString);
+
+        manager.stored(List.of(), List.of());
+        manager.clear();
+        assertEquals(1, commands.size());
+        assertEquals(List.of(file), commands.getFirst().subList(5, commands.getFirst().size()));
+    }
+
+    @Test
+    void aResetDeletesTheFileOfAnAttachedVolumeWithoutARecordOfIt() {
+        ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "1 /dev/loop3 0", "");
+        ContainerExecStubs.completeEveryExec(dockerClient, "guest", 0, "", "");
+        manager.attachVolume(volume(), runningInstance(), "/dev/xvdf");
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+
+        manager.stored(List.of(), List.of());
+        manager.clear();
+
+        assertEquals(List.of("/volumes/vol-1.raw"), commands.getFirst().subList(5, commands.getFirst().size()));
+    }
+
+    /** Their records are gone, and a run that kept them wrote the files, so nothing else names these. */
+    @Test
+    void aResetDeletesWhatWasDeletedWhileDockerWasAway() {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        Ec2VolumeBlockDeviceManager offline = spy(manager);
+        offline.seeded(List.of("vol-seed"), List.of("snap-seed"));
+        doReturn(false).when(offline).isAvailable();
+        for (String id : List.of("own", "seed")) {
+            assertFalse(offline.deleteVolume("vol-" + id));
+            assertFalse(offline.deleteSnapshotData("snap-" + id));
+        }
+        offline.stored(List.of("vol-reset"), List.of());
+        offline.clear();
+        assertTrue(commands.isEmpty());
+        doReturn(true).when(offline).isAvailable();
+
+        offline.stored(List.of(), List.of());
+        offline.clear();
+
+        assertEquals(List.of("/volumes/snapshots/snap-own.raw.zst", "/volumes/vol-own.raw", "/volumes/vol-reset.raw"),
+                commands.getFirst().subList(5, commands.getFirst().size()));
+    }
+
+    /** They have no files, and a Floci that is reset between tests must not keep the names of every volume it had. */
+    @Test
+    void nothingIsRememberedWithBlockDevicesOff() {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        when(config.services().ec2().volumeBlockDevices()).thenReturn(false);
+        assertFalse(manager.deleteVolume("vol-1"));
+        assertFalse(manager.deleteSnapshotData("snap-1"));
+        manager.stored(List.of("vol-2"), List.of("snap-2"));
+        manager.clear();
+        when(config.services().ec2().volumeBlockDevices()).thenReturn(true);
+
+        manager.stored(List.of(), List.of());
+        manager.clear();
+
+        assertEquals(List.of(), commands);
     }
 
     /** The records are wiped before the files are deleted, so the next reset is not told of them. */

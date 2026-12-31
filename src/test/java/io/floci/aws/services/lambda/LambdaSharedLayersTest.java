@@ -62,7 +62,8 @@ class LambdaSharedLayersTest {
         shared = new LambdaSharedLayers(store, new IamPolicyEvaluator(objectMapper),
                 new RequestCallerResolver(iamService, regionResolver, requestContext), iamService, regionResolver,
                 objectMapper);
-        layers = new LambdaLayerService(store, null, null, null, regionResolver, null, null, shared);
+        layers = new LambdaLayerService(store, null, null, null, regionResolver, null, null, shared,
+                false);
     }
 
     private static String arn(String account) {

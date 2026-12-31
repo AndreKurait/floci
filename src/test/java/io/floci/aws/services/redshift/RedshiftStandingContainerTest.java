@@ -2,7 +2,10 @@ package io.floci.aws.services.redshift;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ResolvedServiceCatalog;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -80,8 +83,9 @@ class RedshiftStandingContainerTest {
         service = new RedshiftService(storage, new RedshiftContainerManager(mock(ContainerBuilder.class),
                 SharedDaemon.lifecycleOn(docker), mock(ContainerLogStreamer.class), mock(ContainerDetector.class),
                 mock(RedshiftDbIdentityProvisioner.class), config), config, new RegionResolver("us-east-1", ACCOUNT),
-                mock(RedshiftProxyManager.class), mock(DockerHostResolver.class), new RedshiftCredentialBroker(),
-                allowServiceCalls());
+                mock(RedshiftProxyManager.class), mock(DockerHostResolver.class), new RedshiftCredentialBroker(), null,
+                JacksonConfig.jsonMapper(), null, null, null, null, null, null, null, allowServiceCalls(), null, null,
+                new ServiceConfigAccess(new ResolvedServiceCatalog(config), config));
     }
 
     @Test

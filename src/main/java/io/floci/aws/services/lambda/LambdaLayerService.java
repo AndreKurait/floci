@@ -8,6 +8,7 @@ import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.MemoryRunDirectory;
@@ -18,6 +19,7 @@ import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.DeploymentPackage;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.storage.StorageSettings;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -91,6 +93,8 @@ public class LambdaLayerService implements AccountPurgeable {
     private final LambdaPackageAccess packageAccess;
     /** Decides which layers of other accounts are shared with a caller; null shares none. */
     private final LambdaSharedLayers sharedLayers;
+    /** Whether the layers' records are in memory. */
+    private final boolean inMemory;
 
     public LambdaLayerService(LambdaLayerStore layerStore,
                               ZipExtractor zipExtractor,
@@ -108,7 +112,7 @@ public class LambdaLayerService implements AccountPurgeable {
                        RegionResolver regionResolver,
                        S3Service s3Service,
                        LambdaPackageAccess packageAccess) {
-        this(layerStore, functionStore, zipExtractor, config, regionResolver, s3Service, packageAccess, null);
+        this(layerStore, functionStore, zipExtractor, config, regionResolver, s3Service, packageAccess, null, false);
     }
 
     @Inject
@@ -119,7 +123,21 @@ public class LambdaLayerService implements AccountPurgeable {
                               RegionResolver regionResolver,
                               S3Service s3Service,
                               LambdaPackageAccess packageAccess,
-                              LambdaSharedLayers sharedLayers) {
+                              LambdaSharedLayers sharedLayers,
+                              ServiceConfigAccess serviceConfigAccess) {
+        this(layerStore, functionStore, zipExtractor, config, regionResolver, s3Service, packageAccess, sharedLayers,
+                StorageSettings.MEMORY.equals(serviceConfigAccess.storageMode("lambda")));
+    }
+
+    LambdaLayerService(LambdaLayerStore layerStore,
+                       LambdaFunctionStore functionStore,
+                       ZipExtractor zipExtractor,
+                       EmulatorConfig config,
+                       RegionResolver regionResolver,
+                       S3Service s3Service,
+                       LambdaPackageAccess packageAccess,
+                       LambdaSharedLayers sharedLayers,
+                       boolean inMemory) {
         this.layerStore = layerStore;
         this.functionStore = functionStore;
         this.zipExtractor = zipExtractor;
@@ -128,6 +146,7 @@ public class LambdaLayerService implements AccountPurgeable {
         this.s3Service = s3Service;
         this.packageAccess = packageAccess;
         this.sharedLayers = sharedLayers;
+        this.inMemory = inMemory;
     }
 
     /** The caller's stored layer version a layer version ARN selects; empty for another ARN or no such version. */
@@ -497,7 +516,7 @@ public class LambdaLayerService implements AccountPurgeable {
         if (lv.getCodeLocalPath() != null) {
             Path codePath = Path.of(lv.getCodeLocalPath()).toAbsolutePath().normalize();
             // In memory mode a seeded record names what another run kept.
-            if (!CodeStore.inMemory(config) || codePath.startsWith(layersRoot().toAbsolutePath().normalize())) {
+            if (!inMemory || codePath.startsWith(layersRoot().toAbsolutePath().normalize())) {
                 deleteDirectory(codePath);
             }
         }
@@ -769,7 +788,7 @@ public class LambdaLayerService implements AccountPurgeable {
     }
 
     private Path layersRoot() {
-        return MemoryRunDirectory.of(Path.of(config.services().lambda().codePath()), CodeStore.inMemory(config))
+        return MemoryRunDirectory.of(Path.of(config.services().lambda().codePath()), inMemory)
                 .resolve(CodeStore.LAYERS_DIR);
     }
 
