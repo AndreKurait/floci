@@ -443,8 +443,29 @@ class VpcIpv6FrontendPacketIntegrationTest {
                 execute(helper, "ss", "-H", "-lnt").stdout().contains(":" + port + " "));
     }
 
+    /** Probe, reads only: what the host does with IPv6 between two ports of one bridge. */
+    private String hostFilter() {
+        String id = docker.createContainerCmd(config.network().securityGroupEnforcement().helperImage())
+                .withHostConfig(HostConfig.newHostConfig().withNetworkMode("host")
+                        .withCapAdd(com.github.dockerjava.api.model.Capability.NET_ADMIN))
+                .withEntrypoint("sleep").withCmd("60").exec().getId();
+        try {
+            docker.startContainerCmd(id).exec();
+            return execute(id, "sh", "-c", "echo call-ip6tables=$(cat /proc/sys/net/bridge/bridge-nf-call-ip6tables"
+                    + " 2>/dev/null || echo module-not-loaded); nft list chain ip6 filter FORWARD 2>&1;"
+                    + " nft list tables 2>&1").stdout().replaceAll("\\s*\n\\s*", " | ");
+        } finally {
+            lifecycle.removeIfExistsStrict(id);
+        }
+    }
+
     private String reaches(Member client, Member node) {
-        return output(request(client.helper(), node.transportIpv6()));
+        System.out.println("PROBE before the request: " + hostFilter());
+        ContainerExec.Result answer = request(client.helper(), node.transportIpv6());
+        System.out.println("PROBE curl ended with " + answer.exitCode() + ": " + hostFilter());
+        System.out.println("PROBE neighbors of the client: " + execute(client.helper(), "ip", "-6", "neigh").stdout()
+                .replace('\n', ';'));
+        return output(answer);
     }
 
     private void ends(int curl, Member client, Member node, String why) {
