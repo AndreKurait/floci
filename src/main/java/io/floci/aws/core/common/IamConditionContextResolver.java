@@ -2857,8 +2857,8 @@ public class IamConditionContextResolver {
      * names of them ({@code named}, in {@code region} of {@code accountId}, the caller's) hold in the member the table
      * gives, as their service keeps them ({@link StoredResourceArns#recordedValues}, of the service {@code provider}
      * gives, asked for only then; for one it finds by the members the request gives,
-     * {@link StoredResourceArns#foundRecordedValues}), or the key's unset value where those records hold others and
-     * leave that member out. A CreateDBInstanceReadReplica naming no DBInstanceClass holds the class of the instance its
+     * {@link StoredResourceArns#foundRecordedValues}), or the key's unset value where those records hold no value of
+     * that member. A CreateDBInstanceReadReplica naming no DBInstanceClass holds the class of the instance its
      * SourceDBInstanceIdentifier names as {@code rds:DatabaseClass}. {@code conditions} as they are where the table
      * gives the request none, and a key stays absent where no resource it names is held. {@code values} gives what the
      * request holds in a member.
@@ -2900,19 +2900,24 @@ public class IamConditionContextResolver {
         // Of the ARNs read of the one member that names it, those of what the operation finds by the member's value,
         // a name in the letters its handler is given it in (RequestResources#storedNames).
         BiFunction<RequestResourceMembers.Resource, List<String>, List<String>> found = (resource, arns) -> {
-            String member = resource.fill().size() == 1 ? resource.fill().values().iterator().next().path() : null;
+            String member = resource.fill().size() == 1 ? resource.fill().values().iterator().next().path()
+                    : resource.fill().isEmpty() && resource.arn() != null ? resource.arn().path() : null;
             List<String> given = member == null ? List.of() : values.apply(member);
             return given.isEmpty() ? arns : given.stream().flatMap(value -> RequestScopes.callInAccount(accountId,
                     region, () -> stored.sourceArns(entry, member, RequestResources.storedNames(stored.namespace(),
                             Map.of(member, value), partition, region, accountId, stored).getOrDefault(member, value),
                             region, arns)).stream()).distinct().toList();
         };
+        Map<String, Boolean> heldArns = new HashMap<>();
+        Predicate<String> held = arn -> accountId.equals(AwsArnUtils.accountOrDefault(arn, accountId))
+                && heldArns.computeIfAbsent(arn, name -> RequestScopes.callInAccount(accountId, region,
+                        () -> stored.held(name)));
         Map<String, List<String>> result = conditions == null ? new LinkedHashMap<>() : new LinkedHashMap<>(conditions);
         sources.forEach((key, source) -> {
             if (!result.containsKey(key) && RequestConditionKeys.members(entry, key).stream().noneMatch(carried)) {
-                List<String> value = sourceValue(source, values, named, found, record);
+                List<String> value = sourceValue(source, values, named, found, record, held);
                 if (!value.isEmpty()) {
-                    result.put(key, value.stream().map(held -> RequestConditionKeys.supportedValue(key, held))
+                    result.put(key, value.stream().map(taken -> RequestConditionKeys.supportedValue(key, taken))
                             .toList());
                 }
             }
@@ -2922,20 +2927,21 @@ public class IamConditionContextResolver {
 
     /**
      * What the records of the resources of {@code source} the request names hold in the source's member, or its unset
-     * value where those records hold others and leave it out; nothing where no resource it names is held, or a record
-     * holds the member with no value it knows ({@link StoredResourceArns#recordedValues}). A resource the request names
-     * by its whole ARN, as {@code given} reads its members, is the one at that ARN, which its handler reads ("If the
-     * source DB instance is in a different Amazon Web Services Region from the read replica, specify a valid DB
-     * instance ARN"), and none of those authorization checks beside it in the request's account or Region. Of these,
-     * {@code found} gives the ones the operation finds ({@link StoredResourceArns#sourceArns}). One in another account
-     * than the request's gives nothing.
+     * value where those records leave it out, a resource whose record holds none of the members asked for being held
+     * where its service says so ({@link StoredResourceArns#held}); nothing where no resource it names is held, or a
+     * record holds the member with no value it knows ({@link StoredResourceArns#recordedValues}). A resource the
+     * request names by its whole ARN, as {@code given} reads its members, is the one at that ARN, which its handler
+     * reads ("If the source DB instance is in a different Amazon Web Services Region from the read replica, specify a
+     * valid DB instance ARN"), and none of those authorization checks beside it in the request's account or Region. Of
+     * these, {@code found} gives the ones the operation finds ({@link StoredResourceArns#sourceArns}). One in another
+     * account than the request's gives nothing.
      */
     private static List<String> sourceValue(RequestConditionKeys.Source source, Function<String, List<String>> given,
                                             Function<RequestResourceMembers.Resource, List<String>> named,
                                             BiFunction<RequestResourceMembers.Resource, List<String>,
                                                     List<String>> found,
                                             BiFunction<RequestResourceMembers.Resource, String,
-                                                    Map<String, List<String>>> record) {
+                                                    Map<String, List<String>>> record, Predicate<String> held) {
         Set<String> values = new LinkedHashSet<>();
         boolean leftOut = false;
         for (RequestResourceMembers.Resource resource : source.resources()) {
@@ -2945,7 +2951,7 @@ public class IamConditionContextResolver {
             for (String arn : found.apply(resource, asGiven.isEmpty() ? arns : asGiven)) {
                 Map<String, List<String>> recorded = record.apply(resource, arn);
                 values.addAll(recorded.getOrDefault(source.member(), List.of()));
-                leftOut |= !recorded.isEmpty() && !recorded.containsKey(source.member());
+                leftOut |= recorded.isEmpty() ? held.test(arn) : !recorded.containsKey(source.member());
             }
         }
         if (values.isEmpty() && leftOut && source.unset() != null) {

@@ -8,6 +8,8 @@ import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.neptune.NeptuneService;
 import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.rds.export.RdsExportTaskService;
+import io.floci.aws.services.rds.model.DbCluster;
+import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbInstance;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -93,9 +95,21 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         return recordedValues(arn, recorded);
     }
 
+    /** What Neptune or DocumentDB restores a cluster from is its own, as the request goes to the one that has it. */
     @Override
     public List<String> sourceArns(String operation, String member, String source, String region,
                                    List<String> named) {
+        if ("SnapshotIdentifier".equals(member)) {
+            if (neptune.hasClusterSnapshot(source)) {
+                return List.of(neptune.getDbClusterSnapshot(source).dbClusterSnapshotArn());
+            }
+            if (documentDb.hasClusterSnapshot(source, region)) {
+                return List.of(documentDb.getDbClusterSnapshot(source).getDbClusterSnapshotArn());
+            }
+        }
+        if ("rds:RestoreDBClusterToPointInTime".equals(operation) && documentDb.hasCluster(source, region)) {
+            return List.of(regionResolver.buildArn("rds", region, RdsResourceType.DB_CLUSTER.resource(source)));
+        }
         return rds.sourceArns(operation, member, source, region, named);
     }
 
@@ -129,7 +143,7 @@ public class RdsStoredResourceArns implements StoredResourceArns {
                     put(databases, TARGET, deployment.getTarget());
                     return only(databases, members);
                 })
-                .orElseGet(() -> only(recordMembers(arn), members));
+                .orElseGet(() -> only(recordMembers(arn).orElse(Map.of()), members));
     }
 
     private static Map<String, List<String>> only(Map<String, List<String>> recorded, Collection<String> members) {
@@ -138,57 +152,97 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         return asked;
     }
 
+    @Override
+    public boolean held(String arn) {
+        return recordMembers(arn).isPresent();
+    }
+
     /**
      * What DescribeDBInstances reports of the stored DB instance {@code arn} names, by member; or, of those members,
-     * what a DB instance made from the snapshot, the cluster or the automated backup it names takes from it: what a DB
-     * snapshot holds of the instance it was taken from, the class of the instances of a Multi-AZ DB cluster, which its
-     * read replica has, with the engine and the storage its snapshot reports, and the instance an automated backup is
-     * of, as a restore from it reads it ({@link RdsService#storedBackupInstance}). A DB snapshot on io1 or io2 from
-     * before a snapshot kept its IOPS, and a DB cluster snapshot on one of them, which reports none, record Iops with
-     * no value: what it held is not known. Empty for none.
+     * what a DB instance or a DB cluster made from the snapshot, the cluster or the automated backup it names takes from
+     * it: what a DB snapshot holds of the instance it was taken from, the class, the storage and the IOPS of a Multi-AZ
+     * DB cluster, the class, the engine and the storage its snapshot reports, and the instance an automated backup is
+     * of, as a restore from it reads it ({@link RdsService#storedBackupInstance}). A DB snapshot or a DB cluster on io1
+     * or io2 from before its IOPS were kept, and a DB cluster snapshot on one of them, which reports none, record Iops
+     * with no value: what it held is not known. What Neptune or DocumentDB holds under an ARN of the namespace is
+     * recorded as that service describes it, whose clusters have no storage size and no IOPS. Empty for none held.
      */
-    private Map<String, List<String>> recordMembers(String arn) {
-        Map<String, List<String>> members = new LinkedHashMap<>();
+    private Optional<Map<String, List<String>>> recordMembers(String arn) {
         if (AwsArnUtils.isArnFor(arn, "rds", "snapshot")) {
-            rds.storedSnapshot(arn).ifPresent(snapshot -> {
+            return rds.storedSnapshot(arn).map(snapshot -> {
+                Map<String, List<String>> members = new LinkedHashMap<>();
                 put(members, "DBInstanceClass", snapshot.getDbInstanceClass());
                 put(members, "Engine", RdsQueryHandler.snapshotEngine(snapshot));
                 putIops(members, snapshot.getStorageType(), RdsQueryHandler.iops(snapshot));
                 put(members, "AllocatedStorage", String.valueOf(snapshot.getAllocatedStorage()));
+                put(members, "DBName", snapshot.getDbName());
+                return members;
             });
-            return members;
         }
         if (AwsArnUtils.isArnFor(arn, "rds", "cluster-snapshot")) {
-            rds.storedClusterSnapshot(arn).ifPresent(snapshot -> {
-                put(members, "DBInstanceClass", snapshot.getDbClusterInstanceClass());
-                put(members, "Engine", snapshot.getEngineIdentifier());
-                putIops(members, snapshot.getStorageType(), null);
-                put(members, "AllocatedStorage", String.valueOf(snapshot.getAllocatedStorage()));
-            });
-            return members;
+            return neptune.storedClusterSnapshot(arn).map(snapshot -> clusterMembers(GRAPH_ENGINE,
+                            Boolean.TRUE.equals(snapshot.settings().storageEncrypted())))
+                    .or(() -> documentDb.storedClusterSnapshot(arn)
+                            .map(snapshot -> clusterMembers(DOCUMENT_ENGINE, snapshot.isStorageEncrypted())))
+                    .or(() -> rds.storedClusterSnapshot(arn).map(RdsStoredResourceArns::clusterSnapshotMembers));
         }
         if (AwsArnUtils.isArnFor(arn, "rds", "cluster")) {
-            rds.storedCluster(arn).ifPresent(cluster ->
-                    put(members, "DBInstanceClass", cluster.getDbClusterInstanceClass()));
-            return members;
+            return neptune.storedCluster(arn)
+                    .map(cluster -> clusterMembers(GRAPH_ENGINE, cluster.isStorageEncrypted()))
+                    .or(() -> documentDb.storedCluster(arn)
+                            .map(cluster -> clusterMembers(DOCUMENT_ENGINE, cluster.isStorageEncrypted())))
+                    .or(() -> rds.storedCluster(arn).map(RdsStoredResourceArns::multiAzClusterMembers));
         }
         if (AwsArnUtils.isArnFor(arn, "rds", "auto-backup")) {
-            return rds.storedBackupInstance(arn).map(RdsStoredResourceArns::instanceMembers).orElse(members);
+            return rds.storedBackupInstance(arn).map(RdsStoredResourceArns::instanceMembers);
         }
         if (!AwsArnUtils.isArnFor(arn, "rds", "db")) {
-            return members;
+            return Optional.empty();
         }
         Optional<NeptuneInstance> graph = neptune.storedInstance(arn);
         if (graph.isPresent()) {
-            return clusterInstanceMembers(graph.get().getDbInstanceClass(), GRAPH_ENGINE,
-                    neptune.storageEncrypted(graph.get()));
+            return Optional.of(clusterInstanceMembers(graph.get().getDbInstanceClass(), GRAPH_ENGINE,
+                    neptune.storageEncrypted(graph.get())));
         }
         Optional<DocDbInstance> document = documentDb.storedInstance(arn);
         if (document.isPresent()) {
-            return clusterInstanceMembers(document.get().getDbInstanceClass(), DOCUMENT_ENGINE,
-                    documentDb.storageEncrypted(document.get()));
+            return Optional.of(clusterInstanceMembers(document.get().getDbInstanceClass(), DOCUMENT_ENGINE,
+                    documentDb.storageEncrypted(document.get())));
         }
-        return rds.storedInstance(arn).map(RdsStoredResourceArns::instanceMembers).orElse(members);
+        return rds.storedInstance(arn).map(RdsStoredResourceArns::instanceMembers);
+    }
+
+    /** What Neptune or DocumentDB describes of a cluster or a cluster snapshot of its own. */
+    private static Map<String, List<String>> clusterMembers(String engine, boolean encrypted) {
+        Map<String, List<String>> members = new LinkedHashMap<>();
+        put(members, "Engine", engine);
+        put(members, "StorageEncrypted", String.valueOf(encrypted));
+        return members;
+    }
+
+    /** What a read replica of a Multi-AZ DB cluster, or a cluster restored to a point in its time, takes from it. */
+    private static Map<String, List<String>> multiAzClusterMembers(DbCluster cluster) {
+        Map<String, List<String>> members = new LinkedHashMap<>();
+        putClusterClass(members, cluster.getDbClusterInstanceClass());
+        put(members, "AllocatedStorage", text(cluster.getAllocatedStorage()));
+        putIops(members, cluster.getStorageType(), text(cluster.getIops()));
+        return members;
+    }
+
+    /** What a DB instance or a DB cluster restored from a DB cluster snapshot takes from it. */
+    private static Map<String, List<String>> clusterSnapshotMembers(DbClusterSnapshot snapshot) {
+        Map<String, List<String>> members = new LinkedHashMap<>();
+        putClusterClass(members, snapshot.getDbClusterInstanceClass());
+        put(members, "Engine", snapshot.getEngineIdentifier());
+        putIops(members, snapshot.getStorageType(), null);
+        put(members, "AllocatedStorage", String.valueOf(snapshot.getAllocatedStorage()));
+        return members;
+    }
+
+    /** Puts the class of a Multi-AZ DB cluster's instances as an instance made from it has it, and as a cluster has. */
+    private static void putClusterClass(Map<String, List<String>> members, String instanceClass) {
+        put(members, "DBInstanceClass", instanceClass);
+        put(members, "DBClusterInstanceClass", instanceClass);
     }
 
     /** What DescribeDBInstances reports of {@code instance}, by member. */
@@ -213,6 +267,11 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         put(members, "MultiAZ", "false");
         put(members, "StorageEncrypted", String.valueOf(encrypted));
         return members;
+    }
+
+    /** {@code value} as text, none for none. */
+    private static String text(Integer value) {
+        return value == null ? null : String.valueOf(value);
     }
 
     /** Puts {@code value} in {@code members} as what {@code member} records, unless it is none or blank. */

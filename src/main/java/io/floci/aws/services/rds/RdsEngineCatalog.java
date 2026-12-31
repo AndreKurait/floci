@@ -186,12 +186,12 @@ final class RdsEngineCatalog {
     }
 
     /**
-     * Whether a database of version {@code replica} can replicate one of version {@code source}: the same or a later
-     * version, of the same major version where {@code sameMajor}. Only the parts that both name are compared, so
-     * {@code 8.0} and {@code 16} go with {@code 8.0.42} and {@code 16.3}.
+     * Whether {@code version} is the same as {@code source} or a later one, and of the same major version where
+     * {@code sameMajor}: what a read replica runs, and what a snapshot is migrated to. Only the parts that both name
+     * are compared, so {@code 8.0} and {@code 16} go with {@code 8.0.42} and {@code 16.3}.
      */
-    static boolean replicates(String replica, String source, boolean sameMajor) {
-        String[] later = replica.split("\\.");
+    static boolean sameOrLater(String version, String source, boolean sameMajor) {
+        String[] later = version.split("\\.");
         String[] earlier = source.split("\\.");
         int parts = Math.min(later.length, earlier.length);
         return (!sameMajor || later[0].equals(earlier[0])) && compareVersions(
