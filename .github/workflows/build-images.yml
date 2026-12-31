@@ -68,7 +68,7 @@ jobs:
   prepare:
     name: Resolve source and image
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     permissions:
       contents: read
     outputs:
@@ -139,7 +139,18 @@ jobs:
             exit 1
           fi
 
+      # Three minutes for the checkout, then one more try if the first failed or was cut off.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.source-ref }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
         with:
           persist-credentials: false
           ref: ${{ inputs.source-ref }}
@@ -250,7 +261,20 @@ jobs:
       contents: read
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Three minutes for the checkout, then one more try if the first failed or was cut off.
+      - &checkout-source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          ref: ${{ needs.prepare.outputs.source-sha }}
+
+      - &checkout-source-again
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
         with:
           persist-credentials: false
           ref: ${{ needs.prepare.outputs.source-sha }}
@@ -307,10 +331,8 @@ jobs:
       contents: read
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.prepare.outputs.source-sha }}
+      - *checkout-source
+      - *checkout-source-again
 
       - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
@@ -377,10 +399,8 @@ jobs:
       network-helper-digest-ref: ${{ steps.provenance.outputs.network-helper-digest-ref }}
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.prepare.outputs.source-sha }}
+      - *checkout-source
+      - *checkout-source-again
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.publish-native

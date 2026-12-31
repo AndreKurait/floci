@@ -11875,7 +11875,7 @@ class RdsServiceTest {
         assertEquals("restore", restored.getTags().get("env"));
         verify(containerManager).restorePostgresSnapshot(any(), eq("admin"), eq("CLUSTER_DUMP"));
 
-        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
                 () -> rdsService.restoreDbClusterFromSnapshot("mysql-cluster", "csnap", "aurora-mysql",
                         null, null, null, null, null, null, null, null, false, null, "us-east-1", null))
                         .getErrorCode());
@@ -11942,6 +11942,175 @@ class RdsServiceTest {
                 .getEngineName());
         assertEquals("postgres", rdsService.copyOptionGroup(own + "og:default:postgres-16", "copy-of-default", "copy",
                 Map.of(), "us-east-1").getEngineName(), "a default group's name has a colon");
+    }
+
+    /**
+     * RestoreDBClusterFromSnapshot takes a DB snapshot by its ARN ("you can use only the ARN to specify a DB
+     * snapshot"), into a cluster of the snapshot's own engine, which keeps its version, or of the Aurora engine of its
+     * product, which runs that engine's default version. The cluster takes the snapshot's credentials, database,
+     * storage and Provisioned IOPS, not the class or storage type of its one instance, and Floci loads its data. The
+     * name of a DB snapshot names no cluster snapshot, and another product's engine is refused. An encrypted
+     * snapshot's KMS key encrypts the cluster ("encrypted using the KMS key that was used to encrypt the DB snapshot").
+     */
+    @Test
+    void aClusterIsRestoredFromADbSnapshotByItsArn() {
+        String key = "arn:aws:kms:us-east-1:123456789012:key/11111111-1111-1111-1111-111111111111";
+        KmsKey snapshotKey = new KmsKey();
+        snapshotKey.setArn(key);
+        doReturn(snapshotKey).when(kmsService).describeKey(eq(key), any());
+        rdsService.createDbInstance("pgdb", "postgres", "16.14", "admin", "password",
+                "dbname", "db.t3.micro", 100, false, null, null, null, null, false, false, null,
+                Map.of(), List.of(), null, null, true,
+                new DbInstanceSettings(true, key, 1, null, null, null)
+                        .withCopiedStorage(new RequestedStorage(null, "io1", 1000, null), null, null, null, false),
+                null, null);
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("PG_DUMP");
+        String arn = rdsService.createDbSnapshot("pgsnap", "pgdb").getDbSnapshotArn();
+
+        DbCluster multiAz = rdsService.restoreDbClusterFromSnapshot("multi-az", arn, "postgres",
+                null, null, null, null, null, null, null, null, false, null, "us-east-1", null);
+        assertEquals("16.14", multiAz.getEngineVersion());
+        assertEquals("admin", multiAz.getMasterUsername());
+        assertEquals("dbname", multiAz.getDatabaseName());
+        assertTrue(multiAz.isStorageEncrypted());
+        assertEquals(key, multiAz.getKmsKeyId());
+        DbCluster stored = rdsService.getDbCluster("multi-az", "us-east-1");
+        assertTrue(stored.isStorageEncrypted());
+        assertEquals(key, stored.getKmsKeyId());
+        assertEquals(100, stored.getAllocatedStorage());
+        assertEquals(1000, stored.getIops());
+        assertNull(stored.getDbClusterInstanceClass());
+        assertEquals("io1", stored.getStorageType(), "the default of a Multi-AZ DB cluster");
+        verify(containerManager).restorePostgresSnapshot(any(), eq("admin"), eq("PG_DUMP"));
+
+        DbCluster aurora = rdsService.restoreDbClusterFromSnapshot("aurora", arn, "aurora-postgresql",
+                null, null, null, null, null, null, null, null, false, null, "us-east-1", null);
+        assertEquals("aurora-postgresql", aurora.getEngineIdentifier());
+        assertEquals("16.3", aurora.getEngineVersion());
+        assertNull(rdsService.getDbCluster("aurora", "us-east-1").getAllocatedStorage());
+
+        AwsException byName = assertThrows(AwsException.class,
+                () -> rdsService.restoreDbClusterFromSnapshot("by-name", "pgsnap", "postgres",
+                        null, null, null, null, null, null, null, null, false, null, "us-east-1", null));
+        assertEquals("DBClusterSnapshotNotFoundFault", byName.getErrorCode());
+        AwsException incompatible = assertThrows(AwsException.class,
+                () -> rdsService.restoreDbClusterFromSnapshot("other-product", arn, "aurora-mysql",
+                        null, null, null, null, null, null, null, null, false, null, "us-east-1", null));
+        assertEquals("InvalidParameterCombination", incompatible.getErrorCode());
+        assertTrue(incompatible.getMessage().contains("isn't compatible with engine postgres"),
+                incompatible.getMessage());
+        for (String absent : List.of(arn.replace(":pgsnap", ":absent"), arn.replace("arn:aws:", "arn:aws-cn:"),
+                arn.replace("us-east-1", "us-west-2"), arn.replaceFirst(":[0-9]{12}:", ":999999999999:"))) {
+            assertEquals("DBSnapshotNotFound", assertThrows(AwsException.class,
+                    () -> rdsService.restoreDbClusterFromSnapshot("absent", absent, "postgres",
+                            null, null, null, null, null, null, null, null, false, null, "us-east-1", null))
+                    .getErrorCode());
+        }
+    }
+
+    /**
+     * A cluster restored as the other engine of its snapshot's product runs a version of the snapshot's major version,
+     * as the Aurora user guide migrates an RDS for PostgreSQL snapshot ("must use the same or a lower minor version as
+     * the Aurora PostgreSQL"): the engine's default where it is of that major, else its catalogued version of it. A
+     * named version of another major, and a snapshot of a major the engine has none of, are refused.
+     */
+    @Test
+    void aClusterRestoredAsAnotherEngineRunsTheSnapshotsMajorVersion() {
+        rdsService.createDbInstance("pg17", "postgres", "17.4",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("PG_DUMP");
+        String arn = rdsService.createDbSnapshot("pg17snap", "pg17").getDbSnapshotArn();
+
+        assertEquals("17.4", rdsService.restoreDbClusterFromSnapshot("aurora17", arn, "aurora-postgresql",
+                null, null, null, null, null, null, null, null, false, null, "us-east-1", null).getEngineVersion());
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbClusterFromSnapshot("aurora16", arn, "aurora-postgresql",
+                        "16.3", null, null, null, null, null, null, null, false, null, "us-east-1", null))
+                .getErrorCode());
+
+        rdsService.createDbInstance("my84", "mysql", "8.4",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        when(containerManager.createMysqlSnapshot(any(), any(), any(), any())).thenReturn("MYSQL_DUMP");
+        String mysql84 = rdsService.createDbSnapshot("my84snap", "my84").getDbSnapshotArn();
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbClusterFromSnapshot("aurora-84", mysql84, "aurora-mysql",
+                        null, null, null, null, null, null, null, null, false, null, "us-east-1", null))
+                .getErrorCode());
+        assertThrows(AwsException.class, () -> rdsService.getDbCluster("aurora-84", "us-east-1"));
+    }
+
+    // Catches: a pair AWS migrates that is refused because the catalogue lists fewer major versions than AWS offers.
+    @ParameterizedTest
+    @CsvSource({
+            "postgres, 14.17, aurora-postgresql, 14.17, 14.17",
+            "postgres, 14.17, aurora-postgresql, , 14.17",
+            "postgres, 14.17, aurora-postgresql, 15.12, ",
+            "postgres, 12.22, aurora-postgresql, , 12.22",
+            "postgres, 12.22, aurora-postgresql, 16.3, ",
+            "postgres, 9.6.24, aurora-postgresql, 9.5.2, ",
+            "mysql, 8.4.4, aurora-mysql, 8.4.mysql_aurora.8.4.7, 8.4.mysql_aurora.8.4.7",
+            "mysql, 8.0.36, aurora-mysql, 8.4.mysql_aurora.8.4.7, 8.4.mysql_aurora.8.4.7",
+            "mysql, 8.4.4, aurora-mysql, 8.0.mysql_aurora.3.08.0, ",
+            "mysql, 8.4.4, aurora-mysql, , "})
+    void aSnapshotGoesToTheVersionsAwsMigratesItTo(String engine, String version, String restoredAs, String named,
+                                                   String runs) {
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("DUMP");
+        when(containerManager.createMysqlSnapshot(any(), any(), any(), any())).thenReturn("DUMP");
+        rdsService.createDbInstance("one", engine, version, "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        rdsService.createDbCluster("three", engine, version, "admin", "password", "dbname", false, null);
+        rdsService.createDbClusterSnapshot("of-three", "three", Map.of());
+
+        for (String snapshot : List.of(rdsService.createDbSnapshot("of-one", "one").getDbSnapshotArn(), "of-three")) {
+            Supplier<DbCluster> restore = () -> rdsService.restoreDbClusterFromSnapshot("restored", snapshot,
+                    restoredAs, named, null, null, null, null, null, null, null, false, null, "us-east-1", null);
+            if (runs == null) {
+                assertEquals("InvalidParameterCombination",
+                        assertThrows(AwsException.class, restore::get, snapshot).getErrorCode());
+                assertThrows(AwsException.class, () -> rdsService.getDbCluster("restored", "us-east-1"));
+            } else {
+                assertEquals(runs, restore.get().getEngineVersion(), snapshot);
+                rdsService.deleteDbCluster("restored");
+            }
+        }
+    }
+
+    // Catches: a major version of Aurora's that the catalogue lists for the community engine alone, taken for unknown.
+    @ParameterizedTest
+    @CsvSource({", 14.17", "14.17, 14.17", "16.3, "})
+    void anAuroraSnapshotKeepsItsMajorVersionAsTheCommunityEngine(String named, String runs) {
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("DUMP");
+        rdsService.createDbCluster("aurora", "aurora-postgresql", "14.9", "admin", "password", "dbname", false, null);
+        rdsService.createDbClusterSnapshot("of-aurora", "aurora", Map.of());
+        Supplier<DbCluster> restore = () -> rdsService.restoreDbClusterFromSnapshot("restored", "of-aurora",
+                "postgres", named, null, null, null, null, null, null, null, false, null, "us-east-1", null);
+
+        if (runs == null) {
+            assertEquals("InvalidParameterCombination",
+                    assertThrows(AwsException.class, restore::get).getErrorCode());
+        } else {
+            assertEquals(runs, restore.get().getEngineVersion());
+        }
+    }
+
+    /** A MySQL DB snapshot restores into an Aurora MySQL cluster at its default version, its data loaded as MySQL's. */
+    @Test
+    void aMysqlDbSnapshotRestoresAsAnAuroraMysqlCluster() {
+        rdsService.createDbInstance("mydb", "mysql", "8.0",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        when(containerManager.createMysqlSnapshot(any(), any(), any(), any())).thenReturn("MYSQL_DUMP");
+        String arn = rdsService.createDbSnapshot("mysnap", "mydb").getDbSnapshotArn();
+
+        DbCluster aurora = rdsService.restoreDbClusterFromSnapshot("aurora-mysql", arn, "aurora-mysql",
+                null, null, null, null, null, null, null, null, false, null, "us-east-1", null);
+
+        assertEquals("8.0.mysql_aurora.3.05.2", aurora.getEngineVersion());
+        verify(containerManager).restoreMysqlSnapshot(eq(DatabaseEngine.MYSQL), any(), eq("admin"), eq("password"),
+                eq("MYSQL_DUMP"));
+        verify(containerManager, never()).restorePostgresSnapshot(any(), any(), any());
     }
 
     @Test
@@ -16718,6 +16887,30 @@ class RdsServiceTest {
         }
     }
 
+    /** A cluster is restored from a DB snapshot named by its ARN, and a name is a cluster snapshot's. */
+    @Test
+    void aRestoredClustersSourceIsTheSnapshotItIsMadeOf() {
+        createPostgresSource("small");
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("DUMP");
+        String taken = rdsService.createDbSnapshot("nightly", "small").getDbSnapshotArn();
+        assertEquals(List.of(taken), sourceSnapshots(taken));
+        assertEquals(List.of(), sourceSnapshots("nightly"));
+        for (String elsewhere : List.of(taken.replace("123456789012", "210987654321"),
+                taken.replace("us-east-1", "us-west-2"), taken.replace("arn:aws:", "arn:aws-cn:"), taken + "-gone")) {
+            assertEquals(List.of(), sourceSnapshots(elsewhere), elsewhere);
+        }
+        createClusterWithLogin("pool", "postgres", "password", null);
+        String ofCluster = rdsService.createDbClusterSnapshot("nightly", "pool", Map.of())
+                .getDbClusterSnapshotArn();
+        assertEquals(List.of(ofCluster), sourceSnapshots("nightly"));
+        assertEquals(List.of(ofCluster), sourceSnapshots(ofCluster));
+    }
+
+    private List<String> sourceSnapshots(String given) {
+        return rdsService.sourceArns("rds:RestoreDBClusterFromSnapshot", "SnapshotIdentifier", given, null,
+                List.of(given));
+    }
+
     @Test
     void createReadReplicaHonoursOverridesAndResolvesAnArnSource() {
         securityGroupsIn("vpc-default", "sg-replica");
@@ -18573,11 +18766,15 @@ class RdsServiceTest {
         DbCluster restored = rdsService.restoreDbClusterFromSnapshot("cluster-restored", "csnap",
                 "aurora-postgresql", null, null, null, null, null, null, null, null, false, null, "us-east-1", null);
         assertEquals("iam-db-auth", restored.getMasterUserAuthenticationType());
+        assertEquals("iam-db-auth", rdsService.restoreDbClusterFromSnapshot("instance-restored",
+                rdsService.describeDbSnapshots("snap", null).iterator().next().getDbSnapshotArn(), "aurora-postgresql",
+                null, null, null, null, null, null, null, null, false, null, "us-east-1", null)
+                .getMasterUserAuthenticationType());
 
         List<String> started = startedWithAnIamMaster();
         assertEquals(List.of("source", "restored", "earlier", "replica"), started.subList(0, 4));
         assertTrue(started.get(4).startsWith("restored-green-"), started.toString());
-        assertEquals(List.of("cluster", "cluster-restored"), started.subList(5, started.size()));
+        assertEquals(List.of("cluster", "cluster-restored", "instance-restored"), started.subList(5, started.size()));
         verify(containerManager, never()).tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(),
                 any());
     }

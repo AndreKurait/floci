@@ -1650,16 +1650,21 @@ def test_the_vendored_table_reads_the_db_instance_an_rds_request_asks_for():
     assert members["rds:CreateDBInstance"]["rds:Piops"] == ["Iops"]
     assert members["rds:ModifyDBCluster"]["rds:DatabaseClass"] == ["DBClusterInstanceClass"]
     assert members["rds:CreateBlueGreenDeployment"]["rds:StorageSize"] == ["TargetAllocatedStorage"]
-    # What a request leaves out has the value AWS's pages give a CreateDBInstance, and no other request.
+    # What a request leaves out has the value AWS's pages give a CreateDBInstance, and, where AWS's emulator gives the
+    # resource a literal, a restore or a read replica; no modify.
     assert defaults["rds:CreateDBInstance"] == {"rds:MultiAz": "false", "rds:Piops": "0",
                                                 "rds:StorageEncrypted": "false", "rds:Vpc": "true"}
-    assert defaults["rds:ModifyDBInstance"] == defaults["rds:RestoreDBInstanceFromDBSnapshot"] == {"rds:Vpc": "true"}
+    assert defaults["rds:ModifyDBInstance"] == {"rds:Vpc": "true"}
+    assert defaults["rds:RestoreDBInstanceFromDBSnapshot"] == defaults["rds:CreateDBInstanceReadReplica"] == {
+        "rds:MultiAz": "false", "rds:Vpc": "true"}
     # The engine a modify gives is one to convert to, not the instance's.
     assert "rds:DatabaseEngine" not in members["rds:ModifyDBInstance"]
     # The guide's policies need four keys on every resource of a create; the others are the DB instance's alone.
     assert document["keyResourceTypes"]["rds:CreateDBInstance"] == {
         key: ["db"] for key in ("rds:DatabaseName", "rds:StorageEncrypted", "rds:StorageSize", "rds:Vpc")}
     assert document["keyResourceTypes"]["rds:AddTagsToResource"] == {"rds:Vpc": ["db"]}
+
+
 def test_the_vendored_table_reads_every_agentcore_memory_key_a_request_carries():
     members = json.loads(OUTPUT.read_text())["members"]
     read = {action.split(":", 1)[1]: {key.split(":", 1)[1]: paths for key, paths in keys.items()}
@@ -4308,7 +4313,8 @@ def test_a_source_is_the_resource_its_member_fills_or_gives_the_arn_of(monkeypat
         "db": arn + "db:${DbInstanceName}", "snapshot": arn + "snapshot:${SnapshotName}",
         "auto-backup": arn + "auto-backup:${BackupId}"}}, "operations": {
         "svc:Restore": {"resources": [{"type": "snapshot", "fill": {"SnapshotName": "SnapshotIdentifier"},
-                                       "apis": ["query/2014-10-31"]}]},
+                                       "apis": ["query/2014-10-31"]},
+                                      {"types": ["db"], "arn": "SnapshotIdentifier", "apis": ["query/2014-10-31"]}]},
         "svc:RestoreToTime": {"resources": [{"type": "db", "fill": {"DbInstanceName": "SourceIdentifier"}},
                                             {"types": ["auto-backup", "db"], "arn": "BackupsArn"},
                                             {"type": "db", "fill": {}, "find": ["ResourceId"],
@@ -4319,35 +4325,61 @@ def test_a_source_is_the_resource_its_member_fills_or_gives_the_arn_of(monkeypat
     def source(operation, *members, **unset):
         return {"operation": operation, "sentence": "Default: The same as source", "recorded": "Class", **unset,
                 "from": [{"member": member, "by": "identifier", "thing": "source"} for member in members]}
+    alone = {"operation": "Restore", "code": "size: source.size", "given": None, "recorded": "Size",
+             "from": [{"member": "SnapshotIdentifier", "by": "identifier", "thing": "snapshot"}]}
     monkeypatch.setattr(r, "SERVICES", {"svc": {**r.NO_SERVICE, "sources": {"svc:Class": [
         source("Restore", "SnapshotIdentifier", unset="0"),
         source("RestoreToTime", "BackupsArn", "SourceIdentifier", "ResourceId", "TenantId"),
-        source("Replicate", "SourceIdentifier")]}}})
+        source("Replicate", "SourceIdentifier")], "svc:Size": [alone]}}})
     actions = {action: ["svc:Class"] for action in ("svc:Restore", "svc:RestoreToTime", "svc:Replicate")}
+    actions["svc:Restore"] = ["svc:Class", "svc:Size"]
     members = {action: {"svc:Class": ["Class"]} for action in actions}
     instance = {"type": "db", "fill": {"DbInstanceName": "SourceIdentifier"}}
     # Replicate's own resources fill nothing from SourceIdentifier, so it takes the type every resource of the
     # namespace filling one from it gives; a resource ID its service finds the resource by gives it as the action's
-    # own resource finds it, and a member no resource names gives none.
+    # own resource finds it, and a member no resource names gives none. A member filling a resource's variable and
+    # giving another's ARN gives both. A source standing in for no member gives a key the action carries no member of.
+    snapshot = [{"type": "snapshot", "fill": {"SnapshotName": "SnapshotIdentifier"}},
+                {"types": ["db"], "arn": "SnapshotIdentifier"}]
     assert r.source_members(actions, members) == {
         "svc:Replicate": {"svc:Class": {"member": "Class", "sources": [instance]}},
-        "svc:Restore": {"svc:Class": {"member": "Class", "unset": "0", "sources": [
-            {"type": "snapshot", "fill": {"SnapshotName": "SnapshotIdentifier"}}]}},
+        "svc:Restore": {"svc:Class": {"member": "Class", "unset": "0", "sources": snapshot},
+                        "svc:Size": {"member": "Size", "sources": snapshot}},
         "svc:RestoreToTime": {"svc:Class": {"member": "Class", "sources": [
             {"types": ["auto-backup", "db"], "arn": "BackupsArn"}, instance,
             {"type": "db", "fill": {}, "find": ["ResourceId"], "when": {"SourceIdentifier": [None]}}]}}}
     with pytest.raises(ValueError, match="the action takes no member of the key"):
         r.source_members({**actions, "svc:Restore": []}, members)
+    with pytest.raises(ValueError, match="the action takes a member of the key"):
+        r.source_members(actions, {**members, "svc:Restore": {"svc:Class": ["Class"], "svc:Size": ["Size"]}})
 
 
 def test_a_restore_or_a_replica_takes_the_rds_keys_of_what_it_names():
-    cluster = {"type": "cluster", "fill": {"DbClusterInstanceName": "SourceDBClusterIdentifier"}}
     db = {"type": "db", "fill": {"DbInstanceName": "SourceDBInstanceIdentifier"}}
     snapshots = [{"type": "cluster-snapshot", "fill": {"ClusterSnapshotName": "DBClusterSnapshotIdentifier"}},
                  {"type": "snapshot", "fill": {"SnapshotName": "DBSnapshotIdentifier"}}]
     sources = json.loads(OUTPUT.read_text())["sourceMembers"]
+    cluster = {"type": "cluster", "fill": {"DbClusterInstanceName": "SourceDBClusterIdentifier"}}
     assert sources["rds:CreateDBInstanceReadReplica"] == {
-        "rds:DatabaseClass": {"member": "DBInstanceClass", "sources": [cluster, db]}}
+        "rds:DatabaseClass": {"member": "DBInstanceClass", "sources": [cluster, db]},
+        "rds:Piops": {"member": "Iops", "unset": "0", "sources": [cluster, db]},
+        "rds:StorageSize": {"member": "AllocatedStorage", "sources": [cluster, db]}}
+    # A cluster restore takes the storage of what it restores, its request carrying no member of it, from a DB cluster
+    # snapshot named by its name or ARN or a DB snapshot named by its ARN.
+    snapshot = [{"type": "cluster-snapshot", "fill": {"ClusterSnapshotName": "SnapshotIdentifier"}},
+                {"types": ["snapshot"], "arn": "SnapshotIdentifier"}]
+    assert sources["rds:RestoreDBClusterFromSnapshot"] == {
+        "rds:DatabaseClass": {"member": "DBClusterInstanceClass", "sources": snapshot},
+        "rds:Piops": {"member": "Iops", "unset": "0", "sources": snapshot},
+        "rds:StorageSize": {"member": "AllocatedStorage", "sources": snapshot}}
+    # RestoreDBClusterToPointInTime is authorized on neither member naming its source, a cluster found by its resource
+    # ID where the request leaves its identifier out.
+    in_time = [cluster, {"type": "cluster", "fill": {}, "find": ["SourceDbClusterResourceId"],
+                         "when": {"SourceDBClusterIdentifier": [None]}}]
+    assert sources["rds:RestoreDBClusterToPointInTime"] == {
+        "rds:DatabaseClass": {"member": "DBClusterInstanceClass", "sources": in_time},
+        "rds:Piops": {"member": "Iops", "unset": "0", "sources": in_time},
+        "rds:StorageSize": {"member": "AllocatedStorage", "sources": in_time}}
     assert sources["rds:RestoreDBInstanceFromDBSnapshot"]["rds:Piops"] == {"member": "Iops", "unset": "0",
                                                                            "sources": snapshots}
     found = {"type": "db", "fill": {}, "find": ["SourceDbiResourceId"],
@@ -4356,6 +4388,21 @@ def test_a_restore_or_a_replica_takes_the_rds_keys_of_what_it_names():
                "arn": "SourceDBInstanceAutomatedBackupsArn"}
     assert sources["rds:RestoreDBInstanceToPointInTime"]["rds:DatabaseClass"] == {
         "member": "DBInstanceClass", "sources": [backups, db, found]}
+
+
+def test_a_resource_id_no_row_names_finds_the_type_of_the_identifier_beside_it():
+    given = {"member": "SourceId", "by": "resource ID", "thing": "source DB cluster"}
+    name = {"member": "SourceName", "by": "identifier", "thing": "source DB cluster"}
+    cluster = {"type": "cluster", "fill": {"ClusterName": "SourceName"}}
+    named = {"SourceName": cluster, "Other": {"type": "cluster", "fill": {"ClusterName": "Other"}}}.get
+    assert r._found_beside(given, [name, given], named) == [
+        {"type": "cluster", "fill": {}, "find": ["SourceId"], "when": {"SourceName": [None]}}]
+    assert r._found_beside({**given, "by": "identifier"}, [name, given], named) == []
+    assert r._found_beside(given, [{**name, "thing": "source DB instance"}, given], named) == []
+    assert r._found_beside(given, [name, {**name, "member": "Other"}], named) == []
+    assert r._found_beside(given, [{**name, "member": "Unread"}], named) == []
+    beside = {"SourceName": {"type": "cluster", "fill": {"ClusterName": "SourceName", "Group": "GroupName"}}}.get
+    assert r._found_beside(given, [name, given], beside) == []
 
 
 @pytest.mark.parametrize("resource", [{}, {"type": "db"}, {"type": "db", "fill": {}},
