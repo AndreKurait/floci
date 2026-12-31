@@ -49,8 +49,12 @@ final class StsSessionPolicies {
      * allows the session nothing.
      */
     static Resolved resolve(MultivaluedMap<String, String> params, String ownerArn, IamService iamService) {
-        String inline = params.getFirst("Policy");
-        List<String> arns = StsQueryHandler.managedSessionPolicyArns(params);
+        return resolve(params.getFirst("Policy"), StsQueryHandler.managedSessionPolicyArns(params), ownerArn,
+                iamService);
+    }
+
+    /** The same for the inline policy {@code inline}, null for none, and the managed policies {@code arns} name. */
+    static Resolved resolve(String inline, List<String> arns, String ownerArn, IamService iamService) {
         int length = (inline == null ? 0 : inline.length()) + arns.stream().mapToInt(String::length).sum();
         if (arns.size() > 10 || length > 2048) {
             throw new AwsException("ValidationError", "Session policies exceed the request size limit.", 400);

@@ -28,6 +28,8 @@ final class RdsCfnParameters {
     /** Upstream Floci's record of the same update, on a stack that it stored before the rollback was done. */
     static final String UPSTREAM_UNDO_ATTR = "__FlociDbParameterGroupSnapshot";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** The most parameters one ResetDBParameterGroup takes. */
+    private static final int RESET_LIMIT = 20;
 
     /** The operations of one of the two kinds of group, on a group of one name and region. */
     interface Group {
@@ -41,6 +43,11 @@ final class RdsCfnParameters {
     }
 
     private RdsCfnParameters() {
+    }
+
+    /** The name of a group whose template gives none: RDS takes no two hyphens in a row, which a stack's name may have. */
+    static String generatedName(StackResource r, int nameMax, ProvisionContext ctx) {
+        return ctx.generatePhysicalName(r.getLogicalId(), nameMax, true, name -> name.replaceAll("-{2,}", "-"));
     }
 
     static Group group(RdsService rds, String resourceType, String name, String region) {
@@ -62,7 +69,10 @@ final class RdsCfnParameters {
 
             @Override
             public void reset(List<String> names) {
-                rds.resetDbParameterGroup(name, false, names, region);
+                for (int from = 0; from < names.size(); from += RESET_LIMIT) {
+                    rds.resetDbParameterGroup(name, false,
+                            names.subList(from, Math.min(from + RESET_LIMIT, names.size())), region);
+                }
             }
         } : new Group() {
             @Override

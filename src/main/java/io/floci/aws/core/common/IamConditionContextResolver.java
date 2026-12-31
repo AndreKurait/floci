@@ -120,6 +120,8 @@ public class IamConditionContextResolver {
      * carries it with trusted identity propagation alone.
      */
     public static final String ORIGIN_ISSUER_KEY = "aws:OriginIdentity/Issuer";
+    /** Every key of the origin identity a session carries with trusted identity propagation. */
+    public static final String ORIGIN_IDENTITY_KEYS = "aws:OriginIdentity/*";
     private static final Logger LOG = Logger.getLogger(IamConditionContextResolver.class);
     /** Reads the JSON document a request member holds as a string (an EventBridge rule's event pattern). */
     private static final ObjectMapper DOCUMENT_MAPPER = JacksonConfig.jsonMapper();

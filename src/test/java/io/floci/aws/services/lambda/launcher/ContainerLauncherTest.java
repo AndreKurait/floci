@@ -22,6 +22,7 @@ import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.command.VersionCmd;
 import com.github.dockerjava.api.command.WaitContainerCmd;
 import com.github.dockerjava.api.exception.ConflictException;
+import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.AccessMode;
 import com.github.dockerjava.api.model.AuthConfig;
@@ -96,6 +97,7 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
+import io.floci.aws.services.lambda.runtime.TelemetrySource;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.DeploymentPackage;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
@@ -190,6 +192,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.longThat;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.*;
 import static org.mockito.Mockito.timeout;
@@ -241,7 +244,7 @@ class ContainerLauncherTest {
     private FakeVolumes volumes;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.LambdaServiceConfig lambda = mock(EmulatorConfig.LambdaServiceConfig.class);
         EmulatorConfig.IamServiceConfig iam = mock(EmulatorConfig.IamServiceConfig.class);
@@ -287,6 +290,7 @@ class ContainerLauncherTest {
         lenient().when(efs.mountUser()).thenReturn(Optional.empty());
         lenient().when(efs.mountGroupAdd()).thenReturn(OptionalInt.empty());
 
+        lenient().when(runtimeApiServer.awaitStopped(anyLong())).thenReturn(true);
         lenient().when(embeddedDnsServer.getServerIp()).thenReturn(Optional.empty());
         // Default: pass images through unchanged, matching the real EcrRegistryManager's
         // behavior for non-ECR-shaped images. Individual ECR-rewrite tests override this.
@@ -327,7 +331,7 @@ class ContainerLauncherTest {
             callback.onStart(exitTransport);
             return callback;
         });
-        lenient().when(logStreamer.attachBeforeStartForAccount(any(), any(), any(), any(), any(), any(), any()))
+        lenient().when(logStreamer.attachBeforeStartForAccount(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(mock(Closeable.class));
 
         // Stub the Docker copy chain so code and bootstrap archive copies
@@ -454,6 +458,12 @@ class ContainerLauncherTest {
                 .orElseGet(() -> specs.get(specs.size() - 1));
     }
 
+    /** The extra hosts a container ends up with: the given ones, then the names of a Telemetry API listener. */
+    private static List<String> withSandboxNames(String... entries) {
+        return Stream.concat(Stream.of(entries),
+                Stream.of("sandbox.localdomain:0.0.0.0", "sandbox:0.0.0.0")).toList();
+    }
+
     private String captureRealContainerPlatform() {
         ArgumentCaptor<String> platformCaptor = ArgumentCaptor.forClass(String.class);
         verify(lifecycleManager, atLeastOnce()).create(any(ContainerSpec.class), platformCaptor.capture());
@@ -469,7 +479,7 @@ class ContainerLauncherTest {
 
         InOrder order = inOrder(exitEvents, logStreamer, lifecycleManager);
         order.verify(exitEvents).register(eq("container-123"), any());
-        order.verify(logStreamer).attachBeforeStartForAccount(any(), any(), any(), any(), any(), any(), any());
+        order.verify(logStreamer).attachBeforeStartForAccount(any(), any(), any(), any(), any(), any(), any(), any());
         order.verify(lifecycleManager).startCreated(eq("container-123"), any());
         verify(streamingDockerClient, never()).waitContainerCmd(anyString());
         launcher.stop(handle);
@@ -763,7 +773,7 @@ class ContainerLauncherTest {
 
     @Test
     void failedOutputReadinessCancelsThePrearmedWatcherWithoutStarting() throws Exception {
-        when(logStreamer.attachBeforeStartForAccount(any(), any(), any(), any(), any(), any(), any()))
+        when(logStreamer.attachBeforeStartForAccount(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("Output attachment is not healthy"));
         LambdaFunction function = new LambdaFunction();
         function.setFunctionName("failed-attachment");
@@ -782,7 +792,7 @@ class ContainerLauncherTest {
     @Test
     void failedStartRetiresTheCapturedOutputAndWaitHandles() throws Exception {
         Closeable output = mock(Closeable.class);
-        when(logStreamer.attachBeforeStartForAccount(any(), any(), any(), any(), any(), any(), any()))
+        when(logStreamer.attachBeforeStartForAccount(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(output);
         when(lifecycleManager.startCreated(eq("container-123"), any()))
                 .thenThrow(new IllegalStateException("Start refused"));
@@ -793,9 +803,12 @@ class ContainerLauncherTest {
 
         assertThrows(IllegalStateException.class, () -> launcher.launch(function));
 
-        verify(lifecycleManager).stopAndRemoveStrict("container-123", output);
+        InOrder order = inOrder(runtimeApiServer, lifecycleManager);
+        order.verify(runtimeApiServer).quiesce();
+        order.verify(runtimeApiServer).awaitShutdownNotified(anyLong());
+        order.verify(runtimeApiServer).closeTelemetry();
+        order.verify(lifecycleManager).stopAndRemoveStrict("container-123", output);
         verify(exitTransport).close();
-        verify(runtimeApiServer).quiesce();
     }
 
     /** Returns the read-only {@code /var/task} volume mount on the spec, or null if absent. */
@@ -1781,7 +1794,7 @@ class ContainerLauncherTest {
         assertEquals("podman_compose_default", spec.networkMode());
         assertTrue(spec.env().contains("AWS_LAMBDA_RUNTIME_API=10.89.0.5:9000"));
         assertTrue(spec.env().contains("AWS_ENDPOINT_URL=http://10.89.0.5:4566"));
-        assertEquals(List.of("db.internal:10.0.0.5"), spec.extraHosts());
+        assertEquals(withSandboxNames("db.internal:10.0.0.5"), spec.extraHosts());
     }
 
     @Test
@@ -1814,7 +1827,7 @@ class ContainerLauncherTest {
         ContainerSpec spec = captureRealContainerSpec();
         assertTrue(spec.env().contains("AWS_LAMBDA_RUNTIME_API=host.docker.internal:9000"));
         assertTrue(spec.env().contains("AWS_ENDPOINT_URL=http://host.docker.internal:4566"));
-        assertEquals(List.of("host.docker.internal:host-gateway"), spec.extraHosts());
+        assertEquals(withSandboxNames("host.docker.internal:host-gateway"), spec.extraHosts());
     }
 
     @Test
@@ -1825,7 +1838,7 @@ class ContainerLauncherTest {
 
         launcher.launch(imageFunction());
 
-        assertEquals(List.of("host.docker.internal:192.0.2.10"), captureRealContainerSpec().extraHosts());
+        assertEquals(withSandboxNames("host.docker.internal:192.0.2.10"), captureRealContainerSpec().extraHosts());
     }
 
     @Test
@@ -1836,7 +1849,7 @@ class ContainerLauncherTest {
 
         launcher.launch(imageFunction());
 
-        assertEquals(List.of("host.docker.internal:192.0.2.11", "db.internal:192.0.2.12"),
+        assertEquals(withSandboxNames("host.docker.internal:192.0.2.11", "db.internal:192.0.2.12"),
                 captureRealContainerSpec().extraHosts());
     }
 
@@ -1848,7 +1861,7 @@ class ContainerLauncherTest {
 
         launcher.launch(imageFunction());
 
-        assertEquals(List.of("host.docker.internal:host-gateway"), captureRealContainerSpec().extraHosts());
+        assertEquals(withSandboxNames("host.docker.internal:host-gateway"), captureRealContainerSpec().extraHosts());
         verify(dockerClient, times(1)).versionCmd();
     }
 
@@ -2510,8 +2523,8 @@ class ContainerLauncherTest {
     @Test
     void provisionedLaunchUsesTheImmutableVersionAndPlatformInitializationType() throws Exception {
         stubExtensionDiscovery("example-extension");
-        when(logStreamer.execLogCallbackForAccount(anyString(), anyString(), anyString(), anyString(), anyString()))
-                .thenReturn(new ResultCallback.Adapter<>());
+        when(logStreamer.execLineCallbackForAccount(anyString(), anyString(), anyString(), anyString(), anyString(),
+                any(), any())).thenReturn(new ResultCallback.Adapter<>());
         LambdaFunction fn = imageFunction();
         fn.setVersion("7");
         fn.setEnvironment(Map.of("AWS_LAMBDA_INITIALIZATION_TYPE", "on-demand",
@@ -2717,7 +2730,7 @@ class ContainerLauncherTest {
                 eq("000000000000"), eq("/shared/app-logs"), eq(stream), eq("us-east-1"));
         verify(logStreamer).attachBeforeStartForAccount(
                 eq("000000000000"), eq("container-123"), eq("/shared/app-logs"), eq(stream),
-                eq("us-east-1"), eq("lambda:custom-logs-fn"), any());
+                eq("us-east-1"), eq("lambda:custom-logs-fn"), any(), any());
     }
 
     @ParameterizedTest
@@ -2787,7 +2800,7 @@ class ContainerLauncherTest {
         assertTrue(env.contains("AWS_REGION=eu-west-2"));
         verify(logStreamer).attachBeforeStartForAccount(
                 eq("000000000000"), eq("container-123"), any(), any(),
-                eq("eu-west-2"), eq("lambda:region-arn-fn"), any());
+                eq("eu-west-2"), eq("lambda:region-arn-fn"), any(), any());
     }
 
     /**
@@ -3157,8 +3170,8 @@ class ContainerLauncherTest {
             // the stop then goes on to remove the container. The retry must not wait for it again.
             List<ResultCallback<Frame>> extensionOutputs = new ArrayList<>();
             stubExtensionDiscovery("shutdown");
-            when(logStreamer.execLogCallbackForAccount(anyString(), anyString(), anyString(), anyString(),
-                    anyString())).thenAnswer(invocation -> new ResultCallback.Adapter<Frame>() { });
+            when(logStreamer.execLineCallbackForAccount(anyString(), anyString(), anyString(), anyString(),
+                anyString(), any(), any())).thenAnswer(invocation -> new ResultCallback.Adapter<Frame>() { });
             when(streamingDockerClient.execStartCmd(argThat(id -> id != null && id.startsWith("exec-launch-"))))
                     .thenAnswer(invocation -> {
                         ExecStartCmd start = mock(ExecStartCmd.class);
@@ -3193,9 +3206,11 @@ class ContainerLauncherTest {
         InOrder order = inOrder(lifecycleManager, runtimeApiServer, runtimeApiServerFactory,
                 executionRoleCredentials);
         order.verify(runtimeApiServer).quiesce();
+        order.verify(runtimeApiServer).closeTelemetry();
         order.verify(lifecycleManager).stopAndRemoveStrict("container-123", handle.getLogStream(), timeout);
         order.verify(executionRoleCredentials).unregister("222233334444", "ASIARETRYSESSION");
         order.verify(runtimeApiServer).quiesce();
+        order.verify(runtimeApiServer).closeTelemetry();
         order.verify(lifecycleManager).stopAndRemoveStrict("container-123", handle.getLogStream(), timeout);
         order.verify(executionRoleCredentials).unregister("222233334444", "ASIARETRYSESSION");
 
@@ -3435,17 +3450,11 @@ class ContainerLauncherTest {
 
         launcher.launch(fn);
 
-        List<String> extraHosts = captureRealContainerSpec().extraHosts();
-        assertTrue(extraHosts.contains("localhost:host-gateway"),
-                "configured hostname:host-gateway entry should be applied");
-        assertTrue(extraHosts.contains("db.internal:10.0.0.5"),
-                "configured hostname:ip entry should be applied");
-        assertTrue(extraHosts.contains("v6.internal:2001:db8::1"),
-                "IPv6 addresses (containing colons) must survive the hostname/ip split");
-        assertTrue(extraHosts.contains("v6end.internal:fd00::"),
-                "IPv6 addresses ending in :: must not be classified as missing an ip");
-        assertEquals(4, extraHosts.size(),
-                "entries without a hostname and an ip must be skipped, not passed to Docker");
+        assertEquals(withSandboxNames("localhost:host-gateway", "db.internal:10.0.0.5",
+                        "v6.internal:2001:db8::1", "v6end.internal:fd00::"),
+                captureRealContainerSpec().extraHosts(),
+                "IPv6 addresses must survive the hostname/ip split, and entries without a hostname and an ip must be "
+                        + "skipped, not passed to Docker");
     }
 
     @Test
@@ -3460,8 +3469,8 @@ class ContainerLauncherTest {
 
         launcher.launch(fn);
 
-        assertTrue(captureRealContainerSpec().extraHosts().isEmpty(),
-                "no extra hosts when the config is unset (non-Linux host in this test)");
+        assertEquals(withSandboxNames(), captureRealContainerSpec().extraHosts(),
+                "no other extra hosts when the config is unset (non-Linux host in this test)");
     }
 
     @Test
@@ -4162,7 +4171,8 @@ class ContainerLauncherTest {
     void launchTracksSubscribedExecCompletionAndStopRetainsRuntimeGrace() throws Exception {
         List<ExecCreateCmd> launches = stubExtensionDiscovery("shutdown", "invoke-only");
         List<ResultCallback<Frame>> callbacks = new ArrayList<>();
-        when(logStreamer.execLogCallbackForAccount(anyString(), anyString(), anyString(), anyString(), anyString()))
+        when(logStreamer.execLineCallbackForAccount(anyString(), anyString(), anyString(), anyString(),
+                anyString(), any(), any()))
                 .thenAnswer(invocation -> new ResultCallback.Adapter<Frame>() { });
         when(streamingDockerClient.execStartCmd(argThat(id -> id != null && id.startsWith("exec-launch-"))))
                 .thenAnswer(invocation -> {
@@ -4368,7 +4378,8 @@ class ContainerLauncherTest {
     void stopAsksTheDaemonAboutAnExtensionWhoseOutputStreamFailed(String daemonState) throws Exception {
         stubExtensionDiscovery("shutdown");
         List<ResultCallback<Frame>> callbacks = new ArrayList<>();
-        when(logStreamer.execLogCallbackForAccount(anyString(), anyString(), anyString(), anyString(), anyString()))
+        when(logStreamer.execLineCallbackForAccount(anyString(), anyString(), anyString(), anyString(),
+                anyString(), any(), any()))
                 .thenAnswer(invocation -> new ResultCallback.Adapter<Frame>() { });
         when(streamingDockerClient.execStartCmd(argThat(id -> id != null && id.startsWith("exec-launch-"))))
                 .thenAnswer(invocation -> {
@@ -4614,6 +4625,118 @@ class ContainerLauncherTest {
                         .flatMap(List::stream)
                         .anyMatch(e -> "extension started on :8080".equals(e.get("message"))),
                 "extension stdout must be forwarded to the function's CloudWatch log group");
+    }
+
+    @Test
+    void launchFunction_letsTelemetryReachOnlyItsOwnContainer() {
+        ContainerNetwork network = mock(ContainerNetwork.class);
+        when(network.getIpAddress()).thenReturn("172.18.0.7");
+        ContainerNetwork unattached = mock(ContainerNetwork.class);
+        when(unattached.getIpAddress()).thenReturn("");
+        when(lifecycleManager.networksOf("container-123"))
+                .thenReturn(Map.of("floci", network, "none", unattached));
+        LambdaFunction fn = imageFunction();
+        fn.setVersion("7");
+        fn.setMemorySize(512);
+        fn.setLogFormat("JSON");
+
+        launcher.launch(fn);
+
+        ArgumentCaptor<TelemetrySource> source = ArgumentCaptor.forClass(TelemetrySource.class);
+        InOrder order = inOrder(runtimeApiServer, lifecycleManager);
+        order.verify(runtimeApiServer).enableTelemetry(source.capture());
+        order.verify(lifecycleManager).startCreated(eq("container-123"), any());
+        verify(lifecycleManager, never()).networksOf(anyString());
+        assertEquals(Set.of("172.18.0.7"), source.getValue().containerAddresses().get());
+        assertEquals("7", source.getValue().functionVersion());
+        assertEquals(512, source.getValue().memorySizeMb());
+        assertTrue(source.getValue().jsonLogs());
+        assertFalse(source.getValue().provisioned());
+    }
+
+    @Test
+    void launchFunction_inAProtectedNamespace_offersNoTelemetryItCouldNotDeliver() throws Exception {
+        protectedNetwork();
+
+        launcher.launch(protectedFunction());
+
+        verify(runtimeApiServer, never()).enableTelemetry(any());
+        assertTrue(captureRealContainerSpec().extraHosts().stream()
+                .noneMatch(entry -> entry.startsWith("sandbox")));
+    }
+
+    @Test
+    void launchFunction_onTheHostNetwork_doesNotOpenTelemetryListenersToIt() {
+        when(config.services().lambda().dockerNetwork()).thenReturn(Optional.of("host"));
+
+        launcher.launch(imageFunction());
+
+        assertTrue(captureRealContainerSpec().extraHosts().stream()
+                .noneMatch(entry -> entry.startsWith("sandbox")));
+    }
+
+    @Test
+    void launchFunction_reportsAnExtensionAsGoneOnlyOnceItsProcessEnded() throws Exception {
+        InspectExecCmd inspect = mock(InspectExecCmd.class);
+        InspectExecResponse running = mock(InspectExecResponse.class);
+        when(running.isRunning()).thenReturn(true);
+        InspectExecResponse finished = mock(InspectExecResponse.class);
+        when(finished.isRunning()).thenReturn(false);
+        when(inspect.exec()).thenThrow(new DockerException("daemon is busy", 500))
+                .thenReturn(running).thenReturn(finished);
+        when(runtimeApiServer.awaitStopped(anyLong())).thenReturn(false);
+
+        endOutputOfLaunchedExtension(inspect);
+
+        verify(runtimeApiServer, timeout(5000)).extensionExited("probe-extension");
+        verify(inspect, times(3)).exec();
+        verify(runtimeApiServer, times(2)).awaitStopped(longThat(delayMs -> delayMs > 0));
+    }
+
+    @Test
+    void launchFunction_reportsAnExtensionAsGoneWithItsContainer() throws Exception {
+        InspectExecCmd inspect = mock(InspectExecCmd.class);
+        when(inspect.exec()).thenThrow(new NotFoundException("No such exec instance"));
+
+        endOutputOfLaunchedExtension(inspect);
+
+        verify(runtimeApiServer, timeout(5000)).extensionExited("probe-extension");
+    }
+
+    @Test
+    void launchFunction_stopsAskingForAnExtensionOnceTheEnvironmentStops() throws Exception {
+        InspectExecCmd inspect = mock(InspectExecCmd.class);
+        when(inspect.exec()).thenThrow(new DockerException("daemon is busy", 500));
+
+        endOutputOfLaunchedExtension(inspect);
+
+        verify(runtimeApiServer, timeout(5000)).awaitStopped(anyLong());
+        verify(inspect, after(300).times(1)).exec();
+        verify(runtimeApiServer, never()).extensionExited(anyString());
+    }
+
+    @Test
+    void launchFunction_asksForAnExtensionOffTheThreadThatReadsItsOutput() throws Exception {
+        InspectExecCmd inspect = mock(InspectExecCmd.class);
+        CompletableFuture<Thread> asking = new CompletableFuture<>();
+        when(inspect.exec()).thenAnswer(ignored -> {
+            asking.complete(Thread.currentThread());
+            throw new NotFoundException("No such exec instance");
+        });
+
+        endOutputOfLaunchedExtension(inspect);
+
+        assertNotEquals(Thread.currentThread(), asking.get(5, TimeUnit.SECONDS));
+    }
+
+    private void endOutputOfLaunchedExtension(InspectExecCmd inspect) throws Exception {
+        stubExtensionDiscovery("probe-extension");
+        when(dockerClient.inspectExecCmd(launchedExecId())).thenReturn(inspect);
+        launcher.launch(imageFunction());
+        ArgumentCaptor<Runnable> ended = ArgumentCaptor.forClass(Runnable.class);
+        verify(logStreamer).execLineCallbackForAccount(anyString(), anyString(), anyString(), anyString(),
+                anyString(), any(), ended.capture());
+        ended.getValue().run();
     }
 
     /**

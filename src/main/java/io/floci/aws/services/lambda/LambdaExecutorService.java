@@ -81,6 +81,8 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
      */
     static final Executor RETRY_THREADS = ApplicationLoaderThreads.virtual(LambdaExecutorService.class,
             "lambda-async-retry");
+    private static final Executor ENVIRONMENT_THREADS = ApplicationLoaderThreads.virtual(LambdaExecutorService.class,
+            "lambda-environment-release");
     private static final DelayedTaskScheduler DELAYED_RETRY_THREADS = (task, delayMs) ->
             CompletableFuture.delayedExecutor(delayMs, TimeUnit.MILLISECONDS, RETRY_THREADS).execute(task);
 
@@ -450,7 +452,7 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
         Capacity capacity = acquire(latest(lambdaService, fn), fn, invokedQualifier);
         try {
             return executeSync(fn, payload, requestId, clientContext, invokedQualifier, listener, traceId, logTail,
-                    capacity.provisioned(), tenantId);
+                    capacity, tenantId);
         } finally {
             capacity.permit().close();
         }
@@ -526,14 +528,14 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
      * Reserved concurrency is function-wide, so the permit is taken against the function's {@code $LATEST}
      * record, which holds the reservation, rather than a version's snapshot, which has none.
      */
-    private record Capacity(LambdaConcurrencyLimiter.Permit permit, ContainerHandle provisioned) {}
+    private record Capacity(EnvironmentPermit permit, ContainerHandle provisioned) {}
 
     private Capacity acquire(LambdaFunction function, LambdaFunction fn, String qualifier) {
         ContainerHandle handle = qualifier == null ? null : warmPool.acquireProvisioned(fn, qualifier);
         try {
             LambdaConcurrencyLimiter.Permit permit = handle == null
                     ? concurrencyLimiter.acquire(function) : concurrencyLimiter.acquireProvisioned(function);
-            return new Capacity(permit, handle);
+            return new Capacity(new EnvironmentPermit(permit), handle);
         } catch (RuntimeException failure) {
             if (handle != null) {
                 warmPool.release(handle);
@@ -554,8 +556,8 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
      * Runs one attempt of an asynchronous event and either routes the outcome or schedules the next
      * attempt. Retry n waits n times the configured delay, never past the event's maximum age, and
      * the pending event of a function deleted meanwhile is dropped, whether it was waiting to retry
-     * or to expire. The concurrency permit covers only the attempt; one that finds the concurrency in
-     * use waits {@code throttledWaitMs} without spending an attempt.
+     * or to expire. The concurrency permit covers only the attempt and the extensions' work after it; one
+     * that finds the concurrency in use waits {@code throttledWaitMs} without spending an attempt.
      */
     private void attempt(AsyncEvent event, int attempt, InvokeResult previous, long throttledWaitMs) {
         if (stale(event) || clock.millis() >= event.expiresAtMs()) {
@@ -600,9 +602,9 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
             return;
         }
         InvokeResult result;
-        try (LambdaConcurrencyLimiter.Permit ignored = capacity.permit()) {
+        try (EnvironmentPermit ignored = capacity.permit()) {
             result = executeSync(event.fn(), event.payload(), event.requestId(), null, event.invokedQualifier(),
-                    null, null, false, capacity.provisioned(), event.tenantId());
+                    null, null, false, capacity, event.tenantId());
         } catch (EnvironmentKeyRefusedException refused) {
             // The key went unusable between the check above and the start of a cold environment.
             waitForLambda(event, attempt, previous, throttledWaitMs, refused);
@@ -728,6 +730,65 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
         return null;
     }
 
+    /**
+     * Gives the environment back once its extensions are done with the invocation. The caller already has the
+     * result by then: AWS returns the response as soon as the runtime sends it, and ends the Invoke phase only when
+     * every extension asks for its next event. Extensions still busy at the function's deadline cost the
+     * environment, as a timeout does. Without extensions there is nothing to wait for and this releases at once.
+     */
+    private void releaseWhenFree(LambdaFunction fn, ContainerHandle handle, PendingInvocation invocation,
+                                 EnvironmentPermit permit) {
+        CompletableFuture<Void> environmentFree = invocation.awaitEnvironmentFree();
+        if (environmentFree.isDone() && !environmentFree.isCompletedExceptionally()) {
+            warmPool.release(handle);
+            return;
+        }
+        permit.keep();
+        environmentFree.whenCompleteAsync((ignored, timeout) -> {
+            try {
+                if (timeout == null) {
+                    warmPool.release(handle);
+                } else {
+                    LOG.warnv("Extensions of function {0} did not finish invocation {1} within its {2}s timeout; "
+                                    + "stopping the environment",
+                            fn.getFunctionName(), invocation.getRequestId(), fn.getTimeout());
+                    warmPool.destroyHandle(handle);
+                }
+            } finally {
+                permit.release();
+            }
+        }, ENVIRONMENT_THREADS);
+    }
+
+    /**
+     * The concurrency permit of one invocation. Closing it does nothing after {@link #keep()}, which leaves it to
+     * the extensions still using the environment. Only the invoking thread calls {@code keep} and {@code close}.
+     */
+    private static final class EnvironmentPermit implements AutoCloseable {
+
+        private final LambdaConcurrencyLimiter.Permit permit;
+        private boolean kept;
+
+        EnvironmentPermit(LambdaConcurrencyLimiter.Permit permit) {
+            this.permit = permit;
+        }
+
+        void keep() {
+            kept = true;
+        }
+
+        void release() {
+            permit.close();
+        }
+
+        @Override
+        public void close() {
+            if (!kept) {
+                release();
+            }
+        }
+    }
+
     private static String invokedFunctionArn(LambdaFunction fn, String qualifier) {
         if (qualifier == null) {
             return fn.getFunctionArn();
@@ -747,19 +808,20 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
     private InvokeResult executeSync(LambdaFunction fn, byte[] payload, String requestId,
                                      String clientContext, String invokedQualifier,
                                      ResponseStreamListener listener, String traceId, boolean logTail,
-                                     ContainerHandle provisioned, String tenantId) {
+                                     Capacity capacity, String tenantId) {
+        ContainerHandle provisioned = capacity.provisioned();
         LambdaInvocationActivity.Started started = activity == null ? null : activity.started(fn, invokedQualifier,
                 warmPool.configuredProvisionedConcurrency(fn, invokedQualifier), provisioned != null);
         try {
             Optional<XraySegmentRecorder.LambdaInvocation> traced = beginTrace(fn, traceId);
             String runtimeTraceId = traced.map(XraySegmentRecorder.LambdaInvocation::header).orElse(traceId);
             Run run = runOnce(fn, payload, requestId, clientContext, invokedQualifier, listener, runtimeTraceId,
-                    logTail, provisioned, tenantId);
+                    logTail, provisioned, tenantId, capacity.permit());
             if (run.notTaken() && provisioned == null) {
                 LOG.warnv("The environment of function {0} failed before it took the invocation; starting one more",
                         fn.getFunctionName());
                 run = runOnce(fn, payload, requestId, clientContext, invokedQualifier, listener, runtimeTraceId,
-                        logTail, null, tenantId);
+                        logTail, null, tenantId, capacity.permit());
             }
             InvokeResult result = run.result();
             if (started != null) {
@@ -814,7 +876,7 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
 
     private Run runOnce(LambdaFunction fn, byte[] payload, String requestId, String clientContext, String invokedQualifier,
                         ResponseStreamListener listener, String traceId, boolean logTail, ContainerHandle provisioned,
-                        String tenantId) {
+                        String tenantId, EnvironmentPermit permit) {
         ContainerHandle handle;
         try {
             handle = provisioned != null ? provisioned
@@ -886,11 +948,16 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
             InvokeResult result = timer.await(invocation.getResultFuture());
 
             includeLogTail(result, handle, logs);
-            warmPool.release(handle);
+            boolean notTaken = runtimeApiServer.isFaulted() && !invocation.getDispatchedFuture().isDone();
+            if (notTaken) {
+                // No extension works on an invocation the runtime never had, and the next environment needs the permit.
+                warmPool.release(handle);
+            } else {
+                releaseWhenFree(fn, handle, invocation, permit);
+            }
             long durationMs = invocation.getDispatchedFuture().isDone()
                     ? Math.max(0, timer.currentTimeMillis() - invocation.getDispatchedAtMs()) : -1;
-            return new Run(result, runtimeApiServer.isFaulted() && !invocation.getDispatchedFuture().isDone(),
-                    durationMs);
+            return new Run(result, notTaken, durationMs);
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

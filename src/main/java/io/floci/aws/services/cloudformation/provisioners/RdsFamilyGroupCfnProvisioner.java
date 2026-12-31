@@ -81,7 +81,7 @@ public class RdsFamilyGroupCfnProvisioner extends InPlaceCfnLifecycle {
         Map<String, String> parameters = RdsCfnParameters.declared(props.get("Parameters"), ctx.engine());
         if (creates) {
             String declared = text(values, "Name");
-            String name = declared != null ? declared : ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX, true);
+            String name = declared != null ? declared : RdsCfnParameters.generatedName(r, NAME_MAX, ctx);
             create(type, name, "DBParameterGroupAlreadyExists",
                     () -> createGroup(type, name, text(values, "Family"), text(values, "Description"), tags, region));
             r.setPhysicalId(name);

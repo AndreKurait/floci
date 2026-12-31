@@ -46,6 +46,7 @@ public class EmulatorInfoController {
     private final InitLifecycleState initLifecycleState;
     private final String version;
 
+    // java.nio.file.Path is qualified in this class, since its name clashes with the JAX-RS Path.
     private final Consumer<Set<java.nio.file.Path>> clearStorage;
     private final Instance<Resettable> resettables;
     private final Instance<ContainerTeardown> containerTeardowns;

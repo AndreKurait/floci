@@ -8,7 +8,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InOrder;
+import software.amazon.awssdk.awscore.internal.AwsErrorCode;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
@@ -17,8 +21,10 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -100,5 +106,42 @@ class SdkActionCallerTest {
         assertEquals("ServiceUnavailable", refused.getErrorCode());
         assertEquals(503, refused.getHttpStatus());
         verify(iam, never()).registerSession(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    private static String sdkMessage(String service, String code, String message) {
+        return new SdkActionCaller.ServiceException(service, code, message, 404, "r", "x").sdkMessage();
+    }
+
+    @Test
+    void theErrorOfAService_isWordedAsTheSdkWordsIt() {
+        assertEquals("No table (Service: DynamoDb, Status Code: 404, Request ID: r) (SDK Attempt Count: 1)",
+                sdkMessage("dynamodb", "ResourceNotFoundException", "No table"));
+        assertEquals("No stream (Service: Kinesis, Status Code: 404, Request ID: r, Extended Request ID: x) "
+                + "(SDK Attempt Count: 1)", sdkMessage("kinesis", "ResourceNotFoundException", "No stream"));
+        assertEquals("Service returned error code ResourceNotFound (Service: CloudWatch, Status Code: 404, "
+                + "Request ID: r) (SDK Attempt Count: 1)", sdkMessage("cloudwatch", "ResourceNotFound", ""));
+    }
+
+    @Test
+    void theThrottlingCodes_areThoseOfTheSdk() {
+        JsonNode codes = VendoredResources.read("aws/eventbridgev2-universal-targets.json", "universal target index",
+                input -> JacksonConfig.jsonMapper().readTree(input)).path("throttlingCodes");
+
+        assertEquals(AwsErrorCode.THROTTLING_ERROR_CODES,
+                codes.valueStream().map(JsonNode::stringValue).collect(Collectors.toSet()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"TooManyRequestsException, 429, true", "Anything, 429, true", "ThrottlingException, 400, true",
+            "RequestLimitExceeded, 503, true", "ServiceUnavailable, 503, false", "LimitExceededException, 400, false"})
+    void aThrottledCall_isToldByItsStatusOrItsCode(String code, int status, boolean throttled) {
+        assertEquals(throttled, new SdkActionCaller.ServiceException("ec2", code, "", status, "r", "x").isThrottling());
+    }
+
+    @Test
+    void anActionOfAServiceWithAModel_isSupported() {
+        assertTrue(SdkActionCaller.supports("sqs", "sendMessage"));
+        assertFalse(SdkActionCaller.supports("sqs", "nope"));
+        assertFalse(SdkActionCaller.supports("appflow", "startFlow"));
     }
 }

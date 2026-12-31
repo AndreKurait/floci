@@ -80,6 +80,11 @@ final class SamRestApiAuth {
         this.keyOnPreflight = preflightFlag("AddApiKeyRequiredToCorsPreflight", parameters);
     }
 
+    /** Whether {@code version}, a document's {@code openapi}, is one SAM edits as OpenAPI 3, as text or a number. */
+    static boolean isOpenApi3Version(JsonNode version) {
+        return OPENAPI_3.matcher(JsonNodes.asText(version, "")).matches();
+    }
+
     private String defaultAuthorizer(JsonNode name) {
         if (name.isMissingNode()) {
             return null;
@@ -373,7 +378,7 @@ final class SamRestApiAuth {
         }
         JsonNode version = document.path("openapi");
         JsonNode definitions = document.path("securityDefinitions");
-        if (version.isString() && OPENAPI_3.matcher(JsonNodes.asText(version)).matches()
+        if (version.isString() && isOpenApi3Version(version)
                 && SamTransformProcessor.isTruthy(definitions)) {
             if (!SamTransformProcessor.isTruthy(document.path("components"))) {
                 document.set("components", mapper.createObjectNode());
@@ -535,9 +540,8 @@ final class SamRestApiAuth {
      * paths entry, and each branch of an {@code Fn::If} around one, to be an object.
      */
     private void requireSamDocument(ObjectNode document) {
-        JsonNode openapi = document.path("openapi");
         if (!SamTransformProcessor.isTruthy(document.path("swagger"))
-                && !(SamTransformProcessor.isTruthy(openapi) && OPENAPI_3.matcher(JsonNodes.asText(openapi)).matches())) {
+                && !isOpenApi3Version(document.path("openapi"))) {
             throw invalid("Auth requires a Swagger or OpenAPI 3 DefinitionBody.");
         }
         Iterator<JsonNode> paths = document.path("paths").values().iterator();

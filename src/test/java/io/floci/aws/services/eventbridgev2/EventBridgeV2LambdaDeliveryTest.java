@@ -14,7 +14,6 @@ import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.sns.SnsService;
-import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
 import org.junit.jupiter.api.BeforeEach;
@@ -43,7 +42,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 
 import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
-import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -81,8 +79,7 @@ class EventBridgeV2LambdaDeliveryTest {
         sqsService = mock(SqsService.class);
         EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
         Clock clock = Clock.fixed(Instant.parse("2026-11-29T12:00:00Z"), ZoneOffset.UTC);
-        delivery = new EventBridgeV2Delivery(sqsService, new SqsJsonHandler(sqsService, allowQueueKeys(),
-                JacksonConfig.jsonMapper()), mock(SnsService.class), lambdaService, config, clock,
+        delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class), lambdaService, config, clock,
                 new JsonataEvaluator(MAPPER), role, (duration, scope) -> false, () -> service);
         service = EventBridgeV2DeliveryFixture.service(delivery, clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
@@ -134,7 +131,7 @@ class EventBridgeV2LambdaDeliveryTest {
                     + "account (000000000000)",
             "arn:aws:kinesis:us-east-1:000000000000:stream/s|Floci delivers EventBridge V2 events only to Amazon SQS "
                     + "queues, Amazon SNS topics, AWS Lambda functions, EventBridge V2 event buses, EventBridge event "
-                    + "buses and the universal target aws-sdk:sqs:sendMessage; arn:aws:kinesis:us-east-1:000000000000:stream/s is not one.",
+                    + "buses and universal targets; arn:aws:kinesis:us-east-1:000000000000:stream/s is not one.",
             "arn:aws:sns:us-east-1:000000000000:a:b|InvokeConfiguration.TargetArn: TargetArn resource must be of the "
                     + "form {topicName}",
             "arn:aws:sns:us-east-1:000000000000:a/b|InvokeConfiguration.TargetArn: TargetArn resource must be of the "

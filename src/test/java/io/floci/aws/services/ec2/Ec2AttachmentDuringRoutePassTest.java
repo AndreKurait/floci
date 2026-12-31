@@ -77,8 +77,9 @@ class Ec2AttachmentDuringRoutePassTest {
         String other = service.createSubnet(REGION, vpc, "10.196.2.0/24", REGION + "b").getSubnetId();
         Instance instance = launch(subnet);
         String extra = createInterface(subnet);
+        service.attachInternetGateway(REGION, service.createInternetGateway(REGION).getInternetGatewayId(), vpc);
         // Made before routing was enabled, which refuses new ones of its kind.
-        String gateway = service.createRegionalNatGateway(REGION, vpc, null, List.of(), List.of(), null, false)
+        String gateway = service.createRegionalNatGateway(REGION, vpc, List.of(), List.of(), null, false)
                 .getNatGatewayId();
         VpcRoutingManager routing = enableRouting(vpc, "10.196.0.0/16");
         routing.register(namespace(vpc, instance), "helper", List.of());

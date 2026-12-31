@@ -521,8 +521,6 @@ class RedshiftDataSessionServiceTest {
                 if (token) {
                     request.put("ClientToken", "ordinary");
                 }
-                if (batch) {
-                }
                 ObjectNode made = batch ? fixture.service.batchExecuteStatement(request, "us-east-1", SIGNER)
                         : fixture.service.executeStatement(request, "us-east-1", SIGNER);
                 assertFalse(made.hasNonNull("SessionId"), made.toString());
@@ -655,7 +653,8 @@ class RedshiftDataSessionServiceTest {
                 }
                 ObjectNode second = fixture.mapper.createObjectNode().put("Id", id + ":2");
                 assertEquals(1, fixture.service.getStatementResult(second).path("Records").size());
-                assertEquals(1, fixture.service.getStatementResultV2(second).path("Records").size());
+                assertEquals("ValidationException", assertThrows(AwsException.class,
+                        () -> fixture.service.getStatementResultV2(second)).getErrorCode());
             }
             assertEquals(List.of(), listed(fixture, own));
 

@@ -283,7 +283,8 @@ wording the enforcement filter answers for an expired session, rather than read 
 cannot identify. An unresolvable caller is the account root stand-in elsewhere in this package,
 which is what `GetCallerIdentity` answers for an unknown key, and a token is not a request: its
 subject is signed and outlives the call, so a session that has already gone does not get one
-naming the account root. An unknown long-term key keeps the stand-in.
+naming the account root. An unknown long-term key keeps the stand-in. `AssumeRole` and `AssumeRoot` open
+no session for a caller whose own session ends while they are served, and refuse it the same way.
 
 The claim layout is the one the IAM User Guide publishes. The standard OIDC claims sit at the top
 level, `iss`, `aud`, `sub`, `iat`, `exp` and `jti`, with the caller's ARN as the subject (for a role

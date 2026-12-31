@@ -44,6 +44,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -521,13 +522,18 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
         S3Uri uri = S3Uri.parse(s3Uri);
         ServiceRole role = executionRole(job);
         String prefix = uri.key().isBlank() ? "" : uri.key();
+        Set<String> paths = new HashSet<>();
         for (S3Object object : s3Access.list(role, job.region, uri.bucket(), prefix)) {
-            String relative = relativeToPrefix(uri.key(), object.getKey());
-            String safeRelative = safeRelativePath(relative);
-            if (safeRelative != null && !safeRelative.isBlank()) {
-                SageMakerEndpointManager.addFile(tar, "opt/ml/input/data/" + channelName + "/" + safeRelative,
-                        s3Access.read(role, job.region, uri.bucket(), object.getKey(), null).getData());
+            String relative = safeRelativePath(relativeToPrefix(prefix, object.getKey()));
+            if (relative == null || relative.isBlank()) {
+                continue;
             }
+            if (!paths.add(relative)) {
+                throw new IllegalArgumentException("Multiple S3 objects map to training input "
+                        + channelName + "/" + relative);
+            }
+            SageMakerEndpointManager.addFile(tar, "opt/ml/input/data/" + channelName + "/" + relative,
+                    s3Access.read(role, job.region, uri.bucket(), object.getKey(), null).getData());
         }
     }
 
