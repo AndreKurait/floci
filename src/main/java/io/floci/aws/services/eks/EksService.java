@@ -427,7 +427,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * One whose version update was interrupted stays UPDATING until the poller ends the update. One that is FAILED
      * since its last version update failed is tried again in the same way, with the k3s version on its record.
      */
-    private void restorePersistedClusters() {
+    void restorePersistedClusters() {
         for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : allClusterEntries()) {
             Cluster cluster = entry.value();
             if (cluster.getContainerId() != null
