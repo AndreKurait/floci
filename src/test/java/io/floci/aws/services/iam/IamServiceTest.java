@@ -2291,22 +2291,30 @@ class IamServiceTest {
         assertThrows(AwsException.class, () -> iamService.getRole(roleName));
     }
 
-    /** A role Identity Center made before its roles were marked is the one of the ID its provisioning recorded. */
+    /**
+     * A role Identity Center made before roles carried the mark is stored without it: marking it makes IAM refuse the
+     * account changes to it as to one Identity Center makes now. A role off Identity Center's path or without its
+     * prefix is left as it is, and a role already marked is not marked again.
+     */
     @Test
-    void onlyTheRoleOfTheRecordedIdIsMarkedAsIdentityCenters() {
+    void markingARoleOnIdentityCentersPathMakesItOneIdentityCenterMade() {
         String roleName = "AWSReservedSSO_ReadOnly_0123456789abcdef";
-        IamRole stored = iamService.createRole(roleName, "/aws-reserved/sso.amazonaws.com/", EMPTY_POLICY_DOCUMENT,
-                null, 0, null);
-        assertEquals(Optional.empty(), iamService.markIdentityCenterRole(roleName, null));
-        assertEquals(Optional.empty(), iamService.markIdentityCenterRole(roleName, "AROAANOTHER"));
-        assertEquals(Optional.empty(), iamService.markIdentityCenterRole("missing", stored.getRoleId()));
-        iamService.updateRole(roleName, "still the account's", 0);
+        iamService.createRole(roleName, "/aws-reserved/sso.amazonaws.com/eu-west-1/", EMPTY_POLICY_DOCUMENT, null, 0,
+                null);
+        iamService.createRole("AWSReservedSSO_Elsewhere_0123456789abcdef", "/", EMPTY_POLICY_DOCUMENT, null, 0, null);
+        iamService.createRole("Unprefixed", "/aws-reserved/sso.amazonaws.com/", EMPTY_POLICY_DOCUMENT, null, 0, null);
 
-        assertTrue(iamService.markIdentityCenterRole(roleName, stored.getRoleId()).orElseThrow()
-                .isIdentityCenterRole());
+        assertTrue(iamService.markIdentityCenterRole(roleName));
+
+        assertTrue(iamService.getRole(roleName).isIdentityCenterRole());
         assertEquals("UnmodifiableEntity",
                 assertThrows(AwsException.class, () -> iamService.deleteRole(roleName)).getErrorCode());
-        assertEquals("still the account's", iamService.getRole(roleName).getDescription());
+        assertFalse(iamService.markIdentityCenterRole(roleName));
+        assertFalse(iamService.markIdentityCenterRole("AWSReservedSSO_Elsewhere_0123456789abcdef"));
+        assertFalse(iamService.markIdentityCenterRole("Unprefixed"));
+        assertFalse(iamService.markIdentityCenterRole("AWSReservedSSO_Missing_0123456789abcdef"));
+        assertFalse(iamService.getRole("AWSReservedSSO_Elsewhere_0123456789abcdef").isIdentityCenterRole());
+        assertFalse(iamService.getRole("Unprefixed").isIdentityCenterRole());
     }
 
     /**

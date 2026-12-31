@@ -76,6 +76,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "ELBv2 runtime",
                 "ElastiCache Memcached runtime",
                 "ElastiCache runtime",
+                "IAM Identity Center legacy roles",
                 "IAM orphaned sessions",
                 "Kinesis Analytics runtime",
                 "Kinesis pollers",

@@ -1715,21 +1715,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
     }
 
-    /**
-     * Marks the role Identity Center made before its roles were marked, the one of that name with the ID its
-     * provisioning recorded, and answers it; none where another role has the name since.
-     */
-    public Optional<IamRole> markIdentityCenterRole(String roleName, String roleId) {
-        synchronized (resourceNameLock) {
-            return roles.get(roleName).filter(role -> role.getRoleId().equals(roleId)).map(role -> {
-                IamRole marked = new IamRole(role);
-                marked.setIdentityCenterRole(true);
-                roles.put(roleName, marked);
-                return marked;
-            });
-        }
-    }
-
     public IamRole getRole(String roleName) {
         return roles.get(roleName)
                 .orElseThrow(() -> new AwsException("NoSuchEntity",
@@ -2157,6 +2142,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      */
     public void deleteIdentityCenterRole(String roleName) {
         deleteRole(roleName, false);
+    }
+
+    /**
+     * Marks the request account's role {@code roleName} as one IAM Identity Center made, as
+     * {@link #createIdentityCenterRole} marks the roles it makes now, when it has the path and name
+     * {@link IdentityCenterRoles#madeWith} gives them. For a role Identity Center made before roles carried the mark,
+     * which a provisioning record names; any other role is left as it is.
+     *
+     * @return whether the role was marked
+     */
+    public boolean markIdentityCenterRole(String roleName) {
+        IdentityCenterRoles.Reserved reserved = IdentityCenterRoles.madeWith();
+        synchronized (resourceNameLock) {
+            IamRole role = roles.get(roleName).orElse(null);
+            if (role == null || role.isIdentityCenterRole() || !roleName.startsWith(reserved.namePrefix())
+                    || role.getPath() == null || !role.getPath().startsWith(reserved.path())) {
+                return false;
+            }
+            role.setIdentityCenterRole(true);
+            roles.put(roleName, role);
+            return true;
+        }
     }
 
     /**
