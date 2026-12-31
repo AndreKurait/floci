@@ -1509,7 +1509,8 @@ final class TagOnCreate {
      * "must match both the tag on the newly created entity and the tag on the newly created change set". What the
      * request makes whichever its entries are ({@code created}, the change set) gets the tags the whole request gives,
      * and what an entry makes, whose id is open, that entry's: {@code entries} gives what each names. A resource an
-     * entry names that is there already keeps the tags its service holds, and one made with no tags has none.
+     * entry names that is there already keeps the tags its service holds, and one made with no tags has none. Tags the
+     * request sends under another spelling than an SDK's alone may not be read, so each is checked without them too.
      */
     private static List<OwnCheck> madeChecks(Tagging tagging, List<String> resources, List<String> created,
                                              List<Set<String>> entries) {
@@ -1518,11 +1519,18 @@ final class TagOnCreate {
         for (String resource : resources) {
             Set<Map<String, List<String>>> contexts = new LinkedHashSet<>();
             if (created.contains(resource)) {
+                if (mayBeUnread(tagging, whole)) {
+                    contexts.add(new HashMap<>());
+                }
                 whole.forEach(set -> contexts.add(madeContext(tagging, set, set)));
             } else {
                 for (int entry = 0; entry < entries.size(); entry++) {
                     if (entries.get(entry).contains(resource)) {
-                        contexts.addAll(entryContexts(tagging, whole, ofEntry(tagging, entry), madeByEntry(resource)));
+                        for (List<TagSet> request : readings(tagging, whole)) {
+                            for (List<TagSet> own : readings(tagging, ofEntry(tagging, entry))) {
+                                contexts.addAll(entryContexts(tagging, request, own, madeByEntry(resource)));
+                            }
+                        }
                     }
                 }
                 if (contexts.isEmpty()) {
@@ -1537,6 +1545,16 @@ final class TagOnCreate {
 
     private static List<TagSet> ofEntry(Tagging tagging, Integer entry) {
         return tagging.checked().stream().filter(set -> entry.equals(set.entry())).toList();
+    }
+
+    /** Whether {@code sets} are sent, but none of them as an SDK sends them, so the handler may not read any. */
+    private static boolean mayBeUnread(Tagging tagging, List<TagSet> sets) {
+        return !sets.isEmpty() && sets.stream().noneMatch(tagging.sets()::contains);
+    }
+
+    /** {@code sets} and, where the handler may not read any ({@link #mayBeUnread}), no set. */
+    private static List<List<TagSet>> readings(Tagging tagging, List<TagSet> sets) {
+        return mayBeUnread(tagging, sets) ? List.of(List.of(), sets) : List.of(sets);
     }
 
     /** Whether an entry's resource is one it makes, its id open. */
@@ -1585,7 +1603,8 @@ final class TagOnCreate {
      * there ({@link Tagging#onOperation}) or when the request names no created resources, and the ARN the table gives
      * where AWS checks it on that ({@link TagOnCreateMembers.TaggedOn}). An entry's tags go to what
      * that entry names, which {@code entries} gives for each. A resource made with the tags has them as its own where
-     * the operation's do ({@link #madeChecks}), unless {@code held} says it is there already.
+     * the operation's do ({@link #madeChecks}), unless {@code held} says it is there already. Tags under a spelling the
+     * handler may not read may not be stored, so those are checked both as the resource's own and not.
      */
     static List<TagCheck> checks(Tagging tagging, String operation, String tagAction, List<TagSet> sets,
                                  List<String> created, List<String> resources, List<Set<String>> entries,
@@ -1597,12 +1616,16 @@ final class TagOnCreate {
                 : tagging.onOperation() || created.isEmpty() ? resources : created;
         List<TagCheck> checks = new ArrayList<>();
         for (TagSet set : sets) {
+            boolean maybeStored = tagging.otherSpellings().contains(set);
             if (!tagging.madeTagKeys().isEmpty()) {
                 List<String> tagged = set.entry() == null ? targets : set.entry() >= entries.size() ? resources
                         : entries.get(set.entry()).stream().filter(resource -> !created.contains(resource)).toList();
                 for (String resource : tagged) {
                     Map<String, List<String>> context = conditionContext(tagging, tagAction, set, operation);
                     if (created.contains(resource) || madeByEntry(resource)) {
+                        if (maybeStored) {
+                            checks.add(new TagCheck(List.of(resource), new HashMap<>(context)));
+                        }
                         context.putAll(madeKeys(tagging.madeTagKeys(), set));
                     }
                     checks.add(new TagCheck(List.of(resource), context));
@@ -1610,13 +1633,19 @@ final class TagOnCreate {
                 continue;
             }
             Map<String, List<String>> context = conditionContext(tagging, tagAction, set, operation);
+            List<String> tagged = resources(tagging, operation, set, partition, region, accountId, targets);
             if (on != null) {
+                if (maybeStored) {
+                    checks.add(new TagCheck(tagged, new HashMap<>(context)));
+                }
                 context.putAll(madeKeys(on.tagKeys(), set));
             }
-            List<String> tagged = resources(tagging, operation, set, partition, region, accountId, targets);
             if (entry == null || entry.made().tagged().types().isEmpty()) {
                 checks.add(new TagCheck(tagged, context));
                 continue;
+            }
+            if (maybeStored) {
+                checks.add(new TagCheck(tagged, context));
             }
             byContexts(List.of(new OwnCheck(tagged, List.of(context))), (check, resource) -> asMade(operation,
                     entry.made().tagged(), entry.made(), false, resource, tagged, created, check.requestTags(), held))

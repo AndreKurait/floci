@@ -263,6 +263,8 @@ class ApsIamIntegrationTest {
             try {
                 deleteWorkspace(send(user, "POST", "/workspaces", tags).then().statusCode(202)
                         .body("tags.SageMaker", equalTo("true")).extract().path("workspaceId"));
+                // Under another name the workspace would not get the tag.
+                denied(send(user, "POST", "/workspaces", tags.replace("tags", "Tags")), "aps:TagResource");
             } finally {
                 SignedIamUsers.iam(endpoint, "DetachUserPolicy", managed).then().statusCode(200);
             }

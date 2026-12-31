@@ -1164,6 +1164,85 @@ class TagOnCreateTest {
                         .map(TagOnCreate.TagCheck::context).toList());
     }
 
+    /**
+     * A tag sent under a spelling the handler may not read may not be stored: a tagging action is checked with it as
+     * the resource's own and without, so an Allow on the resource's tag doesn't open the create and a Deny still holds.
+     */
+    @Test
+    void aTagUnderAnotherSpellingIsCheckedAsTheResourcesOwnAndNot() {
+        String secret = "arn:aws:secretsmanager:us-east-1:123456789012:secret:s-??????";
+        Tagging lower = TagOnCreate.of("secretsmanager:CreateSecret",
+                json("{\"Name\":\"s\",\"tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}")).orElseThrow();
+        assertEquals(List.of(REQUEST_TAGS, with(OWN_TAGS, "secretsmanager:ResourceTag/team")),
+                TagOnCreate.checks(lower, "secretsmanager:CreateSecret", "secretsmanager:TagResource",
+                        lower.checked(), List.of(secret), List.of(secret), List.of(), "aws", "us-east-1",
+                        "123456789012", NEW).stream().map(TagOnCreate.TagCheck::context).toList());
+    }
+
+    /** So is one of a create whose tagging action AWS checks on an ARN of its own, a workspace's collection. */
+    @ParameterizedTest
+    @CsvSource({"aps:CreateWorkspace, aps:TagResource", "grafana:CreateWorkspace, grafana:TagResource"})
+    void aWorkspacesTagUnderAnotherSpellingIsCheckedAsItsOwnAndNot(String create, String tag) {
+        String workspaces = "arn:aws:" + create.substring(0, create.indexOf(':')) + ":us-east-1:123456789012:/workspaces";
+        Tagging sent = TagOnCreate.of(create, json("{\"tags\":{\"team\":\"blue\"}}")).orElseThrow();
+        Tagging other = TagOnCreate.of(create, json("{\"Tags\":{\"team\":\"blue\"}}")).orElseThrow();
+
+        assertEquals(List.of(new TagOnCreate.TagCheck(List.of(workspaces), OWN_TAGS)), workspaceChecks(sent, create, tag));
+        assertEquals(List.of(new TagOnCreate.TagCheck(List.of(workspaces), REQUEST_TAGS),
+                new TagOnCreate.TagCheck(List.of(workspaces), OWN_TAGS)), workspaceChecks(other, create, tag));
+    }
+
+    private static List<TagOnCreate.TagCheck> workspaceChecks(Tagging tagging, String create, String tag) {
+        return TagOnCreate.checks(tagging, create, tag, tagging.checked(), List.of(), List.of("*"), List.of(), "aws",
+                "us-east-1", "123456789012", NEW);
+    }
+
+    /**
+     * The tags of a change set and of its entities under a spelling the handler may not read may be stored on neither,
+     * so what the request makes is checked without them too: an Allow on a tag doesn't open it.
+     */
+    @Test
+    void aChangeSetsTagsUnderAnotherSpellingAreCheckedAsSentAndAsNone() {
+        String catalog = "arn:aws:aws-marketplace:us-east-1:123456789012:AWSMarketplace/";
+        String changeSet = catalog + "ChangeSet/*";
+        String product = catalog + "SaaSProduct/*";
+        String stored = catalog + "AmiProduct/prod-1";
+        Map<String, List<String>> none = Map.of();
+
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(changeSet), List.of(none, OWN_TAGS)),
+                        new TagOnCreate.OwnCheck(List.of(product), List.of(none, REQUEST_TAGS)),
+                        new TagOnCreate.OwnCheck(List.of(stored), List.of(none, REQUEST_TAGS))),
+                changeSetChecks("changeSetTags", null, changeSet, product, stored));
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(changeSet), List.of()),
+                        new TagOnCreate.OwnCheck(List.of(product), List.of(none, OWN_TAGS)),
+                        new TagOnCreate.OwnCheck(List.of(stored), List.of(none, REQUEST_TAGS))),
+                changeSetChecks(null, "entityTags", changeSet, product, stored));
+        // Beside tags the change set is sent as an SDK does, the entity is checked with those and none of its own.
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(changeSet), List.of(OWN_TAGS)),
+                        new TagOnCreate.OwnCheck(List.of(product), List.of(REQUEST_TAGS, OWN_TAGS)),
+                        new TagOnCreate.OwnCheck(List.of(stored), List.of(REQUEST_TAGS))),
+                changeSetChecks("ChangeSetTags", "entityTags", changeSet, product, stored));
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(changeSet), List.of(OWN_TAGS)),
+                        new TagOnCreate.OwnCheck(List.of(product), List.of(OWN_TAGS)),
+                        new TagOnCreate.OwnCheck(List.of(stored), List.of(REQUEST_TAGS))),
+                changeSetChecks("ChangeSetTags", "EntityTags", changeSet, product, stored));
+    }
+
+    /** The checks of a change set making {@code product} and changing {@code stored}, its tags under the names. */
+    private static List<TagOnCreate.OwnCheck> changeSetChecks(String setTags, String entityTags, String changeSet,
+                                                              String product, String stored) {
+        String tags = "\":[{\"Key\":\"team\",\"Value\":\"blue\"}]";
+        String ofEntity = entityTags == null ? "" : ",\"" + entityTags + tags;
+        Tagging tagging = TagOnCreate.of("aws-marketplace:StartChangeSet", json("{\"Catalog\":\"AWSMarketplace\""
+                + (setTags == null ? "" : ",\"" + setTags + tags) + ",\"ChangeSet\":["
+                + "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\"}" + ofEntity + "},"
+                + "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"AmiProduct@1.0\","
+                + "\"Identifier\":\"prod-1\"}" + ofEntity + "}]}")).orElseThrow();
+        return TagOnCreate.ownChecks(tagging, "aws-marketplace:StartChangeSet", "aws", "us-east-1", "123456789012",
+                List.of(changeSet, product, stored), List.of(changeSet),
+                List.of(Set.of(product, changeSet), Set.of(stored, changeSet)), NEW);
+    }
+
     private static Map<String, List<String>> with(Map<String, List<String>> context, String key) {
         Map<String, List<String>> with = new HashMap<>(context);
         with.put(key, List.of("blue"));
