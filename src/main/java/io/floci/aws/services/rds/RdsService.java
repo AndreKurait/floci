@@ -4397,6 +4397,25 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /**
+     * The engine of the cluster, or of the kept backup of a deleted one, that a restore to a point in time copies; null
+     * where the request names none by one of the two or no cluster has the resource ID, which the restore refuses.
+     */
+    public String pointInTimeEngine(String sourceClusterRef, String sourceClusterResourceId, String region) {
+        String effectiveRegion = effectiveRegion(region);
+        if (isBlank(sourceClusterRef) == isBlank(sourceClusterResourceId)) {
+            return null;
+        }
+        if (!isBlank(sourceClusterRef)) {
+            return engineName(getDbCluster(clusterIdentifierFromArnOrName(sourceClusterRef, effectiveRegion),
+                    effectiveRegion));
+        }
+        return Stream.concat(listDbClusters(null, effectiveRegion).stream(),
+                        clusterBackupsIn(effectiveRegion).stream().map(DbClusterAutomatedBackup::getCluster))
+                .filter(cluster -> sourceClusterResourceId.equals(cluster.getDbClusterResourceId()))
+                .findFirst().map(RdsService::engineName).orElse(null);
+    }
+
+    /**
      * Gives a Multi-AZ DB cluster that a restore has just made what its request names for the instances: their class,
      * storage type and IOPS, over what the cluster has of its source. An Aurora cluster takes none of them.
      */
