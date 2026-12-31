@@ -53,6 +53,7 @@ import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.AttachedDeviceUnconfirmedException;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.Ec2ControlNetwork;
+import io.floci.aws.services.ec2.net.VpcIpv6Blocks;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
@@ -765,7 +766,8 @@ public class Ec2ContainerManager {
         this.instanceTypeCatalog = instanceTypeCatalog != null ? instanceTypeCatalog : new Ec2InstanceTypeCatalog();
         this.metadataNamespaces = new Ec2MetadataNamespace(dockerClient, containerBuilder, lifecycleManager, config);
         this.systemdV1 = new Ec2SystemdV1Runtime(dockerClient, containerBuilder, lifecycleManager, config);
-        this.ipv6Router = new Ec2Ipv6VpcRouter(dockerClient, containerBuilder, lifecycleManager, config, vpcNetworkManager);
+        this.ipv6Router = new Ec2Ipv6VpcRouter(dockerClient, containerBuilder, lifecycleManager, config, vpcNetworkManager,
+                () -> vpcIpv6Blocks.get());
         this.gpuResolver = new Ec2GpuResolver(config, this.instanceTypeCatalog);
         this.executor = executor;
         this.terminationExecutor = executor;
@@ -2520,6 +2522,18 @@ public class Ec2ContainerManager {
 
     /** Null outside CDI, as in tests that do not set it, where no instance is placed on a control network. */
     private volatile Ec2ControlNetwork controlNetwork;
+
+    /** The IPv6 blocks of every VPC there is, for the router between them. */
+    void setVpcIpv6Blocks(Supplier<VpcIpv6Blocks> vpcIpv6Blocks) {
+        this.vpcIpv6Blocks = vpcIpv6Blocks;
+    }
+
+    private volatile Supplier<VpcIpv6Blocks> vpcIpv6Blocks = () -> VpcIpv6Blocks.of(List.of());
+
+    /** After a VPC got or lost an IPv6 block. */
+    void vpcIpv6BlocksChanged() {
+        ipv6Router.blocksChanged();
+    }
 
     /** The domain name an instance's VPC gives it by its DHCP options; null when it gives none. */
     void setVpcDomainName(Function<Instance, String> vpcDomainName) {

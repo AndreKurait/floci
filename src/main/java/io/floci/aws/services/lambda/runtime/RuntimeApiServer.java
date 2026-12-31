@@ -35,9 +35,14 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * Per-container HTTP server implementing the AWS Lambda Runtime API and, for
@@ -53,19 +58,18 @@ import java.util.function.Supplier;
  * - Register for lifecycle events (POST /extension/register)
  * - Poll for the next event (GET /extension/event/next)
  * - Report an init/exit error (POST /extension/init/error, /extension/exit/error)
+ * - Subscribe to telemetry (PUT /telemetry), see {@link ExtensionTelemetry}
  *
- * Extension event delivery is intentionally decoupled from invoke completion: unlike real
- * AWS (where the Invoke phase only ends once the runtime AND every registered extension have
- * each signaled done via /next), completing a PendingInvocation's resultFuture here depends
- * only on the runtime's own /response or /error call. Extensions are still notified of every
- * INVOKE/SHUTDOWN via their own /event/next polling loop. This is a deliberate simplification:
- * it's enough for extensions like aws-lambda-web-adapter (whose registration alone is what
- * gates it starting its proxy loop) without taking on exact post-invoke completion timing,
- * which mainly matters for extensions doing work after the response is already returned to
- * the client (e.g. flushing telemetry) — not a fidelity floci's local dev/test use case needs.
+ * The caller of an invocation and the execution environment are done at different moments, as on
+ * AWS. Completing a PendingInvocation's resultFuture depends only on the runtime's own /response or
+ * /error call, so extensions never delay the response. The Invoke phase goes on until every
+ * extension subscribed to INVOKE has asked for its next event, and until then the invocation holds
+ * the environment ({@link PendingInvocation#awaitEnvironmentFree()}), bounded by the function's
+ * timeout. {@link InvokePhase} tracks this, and exists only when an extension is registered. An
+ * extension that never asked for a first event, or whose process ended, is not waited for.
  *
  * Locking discipline: every read/write of {@code stopped}, {@code pendingQueue},
- * {@code waitingContexts}, {@code extensions}, and each {@code RegisteredExtension}'s
+ * {@code waitingContexts}, {@code extensions}, {@code invokePhase}, and each {@code RegisteredExtension}'s
  * {@code pendingEvents}/waiting context happens inside a single {@code synchronized(lock)}
  * block per operation. That block only *decides* what to do (dispatch to a specific
  * RoutingContext, complete a future, or nothing) and returns/collects that decision — the
@@ -105,6 +109,8 @@ public class RuntimeApiServer {
     private static final String EXTENSION_INIT_ERROR_PATH = "/" + EXTENSIONS_API_VERSION + "/extension/init/error";
     private static final String EXTENSION_EXIT_ERROR_PATH = "/" + EXTENSIONS_API_VERSION + "/extension/exit/error";
 
+    private static final String TELEMETRY_PATH = "/2022-07-01/telemetry";
+
     private static final String EXTENSION_NAME_HEADER = "Lambda-Extension-Name";
     private static final String EXTENSION_ID_HEADER = "Lambda-Extension-Identifier";
     private static final String EXTENSION_EVENT_ID_HEADER = "Lambda-Extension-Event-Identifier";
@@ -127,6 +133,9 @@ public class RuntimeApiServer {
     // fail on an empty body.
     private static final String STATUS_OK_BODY = "{\"status\":\"OK\"}";
 
+    private static final String RUNTIME_EXIT_ERROR = "Runtime.ExitError";
+    private static final Pattern REPORTED_ERROR_TYPE = Pattern.compile("(Runtime|Function)\\.[A-Z][a-zA-Z]+");
+
     private final Vertx vertx;
     /** The addresses to listen on, the first for {@link #httpServer}. */
     private final List<String> bindHosts;
@@ -138,6 +147,7 @@ public class RuntimeApiServer {
     /** The addresses this server's environment connects from, which its launcher pins; null for a server without. */
     private final RuntimeApiPeers peers;
     private final int port;
+    private final ExtensionTelemetry telemetry;
 
     // Guards stopped, pendingQueue, waitingContexts, extensions, closeFuture, and every
     // RegisteredExtension's pendingEvents/waitingContext. See class doc for the discipline.
@@ -160,6 +170,12 @@ public class RuntimeApiServer {
     // Guarded by lock.
     private final Map<String, RegisteredExtension> extensions = new HashMap<>();
 
+    /** The invocation the environment is busy with, when extensions are registered. Guarded by lock. */
+    private InvokePhase invokePhase;
+
+    /** What condemned the environment, once {@code faulted} is set. Guarded by lock. */
+    private String faultErrorType;
+
     private volatile HttpServer httpServer;
     /** The servers on {@link #bindHosts} after the first, which open and close with {@link #httpServer}. */
     private volatile List<HttpServer> siblingServers = List.of();
@@ -170,6 +186,14 @@ public class RuntimeApiServer {
     // has flushed. close() awaits this before dropping the httpServer (see #2142).
     // Null if quiesce() has not run.
     private CompletableFuture<Void> extensionWritesFlushed;
+
+    private final CountDownLatch stopSignal = new CountDownLatch(1);
+
+    /**
+     * What a stopping environment tells its extensions, once its last telemetry is out: an extension that
+     * shuts down no longer listens for it. Null until then, when the polls of extensions wait. Guarded by lock.
+     */
+    private ExtensionEvent shutdownEvent;
 
     /** Test-only: number of /next pollers parked in waitingContexts, for
      * tests that want to await the parked state deterministically without sleeping. */
@@ -331,6 +355,7 @@ public class RuntimeApiServer {
         this.bindHosts = List.copyOf(bindHosts);
         this.peers = peers;
         this.admission = peers == null ? admission : ConnectionAdmission.both(admission, peers);
+        this.telemetry = new ExtensionTelemetry(vertx);
     }
 
     /**
@@ -347,6 +372,78 @@ public class RuntimeApiServer {
     public void pinLoopbackOnly() {
         if (peers != null) {
             peers.pinLoopbackOnly();
+        }
+    }
+
+    /** Lets extensions subscribe to telemetry. Called before the container starts, by a launcher that can reach it. */
+    public void enableTelemetry(TelemetrySource source) {
+        telemetry.enable(source);
+    }
+
+    /**
+     * Sends no more telemetry, not what a listener refused either. Called before the container is stopped, as its
+     * address may be another container's from then on.
+     */
+    public void closeTelemetry() {
+        telemetry.close();
+    }
+
+    /** Passes one line the function printed to the telemetry subscribers. */
+    public void recordFunctionLog(String line) {
+        telemetry.recordLog(TelemetryEvent.FUNCTION, line);
+    }
+
+    /** Passes one line an extension printed to the telemetry subscribers. */
+    public void recordExtensionLog(String line) {
+        telemetry.recordLog(TelemetryEvent.EXTENSION, line);
+    }
+
+    /** Stops waiting for an extension whose process ended, and stops sending it telemetry. */
+    public void extensionExited(String name) {
+        synchronized (lock) {
+            for (RegisteredExtension extension : extensions.values()) {
+                if (extension.getName().equals(name)) {
+                    extension.markExited();
+                    if (invokePhase != null) {
+                        invokePhase.extensionDone(extension);
+                    }
+                }
+            }
+            settleInvokePhase();
+        }
+        telemetry.unsubscribe(name);
+        telemetry.dispatch();
+    }
+
+    /**
+     * Waits until {@link #quiesce()} stops this server, for work that has to end with it.
+     *
+     * @return false when the time passed first
+     */
+    public boolean awaitStopped(long timeoutMs) throws InterruptedException {
+        return stopSignal.await(timeoutMs, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * Waits until {@link #quiesce()} has delivered the last telemetry and told the parked extensions to shut down,
+     * so that stopping the container does not cut either short.
+     *
+     * @return false when the time passed first
+     */
+    public boolean awaitShutdownNotified(long timeoutMs) throws InterruptedException {
+        CompletableFuture<Void> notified;
+        synchronized (lock) {
+            notified = extensionWritesFlushed;
+        }
+        if (notified == null) {
+            return true;
+        }
+        try {
+            notified.get(timeoutMs, TimeUnit.MILLISECONDS);
+            return true;
+        } catch (ExecutionException | TimeoutException e) {
+            LOG.debugv("Extensions on port {0} were not told to shut down in time: {1}", String.valueOf(port), e);
+            return false;
         }
     }
 
@@ -418,6 +515,7 @@ public class RuntimeApiServer {
     /** Records that the container running this runtime has started, which opens its Init phase. */
     public void markContainerStarted() {
         containerStartedAtMs = System.currentTimeMillis();
+        telemetry.recordInitStart();
     }
 
     /** Epoch millis at which the container started, or 0 when no launcher has recorded it. */
@@ -439,8 +537,9 @@ public class RuntimeApiServer {
         synchronized (lock) {
             CountDownLatch latch = extensionsReady;
             if (runtimeNextReceived && !stopped && !faulted && latch != null && latch.getCount() == 0
-                    && extensions.values().stream().allMatch(RegisteredExtension::hasReceivedFirstNext)) {
-                initialization.complete(null);
+                    && extensions.values().stream().allMatch(RegisteredExtension::hasReceivedFirstNext)
+                    && initialization.complete(null)) {
+                telemetry.recordInitFinished();
             }
         }
     }
@@ -458,6 +557,7 @@ public class RuntimeApiServer {
             extensionsReady = new CountDownLatch(Math.max(0, count));
             completeInitializationIfReady();
         }
+        telemetry.dispatch();
     }
 
     /**
@@ -524,6 +624,8 @@ public class RuntimeApiServer {
                     waitingContexts.add(ctx);
                 } else {
                     runtimeNextReceived = true;
+                    telemetry.recordRuntimeInitialized();
+                    recordRuntimeDone();
                     completeInitializationIfReady();
                     toDispatch = pendingQueue.poll();
                     if (toDispatch == null) {
@@ -536,6 +638,7 @@ public class RuntimeApiServer {
                     }
                 }
             }
+            telemetry.dispatch();
             if (faultedNow) {
                 ctx.response().setStatusCode(204).end();
             } else if (toDispatch != null) {
@@ -559,9 +662,9 @@ public class RuntimeApiServer {
         // POST /runtime/invocation/{requestId}/response — success
         router.post(RESPONSE_PATH).handler(ctx -> {
             String requestId = ctx.pathParam("requestId");
-            PendingInvocation invocation = inFlight.remove(requestId);
+            byte[] payload = ctx.body().buffer() != null ? ctx.body().buffer().getBytes() : new byte[0];
+            PendingInvocation invocation = takeInFlight(requestId, phase -> phase.responded(payload.length));
             if (invocation != null) {
-                byte[] payload = ctx.body().buffer() != null ? ctx.body().buffer().getBytes() : new byte[0];
                 InvokeResult result = new InvokeResult(200, null, payload, null, requestId);
                 invocation.getResultFuture().complete(result);
             }
@@ -605,12 +708,11 @@ public class RuntimeApiServer {
                 environmentFaulted = faulted;
                 if (!environmentFaulted) {
                     extensions.put(identifier, extension);
-                    if (stopped && extension.isSubscribedTo(ExtensionEvent.Type.SHUTDOWN)) {
+                    if (shutdownEvent != null && extension.isSubscribedTo(ExtensionEvent.Type.SHUTDOWN)) {
                         // The server is already stopping — this extension will never see stop()'s
                         // own SHUTDOWN fan-out (that already ran), so queue one now to preserve
                         // "every registered extension eventually sees SHUTDOWN."
-                        extension.getPendingEvents().offer(
-                                ExtensionEvent.shutdown(System.currentTimeMillis() + 2000, "SPINDOWN"));
+                        extension.getPendingEvents().offer(shutdownEvent);
                     }
                 }
             }
@@ -662,6 +764,7 @@ public class RuntimeApiServer {
                     // starts polling. Count the readiness barrier down here, once per extension.
                     if (extension.markFirstNextReceived()) {
                         readyLatch = extensionsReady;
+                        telemetry.recordExtensionReady(extension);
                     }
                     // Poll before checking `stopped`: stop() offers a SHUTDOWN to pendingEvents for
                     // any extension it doesn't find already parked, so a request arriving just
@@ -669,6 +772,10 @@ public class RuntimeApiServer {
                     // Checking `stopped` first would answer 204 and orphan the queued SHUTDOWN.
                     toDispatch = extension.getPendingEvents().poll();
                     if (toDispatch == null) {
+                        if (invokePhase != null) {
+                            invokePhase.extensionDone(extension);
+                            settleInvokePhase();
+                        }
                         // Deliberate deviation: AWS documents only 200/403/500 here and never ends
                         // the long-poll with an empty response. Floci answers 204 once the server
                         // is stopping and there is genuinely nothing left to deliver, because the
@@ -678,7 +785,8 @@ public class RuntimeApiServer {
                         // subscribed one gets the real SHUTDOWN event from stop()'s fan-out, which
                         // the poll above returns), so no extension that asked to be told about
                         // shutdown learns about it this way.
-                        if (stopped) {
+                        if (stopped && (shutdownEvent != null
+                                || !extension.isSubscribedTo(ExtensionEvent.Type.SHUTDOWN))) {
                             send204 = true;
                         } else {
                             extension.setWaitingContext(ctx);
@@ -690,6 +798,7 @@ public class RuntimeApiServer {
                 readyLatch.countDown();
             }
             completeInitializationIfReady();
+            telemetry.dispatch();
             if (unknownExtension) {
                 ctx.response().setStatusCode(403)
                         .putHeader("Content-Type", "application/json")
@@ -711,6 +820,8 @@ public class RuntimeApiServer {
         // it's enough to unregister the extension so future event fan-out skips it.
         router.post(EXTENSION_INIT_ERROR_PATH).handler(ctx -> handleExtensionFatalError(ctx, "init"));
         router.post(EXTENSION_EXIT_ERROR_PATH).handler(ctx -> handleExtensionFatalError(ctx, "exit"));
+
+        router.put(TELEMETRY_PATH).handler(this::handleTelemetrySubscription);
 
         long deadline = System.currentTimeMillis() + 5000;
         tryListen(started, router, deadline);
@@ -804,36 +915,22 @@ public class RuntimeApiServer {
      * Call {@link #close()} afterward to release the port.
      */
     public void quiesce() {
-        List<Supplier<Future<Void>>> extensionDispatches = new ArrayList<>();
         List<PendingInvocation> invocationsToFailContainerStopped;
         List<PendingInvocation> inFlightToFail;
         CompletableFuture<Void> writesFuture = new CompletableFuture<>();
+        ExtensionEvent shutdown;
 
         synchronized (lock) {
             if (stopped) {
                 return;
             }
             stopped = true;
+            stopSignal.countDown();
             initialization.completeExceptionally(new IllegalStateException("Lambda execution environment stopped"));
             extensionWritesFlushed = writesFuture;
 
-            ExtensionEvent shutdownEvent = ExtensionEvent.shutdown(System.currentTimeMillis() + 2000, "SPINDOWN");
-            for (RegisteredExtension ext : extensions.values()) {
-                if (!ext.isSubscribedTo(ExtensionEvent.Type.SHUTDOWN)) {
-                    continue;
-                }
-                RoutingContext waitingCtx = ext.takeWaitingContext();
-                if (waitingCtx != null) {
-                    extensionDispatches.add(() -> {
-                        if (waitingCtx.response().ended()) {
-                            return Future.succeededFuture();
-                        }
-                        return sendExtensionEvent(waitingCtx, shutdownEvent);
-                    });
-                } else {
-                    ext.getPendingEvents().offer(shutdownEvent);
-                }
-            }
+            shutdown = ExtensionEvent.shutdown(System.currentTimeMillis() + 2000, shutdownReason());
+            endInterruptedInvokePhase();
 
             invocationsToFailContainerStopped = new ArrayList<>(pendingQueue);
             pendingQueue.clear();
@@ -857,18 +954,7 @@ public class RuntimeApiServer {
         // interleaves docker stop between quiesce and close) or by the httpServer
         // close itself (the stop() wrapper path); either matches real AWS Lambda's
         // teardown better than an undocumented 204 on /invocation/next would.
-        if (extensionDispatches.isEmpty()) {
-            writesFuture.complete(null);
-        } else {
-            AtomicInteger remainingWrites = new AtomicInteger(extensionDispatches.size());
-            for (Supplier<Future<Void>> dispatch : extensionDispatches) {
-                vertx.runOnContext(v -> dispatch.get().onComplete(ar -> {
-                    if (remainingWrites.decrementAndGet() == 0) {
-                        writesFuture.complete(null);
-                    }
-                }));
-            }
-        }
+        telemetry.drain().thenRun(() -> notifyExtensionsOfShutdown(shutdown, writesFuture));
 
         // Fail queued invocations that were never consumed by /next.
         for (PendingInvocation pending : invocationsToFailContainerStopped) {
@@ -880,6 +966,42 @@ public class RuntimeApiServer {
         for (PendingInvocation inv : inFlightToFail) {
             inv.getResultFuture().complete(
                     new InvokeResult(200, "Unhandled", CONTAINER_STOPPED_PAYLOAD, null, inv.getRequestId()));
+        }
+    }
+
+    /** Sends SHUTDOWN to the extensions that wait for an event, and leaves it for the next poll of the others. */
+    private void notifyExtensionsOfShutdown(ExtensionEvent shutdown, CompletableFuture<Void> writesFuture) {
+        List<Supplier<Future<Void>>> extensionDispatches = new ArrayList<>();
+        synchronized (lock) {
+            shutdownEvent = shutdown;
+            for (RegisteredExtension ext : extensions.values()) {
+                if (!ext.isSubscribedTo(ExtensionEvent.Type.SHUTDOWN)) {
+                    continue;
+                }
+                RoutingContext waitingCtx = ext.takeWaitingContext();
+                if (waitingCtx != null) {
+                    extensionDispatches.add(() -> {
+                        if (waitingCtx.response().ended()) {
+                            return Future.succeededFuture();
+                        }
+                        return sendExtensionEvent(waitingCtx, shutdown);
+                    });
+                } else {
+                    ext.getPendingEvents().offer(shutdown);
+                }
+            }
+        }
+        if (extensionDispatches.isEmpty()) {
+            writesFuture.complete(null);
+            return;
+        }
+        AtomicInteger remainingWrites = new AtomicInteger(extensionDispatches.size());
+        for (Supplier<Future<Void>> dispatch : extensionDispatches) {
+            vertx.runOnContext(v -> dispatch.get().onComplete(ar -> {
+                if (remainingWrites.decrementAndGet() == 0) {
+                    writesFuture.complete(null);
+                }
+            }));
         }
     }
 
@@ -913,6 +1035,7 @@ public class RuntimeApiServer {
         }
 
         Runnable closeServer = () -> {
+            telemetry.close();
             if (httpServer != null) {
                 closeAll().onComplete(ar -> {
                     if (ar.succeeded()) {
@@ -966,9 +1089,13 @@ public class RuntimeApiServer {
             }
             ExtensionEvent event = ExtensionEvent.invoke(
                     invocation.getRequestId(), invocation.getDeadlineMs(), invocation.getFunctionArn());
+            List<RegisteredExtension> notified = new ArrayList<>();
             for (RegisteredExtension ext : extensions.values()) {
                 if (!ext.isSubscribedTo(ExtensionEvent.Type.INVOKE)) {
                     continue;
+                }
+                if (!faulted && ext.holdsInvocations()) {
+                    notified.add(ext);
                 }
                 RoutingContext waitingCtx = ext.takeWaitingContext();
                 if (waitingCtx != null) {
@@ -985,7 +1112,12 @@ public class RuntimeApiServer {
                     ext.getPendingEvents().offer(event);
                 }
             }
+            if (invokePhase != null && invokePhase.invocation() == invocation) {
+                invokePhase.extensionsNotified(notified);
+                settleInvokePhase();
+            }
         }
+        telemetry.dispatch();
         for (Runnable dispatch : dispatches) {
             vertx.runOnContext(v -> dispatch.run());
         }
@@ -1116,7 +1248,7 @@ public class RuntimeApiServer {
      */
     private void handleInvocationError(RoutingContext ctx) {
         String requestId = ctx.pathParam("requestId");
-        PendingInvocation invocation = inFlight.remove(requestId);
+        PendingInvocation invocation = takeInFlight(requestId, InvokePhase::handlerFailed);
         if (invocation != null) {
             byte[] payload = ctx.body().buffer() != null ? ctx.body().buffer().getBytes() : new byte[0];
             invocation.getResultFuture().complete(new InvokeResult(200, "Unhandled", payload, null, requestId));
@@ -1137,9 +1269,16 @@ public class RuntimeApiServer {
         byte[] payload = ctx.body().buffer() != null ? ctx.body().buffer().getBytes() : new byte[0];
         LOG.warnv("Lambda runtime reported init error on port {0}", String.valueOf(port));
 
+        String reportedType = ctx.request().getHeader(FUNCTION_ERROR_TYPE_TRAILER);
+        String errorType = reportedType != null && REPORTED_ERROR_TYPE.matcher(reportedType).matches()
+                ? reportedType : "Runtime.Unknown";
+
         List<PendingInvocation> stranded;
         synchronized (lock) {
             faulted = true;
+            faultErrorType = errorType;
+            telemetry.recordInitFailed(errorType);
+            endInvokePhase(InvokePhase.ERROR, errorType);
             initialization.completeExceptionally(new IllegalStateException("Lambda runtime initialization failed"));
             // Retained for a possible later enqueue(): the invocation that triggered this cold
             // start may not exist yet (see fatalRuntimeErrorPayload's doc), in which case
@@ -1150,6 +1289,7 @@ public class RuntimeApiServer {
             stranded.addAll(inFlight.values());
             inFlight.clear();
         }
+        telemetry.drain();
         runtimeFailure.complete(null);
         for (PendingInvocation invocation : stranded) {
             invocation.getResultFuture().complete(
@@ -1166,18 +1306,28 @@ public class RuntimeApiServer {
      */
     private void handleStreamedResponse(RoutingContext ctx) {
         String requestId = ctx.pathParam("requestId");
-        PendingInvocation invocation = inFlight.get(requestId);
+        PendingInvocation invocation;
+        synchronized (lock) {
+            invocation = inFlight.get(requestId);
+            if (invokePhase != null && invokePhase.isFor(requestId)) {
+                invokePhase.responseStarted();
+            }
+        }
         ResponseStreamListener listener = invocation == null ? null : invocation.getResponseStreamListener();
         if (listener == null || !"streaming".equalsIgnoreCase(ctx.request().getHeader(RESPONSE_MODE_HEADER))) {
             ctx.next();
             return;
         }
         listener.onStart(ctx.request().getHeader("Content-Type"));
-        ctx.request().handler(chunk -> listener.onChunk(chunk.getBytes()));
+        AtomicLong producedBytes = new AtomicLong();
+        ctx.request().handler(chunk -> {
+            producedBytes.addAndGet(chunk.length());
+            listener.onChunk(chunk.getBytes());
+        });
         ctx.request().exceptionHandler(e -> {
             LOG.warnv("Streamed response of invocation {0} broke off: {1}", requestId, e.getMessage());
             listener.onFailure("Runtime.TruncatedResponse", null);
-            completeStreamedResponse(requestId);
+            completeStreamedResponse(requestId, producedBytes.get());
         });
         ctx.request().endHandler(v -> {
             HttpHeaders trailers = RequestTrailers.take(ctx.request().connection());
@@ -1185,7 +1335,7 @@ public class RuntimeApiServer {
                 listener.onFailure(trailers.get(FUNCTION_ERROR_TYPE_TRAILER),
                         decodeErrorBody(requestId, trailers.get(FUNCTION_ERROR_BODY_TRAILER)));
             }
-            completeStreamedResponse(requestId);
+            completeStreamedResponse(requestId, producedBytes.get());
             sendStatusOk(ctx);
         });
     }
@@ -1202,11 +1352,189 @@ public class RuntimeApiServer {
         }
     }
 
-    private void completeStreamedResponse(String requestId) {
-        PendingInvocation invocation = inFlight.remove(requestId);
+    private void completeStreamedResponse(String requestId, long producedBytes) {
+        PendingInvocation invocation = takeInFlight(requestId, phase -> phase.responded(producedBytes));
         if (invocation != null) {
             invocation.getResultFuture().complete(new InvokeResult(200, null, new byte[0], null, requestId));
         }
+    }
+
+    /**
+     * Takes the invocation the runtime answered off the in-flight list, recording the answer in its Invoke phase
+     * before the caller can see it. Both happen under the lock, so {@link #quiesce()} finds either the invocation or
+     * its answer.
+     */
+    private PendingInvocation takeInFlight(String requestId, Consumer<InvokePhase> answer) {
+        PendingInvocation invocation;
+        synchronized (lock) {
+            invocation = inFlight.remove(requestId);
+            if (invocation != null && invokePhase != null && invokePhase.isFor(requestId)) {
+                answer.accept(invokePhase);
+                settleInvokePhase();
+            }
+        }
+        return invocation;
+    }
+
+    /**
+     * Opens the Invoke phase just before the runtime gets the invocation. One that is sent again, because the
+     * runtime went away before the first write, keeps its phase.
+     */
+    private void beginInvokePhase(PendingInvocation invocation) {
+        synchronized (lock) {
+            telemetry.recordInitFinished();
+            if (stopped || extensions.isEmpty()
+                    || (invokePhase != null && invokePhase.invocation() == invocation)) {
+                return;
+            }
+            endInvokePhase(InvokePhase.SUCCESS, null);
+            if (extensions.values().stream().anyMatch(RegisteredExtension::holdsInvocations)) {
+                invocation.holdEnvironment();
+            }
+            invokePhase = telemetry.recordInvokeStart(invocation);
+        }
+        telemetry.dispatch();
+    }
+
+    /** The runtime asked for its next invocation, which ends its part of the one it answered. Called under the lock. */
+    private void recordRuntimeDone() {
+        if (invokePhase != null && invokePhase.hasResponse() && !invokePhase.isRuntimeDone()) {
+            telemetry.record(invokePhase.runtimeDone(InvokePhase.SUCCESS, null));
+            settleInvokePhase();
+        }
+    }
+
+    /**
+     * Frees the environment, and ends the Invoke phase, as soon as each is due. A phase that ran past its deadline is
+     * left for {@link #quiesce()} to end as timed out, which follows at once. Called under the lock.
+     */
+    private void settleInvokePhase() {
+        if (invokePhase == null) {
+            return;
+        }
+        if (invokePhase.isEnvironmentFree()) {
+            invokePhase.invocation().releaseEnvironment();
+        }
+        if (invokePhase.isOver() && !invokePhase.invocation().isTimedOut()) {
+            endInvokePhase(faulted ? InvokePhase.ERROR : InvokePhase.SUCCESS, faultErrorType);
+        }
+    }
+
+    /**
+     * Ends the Invoke phase whatever it still waits for. The outcome is also that of a runtime that has not asked
+     * for its next invocation, even if it answered this one, as in {@code handleReset} of the
+     * <a href="https://github.com/aws/aws-lambda-runtime-interface-emulator/blob/develop/internal/lambda/rapid/handlers.go">
+     * Runtime Interface Emulator</a>. Called under the lock.
+     */
+    private void endInvokePhase(String status, String errorType) {
+        if (invokePhase == null) {
+            return;
+        }
+        if (!invokePhase.isRuntimeDone()) {
+            telemetry.record(invokePhase.runtimeDone(status, errorType));
+        }
+        telemetry.record(invokePhase.report(status, errorType));
+        invokePhase.invocation().releaseEnvironment();
+        invokePhase = null;
+    }
+
+    /** Ends the Invoke phase of an environment that is being stopped. Called under the lock. */
+    private void endInterruptedInvokePhase() {
+        if (invokePhase == null) {
+            return;
+        }
+        if (invokePhase.invocation().isTimedOut()) {
+            endInvokePhase(InvokePhase.TIMEOUT, null);
+        } else if (faulted) {
+            endInvokePhase(InvokePhase.ERROR, faultErrorType);
+        } else if (invokePhase.hasResponse()) {
+            endInvokePhase(InvokePhase.SUCCESS, null);
+        } else {
+            endInvokePhase(InvokePhase.FAILURE, "Sandbox.Failure");
+        }
+    }
+
+    /** One of the reasons the Extensions API documents for a SHUTDOWN event. Called under the lock. */
+    private String shutdownReason() {
+        if (invokePhase != null && invokePhase.invocation().isTimedOut()) {
+            return "timeout";
+        }
+        return faulted ? "failure" : "spindown";
+    }
+
+    /**
+     * Handles {@code PUT /telemetry}. AWS takes subscriptions only while the environment initializes. Floci
+     * delivers over HTTP, to a container it reaches directly; for anything else it answers the 202 AWS documents
+     * for local testing environments, which extensions take as "carry on without telemetry".
+     */
+    private void handleTelemetrySubscription(RoutingContext ctx) {
+        String identifier = ctx.request().getHeader(EXTENSION_ID_HEADER);
+        if (identifier == null || identifier.isBlank()) {
+            sendError(ctx, 403, "Extension.MissingExtensionIdentifier", "Missing Lambda-Extension-Identifier header");
+            return;
+        }
+        RegisteredExtension extension;
+        synchronized (lock) {
+            extension = extensions.get(identifier);
+        }
+        if (faulted) {
+            sendExtensionFaulted(ctx);
+            return;
+        }
+        if (extension == null) {
+            sendError(ctx, 403, "Extension.UnknownExtensionIdentifier", "Unknown extension " + identifier);
+            return;
+        }
+        if (!telemetry.acceptsSubscriptions()) {
+            sendSubscriptionsClosed(ctx);
+            return;
+        }
+        TelemetrySubscription subscription;
+        try {
+            subscription = TelemetrySubscription.parse(ctx.body().asString());
+        } catch (TelemetrySubscription.InvalidSubscriptionException e) {
+            sendError(ctx, 400, "ValidationError", e.getMessage());
+            return;
+        }
+        if (!telemetry.isEnabled() || !subscription.overHttp()) {
+            sendTelemetryNotSupported(ctx, extension);
+            return;
+        }
+        String address = ctx.request().remoteAddress().hostAddress();
+        telemetry.isOwnAddress(address).onSuccess(own -> {
+            if (!own) {
+                sendTelemetryNotSupported(ctx, extension);
+                return;
+            }
+            switch (telemetry.subscribe(extension, subscription, address)) {
+                case SUBSCRIBED -> {
+                    telemetry.dispatch();
+                    LOG.infov("Extension {0} subscribed to telemetry {1} on port {2}", extension.getName(),
+                            subscription.types(), String.valueOf(subscription.port()));
+                    ctx.response().setStatusCode(200).putHeader("Content-Type", "application/json").end("\"OK\"");
+                }
+                case CLOSED -> sendSubscriptionsClosed(ctx);
+                case TOO_MANY -> sendError(ctx, 403, "Telemetry.TooManySubscriptions",
+                        "Telemetry API subscription limit (" + ExtensionTelemetry.MAX_SUBSCRIPTIONS + ") reached");
+            }
+        });
+    }
+
+    private void sendTelemetryNotSupported(RoutingContext ctx, RegisteredExtension extension) {
+        LOG.warnv("Extension {0} gets no telemetry: Floci delivers it over HTTP only, to Docker containers it "
+                + "reaches by their own address", extension.getName());
+        sendError(ctx, 202, "Telemetry.NotSupported", "Telemetry API is not supported");
+    }
+
+    private void sendSubscriptionsClosed(RoutingContext ctx) {
+        sendError(ctx, 403, "Telemetry.SubscriptionClosed", "Telemetry API subscription is closed");
+    }
+
+    private static void sendError(RoutingContext ctx, int status, String errorType, String errorMessage) {
+        ctx.response()
+                .setStatusCode(status)
+                .putHeader("Content-Type", "application/json")
+                .end(new JsonObject().put("errorType", errorType).put("errorMessage", errorMessage).encode());
     }
 
     private void sendStatusOk(RoutingContext ctx) {
@@ -1219,6 +1547,7 @@ public class RuntimeApiServer {
     private void sendInvocation(RoutingContext ctx, PendingInvocation invocation) {
         beforeSendInvocationWrite(invocation.getRequestId());
         invocation.prepareForDispatch();
+        beginInvokePhase(invocation);
         // Invariant: callers put the invocation in inFlight under the lock before
         // dispatching, so no inFlight.put here.
         byte[] payload = invocation.getPayload();
@@ -1326,6 +1655,9 @@ public class RuntimeApiServer {
                 return;
             }
             faulted = true;
+            faultErrorType = RUNTIME_EXIT_ERROR;
+            telemetry.recordInitFailed(RUNTIME_EXIT_ERROR);
+            endInvokePhase(InvokePhase.ERROR, RUNTIME_EXIT_ERROR);
             initialization.completeExceptionally(new IllegalStateException("Lambda runtime exited: " + exitCode));
             // Retained for a possible later enqueue(): the invocation that would have hit this
             // container may not exist yet (see fatalRuntimeErrorPayload's doc), so this generic,
@@ -1337,6 +1669,8 @@ public class RuntimeApiServer {
             stranded.addAll(inFlight.values());
             inFlight.clear();
         }
+        // Nobody listens in a container that has ended, and its address may be another's next: nothing is sent again.
+        telemetry.drain().thenRun(telemetry::close);
         runtimeFailure.complete(null);
         if (!stranded.isEmpty()) {
             LOG.warnv("Lambda runtime process on port {0} exited unexpectedly (status {1}) "
@@ -1353,7 +1687,7 @@ public class RuntimeApiServer {
 
     private static byte[] buildRuntimeExitErrorPayload(String message) {
         return new JsonObject()
-                .put("errorType", "Runtime.ExitError")
+                .put("errorType", RUNTIME_EXIT_ERROR)
                 .put("errorMessage", message)
                 .encode()
                 .getBytes(StandardCharsets.UTF_8);
@@ -1396,6 +1730,12 @@ public class RuntimeApiServer {
                 // Set under the lock alongside the unregistration so both land as one atomic
                 // change.
                 faulted = true;
+                faultErrorType = errorType;
+                telemetry.recordInitFailed(errorType);
+                if (invokePhase != null) {
+                    invokePhase.abandonExtensions();
+                    settleInvokePhase();
+                }
                 initialization.completeExceptionally(new IllegalStateException("Lambda extension initialization failed"));
 
                 // Anything already queued or parked would otherwise wait forever, since the guards
@@ -1431,6 +1771,7 @@ public class RuntimeApiServer {
             return;
         }
 
+        telemetry.drain();
         runtimeFailure.complete(null);
         LOG.warnv("Extension {0} ({1}) reported {2} error ({3}) on port {4}; "
                         + "retiring execution environment",

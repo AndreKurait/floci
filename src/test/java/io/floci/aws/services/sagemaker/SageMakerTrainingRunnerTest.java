@@ -9,6 +9,7 @@ import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogSink;
@@ -16,18 +17,28 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.StateDirectories;
+import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
 import io.floci.aws.testing.DockerArchiveUploadFixture;
+import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.UnenforcedS3Access;
 import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.io.ByteArrayInputStream;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -676,10 +687,84 @@ class SageMakerTrainingRunnerTest {
         runner.stopManagedContainers();
     }
 
+    @Test
+    void trainingInputIncludesEveryObjectUnderTheChannelPrefix(@TempDir Path directory) throws Exception {
+        S3Service s3 = channelStorage(directory);
+        List<String> expected = new ArrayList<>();
+        for (int i = 0; i < 1005; i++) {
+            String name = "part-%04d".formatted(i);
+            s3.putObject("bucket", "many/" + name, new byte[]{1}, "text/plain", Map.of());
+            expected.add("opt/ml/input/data/train/" + name);
+        }
+        s3.putObject("bucket", "other/file", new byte[]{2}, "text/plain", Map.of());
+
+        DockerArchiveUploadFixture uploads = copyChannel(s3, "many/");
+
+        List<String> actual = new ArrayList<>();
+        try (TarArchiveInputStream tar = new TarArchiveInputStream(
+                new ByteArrayInputStream(uploads.completed.getFirst()))) {
+            TarArchiveEntry entry;
+            while ((entry = tar.getNextEntry()) != null) {
+                if (entry.getName().startsWith("opt/ml/input/data/")) {
+                    actual.add(entry.getName());
+                }
+            }
+        }
+        assertEquals(expected, actual);
+    }
+
+    @Test
+    void trainingInputRejectsDuplicatePathsBeyondTheFirstThousandKeys(@TempDir Path directory) {
+        S3Service s3 = channelStorage(directory);
+        s3.putObject("bucket", "input", new byte[]{1}, "text/plain", Map.of());
+        for (int i = 0; i < 999; i++) {
+            s3.putObject("bucket", "input/" + i, new byte[]{2}, "text/plain", Map.of());
+        }
+        s3.putObject("bucket", "input/input", new byte[]{3}, "text/plain", Map.of());
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> copyChannel(s3, "input"));
+        assertTrue(error.getMessage().contains("train/input"));
+    }
+
+    private static S3Service channelStorage(Path directory) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.storage().persistentPath()).thenReturn(directory.toString());
+        when(config.storage().services().s3().mode()).thenReturn(Optional.of("memory"));
+        S3Service s3 = new S3Service(new InMemoryStorageFactory("000000000000"), config,
+                null, null, null, null, null, new RegionResolver("us-east-1", "000000000000"),
+                JacksonConfig.jsonMapper(), null);
+        s3.createBucket("bucket", "us-east-1");
+        return s3;
+    }
+
+    private static DockerArchiveUploadFixture copyChannel(S3Service s3, String prefix) throws Exception {
+        DockerClient docker = mock(DockerClient.class);
+        DockerArchiveUploadFixture uploads = new DockerArchiveUploadFixture(docker, "container");
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+        SageMakerTrainingRunner runner = runner(lifecycle, UnenforcedS3Access.over(s3));
+        TrainingJobResource job = new TrainingJobResource();
+        job.region = "us-east-1";
+        job.accountId = "000000000000";
+        job.inputDataConfig = List.of(Map.of("ChannelName", "train", "DataSource",
+                Map.of("S3DataSource", Map.of("S3Uri", "s3://bucket/" + prefix))));
+        try {
+            runner.copyTrainingInput("container", job, 0);
+        } finally {
+            runner.stopManagedContainers();
+        }
+        return uploads;
+    }
+
     private static SageMakerTrainingRunner runner() {
-        return new SageMakerTrainingRunner(mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
+        return runner(mock(ContainerLifecycleManager.class), mock(ServiceRoleS3Access.class));
+    }
+
+    private static SageMakerTrainingRunner runner(ContainerLifecycleManager lifecycle, ServiceRoleS3Access s3Access) {
+        return new SageMakerTrainingRunner(mock(ContainerBuilder.class), lifecycle,
                 mock(ContainerLogStreamer.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
-                mock(ContainerDetector.class), mock(ServiceRoleS3Access.class), JacksonConfig.jsonMapper(),
+                mock(ContainerDetector.class), s3Access, JacksonConfig.jsonMapper(),
                 mock(SageMakerGpuResolver.class));
     }
 }

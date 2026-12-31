@@ -390,6 +390,9 @@ public class DsqlEndpoint {
         if (!identified.allowed()) {
             return identified;
         }
+        if (iamService.sessionEnded(accessKeyId)) {
+            return Admission.refused(null);
+        }
         String principal = identified.principalArn();
         if (!ADMIN.equals(user)) {
             try {

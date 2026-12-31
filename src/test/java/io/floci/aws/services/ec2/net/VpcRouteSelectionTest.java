@@ -13,7 +13,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -132,7 +135,62 @@ class VpcRouteSelectionTest {
         RouteTable second = table("vpc-own", null, route("0.0.0.0/0", "igw-two"));
         assertThrows(IllegalStateException.class, () -> selected(List.of(first, second)));
         first.getRoutes().addAll(second.getRoutes());
-        assertThrows(IllegalStateException.class, () -> selected(List.of(first)));
+        Route none = selected(List.of(first));
+        assertTrue(VpcRouteSelection.undecided(none));
+        assertFalse(VpcRouteSelection.internet(none, "vpc-own",
+                List.of(gateway("igw-one", "vpc-own"), gateway("igw-two", "vpc-own"))));
+        assertNull(toAll(first, "198.51.100.0/24"));
+    }
+
+    // Catches: an order by the place in the table, or one that only one of the two families follows.
+    @Test
+    void aStaticRouteComesBeforeOneByAPrefixListAndThatBeforeAPropagatedOne() {
+        Route propagated = both("vgw", "EnableVgwRoutePropagation");
+        Route listed = listed("pl-1", "igw-listed");
+        Route fixed = both("igw-static", "CreateRoute");
+        for (List<Route> order : List.of(List.of(propagated, listed, fixed), List.of(fixed, listed, propagated))) {
+            assertEquals(List.of(fixed, fixed), chosen(order));
+        }
+        for (List<Route> order : List.of(List.of(propagated, listed), List.of(listed, propagated))) {
+            assertEquals(List.of(listed, listed), chosen(order));
+        }
+        fixed.setState("blackhole");
+        assertEquals(List.of(fixed, fixed), chosen(List.of(listed, fixed)), "a blackhole keeps its place");
+    }
+
+    @Test
+    void twoPrefixListsWithDifferentTargetsCloseTheirBlockUnlessAStaticRouteNamesIt() {
+        Route first = listed("pl-1", "igw-one");
+        Route second = listed("pl-2", "igw-two");
+        Route same = listed("pl-3", "igw-one");
+        chosen(List.of(first, second, same)).forEach(route -> assertTrue(VpcRouteSelection.undecided(route)));
+        assertEquals(List.of(first, first), chosen(List.of(first, same)));
+        Route fixed = both("igw-static", "CreateRoute");
+        assertEquals(List.of(fixed, fixed), chosen(List.of(first, second, fixed)));
+    }
+
+    /** The routes taken to 198.51.100.0/24 and to 2001:db8::/32, the blocks of each route and of each prefix list. */
+    private List<Route> chosen(List<Route> routes) {
+        Function<String, List<String>> prefixLists = id -> List.of("198.51.100.0/24", "2001:DB8:0::/32");
+        List<VpcRouteSelection.Entry> entries = VpcRouteSelection.entries("vpc-own", "subnet-own",
+                List.of(table("vpc-own", null, routes.toArray(Route[]::new))), prefixLists);
+        Map<String, Route> ipv6 = VpcRouteSelection.ipv6(routes, prefixLists);
+        assertEquals(List.of("198.51.100.0/24"),
+                entries.stream().map(entry -> entry.destination().toString()).toList());
+        assertEquals(Set.of("2001:db8::/32"), ipv6.keySet());
+        return List.of(entries.getFirst().route(), ipv6.get("2001:db8::/32"));
+    }
+
+    private Route both(String target, String origin) {
+        Route route = new Route("198.51.100.0/24", target, origin);
+        route.setDestinationIpv6CidrBlock("2001:db8::/32");
+        return route;
+    }
+
+    private Route listed(String prefixList, String target) {
+        Route route = route(null, target);
+        route.setDestinationPrefixListId(prefixList);
+        return route;
     }
 
     @Test

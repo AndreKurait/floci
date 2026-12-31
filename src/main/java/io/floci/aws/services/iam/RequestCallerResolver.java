@@ -11,7 +11,8 @@ import jakarta.inject.Inject;
 
 /**
  * Who is calling, for a service that checks a resource policy against the caller itself rather than leaving it to
- * IAM enforcement. A credential that names no IAM identity is its account's root, as for STS.
+ * IAM enforcement. A credential that names no IAM identity is its account's root, as for STS, but for a session that
+ * has ended since IAM enforcement let its request in, which is refused.
  */
 @ApplicationScoped
 public class RequestCallerResolver {
@@ -36,10 +37,12 @@ public class RequestCallerResolver {
     /** Who signs with {@code accessKeyId}, as {@link #caller()} names the caller of a request. */
     public CallerArns callerOf(String accessKeyId) {
         String accountId = regionResolver.getAccountId();
-        return iamService.resolveCallerArns(accessKeyId)
-                .orElseGet(() -> CallerArns.accountRoot(regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()),
-                                accountId)
-                        .withOrganization(iamService.organizationContextOf(accountId).orElse(null)));
+        return iamService.resolveCallerArns(accessKeyId).orElseGet(() -> {
+            iamService.refuseEndedSession(accessKeyId);
+            return CallerArns.accountRoot(
+                            regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()), accountId)
+                    .withOrganization(iamService.organizationContextOf(accountId).orElse(null));
+        });
     }
 
     private String accessKeyId() {

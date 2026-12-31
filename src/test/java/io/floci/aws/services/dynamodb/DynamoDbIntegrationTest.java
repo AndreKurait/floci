@@ -265,6 +265,27 @@ class DynamoDbIntegrationTest {
     }
 
     @Test
+    void aReplicaMayNameTheAwsManagedKeyOfATableOnThatKey() {
+        ddb("CreateTable", """
+                {"TableName": "ManagedKeyReplica", "BillingMode": "PAY_PER_REQUEST",
+                 "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                 "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                 "SSESpecification": {"Enabled": true, "KMSMasterKeyId": "alias/aws/dynamodb"}}
+                """).statusCode(200);
+        String create = """
+                {"TableName": "ManagedKeyReplica",
+                 "ReplicaUpdates": [{"Create": {"RegionName": "eu-west-1", "KMSMasterKeyId": "%s"}}]}
+                """;
+
+        ddb("UpdateTable", create.formatted("arn:aws:kms:eu-west-1:000000000000:key/custom-key-id"))
+                .statusCode(400).body("message", containsString("the same type of KMS key"));
+        ddb("UpdateTable", create.formatted("alias/aws/dynamodb")).statusCode(200)
+                .body("TableDescription.Replicas.RegionName", hasItem("eu-west-1"));
+
+        ddb("DeleteTable", "{\"TableName\": \"ManagedKeyReplica\"}").statusCode(200);
+    }
+
+    @Test
     void updateTableCanEnableRotateAndDisableSse() {
         String firstKeyArn = createKmsKey();
         String rotatedKeyArn = createKmsKey();

@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -134,6 +135,13 @@ public final class QueryConstraintCheck {
         JsonNode shape = shapes.path(JsonNodes.asText(operations.path(operation), "")).path("members").path(member);
         Pattern pattern = shape.isString() ? patterns.get(JsonNodes.asText(shape)) : null;
         return pattern != null && !pattern.matcher(value).matches();
+    }
+
+    /** The largest value, or length, the model declares for {@code operation}'s top-level {@code member}. */
+    public OptionalInt maximum(String operation, String member) {
+        JsonNode shapeName = shapes.path(JsonNodes.asText(operations.path(operation), "")).path("members").path(member);
+        JsonNode maximum = shapes.path(JsonNodes.asText(shapeName, "")).path("max");
+        return maximum.isInt() ? OptionalInt.of(maximum.intValue()) : OptionalInt.empty();
     }
 
     public static QueryConstraintCheck of(JsonNode model, SmithyValidationErrors.Violations messages) {

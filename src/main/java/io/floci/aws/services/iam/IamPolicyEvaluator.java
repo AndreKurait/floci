@@ -281,6 +281,16 @@ public class IamPolicyEvaluator {
      * does. This is no condition key of AWS's.
      */
     public static final String UNKNOWN_KEYS = "floci:UnknownKeys";
+
+    /** Adds {@code keys} to those {@code context} lists as unknown ({@link #UNKNOWN_KEYS}). */
+    public static void addUnknownKeys(Map<String, List<String>> context, List<String> keys) {
+        if (keys.isEmpty()) {
+            return;
+        }
+        context.merge(UNKNOWN_KEYS, List.copyOf(keys),
+                (held, added) -> Stream.concat(held.stream(), added.stream()).distinct().toList());
+    }
+
     /**
      * The entry of a request context that lists its open condition keys, named as {@link #UNKNOWN_KEYS} names its own:
      * those the request may carry with a value the asker does not know, where the question is only whether such a

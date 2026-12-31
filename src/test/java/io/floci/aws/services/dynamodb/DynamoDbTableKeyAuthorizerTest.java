@@ -53,6 +53,8 @@ class DynamoDbTableKeyAuthorizerTest {
     private static final Scope SCOPE = new Scope("111122223333", "us-west-2");
     private static final String TABLE_ARN = "arn:aws:dynamodb:us-west-2:111122223333:table/Books";
     private static final String KEY = "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+    private static final String REPLICA_UPDATE = "{\"TableName\":\"Books\",\"ReplicaUpdates\":[{\"Update\":{"
+            + "\"RegionName\":\"%s\",\"KMSMasterKeyId\":\"alias/books\"}}]}";
     private static final RegionResolver REGIONS = new RegionResolver("us-west-2", "111122223333");
     private static final Caller CALLER = Caller.role("arn:aws:iam::111122223333:role/reader");
 
@@ -147,6 +149,34 @@ class DynamoDbTableKeyAuthorizerTest {
         // A key DynamoDB owns needs nothing.
         execute(action, body.formatted("{\"Enabled\":false}"));
         assertEquals(2, served.size());
+    }
+
+    @Test
+    void aReplicaUpdateOfTheHomeRegionChoosesTheTablesKey() throws Exception {
+        books.setGlobalTableHomeRegion("us-west-2");
+        execute("UpdateTable", REPLICA_UPDATE.formatted("us-west-2"));
+        assertEquals(KEY, served.getFirst().body().at("/ReplicaUpdates/0/Update/KMSMasterKeyId").asString());
+        verify(forwarded).decide(eq(CALLER), eq(IamAuthorizedActions.forwarded("dynamodb:UpdateTable")),
+                eq("alias/books"), eq(TABLE_ARN));
+
+        when(forwarded.decide(any(), any(), eq("alias/books"), anyString())).thenReturn(new Decision.Refused("no"));
+        assertEquals("AccessDeniedException", assertThrows(AwsException.class,
+                () -> execute("UpdateTable", REPLICA_UPDATE.formatted("us-west-2"))).getErrorCode());
+        assertEquals(1, served.size());
+    }
+
+    @Test
+    void aReplicaUpdateThatLeavesTheTablesKeyNeedsNone() throws Exception {
+        books.setGlobalTableHomeRegion("us-west-2");
+        execute("UpdateTable", REPLICA_UPDATE.formatted("eu-west-1"));
+        execute("UpdateTable", "{\"TableName\":\"Books\",\"ReplicaUpdates\":[{\"Update\":{"
+                + "\"RegionName\":\"us-west-2\",\"TableClassOverride\":\"STANDARD\"}}]}");
+        // The engine refuses a key for a table without KMS encryption.
+        books.setSseEnabled(false);
+        execute("UpdateTable", REPLICA_UPDATE.formatted("us-west-2"));
+
+        assertEquals(3, served.size());
+        verify(forwarded, never()).decide(any(), any(), anyString(), anyString());
     }
 
     @Test

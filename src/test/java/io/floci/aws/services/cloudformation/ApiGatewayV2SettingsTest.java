@@ -192,6 +192,24 @@ class ApiGatewayV2SettingsTest {
     }
 
     @Test
+    void aCorsListWrittenAsAStringIsKeptUntilTheTemplateChangesIt() throws Exception {
+        String cors = ",\"CorsConfiguration\":{\"AllowOrigins\":\"%s\"}%s";
+        String earlier = api(cors.formatted("https://a.example", ""));
+
+        // What an earlier version took.
+        StackResource created = goBack(API, null, null, earlier);
+        assertNull(created.getStatusReason());
+        assertNull(update(created, earlier, api(cors.formatted("https://a.example", ",\"Description\":\"second\"")))
+                .getStatusReason());
+        Api api = service.getApi(REGION, created.getPhysicalId());
+        assertEquals("second", api.getDescription());
+        assertEquals(List.of("https://a.example"), api.getCorsConfiguration().allowOrigins());
+
+        assertEquals("Property [AllowOrigins] expected type: JSONArray, found: String",
+                update(created, earlier, api(cors.formatted("https://b.example", ""))).getStatusReason());
+    }
+
+    @Test
     void aBodyBringsItsCorsAndEndpointSettings() throws Exception {
         String body = """
                 ,%s"Body":{"openapi":"3.0.1","info":{"title":"t","version":"1"},"paths":{},"servers":[
@@ -434,11 +452,16 @@ class ApiGatewayV2SettingsTest {
 
     /** As RollbackStack provisions a resource, one that is gone too. */
     private StackResource goBack(StackResource created, String previous, String current) throws Exception {
+        return goBack(ROUTE, created, previous, current);
+    }
+
+    private StackResource goBack(String type, StackResource created, String previous, String current)
+            throws Exception {
         JsonNode prior = previous == null ? null : mapper.readTree(previous);
-        return provisioner.provision("Resource", ROUTE, mapper.readTree(current), engine(mapper, REGION, Map.of()),
+        return provisioner.provision("Resource", type, mapper.readTree(current), engine(mapper, REGION, Map.of()),
                 REGION, ACCOUNT, "test-stack", created == null ? null : created.getPhysicalId(),
                 created == null ? Map.of() : created.getAttributes(), event -> { }, prior,
-                PropertyChanges.between(ROUTE, created != null, prior, mapper.readTree(current)).goingBack(),
+                PropertyChanges.between(type, created != null, prior, mapper.readTree(current)).goingBack(),
                 null, null, null, null, null, false);
     }
 

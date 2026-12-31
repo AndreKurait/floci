@@ -234,9 +234,12 @@ public class SsmSessionService implements Resettable {
 
     /** Who starts a session, the account's root user when no identity holds the request's access key. */
     private CallerArns caller(String accountId) {
-        CallerArns caller = iam.resolveCallerArns(requestContext.getAccessKeyId())
-                .orElseGet(() -> CallerArns.accountRoot(
-                        regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()), accountId));
+        String accessKey = requestContext.getAccessKeyId();
+        CallerArns caller = iam.resolveCallerArns(accessKey).orElseGet(() -> {
+            iam.refuseEndedSession(accessKey);
+            return CallerArns.accountRoot(
+                    regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()), accountId);
+        });
         if (!accountId.equals(AwsArnUtils.parse(caller.callerArn()).accountId())) {
             throw new AwsException("AccessDeniedException", "Could not identify the session caller.", 403);
         }

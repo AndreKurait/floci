@@ -715,14 +715,25 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         Optional<CallerArns> callerArns = accountRootPrincipal
                 ? Optional.of(accountRootArns(accountId))
                 : iamService.resolveCallerArns(akid);
+        if (callerArns.isEmpty() && iamService.sessionEnded(akid)) {
+            // It has ended since its policies were read: without the keys that say who calls, a Deny that reads one
+            // would not apply.
+            LOG.debugv("Rejecting request signed with a session that ended while it was checked {0}", loggable(akid));
+            ctx.abortWith(expiredTokenResponse(credentialScope, ctx));
+            return;
+        }
         if ("sts:AssumeRole".equals(action) && callerArns.isPresent()) {
             Map<String, String> parameters = IamConditionContextResolver.formParameters(ctx);
             try {
+                boolean unknownIdentity = iamService.hasUnknownSourceIdentity(akid);
                 String sourceIdentity = StsSourceIdentity.resolve(parameters.get("SourceIdentity"),
-                        iamService.findSourceIdentity(akid, requestContext.getSessionToken()));
+                        iamService.findSourceIdentity(akid, requestContext.getSessionToken()), unknownIdentity);
                 if (sourceIdentity != null) {
                     conditionContext = conditionContext == null ? new HashMap<>() : new HashMap<>(conditionContext);
                     conditionContext.put("sts:SourceIdentity", List.of(sourceIdentity));
+                } else if (unknownIdentity) {
+                    conditionContext = conditionContext == null ? new HashMap<>() : new HashMap<>(conditionContext);
+                    IamPolicyEvaluator.addUnknownKeys(conditionContext, List.of("sts:SourceIdentity"));
                 }
                 StsSessionTags.readForm(parameters);
                 List<String> transitiveKeys = StsSessionTags.transitiveKeys(parameters);
@@ -3157,7 +3168,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         String previousAccountId = requestContext.getAccountId();
         requestContext.setAccountId(accountId);
         try {
-            return callerOf(akid, accountId, now) != null;
+            return callerOf(akid, accountId, now) != null || iamService.sessionEnded(akid);
         } finally {
             requestContext.setAccountId(previousAccountId);
         }
@@ -3510,6 +3521,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public void authorizePostObject(String authorizationHeader, String resource, String region,
                                     Map<String, List<String>> formConditions) {
+        String akid = accountResolver.extractAccessKeyId(authorizationHeader);
+        if (IamService.isTemporaryAccessKey(akid) && !iamService.isKnownAccessKey(akid)) {
+            // No check has let this key in, so it is no session that ended meanwhile: S3 refuses it as unknown next.
+            return;
+        }
         for (String action : IamAuthorizedActions.postObject()) {
             for (String checked : throughAccessPoint(resource)) {
                 authorizeAdditionalResource(authorizationHeader, action, checked, null, null,
@@ -3784,15 +3800,15 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 throw refusal;
             });
 
-            // No unknown-key rejection here, unlike filter(). For a second resource of a request
+            // No unknown-key rejection here, unlike filter(), but for a temporary key without a session: a check
+            // before this one found its session, so it has ended since. For a second resource of a request
             // filter() has authorized (CopyObject's source, RotateSecret's rotation function, the
             // secrets behind SSM GetParameter) the credential is the one filter() evaluated, and
             // filter() refuses an unknown key before the handler runs. Two callers reach here with
             // a key filter() has not checked: a presigned POST, whose credential is only in the
             // form body, and DeleteObjects, where filter() returns before its key checks because
-            // no action maps the route. For both, S3's own request authentication refuses an
-            // unknown key when S3 auth enforcement is on; with it off, the request proceeds as an
-            // unsigned one would.
+            // no action maps the route. S3 refuses an unknown key of both itself: of DeleteObjects
+            // before it asks here, of a presigned POST right after (authorizePostObject).
             String region = requestRegion();
             // A service's key is decided as filter() decides it, by the resource's policy alone.
             Optional<ServicePrincipalKeys.Key> serviceKey = iamService.servicePrincipalKey(akid);
@@ -3804,6 +3820,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
             Caller caller = callerOf(akid, accountId, now, authenticatedDelegation);
             if (caller == null) {
+                if (iamService.sessionEnded(akid)) {
+                    throw expiredTokenException(credentialScope);
+                }
                 if (authenticatedDelegation || accountRootChecked) {
                     throw unrecognizedClientException(credentialScope);
                 }
@@ -3819,7 +3838,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 if (conditionContext == null) {
                     conditionContext = new HashMap<>();
                 }
+                List<String> unknownKeys = conditionContext.getOrDefault(IamPolicyEvaluator.UNKNOWN_KEYS, List.of());
                 conditionContext.putAll(requestConditions);
+                IamPolicyEvaluator.addUnknownKeys(conditionContext, unknownKeys);
             }
             // The keys of the access point the resource is read through (a copy's source), or that it names.
             conditionContextResolver.putAccessPointKeys(requestContext.getS3AccessPointOperation(), resource, null,
@@ -4264,6 +4285,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         Caller caller = unusable.isPresent() ? null : callerOf(akid, accountId, now);
         if (caller == null) {
             if (unheldCallerArn == null) {
+                if (iamService.sessionEnded(akid)) {
+                    return Optional.of(expiredTokenException(credentialScope).getMessage());
+                }
                 // A key IAM holds and maps to no policies acts unchecked, as filter() lets it, one it holds nowhere is
                 // refused.
                 return iamService.isKnownAccessKey(akid) ? Optional.empty()
@@ -4397,10 +4421,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /** Whether both accounts belong to one organization. */
     private boolean sameOrganization(String accountId, String otherAccountId) {
-        Optional<String> organization = iamService.organizationContextOf(accountId)
-                .map(PrincipalOrganization.OrganizationContext::organizationId);
-        return organization.isPresent() && organization.equals(iamService.organizationContextOf(otherAccountId)
-                .map(PrincipalOrganization.OrganizationContext::organizationId));
+        return PrincipalOrganization.OrganizationContext.ofOneOrganization(
+                iamService.organizationContextOf(accountId), iamService.organizationContextOf(otherAccountId));
     }
 
     /** The ARN a refusal names {@code caller} by: its principal's, or {@link #keyUserArn} when it has none. */
@@ -4431,7 +4453,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /**
      * The caller {@code akid} acts as in {@code accountId}: the policies IAM holds for it, or, for the account's own
      * root key, which IAM holds none for, an allow of everything its service control policies still limit. Null for
-     * a key IAM holds nothing for and has nothing else to check it against. A root key is decided as any caller is by
+     * a key IAM holds nothing for and has nothing else to check it against, and for a session that ended meanwhile
+     * ({@link IamService#sessionEnded}). A root key is decided as any caller is by
      * the policy of a resource, its own account's and another's: an explicit deny refuses it, and so does a policy
      * that has to allow it and does not, as a KMS key's has to.
      */
@@ -4470,6 +4493,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         Optional<CallerArns> callerArns = accountRootPrincipal
                 ? Optional.of(accountRootArns(accountId))
                 : iamService.resolveCallerArns(akid);
+        if (callerArns.isEmpty() && iamService.sessionEnded(akid)) {
+            return null;
+        }
         if (callerArns.isPresent()) {
             caller = caller.withPrincipalArn(callerArns.get().callerArn());
         }
@@ -5390,6 +5416,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /** {@link #expiredTokenResponse} for a caller that renders the error itself. */
     private static AwsException expiredTokenException(String credentialScope) {
+        if ("ec2".equals(credentialScope)) {
+            return new AwsException("RequestExpired", EXPIRED_TOKEN, 400);
+        }
         return "s3".equals(credentialScope)
                 ? new AwsException("ExpiredToken", S3_EXPIRED_TOKEN, 400)
                 : new AwsException("ExpiredTokenException", EXPIRED_TOKEN, 403);
