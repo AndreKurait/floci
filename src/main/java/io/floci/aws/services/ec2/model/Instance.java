@@ -166,6 +166,13 @@ public class Instance {
     @JsonIgnore
     private final Set<String> deletedInterfaces = ConcurrentHashMap.newKeySet();
 
+    // Whether its private address and its SSH host port were given back, after which others may have them. Not stored: a
+    // new run of Floci takes them anew for the instances that have them.
+    @JsonIgnore
+    private boolean privateAddressReleased;
+    @JsonIgnore
+    private boolean sshHostPortReleased;
+
     // What the console showed last, once the instance's container is removed. Not stored.
     @JsonIgnore
     private volatile String lastConsoleOutput;
@@ -373,6 +380,12 @@ public class Instance {
 
     public int getSshHostPort() { return sshHostPort; }
     public void setSshHostPort(int sshHostPort) { this.sshHostPort = sshHostPort; }
+
+    public boolean isPrivateAddressReleased() { return privateAddressReleased; }
+    public void setPrivateAddressReleased(boolean released) { this.privateAddressReleased = released; }
+
+    public boolean isSshHostPortReleased() { return sshHostPortReleased; }
+    public void setSshHostPortReleased(boolean released) { this.sshHostPortReleased = released; }
 
     public boolean isInterfacesFreed() { return interfacesFreed; }
     public void setInterfacesFreed(boolean interfacesFreed) { this.interfacesFreed = interfacesFreed; }

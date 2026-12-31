@@ -12941,6 +12941,9 @@ class Ec2ServiceTest {
         Instance instance = persistedInstance("i-retirement-failure", "10.20.1.10", InstanceState.stopped());
         instance.setDockerContainerId("retained-container");
         instanceStore.putForAccount("111122223333", "us-east-1::i-retirement-failure", instance);
+        // Its launch is withdrawn all the same, so that it has not begun by the time the reset is tried again.
+        Instance waiting = persistedInstance("i-waiting", "10.20.1.11", InstanceState.pending());
+        instanceStore.putForAccount("111122223333", "us-east-1::i-waiting", waiting);
         Ec2ContainerManager containers = mock(Ec2ContainerManager.class);
         IllegalStateException failure = new IllegalStateException("Guest retirement failed");
         doThrow(failure).when(containers).terminateForShutdown(instance);
@@ -12953,6 +12956,7 @@ class Ec2ServiceTest {
             assertSame(failure, assertThrows(IllegalStateException.class, service::beforeReset));
             assertSame(instance, instanceStore.getForAccount("111122223333", "us-east-1::i-retirement-failure")
                     .orElseThrow());
+            verify(containers).terminateForShutdown(waiting);
             verify(networks, never()).resetNetworks();
         } finally {
             service.afterReset();
