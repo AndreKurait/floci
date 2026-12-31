@@ -53,11 +53,11 @@ class RedshiftServerlessSnapshotExpirationStorageTest {
             snapshot.setRetentionPeriod(1);
             snapshot.setSqlDump(dump.toString());
             snapshots.put(REGION + "::retry-snap", snapshot);
-            service(factory, config).expireSnapshots(Instant.EPOCH.plusSeconds(86400), entry -> { });
+            service(factory, config, access).expireSnapshots(Instant.EPOCH.plusSeconds(86400), entry -> { });
             assertEquals("DELETED", snapshots.get(REGION + "::retry-snap").orElseThrow().getStatus());
             if ("memory".equals(mode)) {
                 Files.delete(blocker);
-                service(factory, config).expireSnapshots(Instant.EPOCH, entry -> { });
+                service(factory, config, access).expireSnapshots(Instant.EPOCH, entry -> { });
                 assertTrue(snapshots.scanAllAccounts().isEmpty());
                 assertFalse(Files.exists(dump));
                 return;
@@ -68,7 +68,7 @@ class RedshiftServerlessSnapshotExpirationStorageTest {
 
         StorageFactory reloaded = new StorageFactory(config, access);
         try {
-            RedshiftServerlessService service = service(reloaded, config);
+            RedshiftServerlessService service = service(reloaded, config, access);
             assertEquals("DELETED", service.getSnapshot("retry-snap", REGION).getStatus());
             Files.delete(blocker);
             service.expireSnapshots(Instant.EPOCH, entry -> { });
@@ -79,8 +79,10 @@ class RedshiftServerlessSnapshotExpirationStorageTest {
         }
     }
 
-    private RedshiftServerlessService service(StorageFactory factory, EmulatorConfig config) {
+    private RedshiftServerlessService service(StorageFactory factory, EmulatorConfig config,
+                                              ServiceConfigAccess access) {
         return new RedshiftServerlessService(factory, new RegionResolver(REGION, ACCOUNT),
-                mock(RedshiftServerlessEndpoints.class), mock(RedshiftServerlessRuntime.class), config);
+                mock(RedshiftServerlessEndpoints.class), mock(RedshiftServerlessRuntime.class), config, null,
+                access);
     }
 }

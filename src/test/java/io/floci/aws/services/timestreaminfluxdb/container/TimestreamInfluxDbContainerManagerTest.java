@@ -8,6 +8,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -75,6 +76,7 @@ class TimestreamInfluxDbContainerManagerTest {
     private TimestreamInfluxDbContainerManager manager;
     private EmulatorConfig config;
     private EmulatorConfig.StorageConfig storage;
+    private final ServiceConfigAccess serviceConfigAccess = mock(ServiceConfigAccess.class);
     private EmulatorConfig.TimestreamInfluxDbServiceConfig influx;
 
     @BeforeEach
@@ -99,8 +101,12 @@ class TimestreamInfluxDbContainerManagerTest {
         when(influx.hostPortMax()).thenReturn(8185);
         when(influx.dockerNetwork()).thenReturn(Optional.empty());
 
-        manager = new TimestreamInfluxDbContainerManager(containerBuilder, lifecycleManager,
-                mock(ContainerDetector.class), portAllocator, config);
+        manager = start();
+    }
+
+    private TimestreamInfluxDbContainerManager start() {
+        return new TimestreamInfluxDbContainerManager(containerBuilder, lifecycleManager,
+                mock(ContainerDetector.class), portAllocator, config, serviceConfigAccess);
     }
 
     @ParameterizedTest
@@ -428,7 +434,8 @@ class TimestreamInfluxDbContainerManagerTest {
     @Test
     void aRunInMemoryReadsTheBackupAnotherRunKeptAndLeavesIt(@TempDir Path temporary) throws Exception {
         List<byte[]> archives = backupArchives(temporary);
-        when(storage.mode()).thenReturn("memory");
+        when(serviceConfigAccess.storageMode("timestreaminfluxdb")).thenReturn("memory");
+        manager = start();
         DockerClient docker = mock(DockerClient.class);
         when(lifecycleManager.getDockerClient()).thenReturn(docker);
         ContainerExecStubs.completeEveryExec(docker, "influx-id", 0, "", "");

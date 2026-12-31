@@ -2,6 +2,7 @@ package io.floci.aws.services.redshift;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.concurrent.ResetGate;
@@ -38,7 +39,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.stream.Stream;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -102,7 +102,9 @@ class RedshiftAccountPurgeTest {
         snapshots = factory.create("redshift", "redshift-snapshots.json",
                 new TypeReference<Map<String, Snapshot>>() { });
         service = new RedshiftService(factory, containers, config, new RegionResolver(REGION, CLOSED), proxies,
-                mock(DockerHostResolver.class), new RedshiftCredentialBroker(), allowServiceCalls());
+                mock(DockerHostResolver.class), new RedshiftCredentialBroker(), null,
+                JacksonConfig.jsonMapper(), null, null, null, null, null, null, null, allowServiceCalls(), null,
+                null, access);
     }
 
     @AfterEach
@@ -230,7 +232,6 @@ class RedshiftAccountPurgeTest {
     }
 
     private void openInMemory() {
-        when(config.storage().mode()).thenReturn("memory");
         when(config.storage().memory().loadOnStart()).thenReturn(true);
         when(access.storageMode("redshift")).thenReturn("memory");
         open();

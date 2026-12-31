@@ -86,6 +86,7 @@ class RedshiftServerlessServiceTest {
     private EmulatorConfig config;
     private int nextPort;
     private StorageFactory storageFactory;
+    private RegionResolver regionResolver;
 
     @TempDir
     Path dumpDir;
@@ -115,7 +116,7 @@ class RedshiftServerlessServiceTest {
             return null;
         }).when(storageFactory).clearAll(anySet());
 
-        RegionResolver regionResolver = mock(RegionResolver.class);
+        regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn(ACCOUNT_ID);
         when(regionResolver.buildArn(eq("redshift-serverless"), any(String.class), any(String.class)))
                 .thenAnswer(invocation -> "arn:aws:redshift-serverless:"
@@ -1139,7 +1140,8 @@ class RedshiftServerlessServiceTest {
     void onlyARunInMemoryNamesTheWorkgroupsItStartedWith(String mode) {
         create("seed-ns");
         createWorkgroup("seed-wg", "seed-ns");
-        when(config.storage().mode()).thenReturn(mode);
+        service = new RedshiftServerlessService(storageFactory, regionResolver, endpoints, runtime, config, null,
+                "memory".equals(mode));
 
         service.onStart(null);
 

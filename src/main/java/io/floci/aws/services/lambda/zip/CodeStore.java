@@ -3,8 +3,10 @@ package io.floci.aws.services.lambda.zip;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.FileTrees;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.OwnMounts;
 import io.floci.aws.core.storage.MemoryRunDirectory;
+import io.floci.core.storage.StorageSettings;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -43,12 +45,13 @@ import java.util.stream.Stream;
 /**
  * Manages on-disk locations of extracted Lambda function code.
  * Each function gets its own path under
- * {@code <codePath>/<accountId>/@regions/<region>/}, mirroring the account- and
- * region-scoped Lambda namespace. The reserved namespace marker is intentional: it keeps
- * this layout disjoint from the preceding account/name layout, including when a legacy
- * function is named like a region.
+ * {@code <root>/<accountId>/@regions/<region>/}, mirroring the account- and
+ * region-scoped Lambda namespace. The root is the code path or, while the functions' records
+ * are in memory, this run's own directory in it ({@link MemoryRunDirectory}). The reserved
+ * namespace marker is intentional: it keeps this layout disjoint from the preceding
+ * account/name layout, including when a legacy function is named like a region.
  *
- * <p>The files of a package are in one directory under {@code <codePath>/<accountId>/@packages/}, however many functions
+ * <p>The files of a package are in one directory under {@code <root>/<accountId>/@packages/}, however many functions
  * and versions have it: the path of each is a symbolic link to that directory. Another function or version costs one
  * link then, and the directory goes with the last of them. Floci changes no package once it is unpacked. A function that
  * an earlier version of Floci deployed has its files at its path itself, as has one on a filesystem without symbolic
@@ -119,14 +122,10 @@ public class CodeStore implements AccountPurgeable {
     private final Set<Path> unused = new HashSet<>();
 
     @Inject
-    public CodeStore(EmulatorConfig config, OwnMounts mounts) {
+    public CodeStore(EmulatorConfig config, OwnMounts mounts, ServiceConfigAccess serviceConfigAccess) {
         this(Path.of(config.services().lambda().codePath()),
-                config.services().lambda().packagesPath().map(Path::of).orElse(null), mounts, inMemory(config));
-    }
-
-    /** Whether the records of functions and layers are in memory. */
-    public static boolean inMemory(EmulatorConfig config) {
-        return MemoryRunDirectory.inMemory(config, config.storage().services().lambda().mode());
+                config.services().lambda().packagesPath().map(Path::of).orElse(null), mounts,
+                StorageSettings.MEMORY.equals(serviceConfigAccess.storageMode("lambda")));
     }
 
     public CodeStore(Path baseDir) {
