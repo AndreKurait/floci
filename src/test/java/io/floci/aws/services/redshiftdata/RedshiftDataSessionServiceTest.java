@@ -69,10 +69,8 @@ class RedshiftDataSessionServiceTest {
     @Test
     void batchAndSingleStatementCanShareOneSession() throws Exception {
         try (Fixture fixture = new Fixture()) {
-            ObjectNode request = fixture.request("unused").put("SessionKeepAliveSeconds", 60);
-            request.remove("Sql");
-            request.putArray("Sqls").add("CREATE LOCAL TEMPORARY TABLE staging(id integer)")
-                    .add("INSERT INTO staging VALUES (7)");
+            ObjectNode request = fixture.batchRequest("CREATE LOCAL TEMPORARY TABLE staging(id integer)",
+                    "INSERT INTO staging VALUES (7)").put("SessionKeepAliveSeconds", 60);
             ObjectNode batch = fixture.service.batchExecuteStatement(request, "us-east-1", SIGNER);
             String session = batch.path("SessionId").asString();
             ObjectNode query = fixture.service.executeStatement(fixture.reuse(session, "SELECT id FROM staging"),
@@ -116,11 +114,8 @@ class RedshiftDataSessionServiceTest {
             fixture.service.executeStatement(fixture.reuse(session, "COMMIT"), "us-east-1", SIGNER);
             assertEquals(1, fixture.count("changes"));
             fixture.service.executeStatement(fixture.reuse(session, "BEGIN"), "us-east-1", SIGNER);
-            fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO changes VALUES (3)"), "us-east-1",
-                    SIGNER);
-            ObjectNode batch = fixture.reuse(session, "unused");
-            batch.remove("Sql");
-            batch.putArray("Sqls").add("INSERT INTO changes VALUES (4)");
+            fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO changes VALUES (3)"), "us-east-1", SIGNER);
+            ObjectNode batch = fixture.sessionBatchRequest(session, "INSERT INTO changes VALUES (4)");
             fixture.service.batchExecuteStatement(batch, "us-east-1", SIGNER);
             assertEquals(3, fixture.count("changes"));
         }
@@ -142,9 +137,7 @@ class RedshiftDataSessionServiceTest {
                     "INSERT INTO changes VALUES (3)"), "us-east-1", SIGNER);
             assertEquals("FAILED", fixture.service.describeStatement(fixture.mapper.createObjectNode()
                     .put("Id", later.path("Id").asString())).path("Status").asString());
-            ObjectNode batch = fixture.reuse(session, "unused");
-            batch.remove("Sql");
-            batch.putArray("Sqls").add("INSERT INTO changes VALUES (9)");
+            ObjectNode batch = fixture.sessionBatchRequest(session, "INSERT INTO changes VALUES (9)");
             String batchId = fixture.service.batchExecuteStatement(batch, "us-east-1", SIGNER).path("Id").asString();
             assertEquals("FAILED", fixture.service.describeStatement(fixture.mapper.createObjectNode()
                     .put("Id", batchId)).path("Status").asString());
@@ -165,11 +158,8 @@ class RedshiftDataSessionServiceTest {
             when(fixture.factory.open(any())).thenReturn(connection);
             String session = fixture.service.executeStatement(fixture.request("SELECT 1")
                     .put("SessionKeepAliveSeconds", 60), "us-east-1", SIGNER).path("SessionId").asString();
-            ObjectNode request = fixture.reuse(session, "SELECT broken");
-            if (batch) {
-                request.remove("Sql");
-                request.putArray("Sqls").add("SELECT broken");
-            }
+            ObjectNode request = batch ? fixture.sessionBatchRequest(session, "SELECT broken")
+                    : fixture.reuse(session, "SELECT broken");
             String failed = (batch ? fixture.service.batchExecuteStatement(request, "us-east-1", SIGNER)
                     : fixture.service.executeStatement(request, "us-east-1", SIGNER)).path("Id").asString();
             ObjectNode described = fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", failed));
@@ -200,9 +190,8 @@ class RedshiftDataSessionServiceTest {
         try (Fixture fixture = new Fixture()) {
             String session = fixture.service.executeStatement(fixture.request("CREATE LOCAL TEMPORARY TABLE staging(id integer)")
                     .put("SessionKeepAliveSeconds", 60), "us-east-1", SIGNER).path("SessionId").asString();
-            ObjectNode batch = fixture.reuse(session, "unused");
-            batch.remove("Sql");
-            batch.putArray("Sqls").add("INSERT INTO staging VALUES (42)").add("INSERT INTO missing_table VALUES (1)");
+            ObjectNode batch = fixture.sessionBatchRequest(session, "INSERT INTO staging VALUES (42)",
+                    "INSERT INTO missing_table VALUES (1)");
             String id = fixture.service.batchExecuteStatement(batch, "us-east-1", SIGNER).path("Id").asString();
             assertEquals("FAILED", fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", id))
                     .path("Status").asString());
@@ -220,9 +209,8 @@ class RedshiftDataSessionServiceTest {
             String session = fixture.service.executeStatement(fixture.request("SELECT 1")
                     .put("SessionKeepAliveSeconds", 60), "us-east-1", SIGNER).path("SessionId").asString();
             fixture.service.executeStatement(fixture.reuse(session, "BEGIN"), "us-east-1", SIGNER);
-            ObjectNode batch = fixture.reuse(session, "unused").put("ExecutionMode", "AUTO_COMMIT");
-            batch.remove("Sql");
-            batch.putArray("Sqls").add("VACUUM").add("SELECT 2");
+            ObjectNode batch = fixture.sessionBatchRequest(session, "VACUUM", "SELECT 2")
+                    .put("ExecutionMode", "AUTO_COMMIT");
             String id = fixture.service.batchExecuteStatement(batch, "us-east-1", SIGNER).path("Id").asString();
             ObjectNode described = fixture.service.describeStatement(fixture.mapper.createObjectNode().put("Id", id));
             assertEquals("Failed SubQueries: [1]", described.path("Error").asString());
@@ -238,10 +226,9 @@ class RedshiftDataSessionServiceTest {
                     .put("SessionKeepAliveSeconds", 60), "us-east-1", SIGNER).path("SessionId").asString();
             fixture.service.executeStatement(fixture.reuse(session, "BEGIN"), "us-east-1", SIGNER);
             fixture.service.executeStatement(fixture.reuse(session, "INSERT INTO staging VALUES (1)"), "us-east-1", SIGNER);
-            ObjectNode batch = fixture.reuse(session, "unused").put("ExecutionMode", "AUTO_COMMIT");
-            batch.remove("Sql");
-            batch.putArray("Sqls").add("INSERT INTO staging VALUES (2)").add("INSERT INTO missing_table VALUES (3)")
-                    .add("INSERT INTO staging VALUES (4)");
+            ObjectNode batch = fixture.sessionBatchRequest(session, "INSERT INTO staging VALUES (2)",
+                    "INSERT INTO missing_table VALUES (3)", "INSERT INTO staging VALUES (4)")
+                    .put("ExecutionMode", "AUTO_COMMIT");
             fixture.service.batchExecuteStatement(batch, "us-east-1", SIGNER);
             ObjectNode query = fixture.service.executeStatement(fixture.reuse(session, "SELECT COUNT(*) FROM staging"), "us-east-1", SIGNER);
             ObjectNode result = fixture.service.getStatementResult(fixture.mapper.createObjectNode().put("Id", query.path("Id").asString()));
@@ -320,9 +307,8 @@ class RedshiftDataSessionServiceTest {
             String session = fixture.service.executeStatement(create, "us-east-1", SIGNER).path("SessionId").asString();
 
             // A different spelling of the same workgroup must retain the existing connection and its local state.
-            ObjectNode batch = fixture.reuse(session, "unused").put("WorkgroupName", startWithArn ? name : arn);
-            batch.remove("Sql");
-            batch.putArray("Sqls").add("INSERT INTO staging VALUES (42)");
+            ObjectNode batch = fixture.sessionBatchRequest(session, "INSERT INTO staging VALUES (42)")
+                    .put("WorkgroupName", startWithArn ? name : arn);
             ObjectNode inserted = fixture.service.batchExecuteStatement(batch, "us-east-1", SIGNER);
             assertEquals(session, inserted.path("SessionId").asString());
 
@@ -364,9 +350,8 @@ class RedshiftDataSessionServiceTest {
             String clusterArn = "arn:aws:redshift:us-east-1:000000000000:cluster:warehouse";
             ObjectNode single = fixture.reuse(session, "INSERT INTO staging VALUES (99)")
                     .put("WorkgroupName", clusterArn);
-            ObjectNode batch = fixture.reuse(session, "unused").put("WorkgroupName", clusterArn);
-            batch.remove("Sql");
-            batch.putArray("Sqls").add("INSERT INTO staging VALUES (99)");
+            ObjectNode batch = fixture.sessionBatchRequest(session, "INSERT INTO staging VALUES (99)")
+                    .put("WorkgroupName", clusterArn);
             assertAll(
                     () -> assertEquals("ValidationException", assertThrows(AwsException.class,
                             () -> fixture.service.executeStatement(single, "us-east-1", SIGNER)).getErrorCode()),
@@ -506,13 +491,9 @@ class RedshiftDataSessionServiceTest {
     void malformedSessionIdentifiersFailBeforeTargetLookup(boolean batch) throws Exception {
         try (Fixture fixture = new Fixture()) {
             for (String raw : new String[]{"\"malformed\"", "7", "true", "null", "[]", "{}"}) {
-                ObjectNode request = fixture.request("SELECT 1");
+                ObjectNode request = batch ? fixture.batchRequest("SELECT 1") : fixture.request("SELECT 1");
                 JsonNode invalid = fixture.mapper.readTree(raw);
                 request.set("SessionId", invalid);
-                if (batch) {
-                    request.remove("Sql");
-                    request.putArray("Sqls").add("SELECT 1");
-                }
                 AwsException error = assertThrows(AwsException.class, () -> {
                     if (batch) {
                         fixture.service.batchExecuteStatement(request, "us-east-1", SIGNER);
@@ -535,13 +516,12 @@ class RedshiftDataSessionServiceTest {
         signedAs(iam, "caller-key", "caller-arn", "caller-arn");
         try (Fixture fixture = new Fixture(context, iam)) {
             for (boolean token : new boolean[]{false, true}) {
-                ObjectNode request = fixture.request("SELECT 1").put("SessionKeepAliveSeconds", 0);
+                ObjectNode request = (batch ? fixture.batchRequest("SELECT 1") : fixture.request("SELECT 1"))
+                        .put("SessionKeepAliveSeconds", 0);
                 if (token) {
                     request.put("ClientToken", "ordinary");
                 }
                 if (batch) {
-                    request.remove("Sql");
-                    request.putArray("Sqls").add("SELECT 1");
                 }
                 ObjectNode made = batch ? fixture.service.batchExecuteStatement(request, "us-east-1", SIGNER)
                         : fixture.service.executeStatement(request, "us-east-1", SIGNER);
@@ -645,7 +625,8 @@ class RedshiftDataSessionServiceTest {
             assertEquals(List.of(), fixture.service.through("SessionId", session, "us-east-1"));
             assertEquals("ResourceNotFoundException", assertThrows(AwsException.class, () -> fixture.service
                     .executeStatement(fixture.reuse(session, "SELECT 2"), "us-east-1", SIGNER)).getErrorCode());
-            assertEquals(session, fixture.service.batchExecuteStatement(batch(fixture, session), "us-east-1", role)
+            assertEquals(session, fixture.service.batchExecuteStatement(
+                    fixture.sessionBatchRequest(session, "SELECT 3"), "us-east-1", role)
                     .path("SessionId").asString());
         }
     }
@@ -659,9 +640,7 @@ class RedshiftDataSessionServiceTest {
         roleSession(iam, "bob", "analysts", "bob");
         roleSession(iam, "carol", "auditors", "carol");
         try (Fixture fixture = new Fixture(context, iam)) {
-            ObjectNode request = fixture.request("unused");
-            request.remove("Sql");
-            request.putArray("Sqls").add("SELECT 1").add("SELECT 2");
+            ObjectNode request = fixture.batchRequest("SELECT 1", "SELECT 2");
             String id = fixture.service.batchExecuteStatement(request, "us-east-1", SIGNER).path("Id").asString();
             ObjectNode own = fixture.mapper.createObjectNode().put("RoleLevel", false);
 
@@ -794,13 +773,6 @@ class RedshiftDataSessionServiceTest {
                 IamService.CallerArns.TYPE_USER, null, null, false, Map.of(), null, null, null)));
     }
 
-    private static ObjectNode batch(Fixture fixture, String session) {
-        ObjectNode batch = fixture.reuse(session, "unused");
-        batch.remove("Sql");
-        batch.putArray("Sqls").add("SELECT 3");
-        return batch;
-    }
-
     private static RequestContext signedBy(String accessKey) {
         RequestContext context = new RequestContext();
         context.setAccessKeyId(accessKey);
@@ -871,6 +843,14 @@ class RedshiftDataSessionServiceTest {
 
         private ObjectNode reuse(String session, String sql) {
             return mapper.createObjectNode().put("Sql", sql).put("SessionId", session).put("WaitTimeSeconds", 5);
+        }
+
+        private ObjectNode batchRequest(String... sqls) {
+            return RedshiftDataRequests.batch(request("unused"), sqls);
+        }
+
+        private ObjectNode sessionBatchRequest(String session, String... sqls) {
+            return RedshiftDataRequests.batch(reuse(session, "unused"), sqls);
         }
 
         private int count(String table) throws Exception {
