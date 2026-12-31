@@ -113,7 +113,7 @@ class VpcRoutingArrivalBurstTest {
         main.setAssociationState("associated");
         table.getAssociations().add(main);
         when(ec2.describeRouteTables(REGION, List.of(), Map.of())).thenReturn(List.of(table));
-        when(ec2.describeNatGateways(REGION, List.of(), Map.of())).thenReturn(List.of());
+        when(ec2.natGatewaysAsStored(REGION)).thenReturn(List.of());
         when(ec2.describeInternetGateways(REGION, List.of(), Map.of())).thenReturn(List.of());
         when(ec2.describeVpcEndpoints(REGION, List.of(), Map.of())).thenReturn(List.of());
         when(ec2.describeNetworkInterfaces(eq(ACCOUNT), eq(REGION), anyList(), anyMap())).thenAnswer(call -> {
