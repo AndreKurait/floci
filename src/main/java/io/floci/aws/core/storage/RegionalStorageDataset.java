@@ -58,9 +58,6 @@ final class RegionalStorageDataset<V> extends AccountAwareStorageBackend<V> impl
         }
     }
 
-    /** The directory of the datasets in the data directory: one for each store, named by its file. */
-    static final String PARENT = "regional-v2";
-
     @RegisterForReflection
     record Receipt(int version, String generation, Format format, String defaultRegion, String defaultAccount,
                    List<Mapping> mappings) {
@@ -113,15 +110,6 @@ final class RegionalStorageDataset<V> extends AccountAwareStorageBackend<V> impl
                 previous == null ? defaultRegion : previous.defaultRegion(),
                 previous == null ? defaultAccount : previous.defaultAccount(), all) : previous;
         return new Plan(previous, next, importing, pending);
-    }
-
-    /** The file of the store that a directory in {@link #PARENT} holds; the directory's name where it holds none. */
-    static String storeFile(Path directory) {
-        try {
-            return StorageFactory.regionalFile(directory);
-        } catch (IllegalArgumentException notADataset) {
-            return directory.getFileName().toString();
-        }
     }
 
     static Receipt readReceipt(Path directory) {
@@ -181,7 +169,7 @@ final class RegionalStorageDataset<V> extends AccountAwareStorageBackend<V> impl
                     if (plan.previous() == null && !contents.isEmpty()) {
                         LOG.infov("Imported {0} into the regional layout and left its old files unchanged. An older Floci "
                                 + "reads only those and shows nothing stored from now on",
-                                StorageFactory.regionalFile(directory));
+                                StorageFactory.regionalFile(directory.getFileName().toString()));
                     }
                 }
             }

@@ -86,7 +86,7 @@ class StorageFactoryResetTest {
         StorageFactory inMemory = openWithOwnModes("memory", Map.of());
         AccountAwareStorageBackend<String> used = plain(inMemory, "used.json", WriteProfile.DEFAULT);
         used.put(AFTER, "value");
-        inMemory.clearAll(Set.of());
+        inMemory.clearAll(filesOfServicesInMemory("memory", Map.of()));
         assertEquals(Set.of(), used.keys());
         inMemory.shutdownAll();
 
@@ -108,7 +108,7 @@ class StorageFactoryResetTest {
         StorageFactory run = seeded();
         AccountAwareStorageBackend<String> used = plain(run, "used.json", WriteProfile.DEFAULT);
         assertEquals(Optional.of("seed"), used.get(BEFORE));
-        run.clearAll(Set.of());
+        run.clearAll(filesOfServicesInMemory("memory", Map.of()));
         assertEquals(Set.of(), used.keys());
         assertEquals(Set.of(), plain(run, "unopened.json", WriteProfile.DEFAULT).keys());
         run.shutdownAll();
@@ -135,10 +135,11 @@ class StorageFactoryResetTest {
         earlier.releaseDataDirectory();
         Files.createDirectory(directory.resolve("regional-v2").resolve("no dataset"));
 
-        StorageFactory factory = openWithOwnModes(mode, Map.of("s3", ownMode, "cloudwatchlogs", ownMode,
-                "emrserverless", ownMode, "s3tables", mode, "rds", mode));
+        Map<String, String> ownModes = Map.of("s3", ownMode, "cloudwatchlogs", ownMode, "emrserverless", ownMode,
+                "s3tables", mode, "rds", mode);
+        StorageFactory factory = openWithOwnModes(mode, ownModes);
         factory.create("s3", "s3-versions.json", TYPE).put(AFTER, "value");
-        factory.clearAll(Set.of());
+        factory.clearAll(filesOfServicesInMemory(mode, ownModes));
         factory.shutdownAll();
 
         StorageFactory later = open("persistent");
@@ -220,19 +221,31 @@ class StorageFactoryResetTest {
     }
 
     private StorageFactory openWithOwnModes(String mode, Map<String, String> ownModes) {
+        return new StorageFactory(config(mode), access(mode, ownModes));
+    }
+
+    /** What the reset is told to keep. */
+    private Set<Path> filesOfServicesInMemory(String mode, Map<String, String> ownModes) {
+        return new EmulatorStorageSettings(config(mode), access(mode, ownModes)).filesOfServicesInMemory();
+    }
+
+    private EmulatorConfig config(String mode) {
         EmulatorConfig config = StorageFactories.config(directory, "000000000000");
         when(config.storage().mode()).thenReturn(mode);
+        return config;
+    }
+
+    private static ServiceConfigAccess access(String mode, Map<String, String> ownModes) {
         ServiceConfigAccess access = mock(ServiceConfigAccess.class);
         when(access.storageMode(anyString()))
                 .thenAnswer(call -> ownModes.getOrDefault(call.<String>getArgument(0), mode));
         when(access.storageModes()).thenReturn(ownModes);
-        return new StorageFactory(config, access);
+        return access;
     }
 
     /** A run in memory that reads the seed files. */
     private StorageFactory seeded() {
-        EmulatorConfig config = StorageFactories.config(directory, "000000000000");
-        when(config.storage().mode()).thenReturn("memory");
+        EmulatorConfig config = config("memory");
         when(config.storage().memory().loadOnStart()).thenReturn(true);
         return StorageFactories.open(config, "memory");
     }
