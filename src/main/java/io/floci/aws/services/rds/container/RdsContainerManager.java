@@ -2190,7 +2190,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * starting when the wait ends is left to finish, as one started without a group is.
      */
     private void awaitServerWithParameterGroup(String containerName, String containerId, int enginePort) {
-        if (!awaitServer(containerName, containerId, enginePort, () -> true)) {
+        if (!awaitServer(containerName, containerId, enginePort, () -> true, true)) {
             throw new ParameterGroupRefusedException(serverErrors(containerId));
         }
     }
@@ -2199,22 +2199,28 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * Waits until a new MySQL or MariaDB server accepts TCP connections, because AWS reports an instance as
      * available only once it can be connected to. While the image sets up the data directory its server listens on
      * a socket file alone. PostgreSQL has its own wait when its roles are set up. A server still starting when the
-     * wait ends is left to finish.
+     * wait ends is left to finish, and one whose image has no bash for the probe is not waited for.
      *
      * @param wanted asked before each probe; the wait ends without an error once it says no
-     * @throws IllegalStateException when the server stopped instead
+     * @throws IllegalStateException when the server stopped or its container was removed instead
      */
     public void awaitListening(String containerId, DatabaseEngine engine, BooleanSupplier wanted) {
         if (containerId == null || engine != DatabaseEngine.MYSQL && engine != DatabaseEngine.MARIADB) {
             return;
         }
-        if (!awaitServer(containerId, containerId, engine.defaultPort(), wanted)) {
+        if (!awaitServer(containerId, containerId, engine.defaultPort(), wanted, false)) {
             throw new IllegalStateException("The database server stopped while starting: " + serverErrors(containerId));
         }
     }
 
-    /** False when the container stopped before its server accepted a connection. */
-    private boolean awaitServer(String containerName, String containerId, int enginePort, BooleanSupplier wanted) {
+    /**
+     * False when the container stopped before its server accepted a connection.
+     *
+     * @param watchWithoutBash whether to look for the stop alone, for the whole wait, when the image has no bash for
+     *                         the probe
+     */
+    private boolean awaitServer(String containerName, String containerId, int enginePort, BooleanSupplier wanted,
+                                boolean watchWithoutBash) {
         String[] probe = {"bash", "-c", ": < /dev/tcp/127.0.0.1/" + enginePort};
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(SERVER_START_SECONDS);
         String lastProbeError = null;
@@ -2226,7 +2232,13 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 return false;
             }
             try {
-                if (execInContainer(containerId, probe, 5).exitCode() == 0) {
+                long exitCode = execInContainer(containerId, probe, 5).exitCode();
+                if (exitCode == 0) {
+                    return true;
+                }
+                if (!watchWithoutBash && (exitCode == 126 || exitCode == 127)) {
+                    LOG.warnv("RDS container {0} has no bash to ask with whether its server accepts connections:"
+                            + " it may still be starting", containerName);
                     return true;
                 }
             } catch (RuntimeException e) {
@@ -2249,12 +2261,18 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         return true;
     }
 
-    /** Whether Docker reports the container stopped; false when Docker cannot say. */
+    /**
+     * Whether Docker reports the container stopped; false when Docker cannot say.
+     *
+     * @throws IllegalStateException when there is no such container any more
+     */
     private boolean hasStopped(String containerId) {
         try {
             InspectContainerResponse.ContainerState state =
                     lifecycleManager.getDockerClient().inspectContainerCmd(containerId).exec().getState();
             return state != null && Boolean.FALSE.equals(state.getRunning());
+        } catch (NotFoundException e) {
+            throw new IllegalStateException("The database container was removed while its server was starting", e);
         } catch (RuntimeException e) {
             LOG.debugv("Could not inspect RDS container {0}: {1}", containerId, e.getMessage());
             return false;
