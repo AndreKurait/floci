@@ -124,6 +124,35 @@ class VpcIpv6FrontendPacketIntegrationTest {
         firewall.beforeHelperRemoval(helper -> router.withdraw(helper));
     }
 
+    /**
+     * With br_netfilter, Docker's rules apply to the IPv6 between two members of a VPC's network, and since this class'
+     * own network has IPv6, Docker may have set them to drop it. The module stays once any network here needed it.
+     */
+    private void assumeTheHostLeavesBridgedIpv6Alone() {
+        assumeTrue("true".equals(System.getenv("GITHUB_ACTIONS")), "sets a rule of the host, on a machine of one run alone");
+        System.out.println("PROBE filtered bridge: " + new BridgedIpv6Filter(docker).filteredBridge(control));
+        host("cat", "/proc/sys/net/bridge/bridge-nf-call-ip6tables");
+        host("sudo", "-n", "ip6tables", "-I", "DOCKER-USER", "-i", "br-floci+", "-o", "br-floci+", "-j", "ACCEPT");
+        cleanup.addFirst(() -> {
+            host("ip", "-o", "link", "show", "type", "bridge");
+            host("sudo", "-n", "ip6tables", "-L", "FORWARD", "-v", "-n");
+            host("sudo", "-n", "ip6tables", "-L", "DOCKER-USER", "-v", "-n");
+            host("sudo", "-n", "ip6tables", "-D", "DOCKER-USER", "-i", "br-floci+", "-o", "br-floci+", "-j", "ACCEPT");
+        });
+    }
+
+    /** Probe: a command on the machine of the run. */
+    private static void host(String... command) {
+        try {
+            Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            String output = new String(process.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            System.out.println("PROBE " + String.join(" ", command) + ": " + process.waitFor() + " "
+                    + output.strip().replaceAll("\\s*\n\\s*", " | "));
+        } catch (java.io.IOException | InterruptedException failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
     @AfterEach
     void retireOwnedResources() {
         assertAll("IPv6 frontend packet resources", cleanup);
@@ -132,6 +161,7 @@ class VpcIpv6FrontendPacketIntegrationTest {
 
     @Test
     void guestsReachTheNodeByTheirRoutesAndGroupsAndNothingElseOnTheDockerNetwork() {
+        assumeTheHostLeavesBridgedIpv6Alone();
         Vpc theirs = vpc(OTHER_ACCOUNT, "10.86");
         Vpc own = vpc(ACCOUNT, "10.87");
         Member node = member(own, true, true);
@@ -293,6 +323,7 @@ class VpcIpv6FrontendPacketIntegrationTest {
 
     @Test
     void aRouterThatAKilledFlociLeftGivesWayToTheNewOne() {
+        assumeTheHostLeavesBridgedIpv6Alone();
         Vpc own = vpc(ACCOUNT, "10.88");
         member(own, true, false);
         String left = routerId();

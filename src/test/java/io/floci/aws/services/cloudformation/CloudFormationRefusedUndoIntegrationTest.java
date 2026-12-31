@@ -11,6 +11,7 @@ import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RdsMockProfile;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.quarkus.test.junit.mockito.InjectSpy;
@@ -128,15 +129,18 @@ class CloudFormationRefusedUndoIntegrationTest {
     }
 
     private void failToSwapTheGateways() {
-        doAnswer(this::asPlanned).when(ec2).attachInternetGateway(any(), any(), any());
+        ec2 = StubbedMocks.installSpy(Ec2Service.class, ec2, spy ->
+                doAnswer(this::asPlanned).when(spy).attachInternetGateway(any(), any(), any()));
         // Attaching the second gateway, attaching the first again, and the same once more by the stack's rollback.
         failToRollBack(GATEWAYS.formatted("One"), GATEWAYS.formatted("Two"), "---");
     }
 
     @Test
     void aFunctionGetsItsStatementBack() {
-        doAnswer(this::asPlanned).when(lambda).addPermission(any(), any(), any(), any());
-        doAnswer(this::asPlanned).when(lambda).restorePermissionStatement(any(), any(), any());
+        lambda = StubbedMocks.installSpy(LambdaService.class, lambda, spy -> {
+            doAnswer(this::asPlanned).when(spy).addPermission(any(), any(), any(), any());
+            doAnswer(this::asPlanned).when(spy).restorePermissionStatement(any(), any(), any());
+        });
         String resources = """
                 "Function": {"Type": "AWS::Lambda::Function", "Properties": {"Runtime": "python3.13",
                   "Handler": "index.handler", "Role": "arn:aws:iam::000000000000:role/refused-undo",
@@ -158,9 +162,7 @@ class CloudFormationRefusedUndoIntegrationTest {
         "AWS::RDS::DBClusterParameterGroup, aurora-postgresql16, +----",
         "AWS::RDS::DBClusterParameterGroup, aurora-postgresql16, +-+--"})
     void aParameterGroupGetsItsParametersAndTagsBack(String type, String family, String calls) {
-        doAnswer(this::asPlanned).when(rds).replaceTags(any(), any(), any());
-        doAnswer(this::asPlanned).when(rds).modifyDbParameterGroup(any(), any(), any(), any());
-        doAnswer(this::asPlanned).when(rds).modifyDbClusterParameterGroup(any(), any(), any(), any());
+        planTheGroup();
         String resources = """
                 "Subject": {"Type": "%s", "Properties": {"Description": "refused undo", "Family": "%s",
                   "Parameters": {"log_statement": "%%s"}, "Tags": [{"Key": "stage", "Value": "%%s"}]}}"""
@@ -189,8 +191,7 @@ class CloudFormationRefusedUndoIntegrationTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void aParameterGroupLosesTheTagsOfTheStacksFailedUpdate(boolean skipped) {
-        doAnswer(this::asPlanned).when(rds).replaceTags(any(), any(), any());
-        doAnswer(this::asPlanned).when(rds).modifyDbParameterGroup(any(), any(), any(), any());
+        planTheGroup();
         String resources = """
                 {"Resources": {"Subject": {"Type": "AWS::RDS::DBParameterGroup", "Properties": {
                   "Description": "refused undo", "Family": "postgres16", "Parameters": {"log_statement": "%s"}}}%s}}""";
@@ -317,8 +318,11 @@ class CloudFormationRefusedUndoIntegrationTest {
     }
 
     private void planTheGroup() {
-        doAnswer(this::asPlanned).when(rds).replaceTags(any(), any(), any());
-        doAnswer(this::asPlanned).when(rds).modifyDbParameterGroup(any(), any(), any(), any());
+        rds = StubbedMocks.installSpy(RdsService.class, rds, spy -> {
+            doAnswer(this::asPlanned).when(spy).replaceTags(any(), any(), any());
+            doAnswer(this::asPlanned).when(spy).modifyDbParameterGroup(any(), any(), any(), any());
+            doAnswer(this::asPlanned).when(spy).modifyDbClusterParameterGroup(any(), any(), any(), any());
+        });
     }
 
     /** An update that does nothing to the group but what is still to be done, and fails after that. */
@@ -364,10 +368,15 @@ class CloudFormationRefusedUndoIntegrationTest {
                 .filter(tag -> !tag.key().startsWith("aws:")).collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
+    private void planTheSecrets() {
+        secrets = StubbedMocks.installSpy(SecretsManagerService.class, secrets, spy ->
+                doAnswer(this::asPlanned).when(spy).putSecretValue(any(), any(), any(), any(), any(), any()));
+    }
+
     /** What the secret got from others meanwhile, as the password of a rotation, stays. */
     @Test
     void aSecretLosesTheConnectionDataOfTheDatabase() {
-        doAnswer(this::asPlanned).when(secrets).putSecretValue(any(), any(), any(), any(), any(), any());
+        planTheSecrets();
         // The second secret gets the data, the first keeps its own, and the second is not put back, twice.
         failToRollBack(ATTACHMENT.formatted("One"), ATTACHMENT.formatted("Two"), "+---");
         String two = physicalId("Two");
@@ -385,7 +394,7 @@ class CloudFormationRefusedUndoIntegrationTest {
     /** Nothing is written while the former secret has another attachment or is to be deleted. */
     @Test
     void aMovedAttachmentComesBackOnceItsFormerSecretIsFree() {
-        doAnswer(this::asPlanned).when(secrets).putSecretValue(any(), any(), any(), any(), any(), any());
+        planTheSecrets();
         SecretsManagerClient client = stack.client(SecretsManagerClient.builder());
         // Both secrets are written, and the first one does not get its connection data back.
         failToRollBack(ATTACHMENT.formatted("One"), withLater(ATTACHMENT.formatted("Two")), "++-");
@@ -419,7 +428,8 @@ class CloudFormationRefusedUndoIntegrationTest {
 
     @Test
     void aCacheUserGetsItsAccessBack() {
-        doAnswer(this::asPlanned).when(elastiCache).modifyUser(any(), any(), any(), any(), any(), any());
+        elastiCache = StubbedMocks.installSpy(ElastiCacheService.class, elastiCache, spy ->
+                doAnswer(this::asPlanned).when(spy).modifyUser(any(), any(), any(), any(), any(), any()));
         String resources = """
                 "Subject": {"Type": "AWS::ElastiCache::User", "Properties": {"UserId": "%s", "Engine": "redis",
                   "UserName": "refused-undo", "NoPasswordRequired": true, "AccessString": "%%s"}}"""
@@ -434,7 +444,8 @@ class CloudFormationRefusedUndoIntegrationTest {
 
     @Test
     void aCacheUserGroupGetsItsMembersBack() {
-        doAnswer(this::asPlanned).when(elastiCache).setUserGroupMembers(any(), any(), any());
+        elastiCache = StubbedMocks.installSpy(ElastiCacheService.class, elastiCache, spy ->
+                doAnswer(this::asPlanned).when(spy).setUserGroupMembers(any(), any(), any()));
         String resources = """
                 "Member": {"Type": "AWS::ElastiCache::User", "Properties": {"UserId": "%1$s",
                     "UserName": "refused-undo",
@@ -451,7 +462,8 @@ class CloudFormationRefusedUndoIntegrationTest {
 
     @Test
     void aCacheSubnetGroupGetsItsSubnetBack() {
-        doAnswer(this::asPlanned).when(elastiCache).modifyCacheSubnetGroup(any(), any(), any());
+        elastiCache = StubbedMocks.installSpy(ElastiCacheService.class, elastiCache, spy ->
+                doAnswer(this::asPlanned).when(spy).modifyCacheSubnetGroup(any(), any(), any()));
         String resources = """
                 "Net": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.79.0.0/16"}},
                 "One": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Net"},

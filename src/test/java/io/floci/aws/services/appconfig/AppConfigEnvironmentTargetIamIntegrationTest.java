@@ -3,13 +3,13 @@ package io.floci.aws.services.appconfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
+import io.floci.aws.testing.StubbedMocks;
 import io.floci.aws.testing.TestAccount;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.quarkus.test.junit.mockito.InjectSpy;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -30,7 +30,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.reset;
 
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -44,11 +43,6 @@ class AppConfigEnvironmentTargetIamIntegrationTest {
     @InjectSpy
     AppConfigService service;
 
-    @AfterEach
-    void stopRenaming() {
-        reset(service);
-    }
-
     @ParameterizedTest
     @CsvSource({"environment,false,us-east-1", "environment,true,us-east-1",
             "application,false,us-east-1", "application,true,us-east-1",
@@ -58,30 +52,32 @@ class AppConfigEnvironmentTargetIamIntegrationTest {
             throws Exception {
         Fixture fixture = new Fixture(region);
         AtomicBoolean armed = new AtomicBoolean(true);
-        doAnswer(invocation -> {
-            Object selected = invocation.callRealMethod();
-            if (fixture.app.equals(invocation.getArgument(0)) && armed.compareAndSet(true, false)) {
-                if ("environment".equals(rename)) {
-                    service.updateEnvironment(fixture.app, fixture.environment, Map.of("Name", "retired"));
-                    service.updateEnvironment(fixture.app, fixture.sibling, Map.of("Name", "production"));
-                } else {
-                    service.updateApplication(fixture.app, Map.of("Name", fixture.name + "-retired"));
-                    service.updateApplication(fixture.otherApp, Map.of("Name", fixture.name));
-                }
+        service = StubbedMocks.installSpy(AppConfigService.class, service, spy -> {
+            if ("application-before-environment".equals(rename)) {
+                doAnswer(invocation -> {
+                    Object selected = invocation.callRealMethod();
+                    if (fixture.name.equals(invocation.getArgument(0)) && armed.compareAndSet(true, false)) {
+                        service.updateApplication(fixture.app, Map.of("Name", fixture.name + "-retired"));
+                        service.updateApplication(fixture.otherApp, Map.of("Name", fixture.name));
+                    }
+                    return selected;
+                }).when(spy).resolveApplication(anyString());
+                return;
             }
-            return selected;
-        }).when(service).resolveEnvironment(anyString(), anyString());
-        if ("application-before-environment".equals(rename)) {
-            reset(service);
             doAnswer(invocation -> {
                 Object selected = invocation.callRealMethod();
-                if (fixture.name.equals(invocation.getArgument(0)) && armed.compareAndSet(true, false)) {
-                    service.updateApplication(fixture.app, Map.of("Name", fixture.name + "-retired"));
-                    service.updateApplication(fixture.otherApp, Map.of("Name", fixture.name));
+                if (fixture.app.equals(invocation.getArgument(0)) && armed.compareAndSet(true, false)) {
+                    if ("environment".equals(rename)) {
+                        service.updateEnvironment(fixture.app, fixture.environment, Map.of("Name", "retired"));
+                        service.updateEnvironment(fixture.app, fixture.sibling, Map.of("Name", "production"));
+                    } else {
+                        service.updateApplication(fixture.app, Map.of("Name", fixture.name + "-retired"));
+                        service.updateApplication(fixture.otherApp, Map.of("Name", fixture.name));
+                    }
                 }
                 return selected;
-            }).when(service).resolveApplication(anyString());
-        }
+            }).when(spy).resolveEnvironment(anyString(), anyString());
+        });
         AccessKey user = account.user(fixture.readsTheEnvironment());
         URI uri = endpoint.resolve("applications/" + fixture.name + "/environments/production");
         AwsRequestSigner signer = AwsRequestSigner.signedAs(user.accessKeyId(), user.secretAccessKey(), "appconfig")
@@ -101,14 +97,14 @@ class AppConfigEnvironmentTargetIamIntegrationTest {
     void deletedAuthorizedIdCannotBeReinterpretedAsAnotherEnvironmentsName() {
         Fixture fixture = new Fixture("us-east-1");
         AtomicBoolean armed = new AtomicBoolean(true);
-        doAnswer(invocation -> {
+        service = StubbedMocks.installSpy(AppConfigService.class, service, spy -> doAnswer(invocation -> {
             Object selected = invocation.callRealMethod();
             if (fixture.app.equals(invocation.getArgument(0)) && armed.compareAndSet(true, false)) {
                 service.deleteEnvironment(fixture.app, fixture.environment, null);
                 service.updateEnvironment(fixture.app, fixture.sibling, Map.of("Name", fixture.environment));
             }
             return selected;
-        }).when(service).resolveEnvironment(anyString(), anyString());
+        }).when(spy).resolveEnvironment(anyString(), anyString()));
         AppConfigClient reader = account.userClient(AppConfigClient.builder(), fixture.readsTheEnvironment());
         assertEquals(404, assertThrows(AppConfigException.class, () -> reader.getEnvironment(r ->
                 r.applicationId(fixture.app).environmentId(fixture.environment))).statusCode());

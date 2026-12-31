@@ -4,6 +4,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecs.model.ClusterSetting;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.specification.RequestSpecification;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
@@ -22,7 +24,6 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doCallRealMethod;
 
 /**
  * A cluster whose CloudFormation {@code ClusterSettings} enable Container Insights publishes its
@@ -111,17 +112,21 @@ class EcsContainerInsightsIntegrationTest {
         awaitStackStatus(cluster, "CREATE_COMPLETE");
 
         List<ClusterSetting> enabled = List.of(new ClusterSetting("containerInsights", "enabled"));
-        doAnswer(invocation -> {
+        AtomicBoolean writesFail = new AtomicBoolean(true);
+        ecsService = StubbedMocks.installSpy(EcsService.class, ecsService, spy -> doAnswer(invocation -> {
+            if (!writesFail.get()) {
+                return invocation.callRealMethod();
+            }
             if (enabled.equals(invocation.getArgument(1))) {
                 invocation.callRealMethod();
             }
             throw new IllegalStateException("simulated settings write failure");
-        }).when(ecsService).updateClusterSettings(anyString(), anyList(), anyString());
+        }).when(spy).updateClusterSettings(anyString(), anyList(), anyString()));
         try {
             cloudFormation("UpdateStack", cluster, template.formatted(cluster, "enabled"));
             awaitStackStatus(cluster, "UPDATE_ROLLBACK_FAILED");
         } finally {
-            doCallRealMethod().when(ecsService).updateClusterSettings(anyString(), anyList(), anyString());
+            writesFail.set(false);
         }
         assertInsightsSetting(cluster, "enabled");
 

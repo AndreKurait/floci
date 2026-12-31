@@ -50,6 +50,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
@@ -91,6 +92,9 @@ public class VpcNetworkManager implements AccountPurgeable {
     public static final String SERVICE_VALUE = "ec2";
     private static final LabelAliases ALIASES = ContainerStorageHelper.NETWORK_LABEL_ALIASES;
     private static final String NAMESPACE_LABEL = "floci_namespace";
+    /** How the bridges of VPC networks with guest IPv6 begin, so that one rule of the host can name them all. */
+    public static final String BRIDGE_PREFIX = "br-floci";
+    private static final String BRIDGE_NAME_OPTION = "com.docker.network.bridge.name";
     static final String ADDRESS_SPACE_LABEL = "io.floci.vpc.address-space";
     static final String CIDR_LABEL = "io.floci.vpc.cidr";
     private static final String NATIVE_IPV4 = "native-ipv4";
@@ -1847,16 +1851,38 @@ public class VpcNetworkManager implements AccountPurgeable {
                 .withDriver(config.services().ec2().vpcNetworks().driver())
                 .withInternal(config.services().ec2().vpcNetworks().internal())
                 .withLabels(networkLabels(vpc));
+        Map<String, String> options = new LinkedHashMap<>();
         if (isolatesAddressSpaces()) {
-            create.withEnableIpv6(false).withOptions(Map.of(
-                    "com.docker.network.enable_ipv4", "true",
-                    "com.docker.network.bridge.enable_icc", "true",
-                    "com.docker.network.bridge.enable_ip_masquerade", "false"));
+            create.withEnableIpv6(false);
+            options.put("com.docker.network.enable_ipv4", "true");
+            options.put("com.docker.network.bridge.enable_icc", "true");
+            options.put("com.docker.network.bridge.enable_ip_masquerade", "false");
+        }
+        if (config.services().ec2().guestIpv6() && "bridge".equals(config.services().ec2().vpcNetworks().driver())) {
+            options.put(BRIDGE_NAME_OPTION, newBridgeName());
+        }
+        if (!options.isEmpty()) {
+            create.withOptions(options);
         }
         if (range != null) {
             create.withIpam(new Network.Ipam().withConfig(new Network.Ipam.Config().withSubnet(range.toString())));
         }
         return create.exec();
+    }
+
+    /**
+     * A bridge name of 15 characters, the kernel's limit. It is drawn for each creation, as Docker takes over a bridge
+     * of that name that no network has, and a name made from the VPC's would meet one that was left of the same VPC.
+     */
+    private static String newBridgeName() {
+        long digits = Long.parseLong("1000000", 36);
+        return BRIDGE_PREFIX + Long.toString(ThreadLocalRandom.current().nextLong(digits, 36 * digits), 36);
+    }
+
+    /** The name of the bridge on the Docker host that carries {@code network}. */
+    public static String bridgeOf(Network network) {
+        String named = network.getOptions() == null ? null : network.getOptions().get(BRIDGE_NAME_OPTION);
+        return named != null ? named : "br-" + network.getId().substring(0, 12);
     }
 
     private void attachCurrentContainer(VpcBinding vpc, Network network) {

@@ -6,6 +6,7 @@ import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import org.junit.jupiter.api.Test;
@@ -233,12 +234,12 @@ class CloudFormationReplacementRollbackIntegrationTest {
         String owedName = stack.name() + "-owed";
         String liveName = removed ? oldName : stack.name() + "-newer";
         AtomicBoolean blocked = new AtomicBoolean(true);
-        doAnswer(call -> {
+        kinesisService = StubbedMocks.installSpy(KinesisService.class, kinesisService, spy -> doAnswer(call -> {
             if (blocked.get() && owedName.equals(call.getArgument(0))) {
                 throw new AwsException("ResourceInUse", "Stream is in use", 400);
             }
             return call.callRealMethod();
-        }).when(kinesisService).deleteStream(anyString(), anyString());
+        }).when(spy).deleteStream(anyString(), anyString()));
         stack.create(STREAM.template(stack.name(), oldName, policy, ""));
         try {
             stack.update(STREAM.template(stack.name(), owedName, policy, CfnStackWaits.failingResourceAfter("Subject")),
@@ -283,8 +284,10 @@ class CloudFormationReplacementRollbackIntegrationTest {
             }
             return call.callRealMethod();
         };
-        doAnswer(failWhileBlocked).when(autoScalingService).deleteAutoScalingGroupIfPresent(anyString(), anyString());
-        doAnswer(failWhileBlocked).when(autoScalingService).deleteLaunchConfiguration(anyString(), anyString());
+        autoScalingService = StubbedMocks.installSpy(AutoScalingService.class, autoScalingService, spy -> {
+            doAnswer(failWhileBlocked).when(spy).deleteAutoScalingGroupIfPresent(anyString(), anyString());
+            doAnswer(failWhileBlocked).when(spy).deleteLaunchConfiguration(anyString(), anyString());
+        });
         AutoScalingClient autoscaling = stack.client(AutoScalingClient.builder());
         stack.create(group.template(stack.name(), oldGroup, retain, ""));
         try {

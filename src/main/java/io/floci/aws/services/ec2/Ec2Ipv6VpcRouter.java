@@ -39,6 +39,7 @@ final class Ec2Ipv6VpcRouter {
     private final ContainerLifecycleManager lifecycle;
     private final EmulatorConfig config;
     private final VpcNetworkManager networks;
+    private final BridgedIpv6Filter hostFilter;
     private final Set<String> joined = ConcurrentHashMap.newKeySet();
     /** The helper of the load balancer node served at each IPv6 address. */
     private final Map<String, String> served = new ConcurrentHashMap<>();
@@ -47,15 +48,23 @@ final class Ec2Ipv6VpcRouter {
 
     Ec2Ipv6VpcRouter(DockerClient docker, ContainerBuilder containers, ContainerLifecycleManager lifecycle,
                      EmulatorConfig config, VpcNetworkManager networks) {
+        this(docker, containers, lifecycle, config, networks, new BridgedIpv6Filter(docker));
+    }
+
+    Ec2Ipv6VpcRouter(DockerClient docker, ContainerBuilder containers, ContainerLifecycleManager lifecycle,
+                     EmulatorConfig config, VpcNetworkManager networks, BridgedIpv6Filter hostFilter) {
         this.docker = docker;
         this.containers = containers;
         this.lifecycle = lifecycle;
         this.config = config;
         this.networks = networks;
+        this.hostFilter = hostFilter;
     }
 
     /** Joins {@code network} at the subnet's reserved router address and routes {@code vpcIpv6Block} there. */
     synchronized void join(String region, String subnetId, String network, String vpcIpv6Block) {
+        // Asked each time, as Docker loads the module only when a network needs it.
+        hostFilter.warnOnce(network);
         if (joined.contains(network + "|" + vpcIpv6Block)) {
             return;
         }
@@ -71,6 +80,7 @@ final class Ec2Ipv6VpcRouter {
      */
     boolean serve(String region, String subnetId, String network, String helper, String privateAddress,
                String ipv6Address) {
+        hostFilter.warnOnce(network);
         String nodeLinkLocal = nodeLinkLocal(privateAddress);
         served.put(ipv6Address, helper);
         try {
