@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.redshift.SnapshotDumpDirectories;
 import io.floci.aws.services.redshiftserverless.model.RedshiftServerlessSnapshot;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -40,8 +41,8 @@ class RedshiftServerlessSnapshotExpirationStorageTest {
         when(access.storageMode("redshiftserverless")).thenReturn(mode);
         when(access.storageFlushInterval("redshiftserverless")).thenReturn(3600000L);
         StorageFactory factory = new StorageFactory(config, access);
-        Path dump = directory.resolve("redshift-serverless-dumps").resolve(ACCOUNT).resolve(REGION)
-                .resolve("retry-snap.sql");
+        Path dump = SnapshotDumpDirectories.root(config, "redshift-serverless-dumps", "memory".equals(mode))
+                .resolve(ACCOUNT).resolve(REGION).resolve("retry-snap.sql");
         Files.createDirectories(dump);
         Path blocker = Files.writeString(dump.resolve("blocker"), "partial dump");
         try {
