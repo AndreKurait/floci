@@ -570,6 +570,18 @@ class RdsInstanceSettingsCfnProvisionerTest {
         assertEquals("createDbInstance".equals(method) ? 0 : 1, arguments("modifyDbInstance").size());
     }
 
+    @Test
+    void theSnapshotOfAnInstanceBesideThatOfAClusterIsRefusedInTheOperationsWords() {
+        StackResource refused = provision("{\"DBSnapshotIdentifier\":\"one\",\"DBClusterSnapshotIdentifier\":\"two\"}",
+                null, null, Map.of());
+
+        assertEquals("CREATE_FAILED", refused.getStatus());
+        assertEquals("DBSnapshotIdentifier can't be specified when DBClusterSnapshotIdentifier is specified",
+                refused.getStatusReason());
+        assertEquals(List.of(), arguments("restoreDbInstanceFromDbSnapshot"));
+        assertEquals(List.of(), arguments("restoreDbInstanceFromDbClusterSnapshot"));
+    }
+
     /** The service refuses it beside another source; left out here, the instance would be made from that one. */
     @Test
     void aSourceOfSpacesReachesTheService() {

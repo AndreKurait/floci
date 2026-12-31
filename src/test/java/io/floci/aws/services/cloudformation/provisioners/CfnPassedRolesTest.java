@@ -6,9 +6,11 @@ import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -44,7 +47,8 @@ class CfnPassedRolesTest {
         when(access.enforces()).thenReturn(true);
         when(access.passedRoles(anyString(), any(), eq(REGION))).thenAnswer(call -> {
             String role = call.getArgument(1, JsonNode.class).path("RoleArn").asString("");
-            return role.isEmpty() ? List.of() : List.of(new Check("iam:PassRole", role, Map.of()));
+            return role.isEmpty() ? List.of() : Arrays.stream(role.split(","))
+                    .map(one -> new Check("iam:PassRole", one, Map.of())).toList();
         });
     }
 
@@ -88,6 +92,57 @@ class CfnPassedRolesTest {
 
         restoring.require(resource, true, request("b"), REGION);
         verifyAsked(2);
+    }
+
+    @Test
+    void ofWhatIsChangedWhereItIsOnlyOtherRolesAreAskedFor() {
+        updating.requireOthers(resource, request("a,b"), request("a"), REGION);
+        assertEquals(List.of(), asked());
+
+        updating.requireOthers(resource, request("a"), request("a,c"), REGION);
+        assertEquals(List.of("c"), asked());
+
+        updating.requireOthers(resource, request("a,c"), request("c,a"), REGION);
+        assertEquals(List.of("c"), asked());
+        assertEquals("a{} c{}", resource.getAttributes().get(CfnPassedRoles.PASSED_ROLES_ATTR));
+    }
+
+    @Test
+    void aRoleGivenOrTakenAwayOutsideTheStackIsAskedFor() {
+        updating.require(resource, true, request("a"), REGION);
+        updating.requireOthers(resource, request("a,b"), request("a,b"), REGION);
+        assertEquals(List.of("a", "b"), asked());
+
+        updating.requireOthers(resource, request("b"), request("a,b"), REGION);
+        assertEquals(List.of("a", "b", "a"), asked());
+    }
+
+    /** One role's name can begin or end another's. */
+    @Test
+    void aRoleIsRememberedByItsWholeName() {
+        updating.require(resource, true, request("role/ab"), REGION);
+        updating.requireOthers(resource, request("role/ab,ab,role/a"), request("ab,role/a"), REGION);
+
+        assertEquals(List.of("role/ab", "ab", "role/a"), asked());
+    }
+
+    @Test
+    void aRollbackPutsBackTheRolesAllowedLastWhateverTheResourceHas() {
+        updating.require(resource, true, request("a,b"), REGION);
+        restoring.requireOthers(resource, request("c"), request("a,b"), REGION);
+        assertEquals(List.of("a", "b"), asked());
+
+        restoring.requireOthers(resource, request("a"), request("a,c"), REGION);
+        assertEquals(List.of("a", "b", "c"), asked());
+    }
+
+    @Test
+    void aRollbackPutsBackTheRolesOfAResourceNothingIsRememberedFor() {
+        restoring.requireOthers(resource, request("b"), request("a"), REGION);
+        assertEquals(List.of(), asked());
+
+        restoring.requireOthers(resource, request("a"), request("c"), REGION);
+        assertEquals(List.of("c"), asked());
     }
 
     @Test
@@ -149,6 +204,14 @@ class CfnPassedRolesTest {
 
     private static RoleRequest request(String operation, String role) {
         return new RoleRequest(operation, JsonNodeFactory.instance.objectNode().put("RoleArn", role));
+    }
+
+    /** The roles asked for so far, in the order of the questions. */
+    @SuppressWarnings("unchecked")
+    private List<String> asked() {
+        ArgumentCaptor<List<Check>> checks = ArgumentCaptor.forClass(List.class);
+        verify(access, atLeast(0)).requirePassedRoles(eq(RULE), any(), eq(REGION), checks.capture());
+        return checks.getAllValues().stream().flatMap(List::stream).map(Check::resource).toList();
     }
 
     private void verifyAsked(int times) {

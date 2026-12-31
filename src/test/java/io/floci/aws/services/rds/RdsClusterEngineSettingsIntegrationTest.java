@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.rds.model.GlobalClusterMember;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
@@ -39,6 +40,7 @@ class RdsClusterEngineSettingsIntegrationTest {
     private static final String BACKTRACK = "engine-settings-backtrack";
     private static final String REFUSED = "engine-settings-refused";
     private static final String GLOBAL = "engine-settings-global";
+    private static final String SNAPSHOT = "engine-settings-snapshot";
     private static final String DISABLED = "open-source-rds-extended-support-disabled";
 
     /** Frees the proxy ports the clusters hold, which later tests in the same run count on. */
@@ -224,7 +226,7 @@ class RdsClusterEngineSettingsIntegrationTest {
     void settingsTheEngineDoesNotTakeAreRefusedAndChangeNothing() {
         try (RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {
             // A create is refused before the cluster exists.
-            assertAwsError("InvalidParameterValue", 400, () -> rds.createDBCluster(request -> request
+            assertAwsError("StorageTypeNotSupported", 400, () -> rds.createDBCluster(request -> request
                     .dbClusterIdentifier(REFUSED).engine("aurora-postgresql").masterUsername("dbadmin")
                     .masterUserPassword("password123").storageType("gp3")));
             assertThrows(DbClusterNotFoundException.class, () -> describe(rds, REFUSED));
@@ -247,6 +249,67 @@ class RdsClusterEngineSettingsIntegrationTest {
             assertEquals("IPV4", unchanged.networkType());
             assertNull(unchanged.iops());
         }
+    }
+
+    /**
+     * A restore takes the storage types of its cluster's engine: "Valid Values: aurora, aurora-iopt1 (Aurora DB
+     * clusters); io1 (Multi-AZ DB clusters)"
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_RestoreDBClusterFromSnapshot.html), io2 and gp3 as
+     * a create does, and a number of IOPS above 0. Anything else is refused before the cluster exists.
+     */
+    @Test
+    void aRestoreRefusesTheSameAsACreateBeforeTheClusterExists() {
+        try (RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {
+            rds.createDBCluster(request -> request.dbClusterIdentifier(CLUSTER).engine("postgres")
+                    .masterUsername("dbadmin").masterUserPassword("password123").allocatedStorage(100).iops(1000)
+                    .dbClusterInstanceClass("db.m6gd.large"));
+            rds.createDBClusterSnapshot(request -> request.dbClusterIdentifier(CLUSTER)
+                    .dbClusterSnapshotIdentifier(SNAPSHOT));
+            assertRestoreChecks(rds, (type, iops) -> rds.restoreDBClusterFromSnapshot(request -> request
+                    .dbClusterIdentifier(REFUSED).snapshotIdentifier(SNAPSHOT).engine("postgres")
+                    .storageType(type).iops(iops)).dbCluster());
+            assertRestoreChecks(rds, (type, iops) -> rds.restoreDBClusterToPointInTime(request -> request
+                    .dbClusterIdentifier(REFUSED).sourceDBClusterIdentifier(CLUSTER).useLatestRestorableTime(true)
+                    .storageType(type).iops(iops)).dbCluster());
+
+            // A deleted cluster is restored from the backup it kept, which only its resource ID names.
+            String resourceId = describe(rds, CLUSTER).dbClusterResourceId();
+            BiFunction<String, Integer, DBCluster> byResourceId = (type, iops) -> rds.restoreDBClusterToPointInTime(
+                    request -> request.dbClusterIdentifier(REFUSED).sourceDbClusterResourceId(resourceId)
+                            .useLatestRestorableTime(true).storageType(type).iops(iops)).dbCluster();
+            assertRestoreChecks(rds, byResourceId);
+            rds.deleteDBCluster(request -> request.dbClusterIdentifier(CLUSTER).skipFinalSnapshot(true)
+                    .deleteAutomatedBackups(false));
+            assertRestoreChecks(rds, byResourceId);
+            rds.deleteDBClusterAutomatedBackup(request -> request.dbClusterResourceId(resourceId));
+
+            rds.deleteDBClusterSnapshot(request -> request.dbClusterSnapshotIdentifier(SNAPSHOT));
+
+            rds.createDBCluster(request -> request.dbClusterIdentifier(BARE).engine("aurora-postgresql")
+                    .masterUsername("dbadmin").masterUserPassword("password123"));
+            assertAwsError("StorageTypeNotSupported", 400, () -> rds.restoreDBClusterToPointInTime(request -> request
+                    .dbClusterIdentifier(REFUSED).sourceDBClusterIdentifier(BARE).useLatestRestorableTime(true)
+                    .storageType("io1")));
+            assertThrows(DbClusterNotFoundException.class, () -> describe(rds, REFUSED));
+            rds.restoreDBClusterToPointInTime(request -> request.dbClusterIdentifier(REFUSED)
+                    .sourceDBClusterIdentifier(BARE).useLatestRestorableTime(true).storageType("aurora-iopt1"));
+            assertEquals("aurora-postgresql", describe(rds, REFUSED).engine());
+        }
+    }
+
+    private static void assertRestoreChecks(RdsClient rds, BiFunction<String, Integer, DBCluster> restore) {
+        for (String type : List.of("no-such-type", "aurora")) {
+            assertAwsError("StorageTypeNotSupported", 400, () -> restore.apply(type, 1000));
+        }
+        for (int iops : new int[]{0, -1}) {
+            assertAwsError("InvalidParameterValue", 400, () -> restore.apply("io1", iops));
+        }
+        assertThrows(DbClusterNotFoundException.class, () -> describe(rds, REFUSED));
+
+        DBCluster restored = restore.apply("io2", 3000);
+        assertEquals("io2", restored.storageType());
+        assertEquals(3000, restored.iops());
+        rds.deleteDBCluster(request -> request.dbClusterIdentifier(REFUSED).skipFinalSnapshot(true));
     }
 
     private static DBCluster describe(RdsClient rds, String id) {

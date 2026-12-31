@@ -1323,16 +1323,30 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             return beginStandaloneInstanceStart(instance, effectiveRegion, instanceImage, instanceEngineParameters,
                     caller, manageInstancePassword, masterUserSecretKmsKeyId, effectiveSecretKmsKeyId);
         }
-        if (isBlank(dbClusterIdentifier) && !mock) {
+        boolean ownContainer = isBlank(dbClusterIdentifier) && !mock;
+        if (ownContainer) {
+            boolean recorded = false;
             try {
+                if (manageInstancePassword) {
+                    attachManagedMasterUserSecret(instance, instance.getMasterPassword(), effectiveRegion,
+                            masterUserSecretKmsKeyId, effectiveSecretKmsKeyId, caller);
+                }
+                if (copiedFrom != null) {
+                    unfinishedCopies.begin(accountId, dbiResourceId, copiedFrom);
+                }
+                // On record before its container runs, so that no stop of Floci leaves one that no record names.
+                standaloneStarts.put(instance, InstanceStartPhase.STARTING);
+                recorded = true;
+                putInstanceForScope(accountId, effectiveRegion, id, instance);
                 startStandaloneInstanceContainer(instance, instanceImage, instanceEngineParameters);
                 awaitListening(instance, instance);
                 backendHost = instance.getContainerHost();
                 backendPort = instance.getContainerPort();
             } catch (RuntimeException | Error failure) {
                 synchronized (instance) {
+                    standaloneStarts.remove(instance);
                     rollbackFailedStandaloneInstanceCreate(failure, instance, accountId,
-                            effectiveRegion, false, false, false, mock);
+                            effectiveRegion, recorded, false, manageInstancePassword, mock);
                 }
                 throw failure;
             }
@@ -1340,6 +1354,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // The canonical cluster owns member publication and cluster changes. Standalone
         // publication and slow relay/storage work do not hold the service-wide monitor.
         synchronized (publicationCluster != null ? publicationCluster : instance) {
+            if (ownContainer) {
+                standaloneStarts.remove(instance);
+                requireStillCreating(instance, accountId, effectiveRegion, manageInstancePassword);
+            }
             DbCluster currentCluster = null;
             if (dbClusterIdentifier != null && !dbClusterIdentifier.isBlank()) {
                 currentCluster = findClusterForScope(accountId, effectiveRegion, dbClusterIdentifier);
@@ -1384,22 +1402,27 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     ? null : new ArrayList<>(currentCluster.getDbClusterMembers());
             String originalWriter = currentCluster == null
                     ? null : currentCluster.getClusterWriterIdentifier();
-            boolean instanceWriteStarted = false;
+            boolean instanceWriteStarted = ownContainer;
             boolean proxyStartAttempted = false;
             boolean memberMutationStarted = false;
             try {
                 if (currentCluster != null) {
                     placeMemberEndpoint(instance, currentCluster, proxyPort);
                 }
-                if (manageInstancePassword) {
-                    attachManagedMasterUserSecret(instance, instance.getMasterPassword(), effectiveRegion,
-                            masterUserSecretKmsKeyId, effectiveSecretKmsKeyId, caller);
+                if (!ownContainer) {
+                    if (manageInstancePassword) {
+                        attachManagedMasterUserSecret(instance, instance.getMasterPassword(), effectiveRegion,
+                                masterUserSecretKmsKeyId, effectiveSecretKmsKeyId, caller);
+                    }
+                    if (copiedFrom != null) {
+                        unfinishedCopies.begin(accountId, dbiResourceId, copiedFrom);
+                    }
                 }
-                if (copiedFrom != null) {
-                    unfinishedCopies.begin(accountId, dbiResourceId, copiedFrom);
+                if (!ownContainer || copiedFrom != null) {
+                    // A copy's container is on record while the copy runs, for the next start to stop it.
+                    instanceWriteStarted = true;
+                    putInstanceForScope(accountId, effectiveRegion, id, instance);
                 }
-                instanceWriteStarted = true;
-                putInstanceForScope(accountId, effectiveRegion, id, instance);
 
                 if (!mock && hasBackend(backendHost, backendPort)) {
                     proxyStartAttempted = true;
@@ -1437,6 +1460,22 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         LOG.infov("DB instance {0} created, engine={1}, endpoint={2}:{3}", id, engine,
                 instance.getEndpoint().address(), String.valueOf(instance.getEndpoint().port()));
         return acknowledgeCreate ? creatingResponse(instance) : instance;
+    }
+
+    /** Ends a create whose instance a request deleted, or a reset took off record, while its container started. */
+    private void requireStillCreating(DbInstance instance, String account, String region, boolean managedPassword) {
+        String id = instance.getDbInstanceIdentifier();
+        boolean recorded = findInstanceForScope(account, region, id) == instance;
+        if (recorded && instance.getStatus() == DbInstanceStatus.CREATING) {
+            return;
+        }
+        AwsException gone = new AwsException("DBInstanceNotFound", "DB instance " + id + " not found.", 404);
+        if (recorded) {
+            finishDeferredInstanceDelete(instance, region);
+        } else {
+            cleanupFailedStandaloneResources(gone, instance, region, managedPassword, false);
+        }
+        throw gone;
     }
 
     private static DbInstance creatingResponse(DbInstance instance) {
@@ -2306,7 +2345,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public static void requireOneSnapshot(String snapshotId, String clusterSnapshotId) {
         if (!isBlank(snapshotId) && !isBlank(clusterSnapshotId)) {
             throw new AwsException("InvalidParameterCombination",
-                    "DBSnapshotIdentifier and DBClusterSnapshotIdentifier can't be specified together.", 400);
+                    "DBSnapshotIdentifier can't be specified when DBClusterSnapshotIdentifier is specified", 400);
         }
     }
 
@@ -4394,6 +4433,25 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         LOG.infov("DB cluster {0} restored to point in time as {1}", sourceId, clusterId);
         return cluster;
+    }
+
+    /**
+     * The engine of the cluster, or of the kept backup of a deleted one, that a restore to a point in time copies; null
+     * where the request names none by one of the two or no cluster has the resource ID, which the restore refuses.
+     */
+    public String pointInTimeEngine(String sourceClusterRef, String sourceClusterResourceId, String region) {
+        String effectiveRegion = effectiveRegion(region);
+        if (isBlank(sourceClusterRef) == isBlank(sourceClusterResourceId)) {
+            return null;
+        }
+        if (!isBlank(sourceClusterRef)) {
+            return engineName(getDbCluster(clusterIdentifierFromArnOrName(sourceClusterRef, effectiveRegion),
+                    effectiveRegion));
+        }
+        return Stream.concat(listDbClusters(null, effectiveRegion).stream(),
+                        clusterBackupsIn(effectiveRegion).stream().map(DbClusterAutomatedBackup::getCluster))
+                .filter(cluster -> sourceClusterResourceId.equals(cluster.getDbClusterResourceId()))
+                .findFirst().map(RdsService::engineName).orElse(null);
     }
 
     /**
@@ -15555,11 +15613,18 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
             boolean previouslyUnready = instance.getStatus() == DbInstanceStatus.CREATING
                     || instance.getStatus() == DbInstanceStatus.FAILED;
+            // Its container may run without the record naming it, and its volume may be there.
+            boolean stoppedWhileStarting = instance.getStatus() == DbInstanceStatus.CREATING
+                    && instance.getContainerId() == null && instance.getDockerVolumeName() != null
+                    && !instance.isBackendNeverStarted();
             boolean wasInVpc = RdsEndpointAddresses.inVpc(instance);
             placeRestoredEndpoint(instance);
             boolean inVpc = RdsEndpointAddresses.inVpc(instance);
             Optional<String> unfinishedCopy = unfinishedCopyOf(instance);
             if (unfinishedCopy.isPresent()) {
+                if (stoppedWhileStarting) {
+                    instance.setBackendCleanupRequired(true);
+                }
                 failUnfinishedCopy(instance, unfinishedCopy.get(), persistedPortOwners);
                 continue;
             }
@@ -15702,6 +15767,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     instance.setEndpoint(null);
                 }
                 instance.setStatus(portReserved && !previouslyUnready ? DbInstanceStatus.AVAILABLE : DbInstanceStatus.FAILED);
+                if (stoppedWhileStarting) {
+                    instance.setBackendCleanupRequired(true);
+                }
                 String retainedContainerId = !containerCleaned && cleanupHandle != null
                         ? cleanupHandle.getContainerId()
                         : restoredHandle == null ? persistedContainerId : null;

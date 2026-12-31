@@ -13,6 +13,10 @@ time, a read replica, a secondary cluster of a global database, the green side o
 before that, the database is `failed` from the next start on. It then has only a part of its data, so it can only be
 deleted, a cluster with deletion protection too, and the log names what it was filled from.
 
+An instance that a stack creates is `creating` until its database has started. If Floci stops before that, the next start
+starts the instance again. The stack had no ID for it yet, so its rollback leaves the instance: delete it before you
+create another one of that name.
+
 A state reset waits up to 15 seconds for instance startup. If startup is still running, reset returns
 HTTP 503 before stopping any managed containers or clearing stored data. A create refused during
 reset leaves its identifier free. Retry the create with the same name once the reset finishes or is refused.
@@ -2294,7 +2298,8 @@ Multi-AZ DB clusters do not take `CACertificateIdentifier` yet. A Multi-AZ DB cl
 its instances, with `io1` where no type is given (the API reference's default), and
 `DescribeDBClusters` reports them. `ModifyDBCluster` sets the ones it names; a cluster restored from
 a snapshot takes the snapshot's class, storage and type, and one restored to a point in time its
-source's four, under what the restore request names.
+source's four, under what the restore request names. A restore checks its `StorageType` for the
+cluster's engine, and that its `Iops` is above 0, as `CreateDBCluster` does, before the cluster exists.
 
 ## TLS / SSL
 

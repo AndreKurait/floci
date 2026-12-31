@@ -3639,6 +3639,10 @@ public class RdsQueryHandler {
         }
         try {
             RestoreSettings settings = RestoreSettings.parse(params);
+            if (settings.storageType() != null || settings.iops() != null) {
+                settings.validate(service.pointInTimeEngine(params.getFirst("SourceDBClusterIdentifier"),
+                        params.getFirst("SourceDbClusterResourceId"), region));
+            }
             boolean gateway = restoresToGateway(params);
             DbCluster cluster = service.restoreDbClusterToPointInTime(clusterId,
                     params.getFirst("SourceDBClusterIdentifier"), params.getFirst("SourceDbClusterResourceId"),
@@ -3673,6 +3677,7 @@ public class RdsQueryHandler {
         }
         try {
             RestoreSettings settings = RestoreSettings.parse(params);
+            settings.validate(engine);
             boolean gateway = restoresToGateway(params);
             service.restoreDbClusterFromSnapshot(clusterId, snapshotId, engine,
                     params.getFirst("EngineVersion"), optionalInt(params.getFirst("Port")),
@@ -3714,6 +3719,12 @@ public class RdsQueryHandler {
                     parseBackupTags(params, RdsResourceType.CLUSTER_AUTOMATED_BACKUP),
                     params.getFirst("DBClusterInstanceClass"), params.getFirst("StorageType"),
                     parseIntegerParam(params, "Iops"));
+        }
+
+        /** The checks of a create, before the restore begins, for the new cluster's {@code engine}, null if unknown. */
+        void validate(String engine) {
+            String type = storageType == null || storageType.isBlank() ? null : storageType;
+            new DbClusterEngineSettings(type, null, null, null, null, null, iops, instanceClass).validate(engine);
         }
 
         DbCluster applyTo(RdsService service, String id, String region) {
