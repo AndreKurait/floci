@@ -521,8 +521,6 @@ class RedshiftDataSessionServiceTest {
                 if (token) {
                     request.put("ClientToken", "ordinary");
                 }
-                if (batch) {
-                }
                 ObjectNode made = batch ? fixture.service.batchExecuteStatement(request, "us-east-1", SIGNER)
                         : fixture.service.executeStatement(request, "us-east-1", SIGNER);
                 assertFalse(made.hasNonNull("SessionId"), made.toString());

@@ -30,6 +30,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.HelperProcess;
 import io.floci.aws.services.ec2.PolicyApplyBatch;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
+import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
 import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.NatGatewayAddress;
@@ -38,6 +39,7 @@ import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
+import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.Resettable;
@@ -1112,8 +1114,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private final class Publication extends Change {
         private final List<FrontendListeners> batch;
         private final Map<FrontendListeners, PublicAddress> addresses = new LinkedHashMap<>();
-        /** The external device of each address that does not publish all of it already. */
-        private final Map<PublicAddress, String> externalDevices = new HashMap<>();
+        /** The external interface of each address that does not publish all of it already. */
+        private final Map<PublicAddress, External> externals = new HashMap<>();
 
         /** Called without the monitor: Docker takes its time to answer, for one namespace after another. */
         Publication(List<FrontendListeners> batch) {
@@ -1125,7 +1127,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                     if (namespaceUnavailable(listeners.helper())) {
                         throw new IllegalStateException("Public listeners have no matching protected frontend");
                     }
-                    externalDevices.put(address, externalDevice(listeners, address));
+                    externals.put(address, external(listeners, address));
                 }
             }
         }
@@ -1141,15 +1143,16 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             // One that publishes all of it already goes on serving while the pass writes the others.
             addresses.entrySet().removeIf(entry -> entry.getValue().publishes(entry.getKey()));
             // Every frontend is checked before any of them changes.
-            if (!externalDevices.keySet().containsAll(addresses.values())) {
+            if (!externals.keySet().containsAll(addresses.values())) {
                 throw new IllegalStateException("Public listeners changed while they were published");
             }
             addresses.forEach((listeners, address) -> {
                 address.dnsTransport = null;
                 address.listeners = listeners.ports();
                 address.externalTransport = listeners.externalTransport();
-                address.externalDevice = externalDevices.get(address);
+                address.externalDevice = externals.get(address).device();
                 address.externalIpv6 = listeners.externalIpv6();
+                address.externalIpv6Range = externals.get(address).ipv6Range();
             });
             return true;
         }
@@ -1302,13 +1305,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         return address;
     }
 
-    /** The device of the frontend's external transport, which must be its own; null when it has none. */
-    private String externalDevice(FrontendListeners listeners, PublicAddress address) {
+    /** The interface of the frontend's external transport, which must be its own; of nulls when it has none. */
+    private External external(FrontendListeners listeners, PublicAddress address) {
         String helper = listeners.helper();
         String externalTransport = listeners.externalTransport();
         String externalIpv6 = listeners.externalIpv6();
         Endpoint endpoint = endpoints.get(key(listeners.account(), listeners.region(), listeners.eni()));
-        String externalDevice = null;
+        External external = External.NONE;
         if (externalTransport != null) {
             String literal = VpcRouteSelection.ipv4(externalTransport);
             if (!literal.equals(endpoint.identity.transportAddress())
@@ -1316,19 +1319,21 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                     || literal.equals(address.transport)) {
                 throw new IllegalArgumentException("External frontend must use its own observed control transport");
             }
-            long matches = docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks().values()
-                    .stream().filter(network -> literal.equals(network.getIpAddress())
-                            && (externalIpv6 == null || sameIpv6(externalIpv6, network.getGlobalIPv6Address()))).count();
-            if (matches != 1) {
+            List<ContainerNetwork> matches = docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks()
+                    .values().stream().filter(network -> literal.equals(network.getIpAddress())
+                            && (externalIpv6 == null || sameIpv6(externalIpv6, network.getGlobalIPv6Address()))).toList();
+            if (matches.size() != 1) {
                 throw new IllegalStateException("External frontend transport does not identify one owned interface");
             }
-            externalDevice = deviceFor(helper, literal);
+            Integer prefix = externalIpv6 == null ? null : matches.getFirst().getGlobalIPv6PrefixLen();
+            external = new External(deviceFor(helper, literal), prefix == null || prefix <= 0 ? null
+                    : CidrCanonicalizer.canonicalize(externalIpv6 + "/" + prefix).orElseThrow());
         }
         if (externalIpv6 != null && (externalTransport == null
                 || !sameIpv6(externalIpv6, endpoint.identity.transportIpv6Address()))) {
             throw new IllegalArgumentException("External IPv6 listener must use its registered helper transport");
         }
-        return externalDevice;
+        return external;
     }
 
     private static boolean sameIpv6(String address, String observed) {
@@ -2427,7 +2432,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 identity.controlListeners(), directApi, frontends, instanceIngress,
                 ipv6Destinations(endpoint, topology, reads), attachedInterfaces(endpoint, reads),
                 closedDevices.getOrDefault(endpoint.helper, ClosedDevices.NONE), translatedRoutes,
-                translations.toString());
+                translations.toString(), guestIpv6(endpoint, topology, reads));
         return script.equals(endpoint.applied) ? null : new EndpointPolicy(endpoint, script);
     }
 
@@ -2442,10 +2447,17 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
         String region = identity.region();
         String vpc = identity.vpcId();
-        List<String> local = reads.localIpv6Routes(identity.accountId(), region, vpc);
+        List<String> local = reads.ipv6Blocks(identity.accountId(), region, vpc).local();
         if (!identity.ipv6InVpc()) {
             return local;
         }
+        return Stream.concat(local.stream(), ipv6Nodes(endpoint, topology).stream().sorted()).toList();
+    }
+
+    private List<String> ipv6Nodes(Endpoint endpoint, Topology topology) {
+        SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
+        String region = identity.region();
+        String vpc = identity.vpcId();
         List<Route> routes = VpcRouteSelection.subnetRoutes(vpc, endpoint.subnet, topology.tables);
         List<String> nodes = new ArrayList<>();
         publicAddresses.forEach((key, node) -> {
@@ -2453,11 +2465,45 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             Endpoint owner = endpoints.get(key);
             if (address != null && owner != null && identity.hasIpv6PathTo(owner.identity) && !unavailableNamespaces.contains(node.namespace.id())
                     && (identity.sameVpc(owner.identity) || VpcFrontendIngress.Ipv6.reaches(address, vpc, routes,
-                            topology.gateways, prefix -> prefixList(region, prefix)))) {
+                            topology.gateways, topology.egressOnly, prefix -> prefixList(region, prefix)))) {
                 nodes.add(address + "/128");
             }
         });
-        return Stream.concat(local.stream(), nodes.stream().sorted()).toList();
+        return nodes;
+    }
+
+    /** Null for a namespace without IPv6 in its VPC, and for a load balancer's node, which has its listeners' rules. */
+    private VpcGuestIpv6Routes guestIpv6(Endpoint endpoint, Topology topology, PassReads reads) {
+        SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
+        if (!identity.ipv6InVpc() || identity.ipv6InDns()) {
+            return null;
+        }
+        String region = identity.region();
+        String vpc = identity.vpcId();
+        Ipv6Blocks blocks = reads.ipv6Blocks(identity.accountId(), region, vpc);
+        List<String> within = ipv6Nodes(endpoint, topology);
+        List<String> own = new ArrayList<>();
+        Set<String> shared = reads.sharedIpv6Blocks();
+        List<String> closed = new ArrayList<>(shared);
+        publicAddresses.forEach((key, node) -> {
+            if (node.externalIpv6 == null) {
+                return;
+            }
+            String address = node.externalIpv6 + "/128";
+            Endpoint owner = endpoints.get(key);
+            // The rest of Docker's range, for the nodes out of reach and those to come. Any other range is closed already.
+            if (VpcIpv6Blocks.globalUnicast(node.externalIpv6)) {
+                closed.add(node.externalIpv6Range == null ? address : node.externalIpv6Range);
+            }
+            if (within.contains(address) && owner != null && identity.sameVpc(owner.identity)) {
+                own.add(address);
+            }
+        });
+        return new VpcGuestIpv6Routes(endpoint.privateDevice, blocks.local(),
+                blocks.internet().stream().filter(block -> !shared.contains(block)).toList(),
+                own.stream().sorted().toList(), closed.stream().distinct().sorted().toList(),
+                VpcGuestIpv6Routes.ways(vpc, VpcRouteSelection.subnetRoutes(vpc, endpoint.subnet, topology.tables),
+                        topology.gateways, topology.egressOnly, prefix -> prefixList(region, prefix)));
     }
 
     private List<String> prefixList(String region, String id) {
@@ -2712,21 +2758,26 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         return new Topology(ec2.describeRouteTables(region, List.of(), Map.of()),
                 ec2.natGatewaysAsStored(region),
                 ec2.describeInternetGateways(region, List.of(), Map.of()),
+                ec2.describeEgressOnlyInternetGateways(region, List.of(), Map.of()),
                 ec2.describeVpcEndpoints(region, List.of(), Map.of()));
     }
 
     /** The VPC's associated IPv6 CIDR blocks, which its local route covers; none for an IPv4-only VPC. */
-    private List<String> localIpv6Routes(String region, String vpc) {
+    private Ipv6Blocks ipv6Blocks(String region, String vpc) {
         if (!config.services().ec2().guestIpv6()) {
-            return List.of();
+            return new Ipv6Blocks(List.of(), List.of());
         }
-        return ec2.describeVpcs(region, List.of(vpc), Map.of()).stream()
+        List<VpcIpv6CidrBlockAssociation> associated = ec2.describeVpcs(region, List.of(vpc), Map.of()).stream()
                 .flatMap(found -> found.getIpv6CidrBlockAssociationSet().stream())
                 .filter(association -> "associated".equals(association.getIpv6CidrBlockState()))
-                .map(association -> association.getIpv6CidrBlock())
-                .filter(block -> block != null && block.contains(":"))
-                .map(block -> CidrCanonicalizer.canonicalize(block).orElseThrow())
-                .distinct().sorted().toList();
+                .filter(association -> association.getIpv6CidrBlock() != null
+                        && association.getIpv6CidrBlock().contains(":")).toList();
+        return new Ipv6Blocks(canonicalBlocks(associated.stream()),
+                canonicalBlocks(associated.stream().filter(VpcIpv6Blocks::onTheInternet)));
+    }
+
+    private static List<String> canonicalBlocks(Stream<VpcIpv6CidrBlockAssociation> associations) {
+        return associations.map(VpcIpv6Blocks::block).distinct().sorted().toList();
     }
 
     private Cidr4 vpcCidr(String account, String region, String vpc) {
@@ -3242,7 +3293,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     }
 
     private record Topology(List<RouteTable> tables, List<NatGateway> nats, List<InternetGateway> gateways,
-                            List<VpcEndpoint> vpcEndpoints) {}
+                            List<EgressOnlyInternetGateway> egressOnly, List<VpcEndpoint> vpcEndpoints) {}
+
+    /** A VPC's IPv6 blocks, and those of them that a gateway carries to the internet. */
+    private record Ipv6Blocks(List<String> local, List<String> internet) {}
 
     /**
      * What one pass reads, each once however many namespaces ask for it: the EC2 topology of an account in a Region,
@@ -3253,7 +3307,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
      */
     private final class PassReads {
         private final Map<String, Topology> topologies = new ConcurrentHashMap<>();
-        private final Map<String, List<String>> ipv6Routes = new ConcurrentHashMap<>();
+        private final Map<String, Set<String>> sharedIpv6Blocks = new ConcurrentHashMap<>();
+        private final Map<String, Ipv6Blocks> ipv6Blocks = new ConcurrentHashMap<>();
         private final Map<String, Optional<Map<String, Network.ContainerNetworkConfig>>> members =
                 new ConcurrentHashMap<>();
         private final Map<String, Network> networks = new ConcurrentHashMap<>();
@@ -3266,9 +3321,14 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
 
         /** The caller runs as {@code account} in {@code region}. */
-        List<String> localIpv6Routes(String account, String region, String vpc) {
-            return ipv6Routes.computeIfAbsent(key(account, region, vpc),
-                    ignored -> VpcRoutingManager.this.localIpv6Routes(region, vpc));
+        Ipv6Blocks ipv6Blocks(String account, String region, String vpc) {
+            return ipv6Blocks.computeIfAbsent(key(account, region, vpc),
+                    ignored -> VpcRoutingManager.this.ipv6Blocks(region, vpc));
+        }
+
+        /** The IPv6 blocks that more than one VPC has, of every account and Region. */
+        Set<String> sharedIpv6Blocks() {
+            return sharedIpv6Blocks.computeIfAbsent("", ignored -> VpcIpv6Blocks.of(ec2.ipv6BlocksOfEachVpc()).shared());
         }
 
         /** The network of this name, which every instance with a public address asks for. */
@@ -3369,6 +3429,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
     }
 
+    private record External(String device, String ipv6Range) {
+        static final External NONE = new External(null, null);
+    }
+
     private static final class PublicAddress {
         final String address;
         final NetworkNamespaceLease namespace;
@@ -3378,6 +3442,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         String externalDevice;
         volatile String dnsTransport;
         volatile String externalIpv6;
+        /** The IPv6 range of the Docker network that address is on. */
+        volatile String externalIpv6Range;
         volatile Set<Integer> listeners = Set.of();
 
         PublicAddress(String address, NetworkNamespaceLease namespace) {
