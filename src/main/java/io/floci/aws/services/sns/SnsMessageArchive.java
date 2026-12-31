@@ -103,6 +103,12 @@ public class SnsMessageArchive {
         return retention(policy).isPresent();
     }
 
+    /** Whether a topic loses archived messages by going from one policy to the other: it keeps fewer days, or none. */
+    public static boolean keepsLess(String before, String after) {
+        return retention(before).filter(kept -> retention(after).orElse(Duration.ZERO).compareTo(kept) < 0)
+                .isPresent();
+    }
+
     /** Empty for a policy that archives nothing, and for one an earlier version of Floci stored without reading it. */
     private static Optional<Duration> retention(String policy) {
         try {

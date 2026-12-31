@@ -963,7 +963,7 @@ class RedshiftContainerManagerTest {
     @EnumSource(ByRecord.class)
     void aRecordFindsTheContainerThatAnEarlierVersionMade(ByRecord look) {
         assertTrue(takes(look, LABELS_OF_2_5_0));
-        assertTrue(takes(look, with(LABELS_OF_2_5_0, "io.floci.service", "redshift")), "2.6.0 and 2.7.0");
+        assertTrue(takes(look, with(LABELS_OF_2_5_0, "io.floci.service", "redshift")), "2.6.0 to 2.8.0");
 
         assertFalse(takes(look, Map.of()));
         assertFalse(takes(look, Map.of("floci", "true")));

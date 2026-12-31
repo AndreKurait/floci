@@ -1886,14 +1886,73 @@ class RedshiftClusterCfnProvisionerTest {
     }
 
     @Test
+    void aShorterRetentionComesAfterTheTagsAndBeforeThePause() {
+        RedshiftService service = service();
+        Cluster stored = storedClusterOfAnUpdate(service);
+        stored.setAutomatedSnapshotRetentionPeriod(30);
+        stored.setSnapshotCopyDestinationRegion("us-west-2");
+        stored.setSnapshotCopyRetentionPeriod(30);
+        when(service.modifySnapshotCopyRetentionPeriod("warehouse", 7, false)).thenReturn(stored);
+        when(service.modifyCluster("warehouse", null, null, null, null, null, null, 7, null)).thenReturn(stored);
+        when(service.pauseCluster("warehouse")).thenReturn(stored);
+        String copies = ",\"DestinationRegion\":\"us-west-2\",\"SnapshotCopyRetentionPeriod\":";
+
+        updateFrom(service, template("\"AutomatedSnapshotRetentionPeriod\":30" + copies + "30"),
+                "\"AutomatedSnapshotRetentionPeriod\":7" + copies + "7," + A_TAG + "," + action("pause-cluster"));
+
+        // Catches: snapshots removed before the tags, which can be refused, or a period that a paused cluster refuses.
+        InOrder order = inOrder(service);
+        order.verify(service).createTags(ARN_PREFIX + "cluster:warehouse", Map.of("env", "prod"));
+        order.verify(service).modifySnapshotCopyRetentionPeriod("warehouse", 7, false);
+        order.verify(service).modifyCluster("warehouse", null, null, null, null, null, null, 7, null);
+        order.verify(service).pauseCluster("warehouse");
+    }
+
+    @Test
+    void aRollbackIsNotRefusedForTheRetentionItPutsBack() {
+        RedshiftService service = service();
+        Cluster stored = storedClusterOfAnUpdate(service);
+        stored.setAutomatedSnapshotRetentionPeriod(7);
+        stored.setNodeType("ra3.large");
+        when(service.modifyCluster("warehouse", null, null, null, null, null, null, 0, null)).thenReturn(stored);
+
+        provisioner(service).provision(cluster("Warehouse"),
+                json(template("\"AutomatedSnapshotRetentionPeriod\":0")), replayOver(template("")));
+
+        // Catches: a check of the form that comes before the service's own and spares no former value.
+        verify(service).modifyCluster("warehouse", null, null, null, null, null, null, 0, null);
+    }
+
+    @Test
+    void aRollbackIsNotRefusedInFrontForTheSnapshotCopyItPutsBack() {
+        RedshiftService service = service();
+        Cluster stored = storedClusterOfAnUpdate(service);
+        stored.setSnapshotCopyDestinationRegion("us-west-2");
+        when(service.disableSnapshotCopy("warehouse")).thenReturn(availableCluster("warehouse"));
+        when(service.enableSnapshotCopy("warehouse", "eu-west-1", null, null, "gone")).thenReturn(stored);
+
+        provisioner(service).provision(cluster("Warehouse"), json(template(
+                "\"DestinationRegion\":\"eu-west-1\",\"SnapshotCopyGrantName\":\"gone\"")), replayOver(template("")));
+
+        // Catches: the check of the new target asked of a rollback too, where only the service's own decides.
+        verify(service, never()).requireSnapshotCopyTarget(any(), any(), any(), any(), any());
+        verify(service).enableSnapshotCopy("warehouse", "eu-west-1", null, null, "gone");
+    }
+
+    /** A rollback's provision, over the template of the update that failed. */
+    private ProvisionContext replayOver(String attempted) {
+        return new ProvisionContext(engine(), "us-east-1", "000000000000", "test-stack", "warehouse", event -> { },
+                json(attempted), null, null, null, null, null,
+                new CfnPassedRoles(CfnResourceAccesses.unchecked(), true), null);
+    }
+
+    @Test
     void aRollbackThatPutsTheOldPropertiesBackCarriesNoStepOut() {
         RedshiftService service = service();
         storedClusterOfAnUpdate(service);
-        ProvisionContext replay = new ProvisionContext(engine(), "us-east-1", "000000000000", "test-stack",
-                "warehouse", event -> { }, json(template(action("resume-cluster"))), null, null, null, null, null,
-                new CfnPassedRoles(CfnResourceAccesses.unchecked(), true), null);
 
-        provisioner(service).provision(cluster("Warehouse"), json(template(action("pause-cluster"))), replay);
+        provisioner(service).provision(cluster("Warehouse"), json(template(action("pause-cluster"))),
+                replayOver(template(action("resume-cluster"))));
 
         // Catches: the undo of an update that resumed a cluster pausing it again, a step whose ask a replay skips.
         verifyNoPauseOrResume(service);
