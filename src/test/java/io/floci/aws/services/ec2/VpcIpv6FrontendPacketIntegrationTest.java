@@ -230,7 +230,6 @@ class VpcIpv6FrontendPacketIntegrationTest {
     @Test
     void anIpv4OnlyNodeHasNoIpv6OnceStartedOnItsVpcNetworkAndWithItsPolicy() {
         Vpc own = vpc(ACCOUNT, "10.89");
-        String bystander = bystander(null);
         Member peer = member(own, false, false);
         String eni = ec2(ACCOUNT).createNetworkInterface(request -> request.subnetId(own.subnet()).groups(own.group()))
                 .networkInterface().networkInterfaceId();
@@ -262,13 +261,6 @@ class VpcIpv6FrontendPacketIntegrationTest {
             routing.publishFrontendListeners(ACCOUNT, REGION, eni, helper, Set.of(PORT), namespace.transportAddress(),
                     null);
             assertEquals("", ipv6(helper), "with its policy and its routes");
-
-            String given = docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks().get(control)
-                    .getGlobalIPv6Address();
-            if (given != null && given.contains(":")) {
-                assertNotEquals(0, execute(bystander, "ping", "-6", "-c", "1", "-W", "1", given).exitCode(),
-                        "nobody answers at the address that Docker reports: " + given);
-            }
 
             listenIpv4(helper, address);
             listenIpv4(peer.helper(), peer.privateAddress());

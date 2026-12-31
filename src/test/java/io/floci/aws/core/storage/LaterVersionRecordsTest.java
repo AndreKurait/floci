@@ -15,6 +15,7 @@ import io.floci.aws.services.amplifygen3.model.Gen3Integration;
 import io.floci.aws.services.amplifygen3.model.Gen3IntegrationConnection;
 import io.floci.aws.services.amplifygen3.model.Gen3NetworkConnector;
 import io.floci.aws.services.amplifygen3.model.Gen3SourceUpload;
+import io.floci.aws.services.dynamodb.model.PointInTimeChange;
 import io.floci.aws.services.dynamodb.model.StreamResourcePolicy;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.ecr.model.RegistrySettings;
@@ -67,6 +68,7 @@ class LaterVersionRecordsTest {
                 Arguments.of("serialNumber", new TypeReference<Map<String, VirtualMfaDevice>>() {}),
                 Arguments.of("tableName", new TypeReference<Map<String, TableDefinition>>() {}),
                 Arguments.of("policy", new TypeReference<Map<String, StreamResourcePolicy>>() {}),
+                Arguments.of("itemKey", new TypeReference<Map<String, PointInTimeChange>>() {}),
                 Arguments.of("repositoryName", new TypeReference<Map<String, Repository>>() {}),
                 Arguments.of("policyText", new TypeReference<Map<String, RegistrySettings>>() {}),
                 Arguments.of("appName", new TypeReference<Map<String, Gen3AccessControl>>() {}),

@@ -8,7 +8,6 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -50,7 +49,7 @@ class RdsMysqlIamUserDockerNightlyIntegrationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"mysql,", "mysql,8.4", "mariadb,"})
+    @CsvSource({"mysql,", "mysql,8.4", "mysql,5.6", "mariadb,"})
     void anIamSessionIsALoginOfTheTokensUser(String engine, String version) throws Exception {
         String id = engine + "-iam-user-" + Long.toString(System.nanoTime(), 36);
         try {
@@ -66,18 +65,24 @@ class RdsMysqlIamUserDockerNightlyIntegrationTest {
                             + RdsMysqlIamLogins.NO_MATCHING_PASSWORD_HASH + "'",
                     "GRANT SELECT ON appdb.* TO 'old_user'@'%'");
 
+            for (String user : new String[] {"app_user", "old_user"}) {
+                assertRefused(port, password(user, ""), user);
+            }
             for (boolean upFront : new boolean[] {false, true}) {
                 assertSessionOf(port, iamLogin(port, "app_user", upFront), "app_user");
             }
-            assertNotEquals(RdsMysqlIamLogins.NO_MATCHING_PASSWORD_HASH, authenticationString(port, "app_user"),
+            assertNotEquals(RdsMysqlIamLogins.NO_MATCHING_PASSWORD_HASH,
+                    passwordHash(port, "app_user", "5.6".equals(version)),
                     "the user's first IAM login gives it the IAM password");
             // An IAM user created before IAM users had a password logs in the same way.
             assertSessionOf(port, iamLogin(port, "old_user", false), "old_user");
             // As on RDS, a renamed IAM user is still one, under its new name only.
             asMaster(port, "RENAME USER 'old_user'@'%' TO 'renamed_user'@'%'");
             assertSessionOf(port, iamLogin(port, "renamed_user", false), "renamed_user");
-            assertEquals(1045, assertThrows(SQLException.class,
-                    () -> connect(port, iamLogin(port, "old_user", false)).close()).getErrorCode());
+            assertRefused(port, iamLogin(port, "old_user", false), "old_user");
+            for (String user : new String[] {"app_user", "renamed_user"}) {
+                assertRefused(port, password(user, ""), user);
+            }
             if ("mariadb".equals(engine)) {
                 // Only the mysql_native_password method of an IAM user gets the password: its other methods stay.
                 asMaster(port, "CREATE USER 'two_way_user'@'%' IDENTIFIED VIA unix_socket OR mysql_native_password AS '"
@@ -90,9 +95,7 @@ class RdsMysqlIamUserDockerNightlyIntegrationTest {
 
             for (String user : new String[] {MASTER, "pw_user", "no_such_user"}) {
                 for (boolean upFront : new boolean[] {false, true}) {
-                    SQLException refused = assertThrows(SQLException.class,
-                            () -> connect(port, iamLogin(port, user, upFront)).close(), user);
-                    assertEquals(1045, refused.getErrorCode(), user + ": " + refused.getMessage());
+                    assertRefused(port, iamLogin(port, user, upFront), user);
                 }
             }
             assertEquals("1", query(port, password("pw_user", "PwUser123!"), "SELECT COUNT(*) FROM appdb.notes"),
@@ -102,14 +105,15 @@ class RdsMysqlIamUserDockerNightlyIntegrationTest {
         }
     }
 
-    @Test
-    void anIamUserLogsInToARestoredSnapshotAsItself() throws Exception {
+    @ParameterizedTest
+    @CsvSource({",mysql", "5.6,mariadb"})
+    void anIamUserLogsInToARestoredSnapshotAsItself(String version, String restoredEngine) throws Exception {
         String suffix = Long.toString(System.nanoTime(), 36);
         String sourceId = "mysql-iam-src-" + suffix;
         String restoredId = "mysql-iam-dst-" + suffix;
         String snapshotId = "mysql-iam-snap-" + suffix;
         try {
-            int source = createInstance(sourceId, "mysql", null);
+            int source = createInstance(sourceId, "mysql", version);
             asMaster(source,
                     "CREATE TABLE appdb.notes (id INT PRIMARY KEY)",
                     "CREATE USER 'app_user'@'%' IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'",
@@ -122,11 +126,12 @@ class RdsMysqlIamUserDockerNightlyIntegrationTest {
             rds("RestoreDBInstanceFromDBSnapshot")
                     .formParam("DBInstanceIdentifier", restoredId)
                     .formParam("DBSnapshotIdentifier", snapshotId)
+                    .formParam("Engine", restoredEngine)
                     .formParam("EnableIAMDatabaseAuthentication", "true")
             .when().post("/").then().statusCode(200);
             int restored = waitForAvailableInstance(restoredId).endpoint().port();
 
-            assertEquals(authenticationString(source, "app_user"), authenticationString(restored, "app_user"));
+            assertEquals(passwordHash(source, "app_user", version != null), passwordHash(restored, "app_user", false));
             assertSessionOf(restored, iamLogin(restored, "app_user", false), "app_user");
         } finally {
             deleteInstance(restoredId);
@@ -170,9 +175,16 @@ class RdsMysqlIamUserDockerNightlyIntegrationTest {
         return waitForAvailableInstance(id).endpoint().port();
     }
 
-    private static String authenticationString(int port, String user) {
+    private static void assertRefused(int port, Properties login, String user) {
+        SQLException refused = assertThrows(SQLException.class, () -> connect(port, login).close(), user);
+        assertEquals(1045, refused.getErrorCode(), user + ": " + refused.getMessage());
+    }
+
+    /** The hash the server checks the user's password against, which MySQL 5.6 keeps in the {@code Password} column. */
+    private static String passwordHash(int port, String user, boolean passwordColumn) {
+        String column = passwordColumn ? "Password" : "authentication_string";
         return query(port, password(MASTER, PASSWORD),
-                "SELECT authentication_string FROM mysql.user WHERE User = '" + user + "'");
+                "SELECT " + column + " FROM mysql.user WHERE User = '" + user + "'");
     }
 
     /** Runs the statements as the master, once the server accepts the connection (see {@link #whenConnected}). */

@@ -23,10 +23,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * on the files of a later one, and a store that cannot be read keeps Floci from starting. The log names each such
  * member once, and the record loses it when it is written again.
  *
- * <p>A member whose loss would let something through or delete data has a name that begins with {@link #MUST_BE_KNOWN},
- * and is not written where it says nothing. A version whose class does not have it then does not open the store. That
- * holds for a class with {@code @JsonIgnoreProperties(ignoreUnknown = true)} too, whose other unknown members are left
- * out without a word.
+ * <p>A member whose loss would let something through, delete data or restore wrong data has a name that begins with
+ * {@link #MUST_BE_KNOWN}, and is not written where it says nothing. A version whose class does not have it then does
+ * not open the store. That holds for a class with {@code @JsonIgnoreProperties(ignoreUnknown = true)} too, whose
+ * other unknown members are left out without a word.
  */
 public final class StoredRecords {
 

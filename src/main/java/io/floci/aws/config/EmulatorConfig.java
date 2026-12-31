@@ -2197,13 +2197,19 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int latestRestorableLagSeconds();
 
         /**
-         * Item changes kept for each table with point-in-time recovery enabled. Each holds the item that it replaced,
-         * in memory, so a busy table would fill the heap long before its recovery period of up to 35 days has passed.
-         * The oldest go first, and EarliestRestorableDateTime moves along. 0 or less keeps all of the period.
+         * MiB of point-in-time recovery history each table keeps, 0 for no limit. Past that, the oldest changes are
+         * dropped, and EarliestRestorableDateTime moves along. AWS keeps every change for the whole recovery period.
+         * Env: FLOCI_SERVICES_DYNAMODB_POINT_IN_TIME_HISTORY_MB
+         */
+        @WithDefault("64")
+        int pointInTimeHistoryMb();
+
+        /**
+         * The number of changes that limited the history before {@link #pointInTimeHistoryMb}. 0 or less still keeps
+         * all of the recovery period. Any other value only logs a warning.
          * Env: FLOCI_SERVICES_DYNAMODB_MAX_POINT_IN_TIME_CHANGES
          */
-        @WithDefault("100000")
-        int maxPointInTimeChanges();
+        OptionalInt maxPointInTimeChanges();
 
         /**
          * Seconds for which a caller who was allowed to use the KMS key of a table is not checked for it again. AWS
