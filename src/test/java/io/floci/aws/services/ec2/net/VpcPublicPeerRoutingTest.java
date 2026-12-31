@@ -110,7 +110,7 @@ class VpcPublicPeerRoutingTest {
         main.setAssociationState("associated");
         table.setAssociations(List.of(main));
         when(ec2.describeRouteTables(REGION, List.of(), Map.of())).thenReturn(List.of(table));
-        when(ec2.describeNatGateways(REGION, List.of(), Map.of())).thenReturn(List.of());
+        when(ec2.natGatewaysAsStored(REGION)).thenReturn(List.of());
         gateway.setInternetGatewayId("igw");
         InternetGatewayAttachment attached = new InternetGatewayAttachment();
         attached.setVpcId("vpc");
@@ -1286,6 +1286,145 @@ class VpcPublicPeerRoutingTest {
         }
     }
 
+    // Catches: a late pass that takes the routes of a deleted node from the new one that has its private address, its
+    // IPv6 address and its transport by then.
+    @Test
+    void aNodeAtTheAddressesOfADeletedOneKeepsItsRoutes() throws Exception {
+        ipv6Namespace("old", 2, true);
+        publishOverIpv6("old", 2);
+        ipv6Namespace("guest", 9, false);
+        manager.reconcile();
+        assertTrue(latest("guest").contains("fd00::2"), latest("guest"));
+        manager.prepareNamespaceRemoval("old");
+        missing("old");
+        assertFalse(latest("guest").contains("fd00::2"), latest("guest"));
+        synchronized (manager) {
+            Thread call = Thread.ofPlatform().start(() -> {
+                manager.unregisterForGood(List.of("old"), eni -> true);
+                manager.unregisterRestForGood(ACCOUNT, REGION, List.of("old"));
+            });
+            call.join(TimeUnit.SECONDS.toMillis(15));
+            assertFalse(call.isAlive());
+            ipv6Namespace("new", 2, true);
+            assertTrue(manager.publicAddress(ACCOUNT, REGION, "old").isPresent(), "the new node was routed first");
+        }
+        publishOverIpv6("new", 2);
+        awaitForgotten("old");
+        routeOthers();
+
+        assertTrue(latest("guest").contains("fd00::2"), latest("guest"));
+        assertTrue(latest("guest").contains("\n198.51.100.3 via 240.0.0.2 "), latest("guest"));
+        assertFalse(latest("guest").contains("198.51.100.1 "), latest("guest"));
+        assertEquals(Optional.of("198.51.100.3"), manager.publicAddress(ACCOUNT, REGION, "new"));
+        assertEquals(Optional.of("172.18.0.2"), manager.publicFrontendTransport(ACCOUNT, REGION, "new"));
+        assertEquals(Optional.of("fd00::2"), manager.publicFrontendIpv6Transport(ACCOUNT, REGION, "new", "new"));
+        assertTrue(latest("new").contains("ip saddr 0.0.0.0/0 counter accept"), latest("new"));
+        assertFalse(latest("new").contains("198.51.100.1 "), latest("new"));
+        gateway.setAttachments(List.of());
+        manager.reconcile();
+        assertFalse(latest("new").contains("ip saddr 0.0.0.0/0 counter accept"), "later changes reach it");
+    }
+
+    // Catches: a late pass that takes the routes of an interface that could not be deleted and serves its load balancer
+    // again, which withdraws it once more before that.
+    @Test
+    void anInterfaceThatIsUsedAgainWaitsForItsQueuedDeparture() throws Exception {
+        prepareNamespace("eni", 2, true);
+        manager.register(identity("eni", 2), "eni", List.of());
+        manager.prepareNamespaceRemoval("eni");
+        missing("eni");
+        prepareNamespace("second", 2, true);
+        Thread again;
+        synchronized (manager) {
+            Thread call = Thread.ofPlatform().start(() ->
+                    manager.unregisterRestForGood(ACCOUNT, REGION, List.of("eni")));
+            call.join(TimeUnit.SECONDS.toMillis(15));
+            assertFalse(call.isAlive());
+            again = Thread.ofPlatform().start(() -> {
+                manager.unregisterRest(ACCOUNT, REGION, List.of("eni"));
+                manager.register(identity("eni", 2), "second", List.of());
+            });
+            awaitHeldUp(again);
+            assertTrue(scripts.get("second").isEmpty(), "it is not routed before the departure is made");
+        }
+        again.join(TimeUnit.SECONDS.toMillis(15));
+        assertFalse(again.isAlive());
+        int written = scripts.get("second").size();
+        routes.add(route("192.0.2.0/24", "missing-gateway", "blackhole"));
+        manager.reconcile();
+        assertTrue(scripts.get("second").size() > written, "later changes reach it");
+    }
+
+    // Catches: a reset that finds the queue empty and goes on while another thread still writes what it took from it.
+    @Test
+    void aResetWaitsForTheDepartureThatIsBeingWritten() throws Exception {
+        frontend("zone-a", 2);
+        frontend("peer", 9);
+        manager.prepareNamespaceRemoval("zone-a");
+        missing("zone-a");
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecCreateCmd exec = docker.execCreateCmd("peer");
+        when(docker.execCreateCmd("peer")).thenAnswer(invocation -> {
+            writing.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return exec;
+        });
+        manager.unregisterForGood(List.of("zone-a"), eni -> true);
+        assertTrue(writing.await(5, TimeUnit.SECONDS));
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread reset = Thread.ofPlatform().start(() -> {
+            try {
+                manager.beforeReset();
+                manager.stopManagedContainers();
+            } catch (Throwable thrown) {
+                failure.set(thrown);
+            }
+        });
+        awaitHeldUp(reset);
+        assertTrue(reset.isAlive(), "the reset waits for the pass");
+        assertTrue(manager.publicAddress(ACCOUNT, REGION, "zone-a").isEmpty());
+        release.countDown();
+        reset.join(TimeUnit.SECONDS.toMillis(15));
+        assertFalse(reset.isAlive());
+        assertNull(failure.get());
+        missing("peer");
+        manager.unregister(ACCOUNT, REGION, "peer");
+        assertDoesNotThrow(manager::clear);
+    }
+
+    /** A namespace with IPv6 and a public address: a dual-stack load balancer's {@code node}, or a guest. */
+    private void ipv6Namespace(String helper, int host, boolean node) {
+        prepareNamespace(helper, host, true);
+        attachIpv6(helper, host);
+        manager.register(new SecurityGroupNftCompiler.Endpoint(ACCOUNT, REGION, "vpc", helper, "10.0." + host + ".10",
+                List.of("2001:db8::" + host), "172.18.0." + host, "fd00::" + host, Set.of("sg"), List.of(), List.of(),
+                true, Set.of("10.0." + host + ".10"), List.of(), Map.of(), node, true), helper, List.of());
+        manager.attachPublicFrontend(ACCOUNT, REGION, interfaceFor(helper, host), helper);
+    }
+
+    private void publishOverIpv6(String helper, int host) {
+        manager.publishFrontendListeners(ACCOUNT, REGION, helper, helper, Set.of(443), "172.18.0." + host,
+                "fd00::" + host);
+    }
+
+    /** Gives the helper an IPv6 address on the control network; its attachments, which a test may change. */
+    private Map<String, ContainerNetwork> attachIpv6(String helper, int host) {
+        NetworkSettings settings = docker.inspectContainerCmd(helper).exec().getNetworkSettings();
+        Map<String, ContainerNetwork> attachments = new LinkedHashMap<>(settings.getNetworks());
+        attachments.put("control", JSON.convertValue(Map.of("NetworkID", "control-network", "IPAddress",
+                "172.18.0." + host, "GlobalIPv6Address", "fd00::" + host), ContainerNetwork.class));
+        when(settings.getNetworks()).thenReturn(attachments);
+        return attachments;
+    }
+
+    /** Until the call waits for a change to be written, or for the monitor. */
+    private static void awaitHeldUp(Thread call) throws InterruptedException {
+        while (call.isAlive() && call.getState() != Thread.State.WAITING && call.getState() != Thread.State.BLOCKED) {
+            Thread.sleep(5);
+        }
+    }
+
     private void awaitForgotten(String eni) throws InterruptedException {
         for (int attempt = 0; attempt < 3000 && manager.publicAddress(ACCOUNT, REGION, eni).isPresent(); attempt++) {
             Thread.sleep(5);
@@ -1856,15 +1995,11 @@ class VpcPublicPeerRoutingTest {
         String ipv4 = "172.18.0.2";
         String ipv6 = "fd00::2";
         prepareNamespace(helper, 2, true);
-        NetworkSettings settings = docker.inspectContainerCmd(helper).exec().getNetworkSettings();
-        Map<String, ContainerNetwork> attachments = new LinkedHashMap<>(settings.getNetworks());
-        attachments.put("control", JSON.convertValue(Map.of("NetworkID", "control-network", "IPAddress", ipv4,
-                "GlobalIPv6Address", ipv6), ContainerNetwork.class));
-        when(settings.getNetworks()).thenReturn(attachments);
+        Map<String, ContainerNetwork> attachments = attachIpv6(helper, 2);
         manager.register(new SecurityGroupNftCompiler.Endpoint(ACCOUNT, REGION, "vpc", helper, "10.0.2.10",
                 List.of(), ipv4, ipv6, Set.of("sg"), List.of()), helper, List.of());
         manager.attachPublicFrontend(ACCOUNT, REGION, interfaceFor(helper, 2), helper);
-        manager.publishFrontendListeners(ACCOUNT, REGION, helper, helper, Set.of(443), ipv4, ipv6);
+        publishOverIpv6(helper, 2);
         synchronized (manager) {
             CompletableFuture<Optional<String>> answer = CompletableFuture.supplyAsync(
                     () -> manager.publicFrontendIpv6Transport(ACCOUNT, REGION, helper, helper), Thread::startVirtualThread);
@@ -1966,7 +2101,7 @@ class VpcPublicPeerRoutingTest {
         nat.setSubnetId("nat-subnet");
         nat.setState("available");
         nat.setConnectivityType("public");
-        when(ec2.describeNatGateways(REGION, List.of(), Map.of())).thenReturn(List.of(nat));
+        when(ec2.natGatewaysAsStored(REGION)).thenReturn(List.of(nat));
 
         installRuntime("222222222222", "nat-vpc", "nat-subnet", "10.1.1.20", "198.51.100.20");
         return nat;
@@ -2012,7 +2147,7 @@ class VpcPublicPeerRoutingTest {
         NatGatewayAddress address = new NatGatewayAddress();
         address.setPublicIp("203.0.113.20");
         nat.setNatGatewayAddresses(List.of(address));
-        when(ec2.describeNatGateways(REGION, List.of(), Map.of())).thenReturn(List.of(nat));
+        when(ec2.natGatewaysAsStored(REGION)).thenReturn(List.of(nat));
         installRuntime(ACCOUNT, "vpc", "subnet", "10.0.9.10", "203.0.113.20");
         return own;
     }
@@ -2097,13 +2232,13 @@ class VpcPublicPeerRoutingTest {
             case "closed" -> unavailable("nat-helper");
             case "starting" -> {
                 installedNats().clear();
-                ec2.describeNatGateways(REGION, List.of(), Map.of()).getFirst().setState("pending");
+                ec2.natGatewaysAsStored(REGION).getFirst().setState("pending");
             }
             case "retiring" -> {
                 natField("retiring", true);
-                ec2.describeNatGateways(REGION, List.of(), Map.of()).getFirst().setState("deleting");
+                ec2.natGatewaysAsStored(REGION).getFirst().setState("deleting");
             }
-            default -> when(ec2.describeNatGateways(REGION, List.of(), Map.of())).thenReturn(List.of());
+            default -> when(ec2.natGatewaysAsStored(REGION)).thenReturn(List.of());
         }
 
         manager.reconcile();
