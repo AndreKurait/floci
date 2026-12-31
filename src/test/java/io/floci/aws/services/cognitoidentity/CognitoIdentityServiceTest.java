@@ -3,10 +3,13 @@ package io.floci.aws.services.cognitoidentity;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.FederatedLogins;
+import io.floci.aws.core.common.FederatedLogins.SamlLogin;
 import io.floci.aws.core.common.FederatedLogins.Standing;
+import io.floci.aws.core.common.IdentityPoolSessions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentity;
@@ -20,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -43,6 +47,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.testing.AwsRefusals.assertRefused;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -50,7 +55,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -68,6 +77,13 @@ class CognitoIdentityServiceTest {
     private static final String IDENTITY = "us-east-1:00000000-0000-4000-8000-00000000000a";
     private static final String SIGNATURE = "c2lnbmF0dXJl";
     private static final String DEVELOPER = "login.example.com";
+    private static final String OWN_ISSUER = "cognito-identity.amazonaws.com";
+    private static final String GUEST_ROLE = "arn:aws:iam::" + ACCOUNT + ":role/guest";
+    private static final String MEMBER_ROLE = "arn:aws:iam::" + ACCOUNT + ":role/member";
+    private static final String SAML = "arn:aws:iam::" + ACCOUNT + ":saml-provider/corp";
+    private static final String ADMIN_ROLE = "arn:aws:iam::" + ACCOUNT + ":role/admin";
+    private static final IdentityPoolSessions.Session SESSION = new IdentityPoolSessions.Session("ASIAEXAMPLE",
+            "secret", "session", Instant.parse("2026-12-27T11:00:00Z"));
     private static final String LOGINS_DONT_MATCH =
             "Logins don't match. Please include at least one valid login for this identity or identity pool.";
 
@@ -83,6 +99,7 @@ class CognitoIdentityServiceTest {
     };
     private final CognitoService userPools = userPools();
     private final FederatedLogins federatedLogins = mock(FederatedLogins.class);
+    private final IdentityPoolSessions sessions = mock(IdentityPoolSessions.class);
     private final ManualClock clock = new ManualClock(Instant.parse("2026-12-27T10:00:00.123456Z"));
     private final CognitoIdentityService service = new CognitoIdentityService(
             new InMemoryStorageFactory(ACCOUNT).withStore("cognitoidentity-pools.json",
@@ -91,6 +108,8 @@ class CognitoIdentityServiceTest {
             JacksonConfig.jsonMapper(),
             userPools,
             federatedLogins,
+            sessions,
+            new WebIdentityTokenVerifier(JacksonConfig.jsonMapper()),
             clock);
 
     // A user pool issues its tokens under Floci's base URL, as CognitoService.getIssuer gives it, and a token here
@@ -212,9 +231,11 @@ class CognitoIdentityServiceTest {
                 .withStore("cognitoidentity-pools.json", sharedPools)
                 .withStore("cognitoidentity-identities.json", sharedIdentities);
         CognitoIdentityService owner = new CognitoIdentityService(ownerFactory,
-                new RegionResolver(REGION, ACCOUNT), JacksonConfig.jsonMapper(), userPools, federatedLogins, clock);
+                new RegionResolver(REGION, ACCOUNT), JacksonConfig.jsonMapper(), userPools, federatedLogins,
+                sessions, new WebIdentityTokenVerifier(JacksonConfig.jsonMapper()), clock);
         CognitoIdentityService caller = new CognitoIdentityService(callerFactory,
-                new RegionResolver(REGION, foreign), JacksonConfig.jsonMapper(), userPools, federatedLogins, clock);
+                new RegionResolver(REGION, foreign), JacksonConfig.jsonMapper(), userPools, federatedLogins,
+                sessions, new WebIdentityTokenVerifier(JacksonConfig.jsonMapper()), clock);
         IdentityPool spec = new IdentityPool();
         spec.setIdentityPoolName("public_owner");
         spec.setCognitoIdentityProviders(new ArrayList<>(List.of(provider(NORTH, false))));
@@ -361,7 +382,8 @@ class CognitoIdentityServiceTest {
         assertEquals(List.of(NORTH), left.logins());
         assertEquals(List.of(left), service.listIdentities(poolId, 60, null, true, REGION).identities());
         assertEquals(identity, service.getId(poolId, north, REGION));
-        assertTrue(service.signIn(service.publicIdentity(identity, REGION), north, REGION).contains(NORTH));
+        assertTrue(claims(service.getOpenIdToken(identity, north, REGION), identity).path("amr").toString()
+                .contains(NORTH));
         assertNotEquals(identity, signIn(poolId, null, "member"));
     }
 
@@ -371,7 +393,8 @@ class CognitoIdentityServiceTest {
         AccountAwareStorageBackend<CognitoIdentity> stored = AccountAwareStorageBackend.inMemory(ACCOUNT);
         CognitoIdentityService restarted = new CognitoIdentityService(new InMemoryStorageFactory(ACCOUNT)
                 .withStore("cognitoidentity-identities.json", stored), new RegionResolver(REGION, ACCOUNT),
-                JacksonConfig.jsonMapper(), userPools, federatedLogins, clock);
+                JacksonConfig.jsonMapper(), userPools, federatedLogins,
+                sessions, new WebIdentityTokenVerifier(JacksonConfig.jsonMapper()), clock);
         IdentityPool spec = new IdentityPool();
         spec.setIdentityPoolName("restarted");
         spec.setDeveloperProviderName(DEVELOPER);
@@ -410,7 +433,8 @@ class CognitoIdentityServiceTest {
         AccountAwareStorageBackend<CognitoIdentity> stored = AccountAwareStorageBackend.inMemory(ACCOUNT);
         CognitoIdentityService restarted = new CognitoIdentityService(new InMemoryStorageFactory(ACCOUNT)
                 .withStore("cognitoidentity-identities.json", stored), new RegionResolver(REGION, ACCOUNT),
-                JacksonConfig.jsonMapper(), userPools, federatedLogins, clock);
+                JacksonConfig.jsonMapper(), userPools, federatedLogins,
+                sessions, new WebIdentityTokenVerifier(JacksonConfig.jsonMapper()), clock);
         IdentityPool spec = new IdentityPool();
         spec.setIdentityPoolName("restarted");
         spec.setCognitoIdentityProviders(new ArrayList<>(List.of(provider(NORTH, false))));
@@ -642,16 +666,12 @@ class CognitoIdentityServiceTest {
 
     @Test
     void anUnlinkedSamlLoginResolvesToANewIdentity() {
-        String saml = "arn:aws:iam::" + ACCOUNT + ":saml-provider/corp";
-        IdentityPool spec = new IdentityPool();
-        spec.setIdentityPoolName("saml");
-        spec.setAllowUnauthenticatedIdentities(false);
-        spec.setSamlProviderArns(new ArrayList<>(List.of(saml)));
-        String poolId = service.createIdentityPool(spec, REGION).getIdentityPoolId();
-        Map<String, String> assertion = Map.of(saml, "PHNhbWw+");
+        String poolId = samlPool().getIdentityPoolId();
+        assertedBy("one", List.of());
+        Map<String, String> assertion = Map.of(SAML, "one");
         String old = service.getId(poolId, assertion, REGION);
 
-        service.unlinkIdentity(old, assertion, List.of(saml), REGION);
+        service.unlinkIdentity(old, assertion, List.of(SAML), REGION);
 
         assertEquals(List.of("DISABLED"), service.describeIdentity(old, REGION).logins());
         assertNotEquals(old, service.getId(poolId, assertion, REGION));
@@ -1246,7 +1266,7 @@ class CognitoIdentityServiceTest {
         assertRefused("NotAuthorizedException", "Invalid login token. Can't pass in a Cognito token.",
                 () -> service.getOpenIdToken(guest, Map.of("cognito-identity.amazonaws.com", issued), REGION));
         assertRefused("InvalidParameterException", "Please provide a valid public provider",
-                () -> service.getOpenIdToken(guest, Map.of(DEVELOPER, "member"), REGION));
+                () -> service.getOpenIdToken(guest, Map.of(DEVELOPER, issued), REGION));
         assertRefused("NotAuthorizedException", LOGINS_DONT_MATCH,
                 () -> service.getOpenIdToken(guest, Map.of("graph.facebook.com", "forged"), REGION));
         assertRefused("NotAuthorizedException", "Invalid login token. Issuer doesn't match providerName",
@@ -1302,7 +1322,7 @@ class CognitoIdentityServiceTest {
 
     // Catches: a token that nobody checked signing its bearer in at STS.
     @Test
-    void theClassicFlowTakesNoLoginWhoseProviderFlociDoesNotAsk() {
+    void aLoginWhoseProviderFlociDoesNotAskGetsNoTokenOrCredentials() {
         IdentityPool pool = pool(true, provider(NORTH, false));
         pool.setOpenIdConnectProviderArns(List.of("arn:aws:iam::" + ACCOUNT + ":oidc-provider/oidc.example.com"));
         pool.setSupportedLoginProviders(Map.of("graph.facebook.com", "app"));
@@ -1315,20 +1335,21 @@ class CognitoIdentityServiceTest {
                 Map.of(NORTH, idToken("us-east-1_north", "ana"), "graph.facebook.com", "opaque"))) {
             assertRefused("NotAuthorizedException", "External provider token validation is not supported.",
                     () -> service.getOpenIdToken(guest, logins, REGION));
+            assertRefused("NotAuthorizedException", "External provider token validation is not supported.",
+                    () -> service.getCredentialsForIdentity(guest, logins, null, REGION));
         }
         assertEquals(List.of(), service.describeIdentity(guest, REGION).logins());
         assertEquals(Map.of(), pool.getDeveloperIdentities());
     }
 
     @Test
-    void theClassicFlowRefusesAPoolThatMapsPrincipalTags() {
+    void theClassicFlowsTokenCarriesNoneOfThePoolsPrincipalTags() {
         String poolId = pool(true, provider(NORTH, false)).getIdentityPoolId();
-        String guest = service.getId(poolId, null, REGION);
+        Map<String, String> ana = Map.of(NORTH, idToken("us-east-1_north", "ana"));
+        String member = service.getId(poolId, ana, REGION);
         service.setPrincipalTagAttributeMap(poolId, NORTH, true, null, REGION);
 
-        assertRefused("InvalidIdentityPoolConfigurationException",
-                "Credential issuance with role mappings or principal-tag mappings is not supported.",
-                () -> service.getOpenIdToken(guest, null, REGION));
+        assertEquals("", tags(claims(service.getOpenIdToken(member, ana, REGION), member)));
     }
 
     @Test
@@ -1361,6 +1382,312 @@ class CognitoIdentityServiceTest {
         assertTrue(mapper.readValue(stored, IdentityPool.class).allowsClassicFlow());
         leftOut.setAllowClassicFlow(false);
         assertFalse(mapper.readValue(mapper.writeValueAsString(leftOut), IdentityPool.class).allowsClassicFlow());
+    }
+
+    @Test
+    void aGuestAndAMemberGetASessionOfTheirPoolsRoleEvenWithTheClassicFlowOff() {
+        IdentityPool pool = rolePool(null);
+        pool.setAllowClassicFlow(false);
+        String guest = service.getId(pool.getIdentityPoolId(), null, REGION);
+        Map<String, String> ana = Map.of(NORTH, idToken("us-east-1_north", "ana"));
+        String member = service.getId(pool.getIdentityPoolId(), ana, REGION);
+
+        assertEquals(new CognitoIdentityService.IdentityCredentials(guest, SESSION),
+                service.getCredentialsForIdentity(guest, null, null, REGION));
+        assertEquals("[\"unauthenticated\"]", opened(GUEST_ROLE, true).path("amr").toString());
+        assertEquals(member, service.getCredentialsForIdentity(member, ana, null, REGION).identityId());
+        assertEquals(member, JsonNodes.asText(opened(MEMBER_ROLE, false).path("sub")));
+
+        assertRefused("NotAuthorizedException", "Access to Identity '" + member + "' is forbidden.",
+                () -> service.getCredentialsForIdentity(member, null, null, REGION));
+        assertRefused("ResourceNotFoundException", "Identity '" + IDENTITY + "' not found.",
+                () -> service.getCredentialsForIdentity(IDENTITY, null, null, REGION));
+    }
+
+    @Test
+    void aPoolWhoseRoleIsMissingOfAnotherAccountOrRefusedIsMisconfigured() {
+        IdentityPool pool = rolePool(null);
+        String guest = service.getId(pool.getIdentityPoolId(), null, REGION);
+        when(sessions.open(eq(GUEST_ROLE), anyString(), eq(true))).thenReturn(Optional.empty());
+        assertMisconfigured(guest);
+
+        for (String elsewhere : List.of("arn:aws:iam::111111111111:role/guest",
+                GUEST_ROLE.replace("arn:aws:", "arn:aws-cn:"))) {
+            pool.setRoles(Map.of("unauthenticated", elsewhere));
+            assertMisconfigured(guest);
+            verify(sessions, never()).open(eq(elsewhere), anyString(), anyBoolean());
+        }
+
+        pool.setRoles(Map.of());
+        assertMisconfigured(guest);
+    }
+
+    @Test
+    void anIdentityPresentsTheTokenItsPoolIssuedItAndNoOther() {
+        IdentityPool pool = rolePool(null);
+        pool.setDeveloperProviderName(DEVELOPER);
+        String poolId = pool.getIdentityPoolId();
+        CognitoIdentityService.OpenIdToken user = service.getOpenIdTokenForDeveloperIdentity(poolId, null,
+                Map.of(DEVELOPER, "user"), null, null, REGION);
+        String guest = service.getId(poolId, null, REGION);
+        String guestToken = service.getOpenIdToken(guest, null, REGION).token();
+
+        service.getCredentialsForIdentity(user.identityId(), Map.of(OWN_ISSUER, user.token()), null, REGION);
+        verify(sessions).open(MEMBER_ROLE, user.token(), false);
+        service.getCredentialsForIdentity(guest, Map.of(OWN_ISSUER, guestToken), null, REGION);
+        verify(sessions).open(GUEST_ROLE, guestToken, true);
+
+        String notOwn = "Invalid login token. Not a Cognito token.";
+        assertRefused("NotAuthorizedException", notOwn, () -> service.getCredentialsForIdentity(guest,
+                Map.of(OWN_ISSUER, user.token()), null, REGION));
+        assertRefused("NotAuthorizedException", notOwn, () -> service.getCredentialsForIdentity(guest,
+                Map.of(OWN_ISSUER, "garbage"), null, REGION));
+        assertRefused("NotAuthorizedException", notOwn, () -> service.getCredentialsForIdentity(user.identityId(),
+                Map.of(OWN_ISSUER, user.token()), ADMIN_ROLE, REGION));
+        assertRefused("NotAuthorizedException", "Invalid login token. Can't pass in a Cognito token.",
+                () -> service.getCredentialsForIdentity(user.identityId(),
+                        Map.of("https://" + OWN_ISSUER, user.token()), null, REGION));
+
+        pool.setAllowUnauthenticatedIdentities(false);
+        assertRefused("NotAuthorizedException", "Unauthenticated access is not supported for this identity pool.",
+                () -> service.getCredentialsForIdentity(guest, Map.of(OWN_ISSUER, guestToken), null, REGION));
+    }
+
+    // Catches: a token refused once its identity lost a login, was merged into another or signed in. AWS's evaluation
+    // suite records that GetCredentialsForIdentity takes it for the identity it names, a disabled one too:
+    // disabled-identity-merge-destination-lookup-rejected-old-token-still-vends and
+    // disabled-identity-unlink-orphan-login-calls-rejected.
+    @Test
+    void anIdentitysTokenVendsUntilItEndsWhateverTheIdentityHasBecome() {
+        IdentityPool pool = rolePool(null);
+        pool.setDeveloperProviderName(DEVELOPER);
+        String poolId = pool.getIdentityPoolId();
+        CognitoIdentityService.OpenIdToken unlinked = developerToken(poolId, "unlinked");
+        service.unlinkDeveloperIdentity(unlinked.identityId(), poolId, DEVELOPER, "unlinked", REGION);
+        CognitoIdentityService.OpenIdToken kept = developerToken(poolId, "kept");
+        CognitoIdentityService.OpenIdToken merged = developerToken(poolId, "merged");
+        assertEquals(kept.identityId(),
+                service.mergeDeveloperIdentities(poolId, DEVELOPER, "kept", "merged", REGION));
+        String guest = service.getId(poolId, null, REGION);
+        CognitoIdentityService.OpenIdToken guestToken = service.getOpenIdToken(guest, null, REGION);
+        Map<String, String> ana = Map.of(NORTH, idToken("us-east-1_north", "ana"));
+        CognitoIdentityService.OpenIdToken signedIn = service.getOpenIdToken(guest, ana, REGION);
+        service.unlinkIdentity(guest, ana, List.of(NORTH), REGION);
+
+        for (CognitoIdentityService.OpenIdToken token : List.of(unlinked, kept, merged, signedIn)) {
+            assertEquals(token.identityId(), redeem(token).identityId());
+            verify(sessions).open(MEMBER_ROLE, token.token(), false);
+        }
+        assertEquals(guest, redeem(guestToken).identityId());
+        verify(sessions).open(GUEST_ROLE, guestToken.token(), true);
+
+        service.deleteIdentities(List.of(merged.identityId()), REGION);
+        assertEquals("ResourceNotFoundException",
+                assertThrows(AwsException.class, () -> redeem(merged)).getErrorCode());
+    }
+
+    private CognitoIdentityService.OpenIdToken developerToken(String poolId, String user) {
+        return service.getOpenIdTokenForDeveloperIdentity(poolId, null, Map.of(DEVELOPER, user), null, null, REGION);
+    }
+
+    private CognitoIdentityService.IdentityCredentials redeem(CognitoIdentityService.OpenIdToken token) {
+        return service.getCredentialsForIdentity(token.identityId(), Map.of(OWN_ISSUER, token.token()), null, REGION);
+    }
+
+    @Test
+    void aTokenMappingGivesThePreferredRoleOrOneTheTokenLists() {
+        IdentityPool pool = rolePool("""
+                {"Type":"Token","AmbiguousRoleResolution":"Deny"}""");
+        String listed = roleToken("\"cognito:roles\":[\"" + ADMIN_ROLE + "\",\"" + GUEST_ROLE
+                + "\"],\"cognito:preferred_role\":\"" + ADMIN_ROLE + "\"");
+        assertRole(ADMIN_ROLE, pool, listed, null);
+        assertRole(GUEST_ROLE, pool, listed, GUEST_ROLE);
+        assertRefused("NotAuthorizedException", "CustomRoleARN: " + MEMBER_ROLE
+                + " is not present in the token in the cognito:roles claim", () -> vend(pool, listed, MEMBER_ROLE));
+
+        String unlisted = roleToken("\"email\":\"ana@example.com\"");
+        assertRefused("NotAuthorizedException", "The ambiguous role mapping rules for: " + NORTH
+                + " denied this request.", () -> vend(pool, unlisted, null));
+        mapRoles(pool, """
+                {"Type":"Token","AmbiguousRoleResolution":"AuthenticatedRole"}""");
+        assertRole(MEMBER_ROLE, pool, unlisted, null);
+    }
+
+    @Test
+    void rulesAreReadInOrderAndTheFirstThatMatchesGivesTheRole() {
+        IdentityPool pool = rolePool(rules(rule("custom:team", "NotEqual", "ops", GUEST_ROLE),
+                rule("email", "Contains", "@corp.", ADMIN_ROLE), rule("email", "StartsWith", "ana", GUEST_ROLE)));
+
+        assertRole(ADMIN_ROLE, pool, roleToken("\"email\":\"ana@corp.example\""), null);
+        assertRole(GUEST_ROLE, pool, roleToken("\"email\":\"ana@example.com\""), null);
+        assertRole(GUEST_ROLE, pool, roleToken("\"custom:team\":\"dev\""), null);
+        assertRole(MEMBER_ROLE, pool, roleToken("\"custom:team\":\"ops\""), null);
+    }
+
+    @Test
+    void aCustomRoleNeedsALoginWithARoleMapping() {
+        IdentityPool pool = rolePool(null);
+        String guest = service.getId(pool.getIdentityPoolId(), null, REGION);
+        String message = "Only SAML providers and providers with RoleMappings support custom role ARN.";
+        assertRefused("InvalidParameterException", message,
+                () -> service.getCredentialsForIdentity(guest, null, ADMIN_ROLE, REGION));
+        assertRefused("InvalidParameterException", message,
+                () -> vend(pool, idToken("us-east-1_north", "ana"), ADMIN_ROLE));
+    }
+
+    @Test
+    void aSamlUserGetsTheRoleItsAssertionGivesOrTheOneItAsksForOfSeveral() {
+        String poolId = samlPool().getIdentityPoolId();
+        assertedBy("one", List.of(ADMIN_ROLE));
+        String identityId = service.getId(poolId, Map.of(SAML, "one"), REGION);
+        assertSamlRole(ADMIN_ROLE, identityId, "one", null);
+
+        assertedBy("several", List.of(ADMIN_ROLE, GUEST_ROLE));
+        assertSamlRole(GUEST_ROLE, identityId, "several", GUEST_ROLE);
+        assertSamlRole(MEMBER_ROLE, identityId, "several", null);
+        assertRefused("NotAuthorizedException",
+                "CustomRoleARN: " + MEMBER_ROLE + " is not present in the SAML assertion",
+                () -> service.getCredentialsForIdentity(identityId, Map.of(SAML, "several"), MEMBER_ROLE, REGION));
+
+        String invalid = "Invalid login token. Not a valid SAML assertion.";
+        assertRefused("NotAuthorizedException", invalid,
+                () -> service.getId(poolId, Map.of(SAML, "bogus"), REGION));
+        assertRefused("NotAuthorizedException", invalid,
+                () -> service.getCredentialsForIdentity(identityId, Map.of(SAML, "bogus"), null, REGION));
+    }
+
+    @Test
+    void theAttributesOfASamlAssertionAreReadByRulesAndAttributeMaps() {
+        String poolId = samlPool().getIdentityPoolId();
+        when(federatedLogins.checked()).thenReturn(true);
+        assertedBy("one", List.of(ADMIN_ROLE));
+        JsonNode mappings = JacksonConfig.jsonMapper().readTree(
+                "{\"" + SAML + "\":" + rules(rule("team", "Equals", "dev", GUEST_ROLE)) + "}");
+        service.setIdentityPoolRoles(poolId, Map.of("authenticated", MEMBER_ROLE), mappings, REGION);
+        service.setPrincipalTagAttributeMap(poolId, SAML, false, Map.of("squad", "team"), REGION);
+
+        String identityId = service.getId(poolId, Map.of(SAML, "one"), REGION);
+        assertSamlRole(GUEST_ROLE, identityId, "one", null);
+        assertEquals("{\"squad\":[\"dev\"]}", tags(opened(GUEST_ROLE, false)));
+    }
+
+    private IdentityPool samlPool() {
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("saml");
+        spec.setAllowUnauthenticatedIdentities(false);
+        spec.setSamlProviderArns(List.of(SAML));
+        IdentityPool pool = service.createIdentityPool(spec, REGION);
+        pool.setRoles(Map.of("authenticated", MEMBER_ROLE));
+        when(sessions.open(anyString(), anyString(), anyBoolean())).thenReturn(Optional.of(SESSION));
+        return pool;
+    }
+
+    /** Has {@code assertion} be a valid one of the user ana that gives {@code roles}. */
+    private void assertedBy(String assertion, List<String> roles) {
+        when(federatedLogins.samlLogin(SAML, assertion)).thenReturn(Optional.of(new SamlLogin(
+                JacksonConfig.jsonMapper().readTree("{\"team\":[\"dev\"],\"sub\":\"ana\"}"), roles)));
+    }
+
+    private void assertSamlRole(String role, String identityId, String assertion, String customRoleArn) {
+        clearInvocations(sessions);
+        service.getCredentialsForIdentity(identityId, Map.of(SAML, assertion), customRoleArn, REGION);
+        verify(sessions).open(eq(role), anyString(), eq(false));
+    }
+
+    @Test
+    void theClaimsAnAttributeMapNamesBecomeTheSessionsTags() {
+        IdentityPool pool = rolePool(null);
+        String poolId = pool.getIdentityPoolId();
+        assertRefused("ResourceNotFoundException", "No Principal Tags configured for Provider " + NORTH,
+                () -> service.getPrincipalTagAttributeMap(poolId, NORTH, REGION));
+
+        service.setPrincipalTagAttributeMap(poolId, NORTH, false, Map.of("team", "custom:team", "none", "absent"),
+                REGION);
+        vend(pool, roleToken("\"custom:team\":\"dev\""), null);
+        assertEquals("{\"team\":[\"dev\"]}", tags(opened(MEMBER_ROLE, false)));
+
+        service.setPrincipalTagAttributeMap(poolId, NORTH, true, Map.of("team", "custom:team"), REGION);
+        assertEquals(Map.of("client", "aud", "username", "sub"),
+                service.getPrincipalTagAttributeMap(poolId, NORTH, REGION).getPrincipalTags());
+        vend(pool, roleToken("\"custom:team\":\"dev\""), null);
+        assertEquals("{\"client\":[\"app-client\"],\"username\":[\"ana\"]}", tags(opened(MEMBER_ROLE, false)));
+    }
+
+    @Test
+    void aRoleMappingNeedsItsAmbiguousRoleResolution() {
+        String poolId = pool(true).getIdentityPoolId();
+        JsonNode mappings = JacksonConfig.jsonMapper().readTree("{\"" + NORTH + ":app-client\":{\"Type\":\"Token\"}}");
+        assertRefused("InvalidParameterException", "AmbiguousRoleResolution must be specified for Token",
+                () -> service.setIdentityPoolRoles(poolId, Map.of("authenticated", MEMBER_ROLE), mappings, REGION));
+    }
+
+    @Test
+    void theCredentialsOfAnIdentityCallNoSignedOperation() {
+        when(sessions.opened("ASIAIDENTITY")).thenReturn(true);
+
+        assertRefused("AccessDeniedException", "These credentials are not valid for accessing this resource",
+                () -> service.refuseIdentityCredentials("ASIAIDENTITY"));
+        assertDoesNotThrow(() -> service.refuseIdentityCredentials("ASIABASICFLOW"));
+        assertDoesNotThrow(() -> service.refuseIdentityCredentials(null));
+    }
+
+    // A pool with both roles, whose logins of NORTH have this role mapping unless it is null.
+    private IdentityPool rolePool(String mapping) {
+        when(sessions.open(anyString(), anyString(), anyBoolean())).thenReturn(Optional.of(SESSION));
+        IdentityPool pool = pool(true, provider(NORTH, false));
+        pool.setRoles(Map.of("unauthenticated", GUEST_ROLE, "authenticated", MEMBER_ROLE));
+        if (mapping != null) {
+            mapRoles(pool, mapping);
+        }
+        return pool;
+    }
+
+    private static void mapRoles(IdentityPool pool, String mapping) {
+        pool.setRoleMappings(JacksonConfig.jsonMapper().readTree("{\"" + NORTH + ":app-client\":" + mapping + "}"));
+    }
+
+    private static String rules(String... rules) {
+        return "{\"Type\":\"Rules\",\"AmbiguousRoleResolution\":\"AuthenticatedRole\",\"RulesConfiguration\":"
+                + "{\"Rules\":[" + String.join(",", rules) + "]}}";
+    }
+
+    private static String rule(String claim, String matchType, String value, String role) {
+        return "{\"Claim\":\"" + claim + "\",\"MatchType\":\"" + matchType + "\",\"Value\":\"" + value
+                + "\",\"RoleARN\":\"" + role + "\"}";
+    }
+
+    private static String roleToken(String claims) {
+        return token("{\"iss\":\"" + FLOCI + "/us-east-1_north\",\"sub\":\"ana\",\"aud\":\"app-client\","
+                + "\"token_use\":\"id\"," + claims + "}");
+    }
+
+    private CognitoIdentityService.IdentityCredentials vend(IdentityPool pool, String token, String customRole) {
+        Map<String, String> login = Map.of(NORTH, token);
+        String member = service.getId(pool.getIdentityPoolId(), login, REGION);
+        return service.getCredentialsForIdentity(member, login, customRole, REGION);
+    }
+
+    private void assertRole(String role, IdentityPool pool, String token, String customRole) {
+        clearInvocations(sessions);
+        vend(pool, token, customRole);
+        verify(sessions).open(eq(role), anyString(), eq(false));
+    }
+
+    // The claims of the token the last session of this role was opened with.
+    private JsonNode opened(String role, boolean guest) {
+        ArgumentCaptor<String> token = ArgumentCaptor.forClass(String.class);
+        verify(sessions, atLeastOnce()).open(eq(role), token.capture(), eq(guest));
+        return JacksonConfig.jsonMapper().readTree(Base64Url.decode(token.getValue().split("\\.")[1]));
+    }
+
+    private static String tags(JsonNode claims) {
+        return claims.path("https://aws.amazon.com/tags").path("principal_tags").toString();
+    }
+
+    private void assertMisconfigured(String identityId) {
+        assertRefused("InvalidIdentityPoolConfigurationException",
+                "Invalid identity pool configuration. Check assigned IAM roles for this pool.",
+                () -> service.getCredentialsForIdentity(identityId, null, null, REGION));
     }
 
     private static JsonNode claims(CognitoIdentityService.OpenIdToken result, String identityId) {

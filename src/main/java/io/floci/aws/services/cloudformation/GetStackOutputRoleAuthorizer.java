@@ -155,6 +155,9 @@ public class GetStackOutputRoleAuthorizer {
             policies = CallerContext.of(accessKey == null || accountId.equals(accessKey)
                     ? List.of(ROOT_ALLOW) : List.of());
         }
+        if (accessKey != null) {
+            policies = policies.withIdentityPolicies(iamService.limitsOfRequestsMadeFor(accessKey));
+        }
         if (signatureVerified) {
             policies = policies.withScpLevels(iamService.effectiveScpLevels(
                     AwsArnUtils.parse(caller.principalArn()).accountId()));

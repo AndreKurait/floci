@@ -155,6 +155,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static final String SCOPED_IDENTITY_SESSION_BASE_POLICY =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
     private static final String ALLOWS_NOTHING = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+    private static final String NO_COGNITO_IDENTITY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
+            + "\"Action\":\"cognito-identity:*\",\"Resource\":\"*\"}]}";
     /**
      * What GetFederationToken credentials cannot call, whatever their policies allow, as the STS API reference says:
      * "You cannot call any IAM operations using the AWS CLI or the AWS API." and "You cannot call any AWS STS
@@ -6605,6 +6607,25 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
+     * Whether {@code accessKeyId} is a session {@code GetCredentialsForIdentity} gave: it keeps the claims of an
+     * identity's token by their own names ({@link SessionCredential#getCognitoIdentityClaims}) and has the name Cognito
+     * gives each session it opens. One the identity's application opened at STS under a name of its own is not.
+     */
+    public boolean isIdentityCredentials(String accessKeyId) {
+        return findSessionAnyAccount(accessKeyId).filter(session -> session.getCognitoIdentityClaims().containsKey("sub")
+                && StsIdentityPoolSessions.SESSION_NAME.equals(session.getRoleSessionName())).isPresent();
+    }
+
+    /**
+     * The policies that limit, beside the caller's own, what another service requests for the caller that signs with
+     * {@code accessKeyId}. Credentials {@code GetCredentialsForIdentity} gave call no operation of Cognito Identity,
+     * which refuses them itself where they call it directly.
+     */
+    public List<String> limitsOfRequestsMadeFor(String accessKeyId) {
+        return accessKeyId != null && isIdentityCredentials(accessKeyId) ? List.of(NO_COGNITO_IDENTITY) : List.of();
+    }
+
+    /**
      * A session's origin ({@link #findSessionOrigin}). {@code issuerArn} and {@code issuerId} are the
      * root's or the user's ARN and ID, the root's ID being its account's, and null for a session no
      * key minted; {@code webIdentityProvider} is null for a session no web identity token opened;
@@ -7890,30 +7911,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return session;
     }
 
-    /** Registers a verified Cognito identity with the same real credential and policy path as STS. */
+    /**
+     * Registers a verified Cognito identity with the same real credential and policy path as STS, its verified tags
+     * together with the session in its owner's account.
+     */
     public void registerCognitoIdentitySession(String ownerAccountId, String accessKeyId, String secretKey,
                                                String sessionToken, String roleArn, Instant expiration,
-                                               String policy, String originAccountId, String sessionName,
-                                               String assumedRoleId, Map<String, List<String>> claims) {
-        registerCognitoIdentitySession(ownerAccountId, accessKeyId, secretKey, sessionToken, roleArn, expiration,
-                policy, originAccountId, sessionName, assumedRoleId, claims, Map.of(), List.of());
-    }
-
-    /** Publishes verified tags together with the session in its owner's account. */
-    public void registerCognitoIdentitySession(String ownerAccountId, String accessKeyId, String secretKey,
-                                               String sessionToken, String roleArn, Instant expiration,
-                                               String policy, String originAccountId, String sessionName,
-                                               String assumedRoleId, Map<String, List<String>> claims,
-                                               Map<String, String> tags, List<String> transitiveTagKeys) {
+                                               String policy, List<String> managedPolicyArns, String originAccountId,
+                                               String sessionName, String assumedRoleId,
+                                               Map<String, List<String>> claims, Map<String, String> tags,
+                                               List<String> transitiveTagKeys) {
         SessionCredential session = new SessionCredential(accessKeyId, secretKey, sessionToken, roleArn,
                 expiration, policy, originAccountId);
         session.setRoleSessionName(sessionName);
         session.setAssumedRoleId(assumedRoleId);
         // Cognito had it from AssumeRoleWithWebIdentity, so it verifies as every session of an assumed role does.
         session.setAssumeRoleIssued(true);
+        recordManagedSessionPolicies(session, managedPolicyArns);
+        session.setManagedSessionPolicyPresent(!managedPolicyArns.isEmpty());
         session.setCognitoIdentityClaims(claims);
-        session.setCarriedKeys(Map.of(IamConditionContextResolver.FEDERATED_PROVIDER_KEY,
-                ServicePrincipals.of("cognito-identity")));
+        String provider = ServicePrincipals.of("cognito-identity");
+        session.setWebIdentityProvider(provider);
+        session.setCarriedKeys(Map.of(IamConditionContextResolver.FEDERATED_PROVIDER_KEY, provider));
         session.setSessionTags(tags);
         session.setTransitiveTagKeys(transitiveTagKeys);
         putSessionForAccount(ownerAccountId, accessKeyId, session);

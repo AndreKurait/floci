@@ -60,7 +60,8 @@ public class CognitoIdentityPoolPrincipalTagCfnProvisioner implements CfnResourc
                 .put("UseDefaults", Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "UseDefaults")));
         request.set("PrincipalTags", tags(ctx.engine().resolveNodeOmittingNoValue(props.path("PrincipalTags"))));
         String region = ctx.region();
-        PrincipalTagAttributeMap held = pools.getPrincipalTagAttributeMap(poolId, provider, region);
+        PrincipalTagAttributeMap held = pools.findPrincipalTagAttributeMap(poolId, provider, region)
+                .orElseGet(PrincipalTagAttributeMap::new);
         if (!update && isSet(held)) {
             throw CfnExceptions.alreadyExists(TYPE, poolId + "|" + provider);
         }
@@ -116,7 +117,8 @@ public class CognitoIdentityPoolPrincipalTagCfnProvisioner implements CfnResourc
         String poolId = physicalId.substring(0, separator);
         String provider = physicalId.substring(separator + 1);
         CfnDeletes.safeDelete("identity pool principal tags", physicalId, () -> {
-            if (isSet(pools.getPrincipalTagAttributeMap(poolId, provider, region))) {
+            if (pools.findPrincipalTagAttributeMap(poolId, provider, region).filter(
+                    CognitoIdentityPoolPrincipalTagCfnProvisioner::isSet).isPresent()) {
                 set(MAPPER.createObjectNode().put("IdentityPoolId", poolId).put("IdentityProviderName", provider)
                         .put("UseDefaults", false), region);
             }

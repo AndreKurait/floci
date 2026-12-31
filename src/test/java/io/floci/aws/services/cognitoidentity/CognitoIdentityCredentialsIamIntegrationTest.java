@@ -121,7 +121,7 @@ class CognitoIdentityCredentialsIamIntegrationTest {
     }
 
     @Test
-    void scopedDeveloperManagementAndExactIssuedIssuerLeadToAuthenticatedRealRoleSession() {
+    void scopedDeveloperManagementAndTheIssuersHostNameLeadToAuthenticatedRealRoleSession() {
         String pool = pool();
         String otherPool = pool();
         Role role = role(pool, "authenticated");
@@ -138,15 +138,15 @@ class CognitoIdentityCredentialsIamIntegrationTest {
                 identities.listIdentities(r -> r.identityPoolId(otherPool).maxResults(60)).identities());
 
         String token = developer.token();
-        String issuer = issuerOf(token);
-        assertEquals(role.arn(), roleArn(role, session(authenticated(developer, issuer, token))));
-        assertThrows(CognitoIdentityException.class, () -> authenticated(developer, "https://" + issuer, token));
-        assertThrows(CognitoIdentityException.class,
-                () -> authenticated(developer, issuer, token.substring(0, token.lastIndexOf('.') + 1)));
+        assertEquals(role.arn(), roleArn(role, session(authenticated(developer))));
+        assertAwsError("NotAuthorizedException", 400,
+                () -> authenticated(developer, issuerOf(token), token));
+        assertAwsError("NotAuthorizedException", 400,
+                () -> authenticated(developer, PRINCIPAL, token.substring(0, token.lastIndexOf('.') + 1)));
         assertEquals("arn:aws:sts::" + account.id() + ":assumed-role/" + role.roleName() + "/web",
                 exchange(role, token).assumedRoleUser().arn());
         account.setTrust(role, IamTestPolicies.deny(trust(pool)));
-        assertThrows(CognitoIdentityException.class, () -> authenticated(developer, issuer, token));
+        assertAwsError("InvalidIdentityPoolConfigurationException", 400, () -> authenticated(developer));
         assertThrows(StsException.class, () -> exchange(role, token));
     }
 
@@ -165,11 +165,11 @@ class CognitoIdentityCredentialsIamIntegrationTest {
         assertNotEligible(role, token, guest, "The token's identity is not there any more.");
     }
 
-    // Catches: a token of before refused at STS once its identity lost the login. AWS's evaluation suite records that
-    // STS takes it: cognito-identity, disabled-identity-unlink-orphan-login-calls-rejected ("it removes the mapping,
-    // not already-issued tokens"). GetCredentialsForIdentity still asks what the identity is now.
+    // Catches: a token of before refused once its identity lost the login. AWS's evaluation suite records that STS and
+    // GetCredentialsForIdentity take it: cognito-identity, disabled-identity-unlink-orphan-login-calls-rejected ("it
+    // removes the mapping, not already-issued tokens").
     @Test
-    void aTokenOfBeforeTheUnlinkAssumesTheRoleAtStsAndGetsNoCredentialsOfThePool() {
+    void aTokenOfBeforeTheUnlinkGetsTheRoleInBothFlows() {
         String pool = pool();
         Role role = role(pool, "authenticated");
         GetOpenIdTokenForDeveloperIdentityResponse developer = developer(identities, pool, "alice");
@@ -179,10 +179,11 @@ class CognitoIdentityCredentialsIamIntegrationTest {
         identities.unlinkDeveloperIdentity(r -> r.identityPoolId(pool).identityId(developer.identityId())
                 .developerProviderName(PROVIDER).developerUserIdentifier("alice"));
         assertEquals(developer.identityId(), exchange(role, developer.token()).subjectFromWebIdentityToken());
-        assertAwsError("NotAuthorizedException", 400, () -> authenticated(developer));
+        authenticated(developer);
 
         account.setTrust(role, IamTestPolicies.deny(trust(pool)));
         assertNotAuthorized(role, developer.token());
+        assertAwsError("InvalidIdentityPoolConfigurationException", 400, () -> authenticated(developer));
     }
 
     // Catches: a guest's token of before refused at STS once its pool is deleted. AWS's evaluation suite records that
@@ -256,6 +257,19 @@ class CognitoIdentityCredentialsIamIntegrationTest {
             assertNotAuthorized(role, token);
             identities.getCredentialsForIdentity(r -> r.identityId(identity));
         }
+        // What AWS documents of the request Cognito makes itself.
+        for (String denied : List.of("\"Bool\":{\"aws:SecureTransport\":\"true\"}",
+                "\"StringEquals\":{\"aws:RequestedRegion\":\"us-east-1\"}",
+                "\"StringEquals\":{\"aws:ResourceAccount\":\"" + account.id() + "\"}",
+                "\"DateGreaterThan\":{\"aws:CurrentTime\":\"2020-01-01T00:00:00Z\"}",
+                "\"Bool\":{\"aws:ViaAWSService\":\"false\"}",
+                "\"StringEquals\":{\"aws:FederatedProvider\":\"" + PRINCIPAL + "\"}")) {
+            account.setTrust(role, trustDenying(pool, denied));
+            assertAwsError("InvalidIdentityPoolConfigurationException", 400,
+                    () -> identities.getCredentialsForIdentity(r -> r.identityId(identity)));
+        }
+        account.setTrust(role, trustDenying(pool, "\"Null\":{\"aws:PrincipalIsAWSService\":\"false\"}"));
+        identities.getCredentialsForIdentity(r -> r.identityId(identity));
     }
 
     // Catches: a developer identity's token, whose iss claim is a URL, read in a trust policy with the URL's scheme, so

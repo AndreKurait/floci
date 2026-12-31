@@ -196,7 +196,7 @@ public class StsQueryHandler {
             case "GetCallerIdentity"           -> handleGetCallerIdentity(params);
             case "GetAccessKeyInfo"            -> handleGetAccessKeyInfo(params);
             case "GetSessionToken"             -> handleGetSessionToken(iamAction, params);
-            case "AssumeRoleWithWebIdentity"   -> handleAssumeRoleWithWebIdentity(iamAction, params);
+            case "AssumeRoleWithWebIdentity"   -> handleAssumeRoleWithWebIdentity(iamAction, params, false);
             case "AssumeRoleWithSAML"          -> handleAssumeRoleWithSAML(iamAction, params);
             case "GetFederationToken"          -> handleGetFederationToken(iamAction, params);
             case "DecodeAuthorizationMessage"  -> handleDecodeAuthorizationMessage(params);
@@ -870,13 +870,24 @@ public class StsQueryHandler {
     }
 
     /**
-     * The keys of the request being served that the trust policy of {@code roleArn} reads where no AWS credentials sign
-     * it, for {@code action}, an assume a SAML assertion or a web identity token authenticates.
+     * The keys the trust policy of {@code roleArn} reads where no AWS credentials sign the request, for {@code action},
+     * an assume a SAML assertion or a web identity token authenticates, without those of its connection
+     * ({@link #putConnectionKeys}).
      */
     private Map<String, List<String>> federatedRequestKeys(String action, String roleArn, String roleAccountId) {
-        Map<String, List<String>> keys = IamConditionContextResolver.federatedRequestContext(roleArn,
-                regionResolver.getRegion(), roleAccountId, action);
-        putConnectionKeys(keys, action);
+        return IamConditionContextResolver.federatedRequestContext(roleArn, regionResolver.getRegion(),
+                roleAccountId, action);
+    }
+
+    /** The same for a web identity token, with the keys of the connection, or of a service's own call over TLS. */
+    private Map<String, List<String>> webIdentityRequestKeys(String action, String roleArn, String roleAccountId,
+                                                             boolean byService) {
+        Map<String, List<String>> keys = federatedRequestKeys(action, roleArn, roleAccountId);
+        if (byService) {
+            IamConditionContextResolver.putServiceCallTransport(keys);
+        } else {
+            putConnectionKeys(keys, action);
+        }
         return keys;
     }
 
@@ -987,7 +998,18 @@ public class StsQueryHandler {
         return Response.ok(AwsQueryResponse.envelope("GetSessionToken", AwsNamespaces.STS, result)).build();
     }
 
-    private Response handleAssumeRoleWithWebIdentity(String iamAction, MultivaluedMap<String, String> params) {
+    /**
+     * An {@code AssumeRoleWithWebIdentity} an AWS service makes while it serves the request being answered, whose
+     * connection is therefore none of its own: the role's trust policy finds no {@code aws:SourceIp}, nor a key a
+     * client sends in a header.
+     */
+    Response assumeRoleWithWebIdentityForService(MultivaluedMap<String, String> params) {
+        String action = "AssumeRoleWithWebIdentity";
+        return handleAssumeRoleWithWebIdentity(IamAuthorizedActions.actionFor("sts", action), params, true);
+    }
+
+    private Response handleAssumeRoleWithWebIdentity(String iamAction, MultivaluedMap<String, String> params,
+                                                     boolean byService) {
         Response integerMembers = validateIntegerMembers(params, "DurationSeconds", "MinimumSessionTokenSize");
         if (integerMembers != null) {
             return integerMembers;
@@ -1036,19 +1058,21 @@ public class StsQueryHandler {
             return invalidIdentityToken("AssumeRoleWithWebIdentity with STS-issued tokens is not yet supported.");
         }
         if (cognitoToken) {
-            if (params.keySet().stream().anyMatch(key -> key.startsWith("PolicyArns."))) {
-                return AwsQueryResponse.error("ValidationError",
-                        "Managed session-policy ARNs are not supported for Cognito token exchange.", AwsNamespaces.STS, 400);
-            }
             AssembledSession session = assembledSession("AssumeRoleWithWebIdentity", params);
             if (session.tooLarge()) {
                 return session.refusal();
             }
+            Response missingPolicy = policyArnRefusal("AssumeRoleWithWebIdentity", params,
+                    arn -> iamService.managedSessionPolicyExists(roleArn, arn));
+            if (missingPolicy != null) {
+                return missingPolicy;
+            }
+            StsSessionPolicies.Resolved policies = StsSessionPolicies.resolve(params, roleArn, iamService);
             try {
                 CognitoIdentityCredentials.Credentials issued = cognitoIdentities.get().assumeRole(
-                        webIdentityToken, roleArn, sessionName, durationSeconds, getParam(params, "Policy"),
-                        getIntParam(params, "MinimumSessionTokenSize", 0),
-                        federatedRequestKeys(iamAction, roleArn, accountId));
+                        webIdentityToken, roleArn, sessionName, durationSeconds, policies.inline(),
+                        policies.managedArns(), getIntParam(params, "MinimumSessionTokenSize", 0),
+                        webIdentityRequestKeys(iamAction, roleArn, accountId, byService), byService);
                 String result = new XmlBuilder()
                         .raw(credentialsXml(issued.accessKeyId(), issued.secretKey(), issued.sessionToken(), issued.expiration()))
                         .start("AssumedRoleUser").elem("Arn", issued.assumedRoleArn())
@@ -1067,7 +1091,7 @@ public class StsQueryHandler {
         }
 
         WebIdentityOutcome outcome = verifyWebIdentityToken(iamAction, webIdentityToken, roleName, accountId,
-                roleArn, sessionName, tokenIssuer, issuerKey);
+                roleArn, sessionName, tokenIssuer, issuerKey, byService);
         if (outcome.denial() != null) {
             return outcome.denial();
         }
@@ -1310,11 +1334,13 @@ public class StsQueryHandler {
 
     /**
      * Inspects {@code token} and decides whether it may assume {@code roleArn} as the session
-     * {@code sessionName}, which the trust policy reads as {@code sts:RoleSessionName}.
+     * {@code sessionName}, which the trust policy reads as {@code sts:RoleSessionName}. The connection of the request
+     * being served is not the call's where a service makes it ({@code byService}).
      */
     private WebIdentityOutcome verifyWebIdentityToken(String iamAction, String token, String roleName,
                                                       String roleAccountId, String roleArn, String sessionName,
-                                                      String tokenIssuer, RSAPublicKey localIssuerKey) {
+                                                      String tokenIssuer, RSAPublicKey localIssuerKey,
+                                                      boolean byService) {
         String issuer = tokenIssuer;
         if (issuer == null) {
             return config.services().iam().enforcementEnabled()
@@ -1406,7 +1432,7 @@ public class StsQueryHandler {
         // passing tags must have the sts:TagSession permission".
         IamAuthorizedActions.Companion taggingKey = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithWebIdentity")
                 .orElse(null);
-        Map<String, List<String>> requestKeys = federatedRequestKeys(iamAction, roleArn, roleAccountId);
+        Map<String, List<String>> requestKeys = webIdentityRequestKeys(iamAction, roleArn, roleAccountId, byService);
         requestKeys.putAll(withRequestTags(withSourceIdentity(roleTagKeys(role.get()), sourceIdentityKey,
                 sourceIdentity), claims.principalTags()));
         requestKeys.put(IamAuthorizedActions.webIdentitySession().role().key(), List.of(roleAuthorizedByIdp));
@@ -1677,6 +1703,7 @@ public class StsQueryHandler {
         IamAuthorizedActions.Companion taggingKey = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithSAML")
                 .orElse(null);
         Map<String, List<String>> requestKeys = federatedRequestKeys(iamAction, roleArn, accountId);
+        putConnectionKeys(requestKeys, iamAction);
         requestKeys.putAll(withRequestTags(withSourceIdentity(roleTagKeys(role), sourceIdentityKey, sourceIdentity),
                 verified.principalTags()));
         requestKeys.put(IamConditionContextResolver.ORIGIN_ISSUER_KEY, List.of(verified.signingKeyHash()));

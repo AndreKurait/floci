@@ -4463,6 +4463,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             caller = CallerContext.accountRoot();
             accountRootPrincipal = true;
         }
+        caller = caller.withIdentityPolicies(iamService.limitsOfRequestsMadeFor(akid));
         if (scpLevels != null) {
             caller = caller.withScpLevels(scpLevels);
         }

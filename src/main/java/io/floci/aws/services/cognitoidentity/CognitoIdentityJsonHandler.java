@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.NoAuthOperations;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentity;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentityProvider;
@@ -22,36 +24,29 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /** AWS JSON 1.1 identity-pool management and supported identity credential flows. */
 @ApplicationScoped
 public class CognitoIdentityJsonHandler {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    /** The operations that need no signature. */
-    private static final Set<String> PUBLIC_ACTIONS =
-            Set.of("GetId", "GetCredentialsForIdentity", "GetOpenIdToken", "UnlinkIdentity");
+    private static final String TARGET_PREFIX = "AWSCognitoIdentityService.";
 
     private final CognitoIdentityService cognitoIdentityService;
     private final ObjectMapper objectMapper;
-    private final CognitoIdentityCredentials credentials;
-
-    public CognitoIdentityJsonHandler(CognitoIdentityService cognitoIdentityService, ObjectMapper objectMapper) {
-        this(cognitoIdentityService, objectMapper, null);
-    }
+    private final RequestContext requestContext;
 
     @Inject
     public CognitoIdentityJsonHandler(CognitoIdentityService cognitoIdentityService, ObjectMapper objectMapper,
-                                     CognitoIdentityCredentials credentials) {
+                                      RequestContext requestContext) {
         this.cognitoIdentityService = cognitoIdentityService;
         this.objectMapper = objectMapper;
-        this.credentials = credentials;
+        this.requestContext = requestContext;
     }
 
     /** Unsigned public APIs identify their region through the regional pool or identity ID. */
     public Response handle(String action, JsonNode request, String region, boolean signed) throws Exception {
-        if (!signed && PUBLIC_ACTIONS.contains(action)) {
+        if (!signed && NoAuthOperations.target(TARGET_PREFIX + action)) {
             String id = text(request, "GetId".equals(action) ? "IdentityPoolId" : "IdentityId");
             if (CognitoIdentityService.isIdentityId(id)) {
                 return handle(action, request, id.substring(0, id.indexOf(':')));
@@ -61,6 +56,9 @@ public class CognitoIdentityJsonHandler {
     }
 
     public Response handle(String action, JsonNode request, String region) throws Exception {
+        if (!NoAuthOperations.target(TARGET_PREFIX + action)) {
+            cognitoIdentityService.refuseIdentityCredentials(requestContext.getAccessKeyId());
+        }
         return switch (action) {
             case "CreateIdentityPool" -> Response.ok(
                     identityPoolNode(cognitoIdentityService.createIdentityPool(parsePool(request), region))).build();
@@ -235,6 +233,22 @@ public class CognitoIdentityJsonHandler {
                         strictStringMap(request.get("Logins"), "Logins"), region))).build();
             }
 
+            case "GetCredentialsForIdentity" -> {
+                CognitoIdentityRequestShapes.checkWithLogins(action, request, List.of("IdentityId"),
+                        List.of("CustomRoleArn"));
+                CognitoIdentityService.IdentityCredentials result = cognitoIdentityService.getCredentialsForIdentity(
+                        text(request, "IdentityId"), strictStringMap(request.get("Logins"), "Logins"),
+                        text(request, "CustomRoleArn"), region);
+                ObjectNode response = objectMapper.createObjectNode();
+                response.put("IdentityId", result.identityId());
+                ObjectNode credentials = response.putObject("Credentials");
+                credentials.put("AccessKeyId", result.session().accessKeyId());
+                credentials.put("SecretKey", result.session().secretKey());
+                credentials.put("SessionToken", result.session().sessionToken());
+                credentials.put("Expiration", EpochSeconds.fromInstant(result.session().expiration()));
+                yield Response.ok(response).build();
+            }
+
             case "GetOpenIdTokenForDeveloperIdentity" -> {
                 CognitoIdentityService.OpenIdToken result =
                         cognitoIdentityService.getOpenIdTokenForDeveloperIdentity(
@@ -245,15 +259,6 @@ public class CognitoIdentityJsonHandler {
                                 longValue(request, "TokenDuration"),
                                 region);
                 yield Response.ok(openIdTokenNode(result)).build();
-            }
-            case "GetCredentialsForIdentity" -> {
-                CognitoIdentityCredentials.Credentials issued = credentials.enhanced(text(request, "IdentityId"),
-                        checkedStringMap(request.get("Logins")), text(request, "CustomRoleArn"), region);
-                ObjectNode response = objectMapper.createObjectNode().put("IdentityId", issued.identityId());
-                response.putObject("Credentials").put("AccessKeyId", issued.accessKeyId())
-                        .put("SecretKey", issued.secretKey()).put("SessionToken", issued.sessionToken())
-                        .put("Expiration", issued.expiration().getEpochSecond());
-                yield Response.ok(response).build();
             }
 
             default -> throw new AwsException("UnknownOperationException",
@@ -276,23 +281,6 @@ public class CognitoIdentityJsonHandler {
             ArrayNode logins = node.putArray("Logins");
             identity.logins().forEach(logins::add);
         }
-    }
-
-    private Map<String, String> checkedStringMap(JsonNode value) {
-        if (value == null || value.isNull()) {
-            return Map.of();
-        }
-        if (!value.isObject()) {
-            throw new AwsException("SerializationException", "A string map is required.", 400);
-        }
-        Map<String, String> values = new LinkedHashMap<>();
-        value.properties().iterator().forEachRemaining(entry -> {
-            if (entry.getKey().isBlank() || !entry.getValue().isString() || entry.getValue().asString().isBlank()) {
-                throw new AwsException("InvalidParameterException", "Map names and values must be nonempty strings.", 400);
-            }
-            values.put(entry.getKey(), entry.getValue().asString());
-        });
-        return values;
     }
 
     private Integer checkedInteger(JsonNode request, String name) {

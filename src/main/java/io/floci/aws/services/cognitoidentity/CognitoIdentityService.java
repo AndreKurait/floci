@@ -8,8 +8,10 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.CompactJws;
 import io.floci.aws.core.common.FederatedLogins;
+import io.floci.aws.core.common.FederatedLogins.SamlLogin;
 import io.floci.aws.core.common.FederatedLogins.Standing;
 import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.IdentityPoolSessions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
@@ -17,6 +19,8 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.WebIdentityToken;
+import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -36,6 +40,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.security.KeyFactory;
@@ -50,7 +55,6 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -91,7 +95,10 @@ public class CognitoIdentityService implements StoredResourceArns {
     // A Logins key naming a user pool as AWS documents it: cognito-idp.<region>.<DNS suffix>/<user pool id>.
     private static final Pattern USER_POOL_PROVIDER =
             Pattern.compile("cognito-idp\\.([a-z0-9-]+)\\.([a-z0-9.-]+)/([^/]+)");
-    private static final Set<String> ROLE_TYPES = Set.of("authenticated", "unauthenticated");
+    /** The pool's kinds of role, which are also what an identity's token says of it in {@code amr}. */
+    private static final String AUTHENTICATED = "authenticated";
+    private static final String UNAUTHENTICATED = "unauthenticated";
+    private static final Set<String> ROLE_TYPES = Set.of(AUTHENTICATED, UNAUTHENTICATED);
     private static final Set<String> ROLE_MAPPING_TYPES = Set.of("Token", "Rules");
     private static final String ARN_RESOURCE_PREFIX = CognitoIdentityResourceType.IDENTITY_POOL.prefix();
     /**
@@ -109,6 +116,9 @@ public class CognitoIdentityService implements StoredResourceArns {
     private static final int MAX_LIST_RESULTS = 60;
     private static final int MAX_LOGINS = 10;
     private static final int MAX_LINKED_LOGINS = 20;
+    /** The claims {@code UseDefaults} maps to principal tags, by tag key. */
+    private static final Map<String, String> DEFAULT_PRINCIPAL_TAGS = new TreeMap<>(
+            Map.of("client", "aud", "username", "sub"));
     private static final String LOGINS_DONT_MATCH =
             "Logins don't match. Please include at least one valid login for this identity or identity pool.";
     private static final int MAX_LOGIN_PROVIDER_LENGTH = 128;
@@ -138,6 +148,8 @@ public class CognitoIdentityService implements StoredResourceArns {
     private final ObjectMapper objectMapper;
     private final CognitoService userPools;
     private final FederatedLogins federatedLogins;
+    private final IdentityPoolSessions sessions;
+    private final WebIdentityTokenVerifier tokenVerifier;
     private final Consumer<IdentityPoolDeleted> onDelete;
 
     /**
@@ -147,24 +159,29 @@ public class CognitoIdentityService implements StoredResourceArns {
     public record IdentityPoolDeleted(IdentityPool pool, Set<String> identityIds, Instant at) {}
 
     public CognitoIdentityService(StorageFactory storageFactory, RegionResolver regionResolver) {
-        this(storageFactory, regionResolver, JacksonConfig.jsonMapper(), null, null, Clock.systemUTC());
+        this(storageFactory, regionResolver, JacksonConfig.jsonMapper(), null, null, null,
+                new WebIdentityTokenVerifier(JacksonConfig.jsonMapper()), Clock.systemUTC());
     }
 
     @Inject
     public CognitoIdentityService(StorageFactory storageFactory, RegionResolver regionResolver,
                                   ObjectMapper objectMapper, CognitoService userPools, FederatedLogins federatedLogins,
-                                  Clock clock, Event<IdentityPoolDeleted> deleted) {
-        this(storageFactory, regionResolver, objectMapper, userPools, federatedLogins, clock, deleted::fire);
+                                  IdentityPoolSessions sessions, WebIdentityTokenVerifier tokenVerifier, Clock clock,
+                                  Event<IdentityPoolDeleted> deleted) {
+        this(storageFactory, regionResolver, objectMapper, userPools, federatedLogins, sessions, tokenVerifier, clock,
+                deleted::fire);
     }
 
     public CognitoIdentityService(StorageFactory storageFactory, RegionResolver regionResolver,
                                   ObjectMapper objectMapper, CognitoService userPools, FederatedLogins federatedLogins,
-                                  Clock clock) {
-        this(storageFactory, regionResolver, objectMapper, userPools, federatedLogins, clock, deleted -> { });
+                                  IdentityPoolSessions sessions, WebIdentityTokenVerifier tokenVerifier, Clock clock) {
+        this(storageFactory, regionResolver, objectMapper, userPools, federatedLogins, sessions, tokenVerifier, clock,
+                deleted -> { });
     }
 
     CognitoIdentityService(StorageFactory storageFactory, RegionResolver regionResolver, ObjectMapper objectMapper,
-                           CognitoService userPools, FederatedLogins federatedLogins, Clock clock,
+                           CognitoService userPools, FederatedLogins federatedLogins, IdentityPoolSessions sessions,
+                           WebIdentityTokenVerifier tokenVerifier, Clock clock,
                            Consumer<IdentityPoolDeleted> onDelete) {
         this.pools = storageFactory.create("cognitoidentity", "cognitoidentity-pools.json",
                 new TypeReference<Map<String, IdentityPool>>() {});
@@ -174,6 +191,8 @@ public class CognitoIdentityService implements StoredResourceArns {
         this.objectMapper = objectMapper;
         this.userPools = userPools;
         this.federatedLogins = federatedLogins;
+        this.sessions = sessions;
+        this.tokenVerifier = tokenVerifier;
         this.clock = clock;
         this.onDelete = onDelete;
     }
@@ -294,11 +313,20 @@ public class CognitoIdentityService implements StoredResourceArns {
                         "Role ARN for '" + entry.getKey() + "' must not be empty.", 400);
             }
         }
-        validateRoleMappings(roleMappings);
+        validateRoleMappings(roleMappings, pool.getRoleMappings());
+        return putRoles(pool, roles, roleMappings, region);
+    }
 
+    /** Puts back the roles and role mappings the pool had, whatever is asked of new ones since. */
+    public synchronized void restoreIdentityPoolRoles(String identityPoolId, Map<String, String> roles,
+                                                      JsonNode roleMappings, String region) {
+        putRoles(describeIdentityPool(identityPoolId, region), roles, roleMappings, region);
+    }
+
+    private IdentityPool putRoles(IdentityPool pool, Map<String, String> roles, JsonNode roleMappings, String region) {
         pool.setRoles(new LinkedHashMap<>(roles));
         pool.setRoleMappings(roleMappings != null && roleMappings.isObject() ? roleMappings : null);
-        pools.put(storageKey(region, identityPoolId), pool);
+        pools.put(storageKey(region, pool.getIdentityPoolId()), pool);
         return pool;
     }
 
@@ -321,7 +349,9 @@ public class CognitoIdentityService implements StoredResourceArns {
         PrincipalTagAttributeMap attributeMap = new PrincipalTagAttributeMap();
         attributeMap.setIdentityProviderName(identityProviderName);
         attributeMap.setUseDefaults(useDefaults != null && useDefaults);
-        attributeMap.setPrincipalTags(principalTags != null ? new LinkedHashMap<>(principalTags) : new LinkedHashMap<>());
+        // With the defaults on, AWS keeps them in place of the pairs a request sends beside them.
+        attributeMap.setPrincipalTags(new LinkedHashMap<>(attributeMap.isUseDefaults() ? DEFAULT_PRINCIPAL_TAGS
+                : Objects.requireNonNullElseGet(principalTags, Map::of)));
 
         if (attributeMap.isUseDefaults() || !attributeMap.getPrincipalTags().isEmpty()) {
             pool.getPrincipalTagAttributeMaps().put(identityProviderName, attributeMap);
@@ -333,23 +363,22 @@ public class CognitoIdentityService implements StoredResourceArns {
         return attributeMap;
     }
 
-    /**
-     * A provider with no attribute map is not an error in AWS. The read returns the provider
-     * with an empty map, so an unset provider yields defaults rather than a not-found.
-     */
     public PrincipalTagAttributeMap getPrincipalTagAttributeMap(String identityPoolId, String identityProviderName,
                                                                 String region) {
+        return findPrincipalTagAttributeMap(identityPoolId, identityProviderName, region)
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                        "No Principal Tags configured for Provider " + identityProviderName, 400));
+    }
+
+    /** The provider's attribute map in the pool, empty where none was set. */
+    public Optional<PrincipalTagAttributeMap> findPrincipalTagAttributeMap(String identityPoolId,
+                                                                           String identityProviderName,
+                                                                           String region) {
         IdentityPool pool = describeIdentityPool(identityPoolId, region);
         if (identityProviderName == null || identityProviderName.isBlank()) {
             throw new AwsException("InvalidParameterException", "IdentityProviderName is required.", 400);
         }
-        PrincipalTagAttributeMap attributeMap = pool.getPrincipalTagAttributeMaps().get(identityProviderName);
-        if (attributeMap != null) {
-            return attributeMap;
-        }
-        PrincipalTagAttributeMap empty = new PrincipalTagAttributeMap();
-        empty.setIdentityProviderName(identityProviderName);
-        return empty;
+        return Optional.ofNullable(pool.getPrincipalTagAttributeMaps().get(identityProviderName));
     }
 
     // ──────────────────────────── Identities ────────────────────────────
@@ -1010,9 +1039,16 @@ public class CognitoIdentityService implements StoredResourceArns {
     private void refusePresentedToken(IdentityPool pool, String provider, String token,
                                       Map<String, CheckedLogin> standings) {
         Optional<String> userPoolId = namedUserPoolId(provider);
+        if (isSamlProvider(provider)) {
+            if (isConfiguredLoginProvider(pool, provider) && claims(provider, token) == null) {
+                throw new AwsException("NotAuthorizedException", "Invalid login token. Not a valid SAML assertion.",
+                        400);
+            }
+            return;
+        }
         if (userPoolId.isEmpty() && !openIdConnectProviderUrls(pool).contains(provider)) {
             // Without a user of its own in it, the token itself is the login, which no other token can claim to be.
-            if (isConfiguredLoginProvider(pool, provider) && extractJwtSubject(token) != null) {
+            if (isConfiguredLoginProvider(pool, provider) && subjectOf(provider, token) != null) {
                 refuseUnverified(pool, provider, standings.get(provider));
             }
             return;
@@ -1094,7 +1130,7 @@ public class CognitoIdentityService implements StoredResourceArns {
             if (registered.isPresent()) {
                 standings.put(provider, new CheckedLogin(registered.get(),
                         federatedLogins.withRegisteredProvider(registered.get(), token)));
-            } else if (clientId != null && extractJwtSubject(token) != null) {
+            } else if (clientId != null && subjectOf(provider, token) != null) {
                 standings.put(provider, new CheckedLogin(clientId,
                         federatedLogins.withPublicProvider(provider, clientId, token)));
             }
@@ -1247,52 +1283,60 @@ public class CognitoIdentityService implements StoredResourceArns {
             throw new AwsException("InvalidParameterException",
                     "Basic (classic) flow is not supported with RoleMappings, please use enhanced flow.", 400);
         }
-        requireSupportedRoleConfiguration(pool);
-        if (presented.containsKey(withoutScheme(issuerForRegion(region)))) {
-            throw new AwsException("NotAuthorizedException", "Invalid login token. Can't pass in a Cognito token.",
-                    400);
-        }
-        if (presented.isEmpty()) {
-            requireGuest(pool, identity);
-            return publicToken(pool, identity.identityId(), List.of("unauthenticated"), region);
-        }
-        refusePublicLogins(pool, presented, standings);
-        return signedInToken(pool, identity, loginKeys(pool, presented), region);
+        return authenticate(pool, identity, presented, standings, region,
+                resolved -> publicToken(pool, resolved, presented, Map.of(), region));
     }
 
-    /** Refuses logins that prove nothing about who the caller of the basic flow is. */
+    /**
+     * What {@code grant} gives the identity that the caller of a public operation is, by the id and the logins
+     * presented: the identity itself for a guest, else as {@link #signIn} finds it.
+     */
+    private <T> T authenticate(IdentityPool pool, CognitoIdentity identity, Map<String, String> presented,
+                               Map<String, CheckedLogin> standings, String region, Function<String, T> grant) {
+        if (presented.isEmpty()) {
+            requireGuest(pool, identity);
+            return grant.apply(identity.identityId());
+        }
+        refusePublicLogins(pool, presented, standings, region);
+        return signIn(pool, identity, loginKeys(pool, presented), region, grant);
+    }
+
+    /** Refuses logins that prove nothing about who the caller of a public operation is. */
     private void refusePublicLogins(IdentityPool pool, Map<String, String> presented,
-                                    Map<String, CheckedLogin> standings) {
+                                    Map<String, CheckedLogin> standings, String region) {
         if (pool.getDeveloperProviderName() != null && presented.containsKey(pool.getDeveloperProviderName())) {
             throw noPublicProvider();
         }
+        presented.forEach((provider, token) -> refuseOwnToken(provider, token, region));
         presented.forEach((provider, token) -> refusePresentedToken(pool, provider, token, standings));
         if (!presented.keySet().stream().allMatch(provider -> isConfiguredLoginProvider(pool, provider))) {
             throw loginsDontMatch();
         }
         presented.forEach((provider, token) -> refuseUntrustedProvider(pool, provider, token));
         presented.forEach((provider, token) -> refuseInactiveToken(pool, provider, token));
-        // The token a login gets here assumes a role at STS, so another provider's login needs its provider's word,
-        // which Floci asks for only where IAM is enforced.
-        if (!federatedLogins.checked() && !areUserPoolLogins(presented)) {
+        // What a login gets here assumes a role at STS, so another provider's login needs its provider's word, which
+        // Floci asks for only where IAM is enforced. A SAML assertion is always checked, against IAM's certificate.
+        if (!federatedLogins.checked() && !presented.keySet().stream()
+                .allMatch(provider -> namedUserPoolId(provider).isPresent() || isSamlProvider(provider))) {
             throw new AwsException("NotAuthorizedException", "External provider token validation is not supported.",
                     400);
         }
         // A login only its provider can confirm, which Floci does not ask, opens no role.
         if (federatedLogins.checked()
-                && presented.values().stream().anyMatch(token -> extractJwtSubject(token) == null)) {
+                && presented.entrySet().stream()
+                        .anyMatch(login -> subjectOf(login.getKey(), login.getValue()) == null)) {
             throw new AwsException("NotAuthorizedException",
                     "Invalid login token. Not a valid OpenId Connect identity token.", 400);
         }
     }
 
     /**
-     * The token of the identity that the caller is by the id and the logins presented. A guest's id with a login
-     * another identity holds is that identity, which takes the guest over. An identity with logins has to be shown one
-     * of them, and takes over the holders of the others. The token is signed before anything is stored.
+     * What {@code grant} gives the identity that the caller is by the id and the logins presented. A guest's id with a
+     * login another identity holds is that identity, which takes the guest over. An identity with logins has to be
+     * shown one of them, and takes over the holders of the others. The grant is made before anything is stored.
      */
-    private OpenIdToken signedInToken(IdentityPool pool, CognitoIdentity identity, Map<String, String> loginKeys,
-                                      String region) {
+    private <T> T signIn(IdentityPool pool, CognitoIdentity identity, Map<String, String> loginKeys, String region,
+                         Function<String, T> grant) {
         String identityId = identity.identityId();
         Set<String> owners = ownersOf(pool, loginKeys);
         boolean guest = identity.active() && !identity.authenticated();
@@ -1316,34 +1360,255 @@ public class CognitoIdentityService implements StoredResourceArns {
         refuseMerge(pool, keptIdentity, left, loginKeys);
         owners.forEach(owner -> refuseSecondUsers(pool, loginKeys, owner));
 
-        OpenIdToken token = publicToken(pool, kept, signInMethods(loginKeys), region);
+        T granted = grant.apply(kept);
         CognitoIdentity merged = left.isEmpty() ? keptIdentity : merge(pool, keptIdentity, left);
         if (link(pool, loginKeys, List.of(), merged, now()) || !left.isEmpty()) {
             putPool(pool);
         }
-        return token;
+        return granted;
     }
 
-    private OpenIdToken publicToken(IdentityPool pool, String identityId, List<String> authentication,
-                                    String region) {
+    // A token of an identity pool's own is no login, under whatever name it is sent.
+    private void refuseOwnToken(String provider, String token, String region) {
+        String issuer = issuerForRegion(region);
+        JsonNode claims = readableClaims(token);
+        if (provider.equals(withoutScheme(issuer))
+                || claims != null && issuer.equals(JsonNodes.asText(claims.path("iss"), null))) {
+            throw new AwsException("NotAuthorizedException", "Invalid login token. Can't pass in a Cognito token.",
+                    400);
+        }
+    }
+
+    // ──────────────────────────── Credentials ────────────────────────────
+
+    /**
+     * {@code GetCredentialsForIdentity}, the enhanced flow: a session of the role the pool gives the identity, or the
+     * one that holds the logins, as {@link #getOpenIdToken} resolves it. An identity whose token the pool issued, a
+     * developer's user or a guest, presents that token as its one login instead.
+     */
+    public IdentityCredentials getCredentialsForIdentity(String identityId, Map<String, String> logins,
+                                                         String customRoleArn, String region) {
+        RoleGrant grant = grantRole(identityId, logins, customRoleArn, standingsWith(identityId, logins, region),
+                region);
+        // STS opens the session outside this service's lock, and only of a role in the pool's account.
+        return Optional.ofNullable(grant.roleArn()).filter(role -> isInAccountOf(grant.pool(), role))
+                .flatMap(role -> inAccountOf(grant.pool(), region,
+                        () -> sessions.open(role, grant.token(), grant.guest())))
+                .map(session -> new IdentityCredentials(grant.identityId(), session))
+                .orElseThrow(() -> new AwsException("InvalidIdentityPoolConfigurationException",
+                        "Invalid identity pool configuration. Check assigned IAM roles for this pool.", 400));
+    }
+
+    private static boolean isInAccountOf(IdentityPool pool, String roleArn) {
+        if (!AwsArnUtils.isArn(roleArn)) {
+            return false;
+        }
+        AwsArnUtils.Arn role = AwsArnUtils.parse(roleArn);
+        return pool.getAccountId().equals(role.accountId())
+                && AwsArnUtils.parse(pool.getArn()).partition().equals(role.partition());
+    }
+
+    /** The role an identity gets, null where its pool has none for it, and the token STS opens its session with. */
+    private record RoleGrant(IdentityPool pool, String identityId, String roleArn, String token, boolean guest) {
+    }
+
+    private synchronized RoleGrant grantRole(String identityId, Map<String, String> logins, String customRoleArn,
+                                             Map<String, CheckedLogin> standings, String region) {
+        IdentityPool pool = publicPool(publicIdentity(identityId, region).identityPoolId(), region);
+        return inAccountOf(pool, region, () -> grantRole(pool, requireStored(identityId, region),
+                new TreeMap<>(logins == null ? Map.of() : logins), customRoleArn, standings, region));
+    }
+
+    private RoleGrant grantRole(IdentityPool pool, CognitoIdentity identity, Map<String, String> presented,
+                                String customRoleArn, Map<String, CheckedLogin> standings, String region) {
+        String own = presented.size() == 1 ? presented.get(withoutScheme(issuerForRegion(region))) : null;
+        if (own != null) {
+            return redeem(pool, identity, own, customRoleArn, region);
+        }
+        boolean guest = presented.isEmpty();
+        return authenticate(pool, identity, presented, standings, region, resolved -> new RoleGrant(pool, resolved,
+                guest ? guestRole(pool, customRoleArn) : mappedRole(pool, presented, customRoleArn),
+                publicToken(pool, resolved, presented, principalTags(pool, presented), region).token(), guest));
+    }
+
+    /**
+     * The role of the identity that presents {@code token}, which its pool has to have issued to it. It counts until it
+     * ends, as at STS, whatever the identity has become since.
+     */
+    private RoleGrant redeem(IdentityPool pool, CognitoIdentity identity, String token, String customRoleArn,
+                             String region) {
+        AwsException notOwn = new AwsException("NotAuthorizedException",
+                "Invalid login token. Not a Cognito token.", 400);
+        if (customRoleArn != null || pool.getSigningPublicKey() == null || pool.getSigningPublicKey().isBlank()) {
+            throw notOwn;
+        }
+        WebIdentityToken verified;
+        try {
+            verified = tokenVerifier.verifyRs512(token, parsePublicKey(pool.getSigningPublicKey()),
+                    issuerForRegion(region), pool.getIdentityPoolId());
+        } catch (WebIdentityTokenVerifier.ExpiredTokenException e) {
+            throw new AwsException("NotAuthorizedException", "Invalid login token. Token is expired.", 400);
+        } catch (WebIdentityTokenVerifier.InvalidTokenException e) {
+            LOG.debugv("Refusing the token presented for identity {0}: {1}", identity.identityId(), e.getMessage());
+            throw notOwn;
+        }
+        if (!identity.identityId().equals(verified.subject())) {
+            throw notOwn;
+        }
+        boolean guest = !RoleMappings.values(verified.claims().path("amr")).contains(AUTHENTICATED);
+        if (guest && !pool.isAllowUnauthenticatedIdentities()) {
+            throw unauthenticatedAccessRefused();
+        }
+        return new RoleGrant(pool, identity.identityId(), pool.getRoles().get(guest ? UNAUTHENTICATED : AUTHENTICATED),
+                token, guest);
+    }
+
+    private static String guestRole(IdentityPool pool, String customRoleArn) {
+        if (customRoleArn != null) {
+            throw noCustomRole();
+        }
+        return pool.getRoles().get(UNAUTHENTICATED);
+    }
+
+    /**
+     * The role of signed-in users: what the first login with a role mapping gets by it, else what a SAML assertion
+     * gives, else the pool's own.
+     */
+    private String mappedRole(IdentityPool pool, Map<String, String> presented, String customRoleArn) {
+        String authenticated = pool.getRoles().get(AUTHENTICATED);
+        for (Map.Entry<String, String> login : presented.entrySet()) {
+            Optional<JsonNode> mapping = roleMapping(pool, login.getKey(), login.getValue());
+            if (mapping.isPresent()) {
+                return RoleMappings.roleFor(mapping.get(), claimsOf(login.getKey(), login.getValue()),
+                        login.getKey(), customRoleArn, authenticated);
+            }
+        }
+        for (Map.Entry<String, String> login : presented.entrySet()) {
+            if (isSamlProvider(login.getKey())) {
+                return assertedRole(login.getKey(), login.getValue(), customRoleArn, authenticated);
+            }
+        }
+        if (customRoleArn != null) {
+            throw noCustomRole();
+        }
+        return authenticated;
+    }
+
+    /**
+     * The role a SAML assertion gives: "These are the roles that the user can assume. [...] If you receive multiple
+     * roles in the SAML assertion, populate the optional customRoleArn parameter when you call
+     * getCredentialsForIdentity. The user assumes this customRoleArn if the role matches one in the claim in the SAML
+     * assertion" (Cognito Developer Guide). The guide does not say what several without that parameter give, so they
+     * get the pool's role, as a user whose assertion names none does.
+     */
+    private String assertedRole(String provider, String assertion, String customRoleArn, String authenticated) {
+        List<String> roles = federatedLogins.samlLogin(provider, assertion).map(SamlLogin::roles).orElse(List.of());
+        if (customRoleArn == null) {
+            return roles.size() == 1 ? roles.getFirst() : authenticated;
+        }
+        if (!roles.contains(customRoleArn)) {
+            throw new AwsException("NotAuthorizedException",
+                    "CustomRoleARN: " + customRoleArn + " is not present in the SAML assertion", 400);
+        }
+        return customRoleArn;
+    }
+
+    /**
+     * The mapping of a login: a user pool's is kept under {@code <provider name>:<app client id>}, that of an OpenID
+     * Connect provider under its ARN, and any other under the name its logins are keyed by.
+     */
+    private Optional<JsonNode> roleMapping(IdentityPool pool, String provider, String token) {
+        JsonNode mappings = pool.getRoleMappings();
+        if (mappings == null) {
+            return Optional.empty();
+        }
+        String client = namedUserPoolId(provider).isPresent()
+                ? ":" + JsonNodes.asText(claimsOf(provider, token).path("aud"), "") : "";
+        return mappings.properties().stream()
+                .filter(mapping -> mapping.getKey().endsWith(client) && isConfiguredAs(pool, provider,
+                        mapping.getKey().substring(0, mapping.getKey().length() - client.length())))
+                .map(Map.Entry::getValue).findFirst();
+    }
+
+    /**
+     * Whether {@code configured}, the name a role mapping or an attribute map is kept under, is that of the provider a
+     * login is keyed by: the same user pool, however either names it, the ARN of an OpenID Connect provider, or the
+     * same name.
+     */
+    private boolean isConfiguredAs(IdentityPool pool, String provider, String configured) {
+        Optional<String> userPoolId = namedUserPoolId(provider);
+        return userPoolId.isPresent() ? userPoolId.equals(namedUserPoolId(configured))
+                : configured.equals(registeredProviderArn(pool, provider).orElse(provider));
+    }
+
+    /** The session tags the logins' claims set, by the attribute maps the pool has for their providers. */
+    private Map<String, String> principalTags(IdentityPool pool, Map<String, String> presented) {
+        Map<String, String> tags = new TreeMap<>();
+        presented.forEach((provider, token) -> attributeMap(pool, provider).ifPresent(attributes -> {
+            Map<String, String> claimsByTag = attributes.isUseDefaults() ? DEFAULT_PRINCIPAL_TAGS
+                    : attributes.getPrincipalTags();
+            claimsByTag.forEach((tag, claim) -> {
+                List<String> values = RoleMappings.values(claimsOf(provider, token).path(claim));
+                // A session tag is one value.
+                if (values.size() == 1) {
+                    tags.putIfAbsent(tag, values.getFirst());
+                }
+            });
+        }));
+        return tags;
+    }
+
+    private Optional<PrincipalTagAttributeMap> attributeMap(IdentityPool pool, String provider) {
+        return pool.getPrincipalTagAttributeMaps().values().stream()
+                .filter(attributes -> isConfiguredAs(pool, provider, attributes.getIdentityProviderName()))
+                .findFirst();
+    }
+
+    private JsonNode claimsOf(String provider, String token) {
+        JsonNode claims = claims(provider, token);
+        return claims == null ? MissingNode.getInstance() : claims;
+    }
+
+    private static AwsException noCustomRole() {
+        return new AwsException("InvalidParameterException",
+                "Only SAML providers and providers with RoleMappings support custom role ARN.", 400);
+    }
+
+    /**
+     * Refuses the credentials {@code GetCredentialsForIdentity} gave where they call this service's own operations,
+     * whatever their role allows: only the ones that take no credentials serve an identity.
+     */
+    public void refuseIdentityCredentials(String accessKeyId) {
+        if (accessKeyId != null && sessions.opened(accessKeyId)) {
+            throw new AwsException("AccessDeniedException",
+                    "These credentials are not valid for accessing this resource", 400);
+        }
+    }
+
+    /** The token of the identity a public caller is, whether it signed in or not. */
+    private OpenIdToken publicToken(IdentityPool pool, String identityId, Map<String, String> presented,
+                                    Map<String, String> principalTags, String region) {
         if (ensureSigningKeys(pool)) {
             putPool(pool);
         }
-        return new OpenIdToken(identityId, buildOpenIdToken(pool, identityId, authentication, Map.of(),
+        List<String> authentication = presented.isEmpty() ? List.of(UNAUTHENTICATED)
+                : signInMethods(loginKeys(pool, presented));
+        return new OpenIdToken(identityId, buildOpenIdToken(pool, identityId, authentication, principalTags,
                 PUBLIC_TOKEN_DURATION_SECONDS, region));
     }
 
     /** The {@code amr} of a caller who signed in: with which providers, and as which user of a user pool. */
     private List<String> signInMethods(Map<String, String> loginKeys) {
-        List<String> methods = new ArrayList<>(List.of("authenticated"));
-        loginKeys.forEach((provider, login) -> {
-            methods.add(provider);
-            // What AWS names the user of another public provider by is not documented, so only the provider is named.
-            if (namedUserPoolId(provider).isPresent()) {
-                methods.add(provider + ":CognitoSignIn" + login.substring(provider.length()));
-            }
-        });
+        List<String> methods = new ArrayList<>(List.of(AUTHENTICATED));
+        loginKeys.forEach((provider, loginKey) -> methods.addAll(signInMethods(provider, loginKey)));
         return List.copyOf(methods);
+    }
+
+    // What AWS names the user of another public provider by is not documented, so only the provider is named. The sub of
+    // a user pool's user holds no colon.
+    private List<String> signInMethods(String provider, String loginKey) {
+        return namedUserPoolId(provider).isEmpty() ? List.of(provider)
+                : List.of(provider, provider + ":CognitoSignIn" + loginKey.substring(loginKey.lastIndexOf(':')));
     }
 
     public synchronized OpenIdToken getOpenIdTokenForDeveloperIdentity(
@@ -1469,7 +1734,7 @@ public class CognitoIdentityService implements StoredResourceArns {
             poolModified = true;
         }
 
-        String token = buildOpenIdToken(pool, identity.identityId(), List.of("authenticated", developerProviderName,
+        String token = buildOpenIdToken(pool, identity.identityId(), List.of(AUTHENTICATED, developerProviderName,
                 developerUserMethod(pool, developerUserIdentifier)), principalTags, duration, region);
         if (link(pool, loginKeys, List.of(developerUserIdentifier), identity, now())) {
             poolModified = true;
@@ -1601,6 +1866,10 @@ public class CognitoIdentityService implements StoredResourceArns {
     /** Result of the {@code GetOpenIdToken} operations: the resolved identity id and signed OIDC JWT. */
     public record OpenIdToken(String identityId, String token) {}
 
+    /** An identity's session of the role its pool gives it. */
+    public record IdentityCredentials(String identityId, IdentityPoolSessions.Session session) {
+    }
+
     public record SigningKeyView(String keyId, RSAPublicKey publicKey) {}
 
     record TrustedSigningKey(String keyId, RSAPublicKey publicKey, String issuer, String poolId,
@@ -1667,7 +1936,7 @@ public class CognitoIdentityService implements StoredResourceArns {
         if (providerName.equals(developerProviderName)) {
             return providerName + ":" + loginValue;
         }
-        String subject = extractJwtSubject(loginValue);
+        String subject = subjectOf(providerName, loginValue);
         if (subject != null) {
             return providerName + ":" + subject;
         }
@@ -1675,10 +1944,23 @@ public class CognitoIdentityService implements StoredResourceArns {
         return providerName + (federatedLogins.checked() ? "::" : ":") + loginValue;
     }
 
-    private String extractJwtSubject(String token) {
-        JsonNode payload = readableClaims(token);
+    /** The user a login names, null for a token that names none. */
+    private String subjectOf(String provider, String token) {
+        JsonNode payload = claims(provider, token);
         String sub = payload == null ? null : JsonNodes.asText(payload.path("sub"), null);
         return sub != null && !sub.isBlank() ? sub : null;
+    }
+
+    /** What a login says of its user: a verified SAML assertion's attributes, or a token's claims as they are. */
+    private JsonNode claims(String provider, String token) {
+        return isSamlProvider(provider)
+                ? federatedLogins.samlLogin(provider, token).map(SamlLogin::claims).orElse(null)
+                : readableClaims(token);
+    }
+
+    /** Whether a login is keyed by the ARN of a SAML provider, as the logins of one are. */
+    private static boolean isSamlProvider(String provider) {
+        return AwsArnUtils.isArnFor(provider, "iam", "saml-provider");
     }
 
     // The claim set of a compact JWS, read without its signature; null for a value that is not one.
@@ -1691,7 +1973,7 @@ public class CognitoIdentityService implements StoredResourceArns {
             JsonNode payload = objectMapper.readTree(Base64Url.decode(parts[1]));
             return payload != null && payload.isObject() ? payload : null;
         } catch (IllegalArgumentException | JacksonException ignored) {
-            // Non-JWT provider tokens (such as opaque or SAML values) have no claim set.
+            // An opaque provider token has no claim set.
             return null;
         }
     }
@@ -1796,7 +2078,7 @@ public class CognitoIdentityService implements StoredResourceArns {
         }
     }
 
-    private void validateRoleMappings(JsonNode roleMappings) {
+    private void validateRoleMappings(JsonNode roleMappings, JsonNode stored) {
         if (roleMappings == null || !roleMappings.isObject()) {
             return;
         }
@@ -1811,9 +2093,15 @@ public class CognitoIdentityService implements StoredResourceArns {
                 JsonNode rules = mapping.path("RulesConfiguration").path("Rules");
                 if (!rules.isArray() || rules.isEmpty()) {
                     throw new AwsException("InvalidParameterException",
-                            "RoleMapping '" + entry.getKey() + "' of type Rules requires RulesConfiguration.Rules.",
-                            400);
+                            "RuleConfiguration is required for Rules", 400);
                 }
+            }
+            // "If you specify Token or Rules as the Type, AmbiguousRoleResolution is required." A mapping that is
+            // stored without it is taken again as it is: a stack sends it beside each change of the pool's roles.
+            if (JsonNodes.asText(mapping.path("AmbiguousRoleResolution"), "").isEmpty()
+                    && (stored == null || !mapping.equals(stored.path(entry.getKey())))) {
+                throw new AwsException("InvalidParameterException",
+                        "AmbiguousRoleResolution must be specified for " + type, 400);
             }
         });
     }
@@ -1912,32 +2200,6 @@ public class CognitoIdentityService implements StoredResourceArns {
         return RequestScopes.callAs(pool.getAccountId(), region, call);
     }
 
-    /** Whether each login is one of a user pool, whose tokens Floci can check. */
-    public boolean areUserPoolLogins(Map<String, String> logins) {
-        return userPools != null
-                && logins.keySet().stream().allMatch(provider -> namedUserPoolId(provider).isPresent());
-    }
-
-    /**
-     * Signs an identity in with logins of user pools, as {@code GetCredentialsForIdentity} does: with the checks of
-     * {@code GetId}, and only if one of the logins is this identity's already. The others are linked to it. Returns how
-     * the session is authenticated, the {@code amr} that a role's trust policy can ask for: each user pool, and its user.
-     */
-    public synchronized List<String> signIn(CognitoIdentity identity, Map<String, String> logins, String region) {
-        IdentityPool pool = publicPool(identity.identityPoolId(), region);
-        return inAccountOf(pool, region, () -> {
-            // Only user pools' logins come here, which need no other provider's word.
-            refuseLogins(pool, logins, Map.of());
-            Map<String, String> loginKeys = loginKeys(pool, logins);
-            Map<String, String> linked = pool.getDeveloperIdentities();
-            if (loginKeys.values().stream().noneMatch(login -> identity.identityId().equals(linked.get(login)))) {
-                throw new AwsException("NotAuthorizedException", LOGINS_DONT_MATCH, 400);
-            }
-            linkLogins(pool, loginKeys, region);
-            return signInMethods(loginKeys);
-        });
-    }
-
     public CognitoIdentity publicIdentity(String identityId, String region) {
         requireIdentity(identityId, region);
         List<CognitoIdentity> matches = identities instanceof AccountAwareStorageBackend<CognitoIdentity> aware
@@ -2002,14 +2264,6 @@ public class CognitoIdentityService implements StoredResourceArns {
         }
         if (!pool.isAllowUnauthenticatedIdentities()) {
             throw unauthenticatedAccessRefused();
-        }
-    }
-
-    public static void requireSupportedRoleConfiguration(IdentityPool pool) {
-        if ((pool.getRoleMappings() != null && !pool.getRoleMappings().isEmpty())
-                || (pool.getPrincipalTagAttributeMaps() != null && !pool.getPrincipalTagAttributeMaps().isEmpty())) {
-            throw new AwsException("InvalidIdentityPoolConfigurationException",
-                    "Credential issuance with role mappings or principal-tag mappings is not supported.", 400);
         }
     }
 

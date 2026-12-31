@@ -152,11 +152,13 @@ class CognitoIdentityPoolCfnProvisionerTest {
         StackResource pool = created(POOL, BEFORE);
 
         StackResource attachment = created(ROLES, roles(pool, "'Roles':{'authenticated':'arn:a'},'RoleMappings':{"
-                + "'facebook':{'IdentityProvider':'graph.facebook.com','Type':'Token'},'other':{'Type':'Token'}}"));
+                + "'facebook':{'IdentityProvider':'graph.facebook.com','Type':'Token','AmbiguousRoleResolution':'Deny'},"
+                + "'other':{'Type':'Token','AmbiguousRoleResolution':'Deny'}}"));
 
         assertEquals(pool.getPhysicalId(), attachment.getPhysicalId());
         assertEquals(Map.of("authenticated", "arn:a"), pool(pool).getRoles());
-        assertEquals(json("{\"graph.facebook.com\":{\"Type\":\"Token\"},\"other\":{\"Type\":\"Token\"}}"),
+        String token = "{\"Type\":\"Token\",\"AmbiguousRoleResolution\":\"Deny\"}";
+        assertEquals(json("{\"graph.facebook.com\":" + token + ",\"other\":" + token + "}"),
                 pool(pool).getRoleMappings());
 
         rolesProvisioner.delete(ROLES, pool.getPhysicalId(), REGION);
@@ -169,8 +171,11 @@ class CognitoIdentityPoolCfnProvisionerTest {
     @Test
     void anUpdateReplacesTheRolesAndARollbackPutsThemBack() {
         StackResource pool = created(POOL, BEFORE);
-        String before = roles(pool, "'Roles':{'unauthenticated':'arn:a'},'RoleMappings':{'other':{'Type':'Token'}}");
+        String given = "'RoleMappings':{'other':{'Type':'Token','AmbiguousRoleResolution':'Deny'}}";
+        String before = roles(pool, "'Roles':{'unauthenticated':'arn:a'}," + given);
         StackResource attachment = created(ROLES, before);
+        // As the pool kept it before SetIdentityPoolRoles asked for AmbiguousRoleResolution.
+        pool(pool).setRoleMappings(json("{\"other\":{\"Type\":\"Token\"}}"));
 
         StackResource updated = updated(attachment, before, roles(pool, "'Roles':{'authenticated':'arn:b'}"));
 
@@ -179,6 +184,22 @@ class CognitoIdentityPoolCfnProvisionerTest {
         assertTrue(rolesProvisioner.rollbackUpdate(updated));
         assertEquals(Map.of("unauthenticated", "arn:a"), pool(pool).getRoles());
         assertEquals(json("{\"other\":{\"Type\":\"Token\"}}"), pool(pool).getRoleMappings());
+    }
+
+    // Catches: a stack that cannot change the pool's roles, as its mapping was stored without AmbiguousRoleResolution.
+    @Test
+    void aMappingStoredWithoutAmbiguousRoleResolutionStaysBesideOtherChanges() {
+        StackResource pool = created(POOL, BEFORE);
+        StackResource attachment = created(ROLES, roles(pool, "'Roles':{'authenticated':'arn:a'}"));
+        JsonNode stored = json("{\"other\":{\"Type\":\"Token\"}}");
+        pool(pool).setRoleMappings(stored);
+        String mapped = ",'RoleMappings':{'other':{'Type':'Token'}}";
+
+        updated(attachment, roles(pool, "'Roles':{'authenticated':'arn:a'}" + mapped),
+                roles(pool, "'Roles':{'authenticated':'arn:b'}" + mapped));
+
+        assertEquals(Map.of("authenticated", "arn:b"), pool(pool).getRoles());
+        assertEquals(stored, pool(pool).getRoleMappings());
     }
 
     @Test
@@ -219,6 +240,7 @@ class CognitoIdentityPoolCfnProvisionerTest {
             'Roles':{'authenticated':['arn:a']} | ValidationError
             'Roles':'arn:a' | ValidationError
             'RoleMappings':{'a':{'Type':'Rules'}} | InvalidParameterException
+            'RoleMappings':{'a':{'Type':'Token'}} | InvalidParameterException
             'RoleMappings':{'a':{'Type':'Token'},'b':{'Type':'Token','IdentityProvider':'a'}} | ValidationError
             """)
     void rolesThatAreNotValidAreNotSet(String properties, String code) {

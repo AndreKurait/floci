@@ -169,9 +169,10 @@ class CognitoIdentityAppSyncIamIntegrationTest {
         String secret = UUID.randomUUID().toString();
         String token = UUID.randomUUID().toString();
         iamService.registerCognitoIdentitySession(ACCOUNT, accessKey, secret, token, role.getArn(),
-                Instant.now().plusSeconds(3600), null, ACCOUNT, "CognitoDirectAppSync",
+                Instant.now().plusSeconds(3600), null, List.of(), ACCOUNT, "CognitoDirectAppSync",
                 role.getRoleId() + ":CognitoDirectAppSync", Map.of(
-                        "aud", List.of(audience), "amr", List.of(method), "sub", List.of(suffix)));
+                        "aud", List.of(audience), "amr", List.of(method), "sub", List.of(suffix)), Map.of(),
+                List.of());
         sessions.add(accessKey);
         assertNotNull(iamService.resolveCallerContext(accessKey));
         return AwsSessionCredentials.create(accessKey, secret, token);

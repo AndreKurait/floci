@@ -3,6 +3,7 @@ package io.floci.aws.services.cognitoidentity;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.core.storage.StorageBackend;
@@ -116,8 +117,8 @@ class CognitoIdentityStateTest {
                 Map.of(PROVIDER, "alice"), REGION));
         ObjectNode delete = JacksonConfig.jsonMapper().createObjectNode();
         delete.putArray("IdentityIdsToDelete").add(alice.identityId()).add("invalid");
-        assertThrows(AwsException.class, () -> new CognitoIdentityJsonHandler(owner, JacksonConfig.jsonMapper())
-                .handle("DeleteIdentities", delete, REGION));
+        assertThrows(AwsException.class, () -> new CognitoIdentityJsonHandler(owner, JacksonConfig.jsonMapper(),
+                new RequestContext()).handle("DeleteIdentities", delete, REGION));
         assertEquals(alice, owner.publicIdentity(alice.identityId(), REGION));
         assertEquals(alice.described(), owner.describeIdentity(alice.identityId(), REGION));
         CognitoIdentityService foreign = service("999999999999");
@@ -168,7 +169,7 @@ class CognitoIdentityStateTest {
         when(factory.create(anyString(), anyString(), any())).thenAnswer(call ->
                 store(account, call.getArgument(1), call.getArgument(2)));
         return new CognitoIdentityService(factory, new RegionResolver(REGION, account), JacksonConfig.jsonMapper(),
-                null, null, clock);
+                null, null, null, null, clock);
     }
 
     private <T> StorageBackend<String, T> store(String account, String filename, TypeReference<Map<String, T>> type) {

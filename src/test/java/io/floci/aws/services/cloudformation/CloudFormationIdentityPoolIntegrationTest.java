@@ -134,7 +134,7 @@ class CloudFormationIdentityPoolIntegrationTest extends CloudFormationEnforcemen
                 "\"AllowUnauthenticatedIdentities\":true"), "cognito-identity:CreateIdentityPool", "*");
     }
 
-    /** Floci gives no credentials for a pool with claims to map, so its guests get theirs once the tags are gone. */
+    /** A guest has no claims to map, so the tags of a provider's users change nothing for one. */
     @Test
     void theClaimsOfAPoolsUsersFollowTheTemplate() {
         String role = guestRole();
@@ -154,17 +154,17 @@ class CloudFormationIdentityPoolIntegrationTest extends CloudFormationEnforcemen
 
         deploy("UpdateStack", caller, withTags(template(role), "a.example.com", after), "UPDATE_COMPLETE");
         claims(pool, "a.example.com").body("UseDefaults", equalTo(true))
-                .body("PrincipalTags", equalTo(Map.of("team", "sub")));
+                .body("PrincipalTags", equalTo(Map.of("client", "aud", "username", "sub")));
 
         deploy("UpdateStack", caller, withTags(template(role), "b.example.com", before), "UPDATE_COMPLETE");
-        claims(pool, "a.example.com").body("PrincipalTags", anEmptyMap());
+        assertNoClaims(pool, "a.example.com");
         claims(pool, "b.example.com").body("PrincipalTags.team", equalTo("aud"));
         String guest = "{\"IdentityId\":\"" + guest("GetId", "{\"IdentityPoolId\":\"" + pool + "\"}").statusCode(200)
                 .extract().path("IdentityId") + "\"}";
-        guest("GetCredentialsForIdentity", guest).statusCode(400);
+        guest("GetCredentialsForIdentity", guest).statusCode(200);
 
         deploy("UpdateStack", caller, template(role), "UPDATE_COMPLETE");
-        claims(pool, "b.example.com").body("PrincipalTags", anEmptyMap());
+        assertNoClaims(pool, "b.example.com");
         guest("GetCredentialsForIdentity", guest).statusCode(200)
                 .body("Credentials.AccessKeyId", startsWith("ASIA"));
     }
@@ -177,7 +177,7 @@ class CloudFormationIdentityPoolIntegrationTest extends CloudFormationEnforcemen
                 + "\",\"IdentityProviderName\":\"a.example.com\",\"UseDefaults\":true");
 
         assertCreateRefused(caller(STACKS_ONLY, SET_ROLES), template, SET_TAGS_ACTION, "*");
-        claims(pool, "a.example.com").body("UseDefaults", equalTo(false));
+        assertNoClaims(pool, "a.example.com");
         deleteStack(root);
 
         identities("SetPrincipalTagAttributeMap", "{\"IdentityPoolId\":\"" + pool
@@ -189,8 +189,16 @@ class CloudFormationIdentityPoolIntegrationTest extends CloudFormationEnforcemen
     }
 
     private ValidatableResponse claims(String pool, String provider) {
+        return claimsAnswer(pool, provider).statusCode(200);
+    }
+
+    private void assertNoClaims(String pool, String provider) {
+        claimsAnswer(pool, provider).statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    private ValidatableResponse claimsAnswer(String pool, String provider) {
         return identities("GetPrincipalTagAttributeMap", "{\"IdentityPoolId\":\"" + pool
-                + "\",\"IdentityProviderName\":\"" + provider + "\"}").statusCode(200);
+                + "\",\"IdentityProviderName\":\"" + provider + "\"}");
     }
 
     private static String withTags(String template, String provider, String properties) {

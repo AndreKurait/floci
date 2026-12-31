@@ -155,8 +155,9 @@ class IssuedSessionVerifierTest {
     void verifiesTheSessionThatAnIdentityPoolGivesItsUser() throws Exception {
         sessions.delete(KEY);
         iam.registerCognitoIdentitySession(ACCOUNT, KEY, "dummy-secret", "dummy-token", role.getArn(),
-                NOW.plusSeconds(3600), "{\"Statement\": []}", ACCOUNT, "CognitoIdentityCredentials",
-                role.getRoleId() + ":CognitoIdentityCredentials", Map.of("aud", List.of("us-gov-west-1:pool")));
+                NOW.plusSeconds(3600), "{\"Statement\": []}", List.of(), ACCOUNT, "CognitoIdentityCredentials",
+                role.getRoleId() + ":CognitoIdentityCredentials", Map.of("aud", List.of("us-gov-west-1:pool")),
+                Map.of(), List.of());
 
         Identity identity = verifier.verify(proof());
 

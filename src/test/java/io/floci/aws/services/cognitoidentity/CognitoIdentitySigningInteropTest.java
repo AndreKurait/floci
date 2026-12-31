@@ -5,10 +5,13 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.CompactJws;
 import io.floci.aws.core.common.FederatedLogins;
+import io.floci.aws.core.common.IdentityPoolSessions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentity;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentityProvider;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
@@ -42,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -57,10 +61,19 @@ class CognitoIdentitySigningInteropTest {
     private final InMemoryStorageFactory factory = new InMemoryStorageFactory(ACCOUNT)
             .withStore("cognitoidentity-pools.json", pools);
     private final CognitoIdentityService service = new CognitoIdentityService(factory,
-            new RegionResolver(REGION, ACCOUNT), mapper, null, mock(FederatedLogins.class), Clock.systemUTC(),
+            new RegionResolver(REGION, ACCOUNT), mapper, userPools(), mock(FederatedLogins.class),
+            new ExchangedPoolSessions(() -> this.exchange), new WebIdentityTokenVerifier(mapper), Clock.systemUTC(),
             deleted -> this.tokens.onPoolDeleted(deleted));
     private final CognitoIdentityTokens tokens = new CognitoIdentityTokens(
             mapper, new WebIdentityTokenVerifier(mapper), service);
+    /** What STS exchanges a token by, for the role of the test. */
+    private CognitoIdentityCredentials exchange;
+
+    private static CognitoService userPools() {
+        CognitoService userPools = mock(CognitoService.class);
+        when(userPools.getIssuer(anyString())).thenAnswer(call -> "http://floci.test:4566/" + call.getArgument(0));
+        return userPools;
+    }
 
     @ParameterizedTest
     @ValueSource(strings = {"us-east-1", "eu-south-1", "cn-north-1", "us-gov-west-1"})
@@ -172,22 +185,25 @@ class CognitoIdentitySigningInteropTest {
         CognitoIdentityTokens.Verified before = tokens.verify(token);
         CognitoIdentityCredentials credentials = credentials(pool);
         assertEquals(Optional.empty(), tokens.verifyOfDeletedPool(token));
-        credentials.assumeRole(token, ROLE_ARN, "before", 900, null, 0, Map.of());
+        credentials.assumeRole(token, ROLE_ARN, "before", 900, null, List.of(), 0, Map.of(), false);
 
         service.deleteIdentityPool(pool.getIdentityPoolId(), REGION);
 
         assertEquals(Optional.of(before), tokens.verifyOfDeletedPool(token));
         assertEquals(guest.identityId(),
-                credentials.assumeRole(token, ROLE_ARN, "after", 900, null, 0, Map.of()).identityId());
+                credentials.assumeRole(token, ROLE_ARN, "after", 900, null, List.of(), 0, Map.of(), false)
+                        .identityId());
         assertEquals(1, tokens.listSigningKeys().size());
         refused("ResourceNotFoundException", () -> guestToken(guest));
-        refused("ResourceNotFoundException", () -> credentials.enhanced(guest.identityId(), Map.of(), null, REGION));
+        refused("ResourceNotFoundException",
+                () -> service.getCredentialsForIdentity(guest.identityId(), Map.of(), null, REGION));
         refused("InvalidIdentityToken",
-                () -> credentials.assumeRole(ofDeletedIdentity, ROLE_ARN, "deleted", 900, null, 0, Map.of()));
+                () -> credentials.assumeRole(ofDeletedIdentity, ROLE_ARN, "deleted", 900, null, List.of(), 0,
+                        Map.of(), false));
         String[] parts = token.split("\\.");
         String[] otherParts = ofDeletedIdentity.split("\\.");
         refused("InvalidIdentityToken", () -> credentials.assumeRole(parts[0] + "." + parts[1] + "." + otherParts[2],
-                ROLE_ARN, "forged", 900, null, 0, Map.of()));
+                ROLE_ARN, "forged", 900, null, List.of(), 0, Map.of(), false));
     }
 
     @Test
@@ -286,12 +302,11 @@ class CognitoIdentitySigningInteropTest {
         assertNotEquals(issued.identityId(), issue(pool, REGION).identityId());
     }
 
-    // Catches: a developer user that is unlinked and still gets the pool's credentials by a token of before, as the
-    // identity stays active with another developer user or with a login of another provider; and one refused at STS,
-    // which takes such a token until it ends as AWS's evaluation suite records it for an identity that lost its user:
+    // Catches: a developer user's token refused once the user is unlinked, in the enhanced flow or at STS, which both
+    // take it until it ends as AWS's evaluation suite records it for an identity that lost its user:
     // disabled-identity-merge-destination-lookup-rejected-old-token-still-vends.
     @Test
-    void aDeveloperTokenGetsThePoolsCredentialsOnlyWhileItsOwnUserIsLinkedAndTheRoleAtStsAfterwards() {
+    void aDeveloperTokenGetsTheRoleInBothFlowsAfterItsUserIsUnlinked() {
         IdentityPool pool = pool(REGION);
         CognitoIdentityProvider userPool = new CognitoIdentityProvider();
         userPool.setProviderName(USER_POOL);
@@ -304,18 +319,11 @@ class CognitoIdentitySigningInteropTest {
         requireCredentials(credentials, alice);
 
         service.unlinkDeveloperIdentity(alice.identityId(), pool.getIdentityPoolId(), DEVELOPER, "alice", REGION);
-        requireOnlyTheRoleAtSts(credentials, alice);
-        requireCredentials(credentials, bob);
-
+        requireCredentials(credentials, alice);
         service.unlinkDeveloperIdentity(alice.identityId(), pool.getIdentityPoolId(), DEVELOPER, "bob", REGION);
         assertTrue(service.publicIdentity(alice.identityId(), REGION).active());
-        requireOnlyTheRoleAtSts(credentials, alice);
-        requireOnlyTheRoleAtSts(credentials, bob);
-
-        CognitoIdentityService.OpenIdToken carol = linked(pool, alice.identityId(), "carol");
-        requireOnlyTheRoleAtSts(credentials, alice);
-        requireOnlyTheRoleAtSts(credentials, bob);
-        requireCredentials(credentials, carol);
+        requireCredentials(credentials, alice);
+        requireCredentials(credentials, bob);
     }
 
     @Test
@@ -361,28 +369,29 @@ class CognitoIdentitySigningInteropTest {
                 new WebIdentityTrustPolicyEvaluator(mapper), mapper);
 
         assertEquals("AccessDenied", assertThrows(AwsException.class,
-                () -> credentials.assumeRole(issued.token(), roleArn, "tagged", 900, null, 0, Map.of()))
-                .getErrorCode());
+                () -> credentials.assumeRole(issued.token(), roleArn, "tagged", 900, null, List.of(), 0, Map.of(),
+                        false)).getErrorCode());
         role.setAssumeRolePolicyDocument(tagTrust(true, "production"));
         assertEquals("AccessDenied", assertThrows(AwsException.class,
-                () -> credentials.assumeRole(issued.token(), roleArn, "tagged", 900, null, 0, Map.of()))
-                .getErrorCode());
+                () -> credentials.assumeRole(issued.token(), roleArn, "tagged", 900, null, List.of(), 0, Map.of(),
+                        false)).getErrorCode());
         role.setAssumeRolePolicyDocument(tagTrust(true, "test"));
         CognitoIdentityCredentials.Credentials session = credentials.assumeRole(
-                issued.token(), roleArn, "tagged", 900, null, 0, Map.of());
+                issued.token(), roleArn, "tagged", 900, null, List.of(), 0, Map.of(), false);
         verify(iam).registerCognitoIdentitySession(ACCOUNT, session.accessKeyId(), session.secretKey(),
-                session.sessionToken(), roleArn, session.expiration(), null, ACCOUNT, "tagged",
+                session.sessionToken(), roleArn, session.expiration(), null, List.of(), ACCOUNT, "tagged",
                 session.assumedRoleId(), tokens.verify(issued.token()).trustClaims(),
                 Map.of("environment", "test"), List.of());
 
         pool.setRoles(Map.of("authenticated", roleArn));
-        CognitoIdentityCredentials.Credentials enhanced = credentials.enhanced(issued.identityId(),
-                Map.of("cognito-identity.amazonaws.com", issued.token()), null, REGION);
+        exchange = credentials;
+        IdentityPoolSessions.Session enhanced = service.getCredentialsForIdentity(issued.identityId(),
+                Map.of("cognito-identity.amazonaws.com", issued.token()), null, REGION).session();
         verify(iam).registerCognitoIdentitySession(ACCOUNT, enhanced.accessKeyId(), enhanced.secretKey(),
-                enhanced.sessionToken(), roleArn, enhanced.expiration(), credentials.enhancedPolicy(true, REGION),
-                ACCOUNT, "CognitoIdentityCredentials", enhanced.assumedRoleId(), tokens.verify(issued.token()).trustClaims(),
-                Map.of("environment", "test"), List.of());
-        assertThrows(AwsException.class, () -> credentials.enhanced(issued.identityId(),
+                enhanced.sessionToken(), roleArn, enhanced.expiration(), null, List.of(), ACCOUNT,
+                "CognitoIdentityCredentials", "AROATAGGED:CognitoIdentityCredentials",
+                tokens.verify(issued.token()).trustClaims(), Map.of("environment", "test"), List.of());
+        assertThrows(AwsException.class, () -> service.getCredentialsForIdentity(issued.identityId(),
                 Map.of("untrusted.example.test", issued.token()), null, REGION));
     }
 
@@ -514,8 +523,9 @@ class CognitoIdentitySigningInteropTest {
         when(iam.findRole(ACCOUNT, "member")).thenReturn(Optional.of(new IamRole("AROAMEMBER", "member", "/", ROLE_ARN,
                 "{\"Statement\":{\"Effect\":\"Allow\",\"Principal\":{\"Federated\":\"cognito-identity.amazonaws.com\"},"
                         + "\"Action\":\"sts:AssumeRoleWithWebIdentity\"}}")));
-        return new CognitoIdentityCredentials(service, tokens, iam,
+        exchange = new CognitoIdentityCredentials(service, tokens, iam,
                 new WebIdentityTrustPolicyEvaluator(mapper), mapper);
+        return exchange;
     }
 
     private static void refused(String code, Executable call) {
@@ -523,24 +533,15 @@ class CognitoIdentitySigningInteropTest {
     }
 
     /** Exchanges the token in the enhanced and in the basic flow. */
-    private static void requireCredentials(CognitoIdentityCredentials credentials,
-                                           CognitoIdentityService.OpenIdToken token) {
-        credentials.enhanced(token.identityId(), Map.of("cognito-identity.amazonaws.com", token.token()), null, REGION);
-        credentials.assumeRole(token.token(), ROLE_ARN, "basic", 900, null, 0, Map.of());
-    }
-
-    /** The enhanced flow refuses the token, and STS assumes the role for its identity. */
-    private static void requireOnlyTheRoleAtSts(CognitoIdentityCredentials credentials,
-                                                CognitoIdentityService.OpenIdToken token) {
-        assertEquals("NotAuthorizedException", assertThrows(AwsException.class, () -> credentials.enhanced(
-                token.identityId(), Map.of("cognito-identity.amazonaws.com", token.token()), null, REGION))
-                .getErrorCode());
-        assertEquals(token.identityId(),
-                credentials.assumeRole(token.token(), ROLE_ARN, "basic", 900, null, 0, Map.of()).identityId());
+    private void requireCredentials(CognitoIdentityCredentials credentials,
+                                    CognitoIdentityService.OpenIdToken token) {
+        service.getCredentialsForIdentity(token.identityId(),
+                Map.of("cognito-identity.amazonaws.com", token.token()), null, REGION);
+        credentials.assumeRole(token.token(), ROLE_ARN, "basic", 900, null, List.of(), 0, Map.of(), false);
     }
 
     private CognitoIdentityJsonHandler handler() {
-        return new CognitoIdentityJsonHandler(service, mapper, mock(CognitoIdentityCredentials.class));
+        return new CognitoIdentityJsonHandler(service, mapper, new RequestContext());
     }
 
     private JsonNode entity(Response response) {

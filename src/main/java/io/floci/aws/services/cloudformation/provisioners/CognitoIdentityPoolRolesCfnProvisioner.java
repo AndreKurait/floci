@@ -153,7 +153,10 @@ public class CognitoIdentityPoolRolesCfnProvisioner implements CfnResourceProvis
             ObjectNode request = MAPPER.createObjectNode().put("IdentityPoolId", resource.getPhysicalId());
             request.set("Roles", snapshot.path("roles"));
             request.set("RoleMappings", snapshot.path("roleMappings"));
-            set(request, CfnRollback.snapshotText(snapshot, "region"));
+            String region = CfnRollback.snapshotText(snapshot, "region");
+            access.requireAction(SET_ROLES, SET_ROLES, request, region);
+            pools.restoreIdentityPoolRoles(resource.getPhysicalId(), roles(snapshot.path("roles")),
+                    snapshot.path("roleMappings"), region);
             resource.getAttributes().remove(SNAPSHOT_ATTR);
         }
         return true;
