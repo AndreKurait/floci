@@ -1510,9 +1510,10 @@ class AutoScalingRefreshStorageTest {
         service.saveAutoScalingGroupIfPresent(other);
         service.suspendProcesses(otherRegion, "suspended-group", List.of("InstanceRefresh"));
         InstanceRefresh refresh = service.startInstanceRefresh(otherRegion, "suspended-group", new InstanceRefresh());
+        // Before the deletion, which goes on in a thread of its own and calls the same mock.
+        when(ec2.describeInstances(eq(otherRegion), anyList(), isNull())).thenReturn(List.of(reservation("i-west")));
         service.deleteAutoScalingGroup(REGION, "suspended-group", true);
         assertSame(refresh, service.activeInstanceRefresh(other), "Peer deletion erased refresh ownership");
-        when(ec2.describeInstances(eq(otherRegion), anyList(), isNull())).thenReturn(List.of(reservation("i-west")));
         reconciler.reconcile(other);
         verify(ec2, never()).terminateInstances(eq(otherRegion), anyList());
         assertEquals(List.of("i-west"), other.getInstances().stream().map(AsgInstance::getInstanceId).toList());
