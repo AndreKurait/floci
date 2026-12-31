@@ -190,7 +190,22 @@ jobs:
             fi
           done
           current="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/dev" --jq '.object.sha')"
-          docker buildx imagetools create --tag ghcr.io/andrekurait/floci:dev "$IMAGE"
+          # Buildx reads the image, writes "pushing sha256:..." and moves the tag. As in pull_image.py, a registry that
+          # fails is asked up to four times, but only for what comes before the move.
+          for wait in 5 15 30 ''; do
+            if output="$(docker buildx imagetools create --progress plain \
+                --tag ghcr.io/andrekurait/floci:dev "$IMAGE" 2>&1)"; then
+              echo "$output"
+              break
+            fi
+            echo "$output" >&2
+            if [[ -z "$wait" || "$output" == *"pushing sha256:"* ]] || ! grep -Eiq \
+                'not found|manifest unknown|status.* 5[0-9]{2}|time-?out|timed out|deadline exceeded' <<< "$output"; then
+              exit 1
+            fi
+            echo "Trying again in $wait seconds." >&2
+            sleep "$wait"
+          done
           {
             echo "Pull: \`docker pull ghcr.io/andrekurait/floci:dev\`"
             echo
