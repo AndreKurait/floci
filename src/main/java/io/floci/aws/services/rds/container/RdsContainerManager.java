@@ -2886,6 +2886,26 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 stdout, stderr);
     }
 
+    /**
+     * Whether a server of {@code engine} would set up a new volume of this name: Docker says that there is none. False
+     * when Docker does not answer, for a host path, and for SQL Server, which Floci does not wait for.
+     */
+    public boolean setsUpNewVolume(DatabaseEngine engine, String dockerVolumeName) {
+        if (engine == DatabaseEngine.SQLSERVER || dockerVolumeName == null
+                || !ContainerStorageHelper.isNamedVolumeMode(config)) {
+            return false;
+        }
+        try {
+            lifecycleManager.getDockerClient().inspectVolumeCmd(dockerVolumeName).exec();
+            return false;
+        } catch (NotFoundException missing) {
+            return true;
+        } catch (RuntimeException unknown) {
+            LOG.debugv(unknown, "Docker did not say whether the volume {0} exists", dockerVolumeName);
+            return false;
+        }
+    }
+
     public void removeVolume(String instanceId, String volumeId) {
         removeVolume(instanceId, instanceId,
                 ContainerStorageHelper.resourceName(config, "rds", volumeId, instanceId));
