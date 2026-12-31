@@ -104,6 +104,9 @@ class RedshiftDataResourceResolver {
      */
     DatabaseTarget resolve(JsonNode request, String region, String principal, Caller caller) {
         String database = requiredText(request, "Database");
+        if (database.indexOf('\0') >= 0) {
+            throw validation("Database cannot contain a null character.");
+        }
         boolean needsProxy = needsProxy(request);
         if (hasText(request, "WorkgroupName")) {
             return resolveWorkgroup(request, region, database, needsProxy, principal, caller);
