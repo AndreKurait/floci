@@ -21,12 +21,12 @@ import static org.mockito.Mockito.when;
 
 class AwsEndpointSpoofingTest {
 
-    /** Every partition's DNS and dual-stack suffix, in partition order, as the DNS server has always listed them. */
+    /** Every partition's DNS and dual-stack suffix, in partition order, then the zones of user pools' prefix domains. */
     static final List<String> ENDPOINT_SUFFIXES = List.of(
             "amazonaws.com", "api.aws", "amazonaws.com.cn", "api.amazonwebservices.com.cn",
             "amazonaws.eu", "api.amazonwebservices.eu", "c2s.ic.gov", "api.aws.ic.gov",
             "sc2s.sgov.gov", "api.aws.scloud", "cloud.adc-e.uk", "api.cloud-aws.adc-e.uk",
-            "csp.hci.ic.gov", "api.aws.hci.ic.gov");
+            "csp.hci.ic.gov", "api.aws.hci.ic.gov", "amazoncognito.com", "amazoncognito.com.cn", "amazoncognito.eu");
 
     @Test
     void warnsWhenSpoofIsOnTlsIsOnAndCertificateCannotSeeTheFlag() {
@@ -111,6 +111,38 @@ class AwsEndpointSpoofingTest {
         for (String region : AwsRegions.KNOWN_IDS) {
             String issuerHost = URI.create(oidc.newIssuerUrl(region)).getHost();
             assertTrue(sans.contains(issuerHost), issuerHost);
+        }
+    }
+
+    @Test
+    void certificateSansNameTheHostsOfOpenSearchDomainsUnderEachRegionsOwnSuffix() {
+        List<String> sans = AwsEndpointSpoofing.certificateSans();
+        assertTrue(sans.contains("*.eu-west-1.es.amazonaws.com"));
+        assertTrue(sans.contains("*.cn-north-1.es.amazonaws.com.cn"));
+        assertFalse(sans.contains("*.cn-north-1.es.amazonaws.com"));
+    }
+
+    @Test
+    void certificateSansNameThePrefixDomainsOfUserPoolsInEachRegionAndNothingElseInTheirZone() {
+        List<String> sans = AwsEndpointSpoofing.certificateSans();
+        assertTrue(sans.contains("*.auth.eu-west-1.amazoncognito.com"));
+        assertTrue(sans.contains("*.auth.eusc-de-east-1.amazoncognito.eu"));
+        assertFalse(sans.contains("*.auth.eu-west-1.amazonaws.com"));
+        assertTrue(sans.stream().filter(name -> name.contains("cognito"))
+                .allMatch(name -> name.startsWith("*.auth.")), sans.toString());
+    }
+
+    @Test
+    void hostedZoneNamesAreTheNamesUnderAnAwsSuffixThatNoEndpointHas() {
+        for (String name : List.of("app.us-east-1.example.amazonaws.com", "app.cn-north-1.example.amazonaws.com.cn",
+                "alb-1.us-east-1.elb.amazonaws.com")) {
+            assertTrue(AwsEndpointSpoofing.isHostedZoneName(name), name);
+        }
+        for (String name : List.of("amazonaws.com", "sts.amazonaws.com", "sts.us-east-1.amazonaws.com",
+                "api1.execute-api.us-east-1.amazonaws.com", "bucket.s3.us-east-1.amazonaws.com",
+                "oidc.eks.us-east-1.amazonaws.com", "search-logs-1.us-east-1.es.amazonaws.com",
+                "shop.auth.us-east-1.amazoncognito.com", "app.us-east-1.example.test", "localhost")) {
+            assertFalse(AwsEndpointSpoofing.isHostedZoneName(name), name);
         }
     }
 

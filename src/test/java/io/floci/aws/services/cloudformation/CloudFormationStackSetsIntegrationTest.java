@@ -3,12 +3,15 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.SqsQueueAssertions;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.xml.XmlPath;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
 
 import static io.floci.aws.testing.StackSetErrors.assertNotFound;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasXPath;
 import static org.hamcrest.Matchers.not;
@@ -257,6 +260,7 @@ class CloudFormationStackSetsIntegrationTest {
             .formParam("Accounts.member.1", ACCOUNT_B)
             .formParam("Accounts.member.2", ACCOUNT_C)
             .formParam("Regions.member.1", REGION)
+            .formParam("RetainStacks", "false")
             .header("Authorization", auth(ADMIN, "cloudformation"))
         .when().post("/")
         .then().statusCode(200)
@@ -457,7 +461,7 @@ class CloudFormationStackSetsIntegrationTest {
         // Update the template to add a second queue; existing instances are re-applied.
         String twoQueues = """
             {"Resources":{
-              "Q1":{"Type":"AWS::SQS::Queue","Properties":{"QueueName":"%s"}},
+              "Q":{"Type":"AWS::SQS::Queue","Properties":{"QueueName":"%s"}},
               "Q2":{"Type":"AWS::SQS::Queue","Properties":{"QueueName":"%s"}}}}
             """.formatted(q1, q2);
         given()
@@ -634,9 +638,9 @@ class CloudFormationStackSetsIntegrationTest {
     }
 
     @Test
-    void operationReportsFailedWhenAnInstanceRollsBack() {
+    void operationReportsFailedAndDeletesTheStackWhenAnInstanceFailsToCreate() {
         String setName = "failset-" + UUID.randomUUID().toString().substring(0, 8);
-        // A nested stack with no TemplateURL fails to provision, rolling the instance stack back.
+        // A nested stack with no TemplateURL fails to provision, so the instance's stack is deleted.
         String badTemplate =
             "{\"Resources\":{\"Nested\":{\"Type\":\"AWS::CloudFormation::Stack\",\"Properties\":{}}}}";
 
@@ -660,8 +664,8 @@ class CloudFormationStackSetsIntegrationTest {
         .then().statusCode(200)
             .extract().path("CreateStackInstancesResponse.CreateStackInstancesResult.OperationId");
 
-        // The rolled-back instance is INOPERABLE / FAILED...
-        given()
+        // The instance is OUTDATED / FAILED and names the stack, which is gone but for its history...
+        String stackId = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStackInstance")
             .formParam("StackSetName", setName)
@@ -670,8 +674,19 @@ class CloudFormationStackSetsIntegrationTest {
             .header("Authorization", auth(ADMIN, "cloudformation"))
         .when().post("/")
         .then().statusCode(200)
+            .body(containsString("<Status>OUTDATED</Status>"))
             .body(containsString("<DetailedStatus>FAILED</DetailedStatus>"))
-            .body(containsString("<StatusReason>Missing TemplateURL</StatusReason>"));
+            .body(containsString("<StatusReason>Missing TemplateURL</StatusReason>"))
+            .extract().path("DescribeStackInstanceResponse.DescribeStackInstanceResult.StackInstance.StackId");
+        CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE", auth(ACCOUNT_B, "cloudformation"));
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DescribeStacks")
+            .formParam("StackName", "StackSet-" + setName + "-" + ACCOUNT_B)
+            .header("Authorization", auth(ACCOUNT_B, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(400)
+            .body(containsString("does not exist"));
 
         // ...so the operation reports FAILED rather than a false SUCCEEDED.
         given()
@@ -685,71 +700,79 @@ class CloudFormationStackSetsIntegrationTest {
             .body(containsString("<Status>FAILED</Status>"));
     }
 
+    @Test
+    void updateStackSetCreatesTheStackOfAnInstanceThatFailedToCreate() {
+        String setName = "failset-update-" + UUID.randomUUID().toString().substring(0, 8);
+        String queueName = "failset-update-q-" + UUID.randomUUID().toString().substring(0, 8);
+        stackSetRequest("CreateStackSet", setName, "TemplateBody",
+                "{\"Resources\":{\"Nested\":{\"Type\":\"AWS::CloudFormation::Stack\",\"Properties\":{}}}}");
+        assertThat(describeOperation(setName, operationId(stackSetRequest("CreateStackInstances", setName,
+                "Accounts.member.1", ACCOUNT_B, "Regions.member.1", REGION))), containsString("<Status>FAILED</Status>"));
+
+        String update = stackSetRequest("UpdateStackSet", setName, "TemplateBody", queueTemplate(queueName));
+
+        assertThat(describeOperation(setName, operationId(update)), containsString("<Status>SUCCEEDED</Status>"));
+        assertThat(describeInstance(setName), containsString("<DetailedStatus>SUCCEEDED</DetailedStatus>"));
+        assertQueueVisible(ACCOUNT_B, queueName);
+        stackSetRequest("DeleteStackInstances", setName, "Accounts.member.1", ACCOUNT_B, "Regions.member.1", REGION,
+                "RetainStacks", "false");
+        assertQueueAbsent(ACCOUNT_B, queueName);
+    }
+
     /**
-     * An instance whose stack rolled back is terminal, and the single-stack engine refuses to
+     * An instance whose stack could not be deleted is terminal, and the single-stack engine refuses to
      * update it. That is one instance failing, not a malformed request: UpdateStackSet still
      * answers, leaves the instance INOPERABLE, and reports the operation FAILED. Letting the
      * refusal out would fail the whole call with a 400 and update no instance at all.
      */
     @Test
-    void updateStackSetReportsFailedRatherThanRefusingOverARolledBackInstance() {
-        String setName = "failset-update-" + UUID.randomUUID().toString().substring(0, 8);
-        String queueName = "failset-update-q-" + UUID.randomUUID().toString().substring(0, 8);
-        String badTemplate =
-            "{\"Resources\":{\"Nested\":{\"Type\":\"AWS::CloudFormation::Stack\",\"Properties\":{}}}}";
+    void updateStackSetReportsFailedRatherThanRefusingOverAnInstanceItCannotUpdate() {
+        String setName = "failset-refused-" + UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "failset-refused-" + UUID.randomUUID().toString().substring(0, 8);
+        String[] instance = {"Accounts.member.1", ACCOUNT_B, "Regions.member.1", REGION};
+        String[] deletedInstance = {"Accounts.member.1", ACCOUNT_B, "Regions.member.1", REGION, "RetainStacks", "false"};
+        stackSetRequest("CreateStackSet", setName, "TemplateBody", """
+                {"Resources":{"Bucket":{"Type":"AWS::S3::Bucket","Properties":{"BucketName":"%s"}}}}
+                """.formatted(bucket));
+        stackSetRequest("CreateStackInstances", setName, instance);
+        given().header("Authorization", auth(ACCOUNT_B, "s3")).body("kept").when().put("/" + bucket + "/object")
+            .then().statusCode(200);
+        stackSetRequest("DeleteStackInstances", setName, deletedInstance);
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "CreateStackSet")
-            .formParam("StackSetName", setName)
-            .formParam("TemplateBody", badTemplate)
-            .header("Authorization", auth(ADMIN, "cloudformation"))
-        .when().post("/")
-        .then().statusCode(200);
+        String update = stackSetRequest("UpdateStackSet", setName, "TemplateBody", queueTemplate(bucket));
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "CreateStackInstances")
-            .formParam("StackSetName", setName)
-            .formParam("Accounts.member.1", ACCOUNT_B)
-            .formParam("Regions.member.1", REGION)
-            .header("Authorization", auth(ADMIN, "cloudformation"))
-        .when().post("/")
-        .then().statusCode(200);
-
-        String operationId = given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "UpdateStackSet")
-            .formParam("StackSetName", setName)
-            .formParam("TemplateBody", queueTemplate(queueName))
-            .header("Authorization", auth(ADMIN, "cloudformation"))
-        .when().post("/")
-        .then().statusCode(200)
-            .extract().path("UpdateStackSetResponse.UpdateStackSetResult.OperationId");
-
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DescribeStackSetOperation")
-            .formParam("StackSetName", setName)
-            .formParam("OperationId", operationId)
-            .header("Authorization", auth(ADMIN, "cloudformation"))
-        .when().post("/")
-        .then().statusCode(200)
-            .body(containsString("<Status>FAILED</Status>"));
-
+        assertThat(describeOperation(setName, operationId(update)), containsString("<Status>FAILED</Status>"));
         // The instance is kept and still INOPERABLE, carrying the refusal as its reason.
-        given()
+        String refused = describeInstance(setName);
+        assertThat(refused, containsString("<Status>INOPERABLE</Status>"));
+        assertThat(refused, containsString("<DetailedStatus>FAILED</DetailedStatus>"));
+        assertThat(refused, containsString("Stack instance is in DELETE_FAILED state and can not be updated"));
+        assertQueueAbsent(ACCOUNT_B, bucket);
+
+        given().header("Authorization", auth(ACCOUNT_B, "s3")).when().delete("/" + bucket + "/object")
+            .then().statusCode(204);
+        stackSetRequest("DeleteStackInstances", setName, deletedInstance);
+    }
+
+    private static String stackSetRequest(String action, String setName, String... parameters) {
+        RequestSpecification request = given()
             .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DescribeStackInstance")
+            .formParam("Action", action)
             .formParam("StackSetName", setName)
-            .formParam("StackInstanceAccount", ACCOUNT_B)
-            .formParam("StackInstanceRegion", REGION)
-            .header("Authorization", auth(ADMIN, "cloudformation"))
-        .when().post("/")
-        .then().statusCode(200)
-            .body(containsString("<DetailedStatus>FAILED</DetailedStatus>"))
-            .body(containsString(
-                    "Stack instance is in ROLLBACK_COMPLETE state and can not be updated"));
+            .header("Authorization", auth(ADMIN, "cloudformation"));
+        for (int i = 0; i < parameters.length; i += 2) {
+            request.formParam(parameters[i], parameters[i + 1]);
+        }
+        return request.when().post("/").then().statusCode(200).extract().asString();
+    }
+
+    private static String describeInstance(String setName) {
+        return stackSetRequest("DescribeStackInstance", setName, "StackInstanceAccount", ACCOUNT_B,
+                "StackInstanceRegion", REGION);
+    }
+
+    private static String operationId(String response) {
+        return XmlPath.from(response).getString("**.find { it.name() == 'OperationId' }");
     }
 
     @Test
@@ -1236,5 +1259,145 @@ class CloudFormationStackSetsIntegrationTest {
 
         // AWS validates every account before deploying any instance in the request.
         assertQueueAbsent(ACCOUNT_B, queue);
+    }
+
+    private String describeOperation(String setName, String operationId) {
+        return given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DescribeStackSetOperation")
+            .formParam("StackSetName", setName)
+            .formParam("OperationId", operationId)
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(200)
+            .extract().asString();
+    }
+
+    @Test
+    void operationPreferencesAreKeptOnEachOperationAndReturnedByDescribeStackSetOperation() {
+        String setName = "prefs-op-" + UUID.randomUUID().toString().substring(0, 8);
+        String queue = "prefs-q-" + UUID.randomUUID().toString().substring(0, 8);
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStackSet")
+            .formParam("StackSetName", setName)
+            .formParam("TemplateBody", queueTemplate(queue))
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(200);
+
+        String plain = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStackInstances")
+            .formParam("StackSetName", setName)
+            .formParam("Accounts.member.1", ACCOUNT_B)
+            .formParam("Regions.member.1", REGION)
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(200)
+            .extract().path("CreateStackInstancesResponse.CreateStackInstancesResult.OperationId");
+        String plainBody = describeOperation(setName, plain);
+        assertThat(plainBody, containsString("<Status>SUCCEEDED</Status>"));
+        assertThat(plainBody, not(containsString("OperationPreferences")));
+
+        String update = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "UpdateStackSet")
+            .formParam("StackSetName", setName)
+            .formParam("TemplateBody", queueTemplate(queue))
+            .formParam("Description", "tuned")
+            .formParam("OperationPreferences.RegionConcurrencyType", "PARALLEL")
+            .formParam("OperationPreferences.FailureTolerancePercentage", "25")
+            .formParam("OperationPreferences.MaxConcurrentCount", "2")
+            .formParam("OperationPreferences.ConcurrencyMode", "SOFT_FAILURE_TOLERANCE")
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(200)
+            .extract().path("UpdateStackSetResponse.UpdateStackSetResult.OperationId");
+        String updateBody = describeOperation(setName, update);
+        assertThat(updateBody, containsString("<RegionConcurrencyType>PARALLEL</RegionConcurrencyType>"));
+        assertThat(updateBody, containsString("<FailureTolerancePercentage>25</FailureTolerancePercentage>"));
+        assertThat(updateBody, containsString("<MaxConcurrentCount>2</MaxConcurrentCount>"));
+        assertThat(updateBody, containsString("<ConcurrencyMode>SOFT_FAILURE_TOLERANCE</ConcurrencyMode>"));
+        assertThat(updateBody, not(containsString("FailureToleranceCount")));
+        assertThat(updateBody, not(containsString("<RegionOrder>")));
+
+        String delete = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DeleteStackInstances")
+            .formParam("StackSetName", setName)
+            .formParam("Accounts.member.1", ACCOUNT_B)
+            .formParam("Regions.member.1", REGION)
+            .formParam("RetainStacks", "false")
+            .formParam("OperationPreferences.RegionOrder.member.1", REGION)
+            .formParam("OperationPreferences.FailureToleranceCount", "0")
+            .formParam("OperationPreferences.MaxConcurrentPercentage", "100")
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(200)
+            .extract().path("DeleteStackInstancesResponse.DeleteStackInstancesResult.OperationId");
+        String deleteBody = describeOperation(setName, delete);
+        assertThat(deleteBody, containsString("<RegionOrder><member>" + REGION + "</member></RegionOrder>"));
+        assertThat(deleteBody, containsString("<FailureToleranceCount>0</FailureToleranceCount>"));
+        assertThat(deleteBody, containsString("<MaxConcurrentPercentage>100</MaxConcurrentPercentage>"));
+        assertThat(deleteBody, not(containsString("<ConcurrencyMode>")));
+    }
+
+    @Test
+    void operationPreferencesOutsideTheApiAreRefusedWithoutStartingAnOperation() {
+        String setName = "prefs-bad-" + UUID.randomUUID().toString().substring(0, 8);
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStackSet")
+            .formParam("StackSetName", setName)
+            .formParam("TemplateBody", queueTemplate("prefs-bad-q-" + UUID.randomUUID().toString().substring(0, 8)))
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(200);
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStackInstances")
+            .formParam("StackSetName", setName)
+            .formParam("Accounts.member.1", ACCOUNT_B)
+            .formParam("Regions.member.1", REGION)
+            .formParam("OperationPreferences.FailureToleranceCount", "1")
+            .formParam("OperationPreferences.FailureTolerancePercentage", "10")
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(400)
+            .body(containsString("ValidationError"))
+            .body(containsString("FailureToleranceCount"));
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "UpdateStackSet")
+            .formParam("StackSetName", setName)
+            .formParam("Description", "refused")
+            .formParam("OperationPreferences.MaxConcurrentPercentage", "101")
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(400)
+            .body(containsString("ValidationError"));
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DeleteStackInstances")
+            .formParam("StackSetName", setName)
+            .formParam("Accounts.member.1", ACCOUNT_B)
+            .formParam("Regions.member.1", REGION)
+            .formParam("RetainStacks", "false")
+            .formParam("OperationPreferences.FailureToleranceCount", "many")
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(400)
+            .body(containsString("ValidationError"));
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "ListStackSetOperations")
+            .formParam("StackSetName", setName)
+            .header("Authorization", auth(ADMIN, "cloudformation"))
+        .when().post("/")
+        .then().statusCode(200)
+            .body(not(containsString("<OperationId>")));
     }
 }

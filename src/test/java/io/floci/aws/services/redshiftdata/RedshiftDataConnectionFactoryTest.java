@@ -26,7 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class RedshiftDataConnectionFactoryTest {
 
     @ParameterizedTest
-    @ValueSource(strings = {"analytics", "analytics?user=other", "data + 100%/ café", " ", "db\ud83d\ude00"})
+    @ValueSource(strings = {"analytics", "analytics?user=other", "dev?PGPORT=1&x=", "data + 100%/ café",
+            " ", "db\ud83d\ude00"})
     void requestedDatabaseIsSentLiterallyAndPreservesBackendError(String database) throws Exception {
         try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
                 ExecutorService executor = Executors.newSingleThreadExecutor()) {

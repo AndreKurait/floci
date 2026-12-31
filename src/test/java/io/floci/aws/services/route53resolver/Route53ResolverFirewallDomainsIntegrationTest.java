@@ -27,7 +27,8 @@ class Route53ResolverFirewallDomainsIntegrationTest {
     }
 
     private static String newList(String name) {
-        return Route53ResolverRequests.call("CreateFirewallDomainList", "{\"Name\":\"" + name + "\"}", AUTH)
+        return Route53ResolverRequests.call("CreateFirewallDomainList", "{\"CreatorRequestId\":\"" + name
+                + "\",\"Name\":\"" + name + "\"}", AUTH)
                 .statusCode(200).extract().path("FirewallDomainList.Id");
     }
 
@@ -94,7 +95,7 @@ class Route53ResolverFirewallDomainsIntegrationTest {
                     + "\"Operation\":\"ADD\",\"Domains\":[\"a.com\"]}", AUTH)
                     .statusCode(400).body("__type", equalTo("ResourceNotFoundException"))
                     .body("ResourceType", equalTo("FirewallDomainList"))
-                    .body("message", equalTo("[RSLVR-02025] Can\u2019t find the resource with ID "
+                    .body("Message", equalTo("[RSLVR-02025] Can\u2019t find the resource with ID "
                             + "\"rslvr-fdl-0000\"."));
         }
     }
@@ -143,7 +144,7 @@ class Route53ResolverFirewallDomainsIntegrationTest {
                 .statusCode(200).extract().path("FirewallDomainLists[0].Id");
         Route53ResolverRequests.call("ListFirewallDomains", "{\"FirewallDomainListId\":\"" + managed + "\"}", AUTH)
                 .statusCode(400).body("__type", equalTo("AccessDeniedException"))
-                .body("message", equalTo("You don't have a permission to list the domains inside a Route 53 "
+                .body("Message", equalTo("You don't have a permission to list the domains inside a Route 53 "
                         + "Resolver DNS Firewall managed list."));
         Route53ResolverRequests.call("UpdateFirewallDomains", "{\"FirewallDomainListId\":\"" + managed
                 + "\",\"Operation\":\"ADD\",\"Domains\":[\"a.com\"]}", AUTH)
@@ -158,7 +159,7 @@ class Route53ResolverFirewallDomainsIntegrationTest {
             Route53ResolverRequests.call("DeleteFirewallDomainList",
                     "{\"FirewallDomainListId\":\"" + id + "\"}", AUTH)
                     .statusCode(400).body("__type", equalTo("ResourceNotFoundException"))
-                    .body("message", equalTo("[RSLVR-02025] Can\u2019t find the resource with ID \"" + id + "\"."));
+                    .body("Message", equalTo("[RSLVR-02025] Can\u2019t find the resource with ID \"" + id + "\"."));
         }
     }
 

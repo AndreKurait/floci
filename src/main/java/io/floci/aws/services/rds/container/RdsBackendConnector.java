@@ -91,16 +91,17 @@ public final class RdsBackendConnector {
     }
 
     /**
-     * The JDBC URL for {@code database}, the name encoded by {@link JdbcConnections#encodeDatabasePath}, as AWS passes the name to
-     * the engine as an identifier. A name the engine does not know is then the engine's error.
+     * The JDBC URL for {@code database}, the name encoded by {@link JdbcConnections#encodeDatabasePath}, as AWS
+     * passes the name to the engine as an identifier. A name the engine does not know is then the engine's error.
      *
      * @throws IllegalArgumentException for an engine no in-process client connects to
      */
     public static String jdbcUrl(DatabaseEngine engine, String host, int port, String database) {
         return switch (engine) {
-            case MYSQL, MARIADB -> "jdbc:mysql://" + host + ":" + port + "/" + JdbcConnections.encodeDatabasePath(database)
-                    + "?useSSL=false&allowPublicKeyRetrieval=true";
-            case POSTGRES -> JdbcConnections.postgresUrl(host, port, JdbcConnections.encodeDatabasePath(database), "sslmode=disable");
+            case MYSQL, MARIADB -> "jdbc:mysql://" + host + ":" + port + "/"
+                    + JdbcConnections.encodeDatabasePath(database) + "?useSSL=false&allowPublicKeyRetrieval=true";
+            case POSTGRES -> JdbcConnections.postgresUrl(host, port, JdbcConnections.encodeDatabasePath(database),
+                    "sslmode=disable");
             case SQLSERVER -> throw new IllegalArgumentException(
                     "In-process JDBC connections are not supported for SQL Server");
         };

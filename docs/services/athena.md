@@ -7,6 +7,109 @@ Floci answers both protocols on the same endpoint. AWS moved Athena's API model 
 
 Floci emulates Amazon Athena with **real SQL execution** powered by a [floci-duck](https://hub.docker.com/r/floci/floci-duck) sidecar container running DuckDB. When a query is submitted, Floci spins up the sidecar on first use, registers every Glue database as a DuckDB schema (`CREATE SCHEMA IF NOT EXISTS "<schema>"`) with qualified views (`"<db>"."<table>"`) pointing to S3 data, creates unqualified view aliases for the query context database in DuckDB's default `main` schema, then executes the SQL and stores results as CSV in S3.
 
+## Prepared statements
+
+`CreatePreparedStatement`, `GetPreparedStatement`, `UpdatePreparedStatement`,
+`DeletePreparedStatement`, `BatchGetPreparedStatement` and `ListPreparedStatements`
+store and read SQL text and optional descriptions within an existing workgroup,
+including `primary`. Names are unique within each workgroup and at most 1000
+statements may be stored.
+
+Get and batch get return `StatementName`, `WorkGroupName`, `QueryStatement`,
+optional `Description`, and numeric epoch-seconds `LastModifiedTime`. Batch get
+accepts at most 256 statement names, as stated in the API operation description,
+and returns missing names under `UnprocessedPreparedStatementNames`. Floci uses
+`STATEMENTNAME_NOT_FOUND` for those entries; single get, update, and delete return
+`ResourceNotFoundException` for an absent statement. Request types, name patterns,
+and documented string lengths are validated before mutation. An explicit empty
+description is invalid. Updating replaces the SQL text. Omitting `Description`
+preserves its existing value; supplying a description replaces that value.
+
+Reads and writes are scoped to the caller's account and region. IAM uses each operation's
+same-named Athena action, the workgroup ARN, and its live `aws:ResourceTag` values.
+SQL needs them beside `athena:StartQueryExecution`: `PREPARE` asks for
+`athena:CreatePreparedStatement`, or `athena:UpdatePreparedStatement` where the
+statement exists, `EXECUTE` for `athena:GetPreparedStatement` and
+`DEALLOCATE PREPARE` for `athena:DeletePreparedStatement`.
+
+Deleting a workgroup containing prepared statements
+requires `RecursiveDeleteOption=true`; omission and `false` reject deletion.
+Recursive deletion removes the statements with their workgroup, and recreating
+the name starts empty. Description preservation, missing-statement batch errors,
+and omitted, false, and true recursive-delete options were verified against AWS
+in `us-east-2` with Boto3 1.43.108 on November 13, 2026, using temporary workgroups
+without executing queries. The built-in `primary` workgroup cannot be deleted
+through the API.
+
+## Query execution batch reads
+
+`BatchGetQueryExecution` reads existing execution records using 1 to 50 IDs. Each
+ID must contain 1 to 128 non-whitespace characters; IDs are not restricted to UUID
+syntax. The response includes complete stored query metadata and
+`UnprocessedQueryExecutionIds` entries with `QUERY_EXECUTION_NOT_FOUND` for any
+accepted absent ID. The UUID-shaped absent-ID case matches recorded AWS behavior;
+classification of other accepted absent strings is a Floci policy that has not
+been independently measured against AWS. Each result uses the same public
+projection as `GetQueryExecution`, including
+numeric timestamps. Reads take a detached snapshot under the execution's existing
+status lock. A batch does not submit queries or change their states, SQL, results,
+or statistics, and does not promise one atomic snapshot across separate queries.
+
+Newly started queries retain their request Region in the existing account-scoped
+query record. The internal Region field is persisted and omitted from every public
+query projection. Batch and direct query reads cannot retrieve another Region's
+records. As a Floci migration policy, older records without Region metadata are visible
+only in the configured default Region. Legacy rows without an account prefix may
+be migrated only by the configured default account; a refused account or Region
+lookup cannot move them. Account-prefixed IDs use only the caller's explicit
+storage namespace and cannot be reinterpreted as legacy raw keys during either
+IAM authorization or response lookup. Existing persistent, hybrid and WAL storage
+reload this metadata; memory mode remains in-memory only.
+
+IAM target and tag discovery reads scoped records or matching default-account
+legacy records without migrating them. A denied request leaves those raw keys and
+records unchanged. After authorization, the batch response lookup may migrate its
+matching legacy query record; reading workgroup tags never migrates the workgroup.
+
+With IAM enforcement enabled, every found execution is authorized for
+`athena:BatchGetQueryExecution` against its actual workgroup ARN and that
+workgroup's own current resource tags. A denied found target refuses the whole
+request. Tag contexts are not combined across workgroups. As a conservative Floci
+policy, a batch containing only missing IDs uses the existing action-on-`*`
+authorization fallback because no workgroup can be resolved. A policy allowing
+only a particular workgroup therefore does not authorize an all-missing batch;
+a wildcard-resource allow can. These whole-request and all-missing authorization
+policies have not been independently measured against AWS.
+
+No query-history deletion is added. Terminal history remains in the existing query
+store, including when result objects or workgroups are removed. This change does
+not expand SQL execution support or claim measured AWS statistics equivalence.
+
+## Direct query ownership and authorization
+
+`GetQueryExecution`, `GetQueryResults` and `StopQueryExecution` resolve IDs in the
+caller's account and request Region. An unauthorized account or Region lookup
+cannot migrate a legacy query or change its state. This does not change the existing S3 result-access behavior.
+
+`ListQueryExecutions` filters the requested workgroup and Region before pagination.
+Continuation tokens remain bound to the account, Region and workgroup. As a Floci
+migration policy, unprefixed legacy history is visible only to the default account,
+uses the default Region when Region metadata is absent, is read without migration,
+and never replaces an explicitly account-scoped record with the same ID. Workgroup existence and tag lookups for
+query listings also leave legacy rows in place.
+
+With IAM enforcement enabled, the four direct actions use the exact action and
+workgroup ARN, with that workgroup's current `aws:ResourceTag` values. IAM target
+and tag discovery never migrates rows. Listing authorizes the named workgroup, or
+`primary` when omitted. A missing or out-of-scope ID cannot supply a workgroup ARN,
+so the three ID-based actions use the conservative Floci action-on-`*` fallback:
+a workgroup-only allow is insufficient; an allowed wildcard request reaches the
+existing `InvalidRequestException`. This fallback is local policy and has not
+been independently measured against AWS.
+
+This change does not alter asynchronous query callback account propagation,
+SQL execution, S3 authorization, result pagination or history retention.
+
 ## Supported Actions
 
 <!-- floci:actions:start -->
@@ -25,7 +128,7 @@ Floci emulates Amazon Athena with **real SQL execution** powered by a [floci-duc
 | `UpdateNamedQuery` | Updates a saved query's name, SQL text and description |
 | `DeleteNamedQuery` | Deletes a saved query |
 | `StartQueryExecution` | Submits a SQL query; executed asynchronously via DuckDB |
-| `GetQueryExecution` | Returns query status (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`) |
+| `GetQueryExecution` | Returns query status (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELLED`), and the completion time of a query that has ended |
 | `BatchGetQueryExecution` | Returns up to 50 query executions and an entry for each ID not found |
 | `GetQueryResults` | Returns the result set for a completed query |
 | `ListQueryExecutions` | Returns a list of past query executions |
@@ -83,8 +186,7 @@ pages omit it. Tokens are scoped to the action, account, region, and workgroup,
 and remain resumable after a cursor query is deleted. Invalid sizes or tokens
 return `InvalidRequestException`.
 
-Prepared statements belong to a workgroup, which holds up to 1000 and takes them with
-it when it is deleted. `StartQueryExecution` runs the SQL that manages them:
+`StartQueryExecution` runs the SQL that manages the prepared statements of its workgroup:
 `PREPARE name FROM statement` creates one or replaces the query of the one there,
 `EXECUTE name USING value, ...` runs it, and `DEALLOCATE PREPARE name` deletes it.
 `EXECUTE name` without `USING` takes its values from `ExecutionParameters`. The values
@@ -169,13 +271,6 @@ Continuation tokens are scoped to the action, account, region, and workgroup;
 invalid sizes, malformed tokens, and tokens outside 1 to 1024 characters return
 `InvalidRequestException`.
 
-Query executions are kept per account and region, as AWS keeps them. A query
-execution is listed and answered only in the region it was started in:
-`GetQueryExecution`, `GetQueryResults` and `StopQueryExecution` naming one
-started in another region, or one Athena holds none of, return
-`InvalidRequestException` with `QueryExecution <id> was not found`. An execution
-stored before Floci recorded each execution's region is answered in every region.
-
 `GetQueryResults` on a query that has not succeeded returns
 `InvalidRequestException` worded by its state, as AWS words it: `Query has not
 yet finished. Current state: <state>` for one still queued or running, `Query did
@@ -202,10 +297,35 @@ is disabled (`WorkGroup <name> is disabled.`), as AWS does. The result is writte
 to the query's `OutputLocation`, else to the workgroup's; a workgroup with
 `EnforceWorkGroupConfiguration` uses its own location even when the query names
 one. A query with a location in neither place, which AWS refuses, is written to
-Floci's own bucket (above). `GetQueryExecution` reports the object for every
+Floci's own bucket (above). With IAM enforcement off, a bucket that is not there is
+created in the Region of the query. `GetQueryExecution` reports the object for every
 statement: `<id>.csv` for one that returns rows, `<id>.txt` for DDL, an empty file,
 and `<id>` for one that only writes a table, such as `INSERT INTO`, which leaves no
 object there.
+
+`ResultConfiguration.EncryptionConfiguration` works the same way: the query's own is
+used, else its workgroup's, and the workgroup's alone where it enforces its
+configuration. With `SSE_KMS` Floci writes the results, and as on AWS
+["all objects written by the query"](https://docs.aws.amazon.com/athena/latest/ug/encrypting-query-results-stored-in-s3.html),
+under the KMS key it names, or the AWS managed key `aws/s3` when it names none; a
+statement fails when S3 cannot use the key. Under IAM enforcement the caller needs
+`kms:GenerateDataKey` on it, and whoever reads the results `kms:Decrypt`, which
+`GetQueryResults` asks for through Athena too and answers `AccessDeniedException`
+without; policies that ask for `s3:x-amz-server-side-encryption` or its key ID see the values Floci sends. Three
+things differ from AWS: `CSE_KMS` is recorded, and the results are not encrypted on
+the client; with `SSE_S3` what the query engine writes has its bucket's default
+encryption; and the metadata files of an Iceberg table, which Floci's Glue catalog
+writes, have their bucket's too.
+
+`ResultConfiguration.ExpectedBucketOwner` and `AclConfiguration` are chosen the same way.
+A statement whose output location is in a bucket of another account than the
+[expected owner](https://docs.aws.amazon.com/athena/latest/APIReference/API_ResultConfiguration.html)
+fails with `Access Denied` before anything is run or written, and `GetQueryResults`
+doesn't read from such a bucket either. The canned ACL `BUCKET_OWNER_FULL_CONTROL` goes
+with the results Floci writes itself, those of DDL statements; under IAM enforcement the
+caller then needs `s3:PutObjectAcl` too, and policies see it as `s3:x-amz-acl`. Unlike on
+AWS it isn't sent with what the query engine writes, the rows of a query and the files of
+`CREATE TABLE AS` and `INSERT INTO`, so a policy that asks for it refuses those writes.
 
 ## How it works
 
@@ -220,7 +340,7 @@ object there.
 
 - The whitespace and semicolons around the statement are dropped: `GetQueryExecution` returns `SELECT 1 ;` and `;SELECT 1` as `SELECT 1`. A comment at either end stays.
 - A query holding more than one statement, meaning anything (a comment included) on both sides of a semicolon, is rejected with an `InvalidRequestException` whose `AthenaErrorCode` is `MALFORMED_QUERY`. A semicolon inside a literal, a quoted identifier (backtick-quoted included) or a comment separates nothing; as on Athena, Hive's backslash escapes are not read here. Where Trino and DuckDB end a nested block comment at different places, a second statement under either reading counts.
-- When the query runs on DuckDB (so not in mock mode, nor for Hive DDL, `CREATE DATABASE` or `VACUUM`), its `ExecutionParameters` are bound to its `?` placeholders in order. Each value is the SQL text of an expression: a string is passed quoted (`'eu'`), a number bare (`10`), and `SELECT ? * 2` with `1 + 1` gives `4`. A value that is not one expression, because it holds a semicolon, a comma outside parentheses or brackets, or ones that don't balance or pair up (`(1]`), or leaves a quote open, is bound as a string of its text with whitespace and comments dropped, as Athena binds it; so is a lone name (`x`, `"x"`), even where a column has it, while `TRUE`, `NULL`, `CURRENT_DATE` and the like stay expressions. A `?` inside a literal, a quoted identifier or a comment is not a placeholder. A query without placeholders runs whatever parameters it is given; otherwise a count that does not match, no parameters at all included, fails the query with `INVALID_PARAMETER_USAGE: line 1:1: Incorrect number of parameters: expected 2 but found 1`. `GetQueryExecution` does not return the parameters, and named prepared statements (`PREPARE` / `EXECUTE ... USING`) are not supported.
+- When the query runs on DuckDB (so not in mock mode, nor for Hive DDL, `CREATE DATABASE` or `VACUUM`), its `ExecutionParameters` are bound to its `?` placeholders in order. Each value is the SQL text of an expression: a string is passed quoted (`'eu'`), a number bare (`10`), and `SELECT ? * 2` with `1 + 1` gives `4`. A value that is not one expression, because it holds a semicolon, a comma outside parentheses or brackets, or ones that don't balance or pair up (`(1]`), or leaves a quote open, is bound as a string of its text with whitespace and comments dropped, as Athena binds it; so is a lone name (`x`, `"x"`), even where a column has it, while `TRUE`, `NULL`, `CURRENT_DATE` and the like stay expressions. A `?` inside a literal, a quoted identifier or a comment is not a placeholder. A query without placeholders runs whatever parameters it is given; otherwise a count that does not match, no parameters at all included, fails the query with `INVALID_PARAMETER_USAGE: line 1:1: Incorrect number of parameters: expected 2 but found 1`. `GetQueryExecution` does not return the parameters.
 
 ## Trino SQL on DuckDB
 
@@ -337,8 +457,12 @@ With IAM enforcement on, a request naming a query execution by its `QueryExecuti
 `arn:aws:athena:<region>:<account>:workgroup/<name>`, `primary` for one naming none, as the Service Authorization
 Reference gives these actions the workgroup. A query execution is checked on its workgroup in the Region it was
 started in, whichever Region the request is sent to, so a grant on another Region's workgroup of the same name does
-not reach it and a deny on its own workgroup holds. An id Athena holds none of names no workgroup, and the request is
-checked as one naming none.
+not reach it and a deny on its own workgroup holds.
+[`BatchGetQueryExecution`](https://docs.aws.amazon.com/athena/latest/APIReference/API_BatchGetQueryExecution.html) and
+[`BatchGetNamedQuery`](https://docs.aws.amazon.com/athena/latest/APIReference/API_BatchGetNamedQuery.html) require
+access to the workgroup of the executions or queries, so each one they name is checked on its own. AWS does not say what
+a request naming one the caller may read and one it may not gets; Floci refuses it whole. An id Athena holds none of
+names no workgroup, and a request with no other is checked as one naming none.
 
 ### Glue permissions under IAM enforcement
 
@@ -346,9 +470,11 @@ Athena runs a DDL statement against the Glue Data Catalog with the caller's iden
 
 A missing permission does not refuse `StartQueryExecution`. The query starts and fails, as on AWS, with a `StateChangeReason` of `Insufficient permissions to execute the query. ` followed by the denial of the first Glue request refused, for example `User: arn:aws:iam::123456789012:user/analyst is not authorized to perform: glue:GetDatabase on resource: arn:aws:glue:us-east-1:123456789012:catalog because no identity-based policy allows the glue:GetDatabase action `.
 
-A DDL statement also needs `s3:PutObject` on its result object when the query or its workgroup names an output location. It is checked before the statement runs, with the bucket's policy, and a denial fails the query the same way.
+A DDL statement also needs `s3:PutObject` on its result object when the query or its workgroup names an output location. It is checked before the statement runs, with the bucket's policy, and a denial fails the query the same way. This and the Glue requests are requests Athena makes for the caller, so each carries `aws:ViaAWSService` true and the service's principal, `athena.amazonaws.com`, as `aws:CalledVia`, `aws:CalledViaFirst` and `aws:CalledViaLast`, and a policy condition on those keys applies to it. The bucket has to exist, as for a query; without it the statement fails before it changes anything. The permission is decided before the bucket is looked up, so a missing bucket is reported only to a caller who may write to it.
 
-The statements checked against Glue are `CREATE DATABASE`, `CREATE [EXTERNAL] TABLE`, `DROP TABLE` and `MSCK REPAIR TABLE`, the ones the guide lists that Floci runs. The guide gives no permissions for `ALTER TABLE ... ADD PARTITION`, `ALTER TABLE ... DROP PARTITION`, `SHOW PARTITIONS`, `VACUUM`, `CREATE TABLE AS`, `SELECT` or other DML, so those are not checked against Glue, and neither are statements in an [S3 Tables catalog](#s3-tables-catalogs). The table of permissions is vendored from the guide's page by `tools/aws/fetch_athena_glue_ddl_permissions.py` and read into the IAM request table by `tools/aws/regen_iam_request_resources.py`.
+With IAM enforcement on, an output location the query or its workgroup names has to be an S3 path (`s3://bucket/prefix/`), for a query as for a statement. One that is not, such as `s3a://bucket/`, `s3:///prefix/` or `s3://`, fails the query with `The query results location must be an S3 path such as s3://path/to/query/bucket/` before the permission is checked.
+
+The statements checked against Glue are `CREATE DATABASE`, `CREATE [EXTERNAL] TABLE`, `DROP TABLE` and `MSCK REPAIR TABLE`, the ones the guide lists that Floci runs. The guide gives no permissions for `ALTER TABLE ... ADD PARTITION`, `ALTER TABLE ... DROP PARTITION`, `SHOW PARTITIONS`, `VACUUM`, `CREATE TABLE AS`, `SELECT` or other DML, so those are not checked against Glue. Neither are statements in an [S3 Tables catalog](#s3-tables-catalogs), which need the caller's [permissions of S3 Tables and Glue](#s3-tables-permissions-under-iam-enforcement) for each request to the catalog. The table of permissions is vendored from the guide's page by `tools/aws/fetch_athena_glue_ddl_permissions.py` and read into the IAM request table by `tools/aws/regen_iam_request_resources.py`.
 
 ## Iceberg tables
 
@@ -361,6 +487,12 @@ Athena manages Iceberg tables through AWS Glue's Iceberg REST catalog, which Flo
 
 `CREATE TABLE AS` with `table_type = 'ICEBERG'` and `OPTIMIZE` are not supported yet.
 
+### Amazon S3 access under IAM enforcement
+
+With IAM enforcement on, a query reads its tables and writes its results with the caller's own S3 permissions, as the Athena user guide's [Control access to Amazon S3 from Athena](https://docs.aws.amazon.com/athena/latest/ug/s3-permissions.html) says: "their permissions pass through Athena to determine what Athena can access". The query engine signs its S3 requests with a short-lived session Floci mints for the caller from the `StartQueryExecution` request's own credential, and each request is decided on the caller's policies, permissions boundary, session policy and tags, the account's service control policies and the bucket's policy, with `aws:ViaAWSService` `true` and `aws:CalledVia` `athena.amazonaws.com`. The session reaches only Amazon S3, only the reads and writes the query needs, and only the paths the query names: its tables' locations (an Iceberg table's location, from its metadata), the result object and an Iceberg write's table. It ends with the query.
+
+So a caller needs `s3:GetObject` and `s3:ListBucket` on the data it queries and `s3:PutObject` on the output location, and a query whose caller lacks one fails with the S3 refusal as its `StateChangeReason`. Whoever calls `GetQueryResults` needs `s3:GetObject` on the result object, as the [API reference](https://docs.aws.amazon.com/athena/latest/APIReference/API_GetQueryResults.html) says, and is answered `AccessDeniedException` without; results in the bucket Floci writes to when no output location is configured need none. The caller's credential is checked again at each request: one the query makes after the caller's access key was deleted or deactivated, or after its session expired, is refused. The output bucket has to exist: Floci no longer creates it for the caller. The statements Floci runs itself reach S3 as the caller too: a `SHOW PARTITIONS` result is written only when the caller may put it; `MSCK REPAIR TABLE` lists the table's location only when the caller may list it there (`s3:ListBucket` with `s3:prefix` the location), and fails otherwise; and a `VACUUM`, like the `DROP TABLE` of an Iceberg table, deletes a file only when the caller may list the table's folder and delete the file, a file it may not delete staying where it is, as on Athena. `VACUUM` reads the table's metadata with the caller's session. An Iceberg table's metadata file is read and written as the caller too: `CREATE TABLE` needs `s3:PutObject` on it, and an `INSERT INTO`, `UPDATE`, `DELETE FROM`, `MERGE INTO` or a `VACUUM` that expires snapshots needs `s3:GetObject` and `s3:PutObject`, the query engine's token for Glue's Iceberg REST catalog standing for the caller of the query. The files of a table in an [S3 Tables catalog](#s3-tables-permissions-under-iam-enforcement) need the caller's permissions of S3 Tables instead of S3's. An Iceberg table's data file outside the table's location and the paths the query names (one added with `add_files`, say) is not read under IAM enforcement for now. With IAM enforcement off nothing changes.
+
 ### S3 Tables catalogs
 
 A table bucket integrated with the Glue Data Catalog (see [Glue's catalogs and Amazon S3 Tables](glue.md#catalogs-and-amazon-s3-tables)) is the catalog `s3tablescatalog/<bucket>`, with its namespaces as databases. With that catalog in the query's `QueryExecutionContext` (`{"Catalog": "s3tablescatalog/<bucket>", "Database": "<namespace>"}`), or named in the query (`"s3tablescatalog/<bucket>".<namespace>.<table>`):
@@ -372,14 +504,46 @@ A table bucket integrated with the Glue Data Catalog (see [Glue's catalogs and A
 
 As on Athena, `OPTIMIZE` and `VACUUM` are refused (S3 manages compaction and snapshots), and so are Hive DDL statements. `CREATE TABLE AS` into an S3 Tables catalog is not supported yet.
 
+#### S3 Tables permissions under IAM enforcement
+
+With IAM enforcement on, a statement in an S3 Tables catalog needs the caller's permissions "on both AWS Glue Data Catalog resources and Amazon S3 Tables resources", as the Athena user guide says in [Register S3 table bucket catalogs and query Tables from Athena](https://docs.aws.amazon.com/athena/latest/ug/gdc-register-s3-table-bucket-cat.html), which lists those of S3 Tables. Floci asks for each where the statement, or the query engine for it, makes the request the S3 user guide gives [that permission of S3 Tables](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-open-source.html) and the Glue Developer Guide [that one of Glue](https://docs.aws.amazon.com/glue/latest/dg/iceberg-rest-apis.html):
+
+| Statement | Permissions of S3 Tables | Permissions of Glue |
+|---|---|---|
+| `CREATE DATABASE` | `s3tables:CreateNamespace` on the table bucket | `glue:CreateDatabase` on the database |
+| `CREATE TABLE` | `s3tables:CreateTable` on the table bucket and `s3tables:PutTableData` on the table | `glue:CreateTable` on the database and the table |
+| `DROP TABLE` | `s3tables:DeleteTable` on the table | `glue:DeleteTable` on the database and the table |
+| `SELECT` | `s3tables:GetTableBucket` and `s3tables:GetNamespace` on the table bucket, `s3tables:GetTable` and `s3tables:GetTableData` on the table | `glue:GetDatabase` on the database, `glue:GetTable` on the database and the table |
+| `INSERT INTO`, `UPDATE`, `DELETE FROM`, `MERGE INTO` | those of `SELECT`, and `s3tables:PutTableData` and `s3tables:UpdateTableMetadataLocation` on the table | those of `SELECT`, and `glue:UpdateTable` on the database and the table |
+
+In Glue the database is `database/s3tablescatalog/<bucket>/<namespace>` and the table `table/s3tablescatalog/<bucket>/<namespace>/<table>`. AWS's pages name different ARNs for the catalog itself (`catalog/s3tablescatalog` alone in the [minimum policy of the Glue guide](https://docs.aws.amazon.com/glue/latest/dg/s3tables-catalog-prerequisites.html), `catalog` and `catalog/s3tablescatalog/<bucket>` beside it in the S3 guide), so Floci asks for no permission on it.
+
+A query that lists namespaces or tables, as one of `information_schema` does, also needs `s3tables:ListNamespaces` and `s3tables:ListTables` on the table bucket, and `glue:GetTables` on the database. A table that does not exist yet has no ID, so a policy that names tables has to hold for `<table-bucket-arn>/table/*`. The table bucket's and the table's own policies count too, and so do the condition keys `aws:ViaAWSService` and `aws:CalledVia` and, for the actions the Service Authorization Reference gives them to, `s3tables:namespace` and `s3tables:tableName`. A statement without one of the permissions fails with the refusal as its `StateChangeReason`, `IF EXISTS` and `IF NOT EXISTS` included.
+
+Under Lake Formation's access control, set up as [Permissions on a table bucket's catalog](glue.md#permissions-on-a-table-buckets-catalog) has it, "if the principal has access, Lake Formation vends temporary credentials to Athena" ([Use Athena to query data registered with Lake Formation](https://docs.aws.amazon.com/athena/latest/ug/lf-athena-access.html)). A statement then needs `lakeformation:GetDataAccess`, the permissions of Glue above and Lake Formation's grants:
+
+| Statement | Permission of Lake Formation | Permissions of S3 Tables |
+|---|---|---|
+| `SELECT` | `SELECT`, `INSERT` or `DELETE` on the table, each of which lets its holder [read the data](https://docs.aws.amazon.com/lake-formation/latest/dg/lf-permissions-reference.html) | none |
+| `CREATE DATABASE` | `CREATE_DATABASE` on the catalog | none |
+| `CREATE TABLE` | `CREATE_TABLE` on the database | those above |
+| `DROP TABLE` | `DROP` on the table | those above |
+| `INSERT INTO`, `UPDATE`, `DELETE FROM`, `MERGE INTO` | `DESCRIBE` on the table it changes, that of `SELECT` on each other one | those above, on the table it changes; its `s3tables:GetTableBucket`, `s3tables:GetNamespace` and `s3tables:GetTable` are not needed |
+
+- The files of a table that is only read are read with the permissions of the role registered with Lake Formation, which needs `s3tables:GetTableData` and, for a table under a KMS key, `kms:Decrypt` on the key. S3 refuses the query the files of a table without one of those grants.
+- A statement that changes a table needs the caller's own permissions of S3 Tables, since "DDL operations on Iceberg tables require the user to have direct Amazon S3 access to the Iceberg table location" ([Athena's limitations](https://docs.aws.amazon.com/athena/latest/ug/lf-athena-limitations.html)) and Lake Formation "doesn't support managing permissions on write operations such as `VACUUM`, `MERGE`, `UPDATE` and `OPTIMIZE`" ([Lake Formation Developer Guide](https://docs.aws.amazon.com/lake-formation/latest/dg/athena-lf.html)).
+- Whoever created a table or a database, a data lake administrator, and `ALL` to `IAM_ALLOWED_PRINCIPALS` count as for a request signed for Glue, and so do the grants that do not: by LF-Tags, on some columns, on a data cells filter or under a condition.
+
+Where the caller reads or writes the files itself, a table under a KMS key also needs the caller's permissions on [the key](s3tables.md#kms-keys). The Athena guide's list is vendored by `tools/aws/fetch_athena_s3tables_permissions.py`.
+
 ## Configuration
 
 | Property | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_ATHENA_MOCK` | `false` | Set to `true` to disable DuckDB execution: queries immediately succeed with empty results |
-| `FLOCI_SERVICES_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:1.2.0` | DuckDB sidecar image pulled on first use |
+| `FLOCI_SERVICES_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:1.2.0@sha256:d29c8a177433cbac3168a331c73793092cfc919ead8819ab96abd8f3e5848232` | DuckDB sidecar image pulled on first use |
 | `FLOCI_SERVICES_DUCK_URL` | *(unset)* | Point to an existing floci-duck instance and skip container management |
-| `FLOCI_SERVICES_DUCK_TOKEN` | *(unset)* | Bearer token floci-duck requires on its SQL endpoints; the managed container is started with it, and an instance at `FLOCI_SERVICES_DUCK_URL` must use the same `FLOCI_DUCK_TOKEN`. Printable ASCII with no whitespace; it travels over plain HTTP, so a remote instance should sit behind TLS or on a trusted network |
+| `FLOCI_SERVICES_DUCK_TOKEN` | *(unset)* | Bearer token floci-duck requires on its SQL endpoints; the managed container is started with it, or, unset, with one Floci mints for the process, and an instance at `FLOCI_SERVICES_DUCK_URL` must use the same `FLOCI_DUCK_TOKEN`. Printable ASCII with no whitespace; it travels over plain HTTP, so a remote instance should sit behind TLS or on a trusted network |
 
 ## Example: simple query
 
@@ -466,3 +630,14 @@ Set `FLOCI_SERVICES_ATHENA_MOCK=true` to skip DuckDB entirely for Athena. In thi
 `CREATE DATABASE`, the [Hive DDL](#hive-ddl) statements and an Iceberg `CREATE TABLE` still change the Glue catalog in mock mode, and `SHOW PARTITIONS` still returns its rows, since none of them needs the sidecar. Writes to an Iceberg table and `VACUUM` need it, so they succeed without effect.
 
 In mock mode Athena queries do **not** start the sidecar. S3 Select then uses the Java evaluator for CSV and JSON until something else starts it, such as an S3 Select query over Parquet, which mock mode does not affect. When `FLOCI_SERVICES_DUCK_URL` points to a running floci-duck instance, S3 Select uses that one.
+
+Query executions with a recorded region are answered and listed only in that region.
+A direct read, result fetch, or stop elsewhere returns `InvalidRequestException` with
+`QueryExecution <id> was not found`. Account-scoped executions whose region was never
+recorded remain readable in every region. Raw unscoped legacy rows remain restricted
+to the configured default account and region. An authorized migration persists that
+legacy admission region in the query-region sidecar before adopting the row, so repeated
+reads keep the same workgroup IAM target and migration cannot broaden its visibility;
+a denied request neither migrates them nor changes their stored state. IAM resource
+discovery never invents a workgroup region for an account-scoped execution with no
+recorded region.

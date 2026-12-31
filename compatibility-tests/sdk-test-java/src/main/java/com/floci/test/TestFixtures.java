@@ -11,12 +11,14 @@ import software.amazon.awssdk.core.retry.backoff.FixedDelayBackoffStrategy;
 import software.amazon.awssdk.core.waiters.WaiterOverrideConfiguration;
 import software.amazon.awssdk.endpoints.Endpoint;
 import software.amazon.awssdk.http.Protocol;
+import software.amazon.awssdk.http.apache.ApacheHttpClient;
 import software.amazon.awssdk.http.nio.netty.NettyNioAsyncHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.regions.RegionMetadata;
 import software.amazon.awssdk.services.accessanalyzer.AccessAnalyzerClient;
 import software.amazon.awssdk.services.account.AccountClient;
 import software.amazon.awssdk.services.acm.AcmClient;
+import software.amazon.awssdk.services.acmpca.AcmPcaClient;
 import software.amazon.awssdk.services.amp.AmpClient;
 import software.amazon.awssdk.services.amplify.AmplifyClient;
 import software.amazon.awssdk.services.amplifybackend.AmplifyBackendClient;
@@ -85,6 +87,7 @@ import software.amazon.awssdk.services.guardduty.GuardDutyClient;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.identitystore.IdentitystoreClient;
 import software.amazon.awssdk.services.inspector2.Inspector2Client;
+import software.amazon.awssdk.services.inspectorscan.InspectorScanClient;
 import software.amazon.awssdk.services.iot.IotClient;
 import software.amazon.awssdk.services.iotdataplane.IotDataPlaneClient;
 import software.amazon.awssdk.services.iotjobsdataplane.IotJobsDataPlaneClient;
@@ -127,6 +130,7 @@ import software.amazon.awssdk.services.pipes.PipesClient;
 import software.amazon.awssdk.services.quicksight.QuickSightClient;
 import software.amazon.awssdk.services.ram.RamClient;
 import software.amazon.awssdk.services.rds.RdsClient;
+import software.amazon.awssdk.services.rds.RdsClientBuilder;
 import software.amazon.awssdk.services.rds.model.DescribeDbInstancesRequest;
 import software.amazon.awssdk.services.redshift.RedshiftClient;
 import software.amazon.awssdk.services.redshiftdata.RedshiftDataClient;
@@ -350,11 +354,7 @@ public final class TestFixtures {
      */
     public static List<String> defaultVpcSubnets() {
         try (Ec2Client ec2 = ec2Client()) {
-            List<Vpc> defaults = ec2.describeVpcs(r -> r.filters(f -> f.name("is-default").values("true"))).vpcs();
-            if (defaults.isEmpty()) {
-                throw new IllegalStateException("no default VPC in " + REGION.id() + " to put a load balancer in");
-            }
-            String vpcId = defaults.get(0).vpcId();
+            String vpcId = defaultVpcId(ec2);
             Map<String, String> byZone = new TreeMap<>();
             for (Subnet subnet : ec2.describeSubnets(r -> r.filters(f -> f.name("vpc-id").values(vpcId)))
                     .subnets()) {
@@ -368,6 +368,21 @@ public final class TestFixtures {
             }
             return byZone.values().stream().limit(2).toList();
         }
+    }
+
+    /** The default VPC of the test Region: a target group of anything but a Lambda function needs a VPC. */
+    public static String defaultVpcId() {
+        try (Ec2Client ec2 = ec2Client()) {
+            return defaultVpcId(ec2);
+        }
+    }
+
+    private static String defaultVpcId(Ec2Client ec2) {
+        List<Vpc> defaults = ec2.describeVpcs(r -> r.filters(f -> f.name("is-default").values("true"))).vpcs();
+        if (defaults.isEmpty()) {
+            throw new IllegalStateException("no default VPC in " + REGION.id() + " to put a load balancer in");
+        }
+        return defaults.get(0).vpcId();
     }
 
     /**
@@ -844,6 +859,14 @@ public final class TestFixtures {
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accountId, "test")))
+                .build();
+    }
+
+    public static InspectorScanClient inspectorScanClient() {
+        return InspectorScanClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
                 .build();
     }
 
@@ -1426,9 +1449,13 @@ public final class TestFixtures {
     }
 
     public static Wafv2Client wafv2Client() {
+        return wafv2Client(REGION);
+    }
+
+    public static Wafv2Client wafv2Client(Region region) {
         return Wafv2Client.builder()
                 .endpointOverride(ENDPOINT)
-                .region(REGION)
+                .region(region)
                 .credentialsProvider(CREDENTIALS)
                 .build();
     }
@@ -1573,11 +1600,17 @@ public final class TestFixtures {
     }
 
     public static RdsClient rdsClient() {
-        return RdsClient.builder()
+        RdsClientBuilder builder = RdsClient.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
-                .credentialsProvider(CREDENTIALS)
-                .build();
+                .credentialsProvider(CREDENTIALS);
+        if (!isRealAws()) {
+            // Local RDS creates wait for their Docker backend. A short read timeout can retry
+            // an accepted create and surface AlreadyExists instead of its first acknowledgement.
+            builder.httpClientBuilder(ApacheHttpClient.builder().socketTimeout(Duration.ofMinutes(2)))
+                    .overrideConfiguration(configuration -> configuration.apiCallTimeout(Duration.ofMinutes(3)));
+        }
+        return builder.build();
     }
 
     public static PiClient piClient() {
@@ -1717,6 +1750,22 @@ public final class TestFixtures {
                 .region(REGION)
                 .credentialsProvider(StaticCredentialsProvider.create(
                         AwsBasicCredentials.create(accessKeyId, "test")))
+                .build();
+    }
+
+    public static AcmPcaClient acmPcaClient() {
+        return AcmPcaClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static AcmPcaClient acmPcaClient(String accountId) {
+        return AcmPcaClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accountId, "test")))
                 .build();
     }
 
@@ -2177,4 +2226,5 @@ public final class TestFixtures {
                 .credentialsProvider(CREDENTIALS)
                 .build();
     }
+
 }

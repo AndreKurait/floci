@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -24,6 +25,12 @@ public class DbCluster {
     private boolean iamDatabaseAuthenticationEnabled;
     private boolean httpEndpointEnabled;
     private List<String> dbClusterMembers = new ArrayList<>();
+    /** The DB instances that are read replicas of this Multi-AZ DB cluster. */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<String> readReplicaIdentifiers = new ArrayList<>();
+    /** The ARN of the DB instance or DB cluster that the cluster is a read replica of, null for any other. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String replicationSourceIdentifier;
     // The member that holds the writer role. Null on a cluster persisted before the role was
     // modelled, in which case the first member is the writer, as it always was reported.
     private String clusterWriterIdentifier;
@@ -43,14 +50,27 @@ public class DbCluster {
     private boolean performanceInsightsEnabled;
     private transient volatile Object telemetryRevision = new Object();
     private Integer performanceInsightsRetentionPeriod;
+    // The key ARN a request named for the Performance Insights data; null until one does.
+    private String performanceInsightsKmsKeyId;
     // Null on a cluster stored before it was kept; the response then leaves it out.
     private String databaseInsightsMode;
+    // Null until a request names them (DbClusterEngineSettings); the response then leaves each out.
+    private String storageType;
+    private String networkType;
+    private String engineLifecycleSupport;
+    private Boolean autoMinorVersionUpgrade;
+    private Long backtrackWindow;
+    private Integer allocatedStorage;
+    private Integer iops;
+    private String dbClusterInstanceClass;
     private String availabilityZone;
     // Empty on a cluster stored before the list was kept; the response then derives the default.
     private List<String> availabilityZones = new ArrayList<>();
     private boolean multiAz;
     private Map<String, String> subnetAvailabilityZones = new LinkedHashMap<>();
     private String dbClusterResourceId;
+    /** The identifier it had, while what names it by that has yet to follow a rename. */
+    private String renamedFrom;
     private String dbClusterArn;
     private String masterUserSecretArn;
     private String masterUserSecretStatus;
@@ -58,25 +78,46 @@ public class DbCluster {
     private Instant createdAt;
     private int proxyPort;
     private Integer requestedPort;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
+    /** The tags of its automated backups, which are not its own. */
+    private volatile Map<String, String> automatedBackupTags = new LinkedHashMap<>();
     private List<DbRoleAssociation> associatedRoles = new ArrayList<>();
     private String engineMode;
     private boolean storageEncrypted;
     private int backupRetentionPeriod = 1;
     private boolean deletionProtection;
+    /** The final snapshot that a delete took before it failed: the next delete that names it keeps it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String finalSnapshotTaken;
     private boolean copyTagsToSnapshot;
     private List<String> enabledCloudwatchLogsExports = new ArrayList<>();
     private String kmsKeyId;
-    // A Multi-AZ DB cluster's instances, as CreateDBCluster gives them: "The compute and memory capacity of each DB
-    // instance in the Multi-AZ DB cluster", and the storage "to allocate to each DB instance". None for Aurora.
-    private String dbClusterInstanceClass;
-    private Integer allocatedStorage;
-    private String storageType;
-    private Integer iops;
+    /** How the master user signs in, null where no request has said it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String masterUserAuthenticationType;
+    /** Whether the cluster's readers forward writes to its writer, null where no request has said it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean localWriteForwarding;
+    /** Whether the cluster forwards writes to the primary cluster of its global cluster, while it is a secondary. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean globalWriteForwarding;
+    /** Whether clients reach the cluster through an internet access gateway, as it is in no VPC; null for false. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean internetAccessGateway;
+    /** The resource ID of the DB instance that came with the cluster's express configuration, null without one. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String expressWriterResourceId;
 
     private String dockerVolumeName;
     private String volumeId;
     private String containerStorageResourceId;
+    /** Whether no database was ever started for the cluster. A record from before this was kept says it may have been. */
+    private boolean backendNeverStarted;
+    /**
+     * Whether the only starts of its database were refused by its server for the parameter group. Its volume may then
+     * have the engine's own files, which tie it to the engine version, but nobody was ever connected to write to it.
+     */
+    private boolean backendRefusedFirstStart;
     private boolean backendCleanupRequired;
     private boolean managedSecretCleanupRequired;
 
@@ -166,11 +207,44 @@ public class DbCluster {
         return dbClusterMembers.isEmpty() ? null : dbClusterMembers.get(0);
     }
 
+    public Boolean getLocalWriteForwarding() { return localWriteForwarding; }
+    public void setLocalWriteForwarding(Boolean localWriteForwarding) {
+        this.localWriteForwarding = localWriteForwarding;
+    }
+
+    public Boolean getInternetAccessGateway() { return internetAccessGateway; }
+    public void setInternetAccessGateway(Boolean internetAccessGateway) {
+        this.internetAccessGateway = internetAccessGateway;
+    }
+
+    public boolean usesInternetAccessGateway() { return Boolean.TRUE.equals(internetAccessGateway); }
+
+    public String getExpressWriterResourceId() { return expressWriterResourceId; }
+    public void setExpressWriterResourceId(String expressWriterResourceId) {
+        this.expressWriterResourceId = expressWriterResourceId;
+    }
+
+    public Boolean getGlobalWriteForwarding() { return globalWriteForwarding; }
+    public void setGlobalWriteForwarding(Boolean globalWriteForwarding) {
+        this.globalWriteForwarding = globalWriteForwarding;
+    }
+
     public String getGlobalClusterIdentifier() { return globalClusterIdentifier; }
     public void setGlobalClusterIdentifier(String globalClusterIdentifier) { this.globalClusterIdentifier = globalClusterIdentifier; }
 
     public String getParameterGroupName() { return parameterGroupName; }
     public void setParameterGroupName(String parameterGroupName) { this.parameterGroupName = parameterGroupName; }
+
+    public List<String> getReadReplicaIdentifiers() { return readReplicaIdentifiers; }
+    public void setReadReplicaIdentifiers(List<String> readReplicaIdentifiers) {
+        this.readReplicaIdentifiers = readReplicaIdentifiers != null
+                ? new ArrayList<>(readReplicaIdentifiers) : new ArrayList<>();
+    }
+
+    public String getReplicationSourceIdentifier() { return replicationSourceIdentifier; }
+    public void setReplicationSourceIdentifier(String replicationSourceIdentifier) {
+        this.replicationSourceIdentifier = replicationSourceIdentifier;
+    }
 
     public String getDbSubnetGroupName() { return dbSubnetGroupName; }
     public void setDbSubnetGroupName(String dbSubnetGroupName) { this.dbSubnetGroupName = dbSubnetGroupName; }
@@ -212,6 +286,9 @@ public class DbCluster {
     public String getDbClusterResourceId() { return dbClusterResourceId; }
     public void setDbClusterResourceId(String dbClusterResourceId) { this.dbClusterResourceId = dbClusterResourceId; }
 
+    public String getRenamedFrom() { return renamedFrom; }
+    public void setRenamedFrom(String renamedFrom) { this.renamedFrom = renamedFrom; }
+
     public String getDbClusterArn() { return dbClusterArn; }
     public void setDbClusterArn(String dbClusterArn) { this.dbClusterArn = dbClusterArn; }
 
@@ -243,6 +320,11 @@ public class DbCluster {
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>(); }
 
+    public Map<String, String> getAutomatedBackupTags() { return automatedBackupTags; }
+    public void setAutomatedBackupTags(Map<String, String> tags) {
+        this.automatedBackupTags = tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>();
+    }
+
     public String getEngineMode() { return engineMode; }
     public void setEngineMode(String engineMode) { this.engineMode = engineMode; }
 
@@ -255,22 +337,10 @@ public class DbCluster {
     public boolean isDeletionProtection() { return deletionProtection; }
     public void setDeletionProtection(boolean deletionProtection) { this.deletionProtection = deletionProtection; }
 
+    public String getMasterUserAuthenticationType() { return masterUserAuthenticationType; }
+    public void setMasterUserAuthenticationType(String type) { this.masterUserAuthenticationType = type; }
     public String getKmsKeyId() { return kmsKeyId; }
     public void setKmsKeyId(String kmsKeyId) { this.kmsKeyId = kmsKeyId; }
-
-    public String getDbClusterInstanceClass() { return dbClusterInstanceClass; }
-    public void setDbClusterInstanceClass(String dbClusterInstanceClass) {
-        this.dbClusterInstanceClass = dbClusterInstanceClass;
-    }
-
-    public Integer getAllocatedStorage() { return allocatedStorage; }
-    public void setAllocatedStorage(Integer allocatedStorage) { this.allocatedStorage = allocatedStorage; }
-
-    public String getStorageType() { return storageType; }
-    public void setStorageType(String storageType) { this.storageType = storageType; }
-
-    public Integer getIops() { return iops; }
-    public void setIops(Integer iops) { this.iops = iops; }
 
     public String getDockerVolumeName() { return dockerVolumeName; }
     public void setDockerVolumeName(String dockerVolumeName) { this.dockerVolumeName = dockerVolumeName; }
@@ -281,6 +351,16 @@ public class DbCluster {
     public String getContainerStorageResourceId() { return containerStorageResourceId; }
     public void setContainerStorageResourceId(String containerStorageResourceId) {
         this.containerStorageResourceId = containerStorageResourceId;
+    }
+
+    public boolean isBackendNeverStarted() { return backendNeverStarted; }
+    public void setBackendNeverStarted(boolean backendNeverStarted) {
+        this.backendNeverStarted = backendNeverStarted;
+    }
+
+    public boolean isBackendRefusedFirstStart() { return backendRefusedFirstStart; }
+    public void setBackendRefusedFirstStart(boolean backendRefusedFirstStart) {
+        this.backendRefusedFirstStart = backendRefusedFirstStart;
     }
 
     public boolean isBackendCleanupRequired() { return backendCleanupRequired; }
@@ -348,6 +428,44 @@ public class DbCluster {
         this.performanceInsightsRetentionPeriod = performanceInsightsRetentionPeriod;
     }
 
+    public String getPerformanceInsightsKmsKeyId() { return performanceInsightsKmsKeyId; }
+    public void setPerformanceInsightsKmsKeyId(String performanceInsightsKmsKeyId) {
+        this.performanceInsightsKmsKeyId = performanceInsightsKmsKeyId;
+    }
+
     public String getDatabaseInsightsMode() { return databaseInsightsMode; }
     public void setDatabaseInsightsMode(String databaseInsightsMode) { this.databaseInsightsMode = databaseInsightsMode; }
+
+    public String getStorageType() { return storageType; }
+    public void setStorageType(String storageType) { this.storageType = storageType; }
+
+    public String getNetworkType() { return networkType; }
+    public void setNetworkType(String networkType) { this.networkType = networkType; }
+
+    public String getEngineLifecycleSupport() { return engineLifecycleSupport; }
+    public void setEngineLifecycleSupport(String engineLifecycleSupport) {
+        this.engineLifecycleSupport = engineLifecycleSupport;
+    }
+
+    public Boolean getAutoMinorVersionUpgrade() { return autoMinorVersionUpgrade; }
+    public void setAutoMinorVersionUpgrade(Boolean autoMinorVersionUpgrade) {
+        this.autoMinorVersionUpgrade = autoMinorVersionUpgrade;
+    }
+
+    public Long getBacktrackWindow() { return backtrackWindow; }
+    public void setBacktrackWindow(Long backtrackWindow) { this.backtrackWindow = backtrackWindow; }
+
+    public Integer getAllocatedStorage() { return allocatedStorage; }
+    public void setAllocatedStorage(Integer allocatedStorage) { this.allocatedStorage = allocatedStorage; }
+
+    public Integer getIops() { return iops; }
+    public void setIops(Integer iops) { this.iops = iops; }
+
+    public String getDbClusterInstanceClass() { return dbClusterInstanceClass; }
+    public void setDbClusterInstanceClass(String dbClusterInstanceClass) {
+        this.dbClusterInstanceClass = dbClusterInstanceClass;
+    }
+
+    public String getFinalSnapshotTaken() { return finalSnapshotTaken; }
+    public void setFinalSnapshotTaken(String finalSnapshotTaken) { this.finalSnapshotTaken = finalSnapshotTaken; }
 }

@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -36,14 +37,19 @@ public class DbClusterSnapshot {
     private int percentProgress;
     private boolean storageEncrypted;
     private String kmsKeyId;
+    /** How the master user of the source signs in, null where no request has said it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String masterUserAuthenticationType;
     // Of a Multi-AZ DB cluster: its storage type, and the class of its instances, which DescribeDBClusterSnapshots
     // does not report but a DB instance restored from the snapshot takes when the request names no class.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private String storageType;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private String dbClusterInstanceClass;
     private String sourceDbClusterSnapshotArn;
     private boolean iamDatabaseAuthenticationEnabled;
     private String dbClusterResourceId;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private List<String> restoreAccountIds = new ArrayList<>();
 
     public String getDbClusterSnapshotIdentifier() { return dbClusterSnapshotIdentifier; }
@@ -109,6 +115,8 @@ public class DbClusterSnapshot {
     public boolean isStorageEncrypted() { return storageEncrypted; }
     public void setStorageEncrypted(boolean v) { this.storageEncrypted = v; }
 
+    public String getMasterUserAuthenticationType() { return masterUserAuthenticationType; }
+    public void setMasterUserAuthenticationType(String type) { this.masterUserAuthenticationType = type; }
     public String getKmsKeyId() { return kmsKeyId; }
     public void setKmsKeyId(String v) { this.kmsKeyId = v; }
 

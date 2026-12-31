@@ -2,6 +2,7 @@ package io.floci.aws.services.rds.proxy;
 
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.BackendAuthenticator;
+import io.floci.aws.core.common.PostgresSuperuserSession;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.auth.IamAuthTokenAuthorizer;
 import io.floci.aws.services.acm.CertificateGenerator;
@@ -28,6 +29,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -50,7 +52,11 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.LogRecord;
 
@@ -61,6 +67,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -798,6 +805,7 @@ class PostgresProtocolHandlerTest {
                     }
                 }
             } finally {
+                authThread.await();
                 proxyClient.close();
                 authThread.await();
                 assertFalse(authThread.thread().isAlive(), "authThread did not terminate");
@@ -969,8 +977,12 @@ class PostgresProtocolHandlerTest {
 
         assertEquals(rdsadmin ? "rdsadmin" : "dbadmin", record.superuserStartup.get().get("user"),
                 "the role is checked on a session of the instance's superuser");
-        assertEquals(List.of("user", "database", "client_encoding"),
-                List.copyOf(record.superuserStartup.get().keySet()));
+        assertEquals(Set.of("user", "database", "options", "client_encoding"),
+                record.superuserStartup.get().keySet());
+        assertEquals("UTF8", record.superuserStartup.get().get("client_encoding"));
+        assertEquals(PostgresSuperuserSession.OPTIONS_WITHOUT_TRIGGERS,
+                record.superuserStartup.get().get("options"),
+                "a setting of the database reaches the superuser session");
         assertEquals("approle", record.roleStartup.get().get("user"), "the backend logs in as the role itself");
         assertEquals("lent-secret", record.rolePassword.get());
         assertEquals(List.of("lend approle#100 lent", "release approle"), roleLogins.events);
@@ -1017,7 +1029,8 @@ class PostgresProtocolHandlerTest {
         assertEquals(List.of("user", "database", "application_name", "options"),
                 List.copyOf(record.roleStartup.get().keySet()), "PostgreSQL applies them as the role, as at any login");
         assertEquals("-c role=dbadmin", record.roleStartup.get().get("options"));
-        assertFalse(record.superuserStartup.get().containsKey("options"),
+        assertEquals(PostgresSuperuserSession.OPTIONS_WITHOUT_TRIGGERS,
+                record.superuserStartup.get().get("options"),
                 "nothing the client chose reaches the superuser session");
         assertFalse(record.superuserStartup.get().containsKey("application_name"));
     }
@@ -2053,8 +2066,7 @@ class PostgresProtocolHandlerTest {
         List<LogRecord> records = LogCapture.capture(PostgresProtocolHandler.class, () ->
                 assertDoesNotThrow(() -> runAdmissionRefused(true, false, user, (in, out) -> {
                     assertEquals(PostgresProtocolHandler.databaseRoleQuery(user, true, false, false), readSimpleQuery(in));
-                    writeErrorResponse(out, "ERROR", "XX000", "SECRET_SQL X-Amz-Credential=SECRET_TOKEN");
-                    writeReadyForQuery(out);
+                    writeErrorAndReadyForQuery(out, "ERROR", "XX000", "SECRET_SQL X-Amz-Credential=SECRET_TOKEN");
                     assertEquals(-1, in.read());
                 })));
         List<String> logs = records.stream().map(LogCapture::formatted).toList();
@@ -2127,6 +2139,33 @@ class PostgresProtocolHandlerTest {
                 assertTrue(backend.isClosed());
             }
         }
+    }
+
+    @Test
+    void backendTaskReportsIoFailureToOwningTest() {
+        IOException failure = new IOException("mock backend failed");
+        ProxyTestTask<Void> backend = ProxyTestTask.start(() -> {
+            throw failure;
+        });
+        assertSame(failure, assertThrows(ExecutionException.class, backend::await).getCause());
+    }
+
+    @Test
+    void backendTaskReportsAssertionFailureToOwningTest() {
+        AssertionError failure = new AssertionError("mock backend assertion failed");
+        ProxyTestTask<Void> backend = ProxyTestTask.start(() -> {
+            throw failure;
+        });
+        assertSame(failure, assertThrows(ExecutionException.class, backend::await).getCause());
+    }
+
+    @Test
+    void backendTaskCompletesOnVirtualThread() throws Exception {
+        ProxyTestTask<Void> backend = ProxyTestTask.start(() -> {
+            assertTrue(Thread.currentThread().isVirtual());
+            return null;
+        });
+        backend.await();
     }
 
     private ProxyTestAuthentication startIamAuth(Socket proxyClient, Socket backend) {
@@ -2337,11 +2376,70 @@ class PostgresProtocolHandlerTest {
         out.flush();
     }
 
+    @Test
+    void startupRefusalFramesSurviveAnImmediatePeerDisconnect() throws Exception {
+        CountDownLatch peerClosed = new CountDownLatch(1);
+        AtomicReference<Throwable> peerFailure = new AtomicReference<>();
+        try (ServerSocket server = loopbackServerSocket();
+             Socket peer = connectTestSocket("localhost", server.getLocalPort());
+             Socket backend = acceptTestSocket(server)) {
+            peer.setSoTimeout(5_000);
+            peer.setSoLinger(true, 0);
+            Thread reader = Thread.ofVirtual().start(() -> {
+                try {
+                    Map<Character, String> error = readErrorResponse(new DataInputStream(peer.getInputStream()));
+                    assertEquals("ERROR", error.get('S'));
+                    assertEquals("42501", error.get('C'));
+                    assertEquals("permission denied", error.get('M'));
+                } catch (Throwable failure) {
+                    peerFailure.set(failure);
+                } finally {
+                    try {
+                        peer.close();
+                    } catch (IOException failure) {
+                        peerFailure.compareAndSet(null, failure);
+                    }
+                    peerClosed.countDown();
+                }
+            });
+            DataOutputStream output = new DataOutputStream(new FilterOutputStream(backend.getOutputStream()) {
+                @Override
+                public void write(byte[] data, int offset, int length) throws IOException {
+                    out.write(data, offset, length);
+                }
+
+                @Override
+                public void flush() throws IOException {
+                    super.flush();
+                    try {
+                        if (!peerClosed.await(5, TimeUnit.SECONDS)) {
+                            throw new IOException("peer did not close after the error response");
+                        }
+                    } catch (InterruptedException failure) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(failure);
+                    }
+                }
+            });
+            try {
+                writeErrorAndReadyForQuery(output, "ERROR", "42501", "permission denied");
+            } finally {
+                reader.join(5_000);
+                assertFalse(reader.isAlive(), "peer reader did not finish");
+                assertNull(peerFailure.get(), () -> "peer fixture failed: " + peerFailure.get());
+            }
+        }
+    }
+
     private static void writeReadyForQuery(DataOutputStream out) throws IOException {
         out.writeByte('Z');
         out.writeInt(5);
         out.writeByte('I');
         out.flush();
+    }
+
+    private static ServerSocket loopbackServerSocket() throws IOException {
+        return new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
     }
 
     /** Collects ParameterStatus values the client is handed, stopping at ReadyForQuery. */
@@ -2659,10 +2757,6 @@ class PostgresProtocolHandlerTest {
         out.writeInt(STARTUP_PROTOCOL_VERSION);
         body.writeTo(out);
         out.flush();
-    }
-
-    private static ServerSocket loopbackServerSocket() throws IOException {
-        return new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
     }
 
     private static void writeSslRequest(DataOutputStream out) throws IOException {

@@ -25,7 +25,10 @@ public final class JdbcConnections {
     private JdbcConnections() {
     }
 
-    /** Builds a {@code jdbc:postgresql://} URL with an optional query string. */
+    /**
+     * Builds a {@code jdbc:postgresql://} URL with an optional query string. A {@code database} that a request names
+     * goes through {@link #encodeDatabasePath} first.
+     */
     public static String postgresUrl(String host, int port, String database, String query) {
         String base = "jdbc:postgresql://" + host + ":" + port + "/" + database;
         return query == null || query.isBlank() ? base : base + "?" + query;

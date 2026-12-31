@@ -32,7 +32,7 @@ public class AwsEndpointSpoofing implements TlsHostnameContributor {
 
     /** Service infixes that AWS virtual-hosts with an extra resource-id label before the region. */
     private static final List<String> MULTI_LABEL_REGIONAL_SERVICE_INFIXES = List.of(
-            "ddb", "execute-api", "dkr.ecr", "s3-control", "s3.dualstack", "s3-website",
+            "ddb", "execute-api", "ecr", "ecr-fips", "dkr.ecr", "s3-control", "s3.dualstack", "s3-website",
             "s3-fips", "s3-fips.dualstack");
 
     /**
@@ -49,16 +49,46 @@ public class AwsEndpointSpoofing implements TlsHostnameContributor {
      */
     private static final List<String> TWO_LABEL_REGIONAL_HOSTS = List.of("oidc.eks");
 
+    /** Service labels AWS puts behind the region, after a label for the resource: an OpenSearch domain's host. */
+    private static final List<String> LABELS_BEHIND_THE_REGION = List.of("es");
+
     /** Regionless S3 transfer-acceleration endpoints, with and without dualstack. */
     private static final List<String> REGIONLESS_S3_INFIXES = List.of("s3-accelerate", "s3-accelerate.dualstack");
 
+    private static final Set<String> CERTIFICATE_SANS = Set.copyOf(certificateSans());
+
+    /**
+     * The zone AWS keeps user pools' prefix domains in, {@code <prefix>.auth.<region>.amazoncognito.com}, beside the
+     * partition whose DNS suffix is {@code dnsSuffix}; the suffix itself where Cognito has no zone of its own.
+     */
+    public static String userPoolDomainSuffix(String dnsSuffix) {
+        return dnsSuffix.replaceFirst("^amazonaws", "amazoncognito");
+    }
+
+    /**
+     * Whether {@code name} lies under an AWS suffix without being an AWS endpoint's name, as the names AWS services
+     * give their customers' resources in hosted zones of their own do. No certificate of Floci's covers such a name,
+     * so a DNS record decides who serves it.
+     */
+    public static boolean isHostedZoneName(String name) {
+        return endpointSuffixes().stream().anyMatch(suffix -> name.endsWith("." + suffix))
+                && !CERTIFICATE_SANS.contains(name)
+                && !CERTIFICATE_SANS.contains("*" + name.substring(name.indexOf('.')));
+    }
+
     /**
      * The suffixes floci.dns.spoof-aws-endpoints intercepts, shared by the embedded DNS server and
-     * the certificate SANs: every partition's DNS and dual-stack suffix. Each covers the suffix
-     * itself and its subdomains at any depth, so explicit SDK endpoints like
-     * {@code sts.us-east-1.<suffix>} resolve to Floci instead of real AWS.
+     * the certificate SANs: every partition's DNS and dual-stack suffix, and the zone of its user
+     * pools' prefix domains. Each covers the suffix itself and its subdomains at any depth, so
+     * explicit SDK endpoints like {@code sts.us-east-1.<suffix>} resolve to Floci instead of real AWS.
      */
     public static Set<String> endpointSuffixes() {
+        Set<String> result = apiSuffixes();
+        AwsPartitions.all().forEach(partition -> result.add(userPoolDomainSuffix(partition.dnsSuffix())));
+        return result;
+    }
+
+    private static Set<String> apiSuffixes() {
         Set<String> result = new LinkedHashSet<>();
         for (AwsPartition partition : AwsPartitions.all()) {
             result.add(partition.dnsSuffix());
@@ -137,7 +167,9 @@ public class AwsEndpointSpoofing implements TlsHostnameContributor {
      * {@code <account>.s3-control.<region>.amazonaws.com}, and
      * {@code <bucket>.s3.dualstack.<region>.amazonaws.com}. Each needs its own
      * {@code *.<infix>.<region>.amazonaws.com} SAN. A two-label name with no resource id, the EKS issuer host
-     * {@code oidc.eks.<region>.amazonaws.com}, is named exactly instead.
+     * {@code oidc.eks.<region>.amazonaws.com}, is named exactly instead. An OpenSearch domain's host has its service
+     * label behind the region, {@code search-<name>-<id>.<region>.es.amazonaws.com}. A user pool's prefix domain has a zone
+     * of its own, {@code <prefix>.auth.<region>.amazoncognito.com}.
      *
      * <p>S3 publishes several more forms: some join the region with a hyphen
      * ({@code <bucket>.s3-<region>.amazonaws.com}, {@code <bucket>.s3-website-<region>.amazonaws.com}),
@@ -155,7 +187,7 @@ public class AwsEndpointSpoofing implements TlsHostnameContributor {
      */
     static List<String> certificateSans() {
         List<String> sans = new ArrayList<>();
-        for (String suffix : endpointSuffixes()) {
+        for (String suffix : apiSuffixes()) {
             sans.add("*." + suffix);
             sans.add("*.s3." + suffix);
             for (String infix : REGIONLESS_S3_INFIXES) {
@@ -181,6 +213,10 @@ public class AwsEndpointSpoofing implements TlsHostnameContributor {
             for (String host : TWO_LABEL_REGIONAL_HOSTS) {
                 sans.add(AwsEndpoints.host(host, region));
             }
+            for (String label : LABELS_BEHIND_THE_REGION) {
+                sans.add("*." + region + "." + label + "." + suffix);
+            }
+            sans.add("*.auth." + region + "." + userPoolDomainSuffix(suffix));
         }
         return sans;
     }

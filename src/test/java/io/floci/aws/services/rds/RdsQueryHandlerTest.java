@@ -12,6 +12,7 @@ import io.floci.aws.services.rds.export.RdsExportTaskService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
+import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbInstance;
@@ -32,6 +33,7 @@ import io.floci.aws.services.rds.model.OptionGroupOption;
 import io.floci.aws.services.rds.model.PointInTimeRestoreRequest;
 import io.floci.aws.services.rds.model.RdsEvent;
 import io.floci.aws.services.rds.model.ReadReplicaRequest;
+import io.floci.aws.services.rds.model.RequestedStorage;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -58,6 +60,9 @@ import static org.mockito.Mockito.*;
  * Verifies the XML format and Filters parsing in RdsQueryHandler.
  */
 class RdsQueryHandlerTest {
+
+    /** The storage of a restore that names none. */
+    private static final RequestedStorage AS_THE_SOURCES = new RequestedStorage(null, null, null, null);
 
     private RdsService service;
     private RdsExportTaskService exportTaskService;
@@ -89,7 +94,7 @@ class RdsQueryHandlerTest {
         exportTaskService = mock(RdsExportTaskService.class);
         integrationService = mock(RdsIntegrationService.class);
         handler = new RdsQueryHandler(service, exportTaskService, integrationService, config,
-                regionResolver, docDbHandler, neptuneHandler);
+                regionResolver, docDbHandler, neptuneHandler, mock(RdsExpressClusters.class));
     }
 
     @ParameterizedTest
@@ -311,7 +316,7 @@ class RdsQueryHandlerTest {
                 isNull(), isNull(), isNull(), eq("db.t3.micro"), eq(20), eq(enabled),
                 isNull(), isNull(), isNull(), isNull(), eq(enabled), eq(enabled), isNull(),
                 eq(Map.of()), eq(List.of()), isNull(), isNull(), eq(true), settings.capture(),
-                isNull(), isNull(), isNull())).thenReturn(makeInstance("mydb"));
+                isNull(), isNull(), isNull(), isNull())).thenReturn(makeInstance("mydb"));
         MultivaluedMap<String, String> p = params();
         p.putSingle("DBInstanceIdentifier", "mydb");
         p.putSingle("Engine", "postgres");
@@ -335,7 +340,7 @@ class RdsQueryHandlerTest {
         Boolean enabled = value == null ? null : Boolean.parseBoolean(value);
         ArgumentCaptor<DbInstanceSettings> settings = ArgumentCaptor.forClass(DbInstanceSettings.class);
         when(service.modifyDbInstance(eq("mydb"), isNull(), eq(enabled), isNull(), any(), isNull(), any(),
-                isNull(), settings.capture(), isNull(), any(DbInstanceScalingChanges.class), isNull(), isNull()))
+                isNull(), settings.capture(), isNull(), any(DbInstanceScalingChanges.class), isNull(), isNull(), any()))
                 .thenReturn(makeInstance("mydb"));
         when(service.getDbInstance(eq("mydb"), any())).thenReturn(makeInstance("mydb"));
         MultivaluedMap<String, String> p = params();
@@ -361,17 +366,20 @@ class RdsQueryHandlerTest {
         ArgumentCaptor<DbInstanceSettings> created = ArgumentCaptor.forClass(DbInstanceSettings.class);
         when(service.beginCreateDbInstance(eq("mydb"), any(), any(), any(), any(), any(), any(), anyInt(), anyBoolean(),
                 any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), any(), any(), any(),
-                anyBoolean(), created.capture(), any(), any(), any())).thenReturn(makeInstance("mydb"));
+                anyBoolean(), created.capture(), any(), any(), any(), isNull())).thenReturn(makeInstance("mydb"));
         ArgumentCaptor<DbInstanceSettings> modified = ArgumentCaptor.forClass(DbInstanceSettings.class);
         when(service.modifyDbInstance(eq("mydb"), any(), any(), any(), any(), any(), any(), any(),
-                modified.capture(), any(), any(DbInstanceScalingChanges.class), any(), any()))
+                modified.capture(), any(), any(DbInstanceScalingChanges.class), any(), any(), any()))
                 .thenReturn(makeInstance("mydb"));
         when(service.restoreDbInstanceFromDbSnapshot(any(), any(), any(), any(), anyBoolean(), any(), any(), any(),
-                any(), any(), any(), any(), eq("rds-ca-ecc384-g1"), any(), any())).thenReturn(makeInstance("restored"));
+                any(), any(), any(), any(), eq("rds-ca-ecc384-g1"), isNull(),
+                any(), any(), any())).thenReturn(makeInstance("restored"));
         ArgumentCaptor<ReadReplicaRequest> replica = ArgumentCaptor.forClass(ReadReplicaRequest.class);
-        when(service.createDbInstanceReadReplica(replica.capture(), any())).thenReturn(makeInstance("replica"));
+        when(service.createDbInstanceReadReplica(replica.capture(), any(),
+                any(), any())).thenReturn(makeInstance("replica"));
         ArgumentCaptor<PointInTimeRestoreRequest> pitr = ArgumentCaptor.forClass(PointInTimeRestoreRequest.class);
-        when(service.restoreDbInstanceToPointInTime(pitr.capture(), any())).thenReturn(makeInstance("pitr"));
+        when(service.restoreDbInstanceToPointInTime(pitr.capture(), any(),
+                any(), any())).thenReturn(makeInstance("pitr"));
 
         MultivaluedMap<String, String> p = params();
         p.putSingle("DBInstanceIdentifier", "mydb");
@@ -596,6 +604,20 @@ class RdsQueryHandlerTest {
     }
 
     @Test
+    void describeDbInstances_showsAClustersMemberInTheClustersGroupsWhateverItsRequestNamed() {
+        DbInstance member = makeInstance("member");
+        member.setDbClusterIdentifier("orders");
+        member.setVpcSecurityGroupIds(List.of("sg-of-its-request"));
+        when(service.listDbInstances(null, null)).thenReturn(List.of(member));
+        when(service.defaultVpcSecurityGroupIds(member)).thenReturn(List.of("sg-of-the-cluster"));
+
+        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+
+        assertTrue(body.contains("<VpcSecurityGroupId>sg-of-the-cluster</VpcSecurityGroupId>"), body);
+        assertFalse(body.contains("sg-of-its-request"), body);
+    }
+
+    @Test
     void describeDbInstances_reportsIncompatibleParametersWhenTheDatabaseRefusedItsGroup() {
         DbInstance refused = makeInstance("refused");
         DbInstance rebooting = makeInstance("rebooting");
@@ -634,7 +656,8 @@ class RdsQueryHandlerTest {
     @Test
     void modifyDbInstance_forwardsPubliclyAccessible() {
         when(service.modifyDbInstance(eq("mydb"), isNull(), isNull(), isNull(), any(), isNull(), any(),
-                isNull(), any(DbInstanceSettings.class), eq(true), any(DbInstanceScalingChanges.class), isNull(), isNull()))
+                isNull(), any(DbInstanceSettings.class), eq(true), any(DbInstanceScalingChanges.class), isNull(),
+                isNull(), any()))
                 .thenReturn(makeInstance("mydb"));
         MultivaluedMap<String, String> p = params();
         p.putSingle("DBInstanceIdentifier", "mydb");
@@ -643,7 +666,8 @@ class RdsQueryHandlerTest {
         handler.handle("ModifyDBInstance", p);
 
         verify(service).modifyDbInstance(eq("mydb"), isNull(), isNull(), isNull(), any(), isNull(), any(),
-                isNull(), any(DbInstanceSettings.class), eq(true), any(DbInstanceScalingChanges.class), isNull(), isNull());
+                isNull(), any(DbInstanceSettings.class), eq(true), any(DbInstanceScalingChanges.class), isNull(),
+                isNull(), any());
     }
 
     @Test
@@ -657,7 +681,27 @@ class RdsQueryHandlerTest {
         assertEquals(400, response.getStatus());
         assertTrue(((String) response.getEntity()).contains("<Code>InvalidParameterValue</Code>"));
         verify(service, never()).modifyDbInstance(any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"CreateDBInstance, DBInstanceIdentifier, mysql", "CreateDBInstance, DBInstanceIdentifier, postgres",
+            "CreateDBCluster, DBClusterIdentifier, aurora-postgresql", "CreateDBCluster, DBClusterIdentifier, mysql"})
+    void aNewDatabaseCannotHaveTheMasterUserRdsKeepsForItself(String action, String identifier, String engine) {
+        MultivaluedMap<String, String> p = params();
+        p.putSingle(identifier, "mydb");
+        p.putSingle("Engine", engine);
+        p.putSingle("MasterUsername", "rdsadmin");
+        p.putSingle("MasterUserPassword", "Probe7pass9word");
+
+        Response response = handler.handle(action, p, "us-east-1");
+
+        assertEquals(400, response.getStatus());
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<Code>InvalidParameterValue</Code>"), body);
+        assertTrue(body.contains("<Message>MasterUsername rdsadmin cannot be used as it is a reserved word used by the"
+                + " engine</Message>"), body);
+        verifyNoInteractions(service);
     }
 
     @Test
@@ -676,7 +720,8 @@ class RdsQueryHandlerTest {
     @Test
     void modifyDbInstance_forwardsDeletionProtection() {
         when(service.modifyDbInstance(eq("mydb"), isNull(), isNull(), isNull(), any(), isNull(), any(),
-                isNull(), any(DbInstanceSettings.class), isNull(), any(DbInstanceScalingChanges.class), eq(true), isNull()))
+                isNull(), any(DbInstanceSettings.class), isNull(), any(DbInstanceScalingChanges.class), eq(true),
+                isNull(), any()))
                 .thenReturn(makeInstance("mydb"));
         MultivaluedMap<String, String> p = params();
         p.putSingle("DBInstanceIdentifier", "mydb");
@@ -685,14 +730,15 @@ class RdsQueryHandlerTest {
         handler.handle("ModifyDBInstance", p);
 
         verify(service).modifyDbInstance(eq("mydb"), isNull(), isNull(), isNull(), any(), isNull(), any(),
-                isNull(), any(DbInstanceSettings.class), isNull(), any(DbInstanceScalingChanges.class), eq(true), isNull());
+                isNull(), any(DbInstanceSettings.class), isNull(), any(DbInstanceScalingChanges.class), eq(true),
+                isNull(), any());
     }
 
     @Test
     void modifyDbInstance_forwardsDbParameterGroupName() {
         when(service.modifyDbInstance(eq("mydb"), isNull(), isNull(), isNull(), any(), isNull(), any(),
                 isNull(), any(DbInstanceSettings.class), isNull(), any(DbInstanceScalingChanges.class), isNull(),
-                eq("app-params")))
+                eq("app-params"), any()))
                 .thenReturn(makeInstance("mydb"));
         MultivaluedMap<String, String> p = params();
         p.putSingle("DBInstanceIdentifier", "mydb");
@@ -702,13 +748,13 @@ class RdsQueryHandlerTest {
 
         verify(service).modifyDbInstance(eq("mydb"), isNull(), isNull(), isNull(), any(), isNull(), any(),
                 isNull(), any(DbInstanceSettings.class), isNull(), any(DbInstanceScalingChanges.class), isNull(),
-                eq("app-params"));
+                eq("app-params"), any());
     }
 
     @Test
     void modifyDbCluster_forwardsDbClusterParameterGroupName() {
         when(service.modifyDbCluster(eq("mycluster"), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull(), isNull(), eq("app-cluster-params"), eq(false), eq(false), any()))
+                isNull(), isNull(), isNull(), isNull(), isNull(), eq("app-cluster-params"), eq(false), eq(false), any(), isNull()))
                 .thenReturn(makeCluster("mycluster"));
         MultivaluedMap<String, String> p = params();
         p.putSingle("DBClusterIdentifier", "mycluster");
@@ -717,7 +763,7 @@ class RdsQueryHandlerTest {
         assertEquals(200, handler.handle("ModifyDBCluster", p).getStatus());
 
         verify(service).modifyDbCluster(eq("mycluster"), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull(), isNull(), eq("app-cluster-params"), eq(false), eq(false), any());
+                isNull(), isNull(), isNull(), isNull(), isNull(), eq("app-cluster-params"), eq(false), eq(false), any(), isNull());
     }
 
     @Test
@@ -731,7 +777,7 @@ class RdsQueryHandlerTest {
         assertEquals(400, response.getStatus());
         assertTrue(((String) response.getEntity()).contains("<Code>InvalidParameterValue</Code>"));
         verify(service, never()).modifyDbInstance(any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -740,7 +786,7 @@ class RdsQueryHandlerTest {
         when(service.beginCreateDbInstance(eq("mydb"), eq("postgres"), eq("16.3"),
                 eq(null), eq(null), eq(null), eq("db.t3.micro"),
                 eq(20), eq(false), eq(null), eq(null), eq(null), eq(null), eq(false), eq(false), eq(null),
-                any(), any(), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), eq(true)))
+                any(), any(), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), eq(true), isNull()))
                 .thenReturn(instance);
 
         MultivaluedMap<String, String> p = params();
@@ -753,7 +799,7 @@ class RdsQueryHandlerTest {
         verify(service).beginCreateDbInstance(eq("mydb"), eq("postgres"), eq("16.3"),
                 eq(null), eq(null), eq(null), eq("db.t3.micro"),
                 eq(20), eq(false), eq(null), eq(null), eq(null), eq(null), eq(false), eq(false), eq(null),
-                any(), any(), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), eq(true));
+                any(), any(), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), eq(true), isNull());
     }
 
     @Test
@@ -774,10 +820,11 @@ class RdsQueryHandlerTest {
         when(service.getDbInstance("mydb", null)).thenReturn(makeInstance("mydb"));
         doThrow(new AwsException("InvalidParameterCombination",
                 "Cannot delete protected DB Instance, please disable deletion protection and try again.", 400))
-                .when(service).deleteDbInstance("mydb", null, true);
+                .when(service).deleteDbInstance("mydb", null, true, null);
 
         MultivaluedMap<String, String> p = params();
         p.add("DBInstanceIdentifier", "mydb");
+        p.add("SkipFinalSnapshot", "true");
         Response response = handler.handle("DeleteDBInstance", p);
 
         assertEquals(400, response.getStatus());
@@ -1023,18 +1070,20 @@ class RdsQueryHandlerTest {
         when(service.getDbInstance("mydb", "us-west-2")).thenReturn(instance);
         when(service.modifyDbInstance(
                 eq("mydb"), isNull(), isNull(), isNull(), anyList(), isNull(), eq("us-west-2"), isNull(),
-                any(DbInstanceSettings.class), isNull(), any(DbInstanceScalingChanges.class), isNull(), isNull()))
+                any(DbInstanceSettings.class), isNull(), any(DbInstanceScalingChanges.class), isNull(),
+                isNull(), any()))
                 .thenReturn(instance);
         when(service.rebootDbInstance("mydb", "us-west-2")).thenReturn(instance);
         when(service.listDbClusters(null, "us-west-2")).thenReturn(List.of());
         when(service.getDbCluster("mycluster", "us-west-2")).thenReturn(cluster);
         when(service.modifyDbCluster("mycluster", null, null,
-                null, null, null, null, null, null, false, false, "us-west-2"))
+                null, null, null, null, null, null, false, false, "us-west-2", null))
                 .thenReturn(cluster);
 
         handler.handle("DescribeDBInstances", params(), "us-west-2");
         MultivaluedMap<String, String> instanceParams = params();
         instanceParams.add("DBInstanceIdentifier", "mydb");
+        instanceParams.add("SkipFinalSnapshot", "true");
         handler.handle("DeleteDBInstance", instanceParams, "us-west-2");
         handler.handle("ModifyDBInstance", instanceParams, "us-west-2");
         handler.handle("RebootDBInstance", instanceParams, "us-west-2");
@@ -1042,83 +1091,23 @@ class RdsQueryHandlerTest {
         handler.handle("DescribeDBClusters", params(), "us-west-2");
         MultivaluedMap<String, String> clusterParams = params();
         clusterParams.add("DBClusterIdentifier", "mycluster");
+        clusterParams.add("FinalDBSnapshotIdentifier", "last");
         handler.handle("DeleteDBCluster", clusterParams, "us-west-2");
         handler.handle("ModifyDBCluster", clusterParams, "us-west-2");
 
         verify(service).listDbInstances(null, "us-west-2");
         verify(service).getDbInstance("mydb", "us-west-2");
-        verify(service).deleteDbInstance("mydb", "us-west-2", true);
+        verify(service).deleteDbInstance("mydb", "us-west-2", true, null);
         verify(service).modifyDbInstance(
                 eq("mydb"), isNull(), isNull(), isNull(), anyList(), isNull(), eq("us-west-2"), isNull(),
-                any(DbInstanceSettings.class), isNull(), any(DbInstanceScalingChanges.class), isNull(), isNull());
+                any(DbInstanceSettings.class), isNull(), any(DbInstanceScalingChanges.class), isNull(),
+                isNull(), any());
         verify(service).rebootDbInstance("mydb", "us-west-2");
         verify(service).listDbClusters(null, "us-west-2");
         verify(service, times(2)).getDbCluster("mycluster", "us-west-2");
-        verify(service).deleteDbCluster("mycluster", "us-west-2", true);
+        verify(service).deleteDbCluster("mycluster", "us-west-2", true, "last", false);
         verify(service).modifyDbCluster("mycluster", null, null,
-                null, null, null, null, null, null, false, false, "us-west-2");
-    }
-
-    /**
-     * CreateDBCluster gives a Multi-AZ DB cluster's instances their class, storage, storage type and Provisioned IOPS,
-     * which its response and DescribeDBClusters report back as DBClusterInstanceClass, AllocatedStorage, StorageType
-     * and Iops; ModifyDBCluster and the cluster restores give them what their requests name.
-     */
-    @Test
-    void createDbClusterKeepsAndReportsItsMultiAzInstances() {
-        DbCluster cluster = makeCluster("multi-az");
-        cluster.setDbClusterInstanceClass("db.m6gd.large");
-        cluster.setAllocatedStorage(100);
-        cluster.setStorageType("io1");
-        cluster.setIops(1000);
-        when(service.setDbClusterRequestSettings(any(), any(), any(), any(), any())).thenReturn(cluster);
-        when(service.createDbCluster(eq("multi-az"), eq("postgres"), any(), any(), any(), any(), anyBoolean(), any(),
-                any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(),
-                any(), anyBoolean())).thenReturn(cluster);
-
-        MultivaluedMap<String, String> p = params();
-        p.add("DBClusterIdentifier", "multi-az");
-        p.add("Engine", "postgres");
-        p.add("MasterUsername", "admin");
-        p.add("MasterUserPassword", "password");
-        p.add("DBClusterInstanceClass", "db.m6gd.large");
-        p.add("AllocatedStorage", "100");
-        p.add("StorageType", "io1");
-        p.add("Iops", "1000");
-        String body = (String) handler.handle("CreateDBCluster", p).getEntity();
-
-        verify(service).setMultiAzClusterInstances(any(), eq("multi-az"), eq("db.m6gd.large"), eq(100), eq("io1"),
-                eq(1000));
-        when(service.listDbClusters(null, null)).thenReturn(List.of(cluster));
-        String described = (String) handler.handle("DescribeDBClusters", params()).getEntity();
-        for (String reported : List.of(body, described)) {
-            assertTrue(reported.contains("<DBClusterInstanceClass>db.m6gd.large</DBClusterInstanceClass>"), reported);
-            assertTrue(reported.contains("<AllocatedStorage>100</AllocatedStorage>"), reported);
-            assertTrue(reported.contains("<StorageType>io1</StorageType>"), reported);
-            assertTrue(reported.contains("<Iops>1000</Iops>"), reported);
-        }
-
-        when(service.getDbCluster(eq("multi-az"), any())).thenReturn(cluster);
-        when(service.modifyDbCluster(eq("multi-az"), any(), any(), any(), any(), any(), any(), any(), any(),
-                anyBoolean(), anyBoolean(), any())).thenReturn(cluster);
-        MultivaluedMap<String, String> modify = params();
-        modify.add("DBClusterIdentifier", "multi-az");
-        modify.add("DBClusterInstanceClass", "db.m6gd.xlarge");
-        modify.add("AllocatedStorage", "200");
-        assertEquals(200, handler.handle("ModifyDBCluster", modify).getStatus());
-        verify(service).setMultiAzClusterInstances(any(), eq("multi-az"), eq("db.m6gd.xlarge"), eq(200), isNull(),
-                isNull());
-
-        MultivaluedMap<String, String> restore = params();
-        restore.add("DBClusterIdentifier", "restored");
-        restore.add("SnapshotIdentifier", "multi-snap");
-        restore.add("Engine", "postgres");
-        restore.add("DBClusterInstanceClass", "db.m6gd.2xlarge");
-        restore.add("StorageType", "io2");
-        restore.add("Iops", "3000");
-        assertEquals(200, handler.handle("RestoreDBClusterFromSnapshot", restore).getStatus());
-        verify(service).setMultiAzClusterInstances(any(), eq("restored"), eq("db.m6gd.2xlarge"), isNull(),
-                eq("io2"), eq(3000));
+                null, null, null, null, null, null, false, false, "us-west-2", null);
     }
 
     @Test
@@ -1131,7 +1120,8 @@ class RdsQueryHandlerTest {
         when(service.createDbCluster(eq("mycluster"), eq("aurora-postgresql"), any(),
                 eq("omni_admin"), isNull(), eq("omni"), eq(false), isNull(),
                 isNull(), isNull(), eq(false), any(),
-                isNull(), isNull(), isNull(), eq(true), eq("kms-key-1"), isNull(), eq(false), isNull(), eq(false)))
+                isNull(), isNull(), isNull(), eq(true), eq("kms-key-1"), isNull(), eq(false), isNull(), eq(false),
+                any(), isNull(), isNull()))
                 .thenReturn(cluster);
 
         MultivaluedMap<String, String> p = params();
@@ -1151,7 +1141,8 @@ class RdsQueryHandlerTest {
         verify(service).createDbCluster(eq("mycluster"), eq("aurora-postgresql"), any(),
                 eq("omni_admin"), isNull(), eq("omni"), eq(false), isNull(),
                 isNull(), isNull(), eq(false), any(),
-                isNull(), isNull(), isNull(), eq(true), eq("kms-key-1"), isNull(), eq(false), isNull(), eq(false));
+                isNull(), isNull(), isNull(), eq(true), eq("kms-key-1"), isNull(), eq(false), isNull(), eq(false),
+                any(), isNull(), isNull());
     }
 
     @Test
@@ -1159,7 +1150,7 @@ class RdsQueryHandlerTest {
         DbCluster cluster = makeCluster("mycluster");
         when(service.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), eq(false), isNull(),
-                any(), anyBoolean(), any(), anyBoolean()))
+                any(), anyBoolean(), any(), anyBoolean(), any(), isNull(), isNull()))
                 .thenReturn(cluster);
 
         MultivaluedMap<String, String> p = params();
@@ -1173,10 +1164,35 @@ class RdsQueryHandlerTest {
     }
 
     @Test
+    void createDbClusterPassesTheRequestsTagsIntoTheCreateAndTagsNothingAfterIt() {
+        DbCluster cluster = makeCluster("tagged");
+        when(service.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), anyBoolean(), any(), anyBoolean(), any(), isNull(), isNull()))
+                .thenReturn(cluster);
+
+        MultivaluedMap<String, String> p = params();
+        p.add("DBClusterIdentifier", "tagged");
+        p.add("Engine", "aurora-postgresql");
+        p.add("MasterUsername", "admin");
+        p.add("Tags.Tag.1.Key", "owner");
+        p.add("Tags.Tag.1.Value", "platform");
+        Response response = handler.handle("CreateDBCluster", p);
+
+        assertEquals(200, response.getStatus());
+        ArgumentCaptor<Map<String, String>> tags = ArgumentCaptor.forClass(Map.class);
+        verify(service).createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), anyBoolean(), any(), anyBoolean(), tags.capture(), isNull(), isNull());
+        assertEquals(Map.of("owner", "platform"), tags.getValue());
+        verify(service, never()).addTagsToResource(any(), any(), any());
+    }
+
+    @Test
     void createDbClusterAnswersADockerRejectionWithANonRetryableCapacityError() {
         when(service.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
-                any(), anyBoolean(), any(), anyBoolean()))
+                any(), anyBoolean(), any(), anyBoolean(), any(), isNull(), isNull()))
                 .thenThrow(new ContainerRejectedException(
                         new DockerException("authorization denied by plugin: --mounts is not allowed", 403)));
 
@@ -1197,8 +1213,11 @@ class RdsQueryHandlerTest {
         DbCluster cluster = makeCluster("mycluster");
         when(service.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
-                any(), anyBoolean(), any(), anyBoolean()))
+                any(), anyBoolean(), any(), anyBoolean(), any(), isNull(), isNull()))
                 .thenReturn(cluster);
+        // Another cluster has the name since.
+        when(service.newClusterKeyArn(any(), any(), any(), any(), any())).thenReturn("key-arn");
+        when(service.setNewDbClusterKmsKeyId(any(), eq("mycluster"), any())).thenReturn(makeCluster("mycluster"));
         // Another request associated the role between the create and the roles being added.
         when(service.addRolesToNewDbCluster(any(), eq("mycluster"), anyList()))
                 .thenThrow(new AwsException("DBClusterRoleAlreadyExists", "already associated", 400));
@@ -1212,14 +1231,37 @@ class RdsQueryHandlerTest {
 
         assertEquals(400, response.getStatus());
         assertTrue(((String) response.getEntity()).contains("<Code>DBClusterRoleAlreadyExists</Code>"));
-        verify(service).deleteDbCluster(eq("mycluster"), any());
+        verify(service).discardCreated(same(cluster), any());
+    }
+
+    @Test
+    void createDbClusterRefusesAnInsightsKeyTheServiceRejectsBeforeCreatingTheCluster() {
+        doThrow(new AwsException("KMSKeyNotAccessibleFault", "key is not usable", 400))
+                .when(service).requireClusterInsightsKey(any(), any());
+
+        MultivaluedMap<String, String> p = params();
+        p.add("DBClusterIdentifier", "mycluster");
+        p.add("Engine", "aurora-postgresql");
+        p.add("MasterUsername", "admin");
+        p.add("EnablePerformanceInsights", "true");
+        p.add("PerformanceInsightsKMSKeyId", "alias/no-such-key");
+        Response response = handler.handle("CreateDBCluster", p);
+
+        assertEquals(400, response.getStatus());
+        assertTrue(((String) response.getEntity()).contains("<Code>KMSKeyNotAccessibleFault</Code>"));
+        ArgumentCaptor<DbClusterMonitoringSettings> settings = ArgumentCaptor.forClass(DbClusterMonitoringSettings.class);
+        verify(service).requireClusterInsightsKey(any(), settings.capture());
+        assertEquals("alias/no-such-key", settings.getValue().performanceInsightsKmsKeyId());
+        verify(service, never()).createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), anyBoolean(), any(), anyBoolean(), any(), any(), any());
     }
 
     @Test
     void modifyDbClusterPassesManagedMasterUserSecretOptions() {
         DbCluster cluster = makeCluster("mycluster");
         when(service.modifyDbCluster(eq("mycluster"), isNull(), isNull(),
-                isNull(), isNull(), isNull(), eq(true), eq("kms-key-1"), isNull(), eq(false), eq(false), any()))
+                isNull(), isNull(), isNull(), eq(true), eq("kms-key-1"), isNull(), eq(false), eq(false), any(), isNull()))
                 .thenReturn(cluster);
 
         MultivaluedMap<String, String> p = params();
@@ -1229,7 +1271,7 @@ class RdsQueryHandlerTest {
         handler.handle("ModifyDBCluster", p);
 
         verify(service).modifyDbCluster(eq("mycluster"), isNull(), isNull(),
-                isNull(), isNull(), isNull(), eq(true), eq("kms-key-1"), isNull(), eq(false), eq(false), any());
+                isNull(), isNull(), isNull(), eq(true), eq("kms-key-1"), isNull(), eq(false), eq(false), any(), isNull());
     }
 
     @ParameterizedTest
@@ -1238,7 +1280,7 @@ class RdsQueryHandlerTest {
         DbCluster cluster = makeCluster("mycluster");
         when(service.setDbClusterRequestSettings(any(), any(), any(), any(), any())).thenReturn(cluster);
         when(service.modifyDbCluster("mycluster", null, null, null, null, null,
-                null, null, null, rotatePassword, applyImmediately, "us-west-2")).thenReturn(cluster);
+                null, null, null, rotatePassword, applyImmediately, "us-west-2", null)).thenReturn(cluster);
         MultivaluedMap<String, String> p = params();
         p.add("DBClusterIdentifier", "mycluster");
         p.add("RotateMasterUserPassword", Boolean.toString(rotatePassword));
@@ -1247,7 +1289,7 @@ class RdsQueryHandlerTest {
         assertEquals(200, handler.handle("ModifyDBCluster", p, "us-west-2").getStatus());
 
         verify(service).modifyDbCluster("mycluster", null, null, null, null, null,
-                null, null, null, rotatePassword, applyImmediately, "us-west-2");
+                null, null, null, rotatePassword, applyImmediately, "us-west-2", null);
     }
 
     @Test
@@ -1258,7 +1300,7 @@ class RdsQueryHandlerTest {
         DbClusterParameterGroup clusterParameterGroup = new DbClusterParameterGroup(
                 "cpg1", "aurora-postgresql16", "cluster parameter group");
         when(service.modifyDbSubnetGroup(
-                "custom-group", List.of("subnet-a", "subnet-b"), "us-west-2"))
+                "custom-group", null, List.of("subnet-a", "subnet-b"), "us-west-2"))
                 .thenReturn(subnetGroup);
         when(service.listDbParameterGroups(null, "us-west-2"))
                 .thenReturn(List.of(parameterGroup));
@@ -1301,7 +1343,7 @@ class RdsQueryHandlerTest {
         handler.handle("DeleteDBClusterParameterGroup", clusterParameterParams, "us-west-2");
 
         verify(service).modifyDbSubnetGroup(
-                "custom-group", List.of("subnet-a", "subnet-b"), "us-west-2");
+                "custom-group", null, List.of("subnet-a", "subnet-b"), "us-west-2");
         verify(service).deleteDbSubnetGroup("custom-group", "us-west-2");
         verify(service).listDbParameterGroups(null, "us-west-2");
         verify(service).modifyDbParameterGroup(
@@ -1355,7 +1397,7 @@ class RdsQueryHandlerTest {
         when(service.beginCreateDbInstance(eq("mydb"), eq("postgres"), eq("16.3"),
                 eq(null), eq(null), eq(null), eq("db.t3.micro"),
                 eq(20), eq(false), eq(null), eq(null), eq(null), eq(null), eq(false), eq(false), eq(null),
-                eq(Map.of("example:ClusterId", "cluster-a", "Name", "mydb")), eq(List.of()), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), isNull()))
+                eq(Map.of("example:ClusterId", "cluster-a", "Name", "mydb")), eq(List.of()), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), isNull(), isNull()))
                 .thenReturn(instance);
 
         MultivaluedMap<String, String> p = params();
@@ -1369,7 +1411,7 @@ class RdsQueryHandlerTest {
 
         verify(service).beginCreateDbInstance("mydb", "postgres", "16.3",
                 null, null, null, "db.t3.micro", 20, false, null, null, null, null, false, false, null,
-                Map.of("example:ClusterId", "cluster-a", "Name", "mydb"), List.of(), null, null, true, DbInstanceSettings.defaults(), null, null, null);
+                Map.of("example:ClusterId", "cluster-a", "Name", "mydb"), List.of(), null, null, true, DbInstanceSettings.defaults(), null, null, null, null);
     }
 
     @Test
@@ -1379,7 +1421,7 @@ class RdsQueryHandlerTest {
         when(service.beginCreateDbInstance(eq("mydb"), eq("postgres"), eq("16.3"),
                 eq(null), eq(null), eq(null), eq("db.t3.micro"),
                 eq(20), eq(false), eq(null), eq(null), eq(null), eq(null), eq(false), eq(false), eq(null),
-                eq(Map.of()), eq(List.of("sg-123", "sg-456")), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), isNull()))
+                eq(Map.of()), eq(List.of("sg-123", "sg-456")), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), isNull(), isNull()))
                 .thenReturn(instance);
 
         MultivaluedMap<String, String> p = params();
@@ -1394,7 +1436,7 @@ class RdsQueryHandlerTest {
         assertTrue(body.contains("<VpcSecurityGroupId>sg-456</VpcSecurityGroupId>"));
         verify(service).beginCreateDbInstance("mydb", "postgres", "16.3",
                 null, null, null, "db.t3.micro", 20, false, null, null, null, null, false, false, null,
-                Map.of(), List.of("sg-123", "sg-456"), null, null, true, DbInstanceSettings.defaults(), null, null, null);
+                Map.of(), List.of("sg-123", "sg-456"), null, null, true, DbInstanceSettings.defaults(), null, null, null, null);
     }
 
     @Test
@@ -1410,7 +1452,8 @@ class RdsQueryHandlerTest {
         assertTrue(((String) response.getEntity()).contains("InvalidParameterValue"));
         verify(service, never()).beginCreateDbInstance(any(), any(), any(), any(), any(), any(), any(),
                 anyInt(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), anyBoolean(),
-                any(), any(), any(), any(), any(), anyBoolean(), any(DbInstanceSettings.class), isNull(), isNull(), isNull());
+                any(), any(), any(), any(), any(), anyBoolean(), any(DbInstanceSettings.class), isNull(), isNull(),
+                isNull(), any());
     }
 
     @Test
@@ -1424,7 +1467,7 @@ class RdsQueryHandlerTest {
         assertEquals(400, response.getStatus());
         assertTrue(((String) response.getEntity()).contains("InvalidParameterValue"));
         verify(service, never()).modifyDbInstance(any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1526,7 +1569,7 @@ class RdsQueryHandlerTest {
         when(service.beginCreateDbInstance(eq("mydb"), eq("postgres"), eq("16.3"),
                 eq("admin"), eq("secret"), eq("dbname"), eq("db.t3.micro"),
                 eq(20), eq(false), eq(null), eq(null), eq(null), eq(null), eq(false), eq(false),
-                eq(null), eq(Map.of()), eq(List.of()), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), isNull()))
+                eq(null), eq(Map.of()), eq(List.of()), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), isNull(), isNull()))
                 .thenReturn(instance);
 
         MultivaluedMap<String, String> p = params();
@@ -1540,7 +1583,7 @@ class RdsQueryHandlerTest {
 
         verify(service).beginCreateDbInstance("mydb", "postgres", "16.3",
                 "admin", "secret", "dbname", "db.t3.micro", 20, false, null, null, null, null, false, false,
-                null, Map.of(), List.of(), null, null, true, DbInstanceSettings.defaults(), null, null, null);
+                null, Map.of(), List.of(), null, null, true, DbInstanceSettings.defaults(), null, null, null, null);
     }
 
     @Test
@@ -1552,7 +1595,7 @@ class RdsQueryHandlerTest {
         when(service.beginCreateDbInstance(eq("mydb"), eq("postgres"), eq("16.3"),
                 eq("admin"), eq(null), eq("dbname"), eq("db.t3.micro"),
                 eq(20), eq(false), eq(null), eq(null), eq(null), eq(null), eq(false), eq(true),
-                eq("kms-key-1"), eq(Map.of()), eq(List.of()), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), isNull()))
+                eq("kms-key-1"), eq(Map.of()), eq(List.of()), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), isNull(), isNull()))
                 .thenReturn(instance);
 
         MultivaluedMap<String, String> p = params();
@@ -1571,7 +1614,7 @@ class RdsQueryHandlerTest {
         assertTrue(body.contains("<KmsKeyId>kms-key-1</KmsKeyId>"));
         verify(service).beginCreateDbInstance("mydb", "postgres", "16.3",
                 "admin", null, "dbname", "db.t3.micro", 20, false, null, null, null, null, false, true,
-                "kms-key-1", Map.of(), List.of(), null, null, true, DbInstanceSettings.defaults(), null, null, null);
+                "kms-key-1", Map.of(), List.of(), null, null, true, DbInstanceSettings.defaults(), null, null, null, null);
     }
 
     @Test
@@ -1584,7 +1627,7 @@ class RdsQueryHandlerTest {
         when(service.beginCreateDbInstance(eq("mydb"), eq("postgres"), eq("16.3"),
                 eq("admin"), eq("secret"), eq("dbname"), eq("db.t3.micro"),
                 eq(20), eq(false), eq(null), eq("default"), eq(null), eq("ap-northeast-1a"), eq(true),
-                eq(false), eq(null), eq(Map.of()), eq(List.of()), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), isNull()))
+                eq(false), eq(null), eq(Map.of()), eq(List.of()), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), isNull(), isNull()))
                 .thenReturn(instance);
 
         MultivaluedMap<String, String> p = params();
@@ -1614,7 +1657,7 @@ class RdsQueryHandlerTest {
         when(service.beginCreateDbInstance(eq("mydb"), eq("postgres"), eq("16.3"),
                 eq(null), eq(null), eq(null), eq("db.t3.micro"),
                 eq(20), eq(false), eq(null), eq(null), eq(null), eq(null), eq(false),
-                eq(false), eq(null), eq(Map.of()), eq(List.of()), isNull(), isNull(), eq(false), any(DbInstanceSettings.class), isNull(), isNull(), isNull()))
+                eq(false), eq(null), eq(Map.of()), eq(List.of()), isNull(), isNull(), eq(false), any(DbInstanceSettings.class), isNull(), isNull(), isNull(), isNull()))
                 .thenReturn(instance);
 
         MultivaluedMap<String, String> p = params();
@@ -1634,7 +1677,7 @@ class RdsQueryHandlerTest {
         when(service.beginCreateDbInstance(eq("mydb"), eq("postgres"), eq("16.3"),
                 eq("admin"), eq("secret"), eq("dbname"), eq("db.t3.micro"),
                 eq(20), eq(false), eq(null), eq("missing-subnet-group"), eq(null), eq(null), eq(false),
-                eq(false), eq(null), eq(Map.of()), eq(List.of()), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), isNull()))
+                eq(false), eq(null), eq(Map.of()), eq(List.of()), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), isNull(), isNull()))
                 .thenThrow(new AwsException("DBSubnetGroupNotFoundFault",
                         "DBSubnetGroup 'missing-subnet-group' not found.", 404));
 
@@ -1696,19 +1739,20 @@ class RdsQueryHandlerTest {
     }
 
     @Test
-    void modifyDbSubnetGroup_passesSubnetMembersToService() {
-        when(service.modifyDbSubnetGroup("sample-db-subnets", List.of("subnet-new-a", "subnet-new-b"), null))
+    void modifyDbSubnetGroup_passesDescriptionAndSubnetMembersToService() {
+        when(service.modifyDbSubnetGroup("sample-db-subnets", "changed", List.of("subnet-new-a", "subnet-new-b"), null))
                 .thenReturn(new DbSubnetGroup(
                         "sample-db-subnets", "test", "vpc-123", List.of("subnet-new-a", "subnet-new-b"),
                         Map.of("subnet-new-a", "us-east-1a", "subnet-new-b", "us-east-1b")));
 
         MultivaluedMap<String, String> p = params();
         p.add("DBSubnetGroupName", "sample-db-subnets");
+        p.add("DBSubnetGroupDescription", "changed");
         p.add("SubnetIds.SubnetIdentifier.1", "subnet-new-a");
         p.add("SubnetIds.SubnetIdentifier.2", "subnet-new-b");
         Response response = handler.handle("ModifyDBSubnetGroup", p);
 
-        verify(service).modifyDbSubnetGroup("sample-db-subnets", List.of("subnet-new-a", "subnet-new-b"), null);
+        verify(service).modifyDbSubnetGroup("sample-db-subnets", "changed", List.of("subnet-new-a", "subnet-new-b"), null);
         String body = (String) response.getEntity();
         assertEquals(200, response.getStatus());
         assertTrue(body.contains("<DBSubnetGroupName>sample-db-subnets</DBSubnetGroupName>"));
@@ -1726,7 +1770,7 @@ class RdsQueryHandlerTest {
         when(service.beginCreateDbInstance(eq("mydb"), eq("oracle"), eq("1.0"),
                 eq(null), eq(null), eq(null), eq("db.t3.micro"),
                 eq(20), eq(false), eq(null), eq(null), eq(null), eq(null), eq(false), eq(false),
-                eq(null), eq(Map.of()), eq(List.of()), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), isNull()))
+                eq(null), eq(Map.of()), eq(List.of()), isNull(), isNull(), eq(true), any(DbInstanceSettings.class), isNull(), isNull(), isNull(), isNull()))
                 .thenThrow(new AwsException("InvalidParameterValue",
                         "Unsupported engine: oracle. Supported: postgres, mysql, mariadb.", 400));
 
@@ -1959,7 +2003,7 @@ class RdsQueryHandlerTest {
     void createDbClusterParameterGroup_passesArgumentsToService() {
         DbClusterParameterGroup group = new DbClusterParameterGroup("cpg1", "aurora-postgresql16", "desc");
         when(service.createDbClusterParameterGroup(
-                "cpg1", "aurora-postgresql16", "desc", null)).thenReturn(group);
+                "cpg1", "aurora-postgresql16", "desc", Map.of(), null)).thenReturn(group);
 
         MultivaluedMap<String, String> p = params();
         p.add("DBClusterParameterGroupName", "cpg1");
@@ -1968,7 +2012,7 @@ class RdsQueryHandlerTest {
         Response response = handler.handle("CreateDBClusterParameterGroup", p);
 
         verify(service).createDbClusterParameterGroup(
-                "cpg1", "aurora-postgresql16", "desc", null);
+                "cpg1", "aurora-postgresql16", "desc", Map.of(), null);
         String body = (String) response.getEntity();
         assertTrue(body.contains("<DBClusterParameterGroupName>cpg1</DBClusterParameterGroupName>"));
         assertTrue(body.contains("<DBParameterGroupFamily>aurora-postgresql16</DBParameterGroupFamily>"));
@@ -2920,7 +2964,7 @@ class RdsQueryHandlerTest {
         snapshot.setStorageEncrypted(true);
         snapshot.setKmsKeyId("kms-key");
         when(service.copyDbSnapshot(eq("source"), eq("copy"), eq(true),
-                eq(Map.of("owner", "platform")), eq("custom-options"), eq("kms-key"), isNull()))
+                eq(Map.of("owner", "platform")), eq("custom-options"), eq("kms-key"), isNull(), isNull()))
                 .thenReturn(snapshot);
 
         MultivaluedMap<String, String> p = params();
@@ -2940,7 +2984,7 @@ class RdsQueryHandlerTest {
         assertTrue(body.contains("<SourceDBSnapshotIdentifier>arn:aws:rds:us-east-1:123456789012:snapshot:source</SourceDBSnapshotIdentifier>"));
         assertTrue(body.contains("<Encrypted>true</Encrypted>"));
         verify(service).copyDbSnapshot("source", "copy", true,
-                Map.of("owner", "platform"), "custom-options", "kms-key", null);
+                Map.of("owner", "platform"), "custom-options", "kms-key", null, null);
     }
 
     @Test
@@ -3009,7 +3053,8 @@ class RdsQueryHandlerTest {
     void copyClusterSnapshotRejectsMalformedCopyTagsBeforeServiceCall(String value) {
         DbClusterSnapshot snapshot = new DbClusterSnapshot();
         snapshot.setDbClusterSnapshotIdentifier("target");
-        when(service.copyDbClusterSnapshot(anyString(), anyString(), anyBoolean(), anyMap(), isNull()))
+        when(service.copyDbClusterSnapshot(anyString(), anyString(), anyBoolean(), anyMap(), isNull(), isNull(),
+                isNull()))
                 .thenReturn(snapshot);
         MultivaluedMap<String, String> p = params();
         p.putSingle("SourceDBClusterSnapshotIdentifier", "source");
@@ -3032,12 +3077,13 @@ class RdsQueryHandlerTest {
         snapshot.setDbClusterSnapshotIdentifier("target");
         boolean copyTags = Boolean.parseBoolean(value);
         when(service.copyDbClusterSnapshot(eq("source"), eq("target"), eq(copyTags),
-                eq(Map.of("owner", "team")), isNull())).thenReturn(snapshot);
+                eq(Map.of("owner", "team")), isNull(), eq("alias/copies"), isNull())).thenReturn(snapshot);
         MultivaluedMap<String, String> p = params();
         p.putSingle("SourceDBClusterSnapshotIdentifier", "source");
         p.putSingle("TargetDBClusterSnapshotIdentifier", "target");
         p.putSingle("Tags.Tag.1.Key", "owner");
         p.putSingle("Tags.Tag.1.Value", "team");
+        p.putSingle("KmsKeyId", "alias/copies");
         if (value != null) {
             p.putSingle("CopyTags", value);
         }
@@ -3046,7 +3092,8 @@ class RdsQueryHandlerTest {
 
         assertEquals(200, response.getStatus());
         assertTrue(((String) response.getEntity()).contains("<DBClusterSnapshotIdentifier>target"));
-        verify(service).copyDbClusterSnapshot("source", "target", copyTags, Map.of("owner", "team"), null);
+        verify(service).copyDbClusterSnapshot("source", "target", copyTags, Map.of("owner", "team"), null,
+                "alias/copies", null);
     }
 
     @Test
@@ -3146,12 +3193,14 @@ class RdsQueryHandlerTest {
     })
     void restoreBooleanFlagsRejectMalformedValuesBeforeServiceCalls(String action, String parameter) {
         when(service.restoreDbInstanceFromDbSnapshot(any(), any(), any(), any(), anyBoolean(),
-                any(), any(), any(), any(), any(), any(), isNull(), isNull(), isNull(), isNull()))
-                .thenReturn(makeInstance("restored"));
+                any(), any(), any(), any(), any(), any(), any(), isNull(), isNull(),
+                any(), any(), isNull())).thenReturn(makeInstance("restored"));
         when(service.restoreDbClusterFromSnapshot(any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), anyBoolean(), any(), any())).thenReturn(makeCluster("restored"));
+                any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false),
+                isNull())).thenReturn(makeCluster("restored"));
         when(service.restoreDbClusterToPointInTime(any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), anyBoolean(), any(), any())).thenReturn(makeCluster("restored"));
+                any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false),
+                isNull())).thenReturn(makeCluster("restored"));
         for (String invalid : List.of("yes", "", "not-a-boolean")) {
             MultivaluedMap<String, String> p = params();
             p.putSingle("DBInstanceIdentifier", "restored");
@@ -3178,11 +3227,13 @@ class RdsQueryHandlerTest {
     void restoreInstanceSnapshotPreservesMultiAzValuesAndDefault(String value) {
         boolean enabled = Boolean.parseBoolean(value);
         when(service.restoreDbInstanceFromDbSnapshot(eq("restored"), eq("source"), isNull(), isNull(),
-                eq(enabled), isNull(), eq(List.of()), eq(Map.of()), isNull(), isNull(), isNull(), isNull(), isNull(),
-                isNull(), isNull())).thenReturn(makeInstance("restored"));
+                eq(enabled), isNull(), eq(List.of()), eq(Map.of()), isNull(), isNull(), isNull(), eq(AS_THE_SOURCES),
+                isNull(), isNull(), any(), any(), isNull()))
+                .thenReturn(makeInstance("restored"));
         when(service.restoreDbInstanceFromDbSnapshot(eq("restored"), eq("source"), isNull(), isNull(),
-                eq(enabled), isNull(), eq(List.of()), eq(Map.of()), isNull(), eq(5433), isNull(), isNull(), isNull(),
-                isNull(), isNull())).thenReturn(makeInstance("restored"));
+                eq(enabled), isNull(), eq(List.of()), eq(Map.of()), isNull(), eq(5433), isNull(), eq(AS_THE_SOURCES),
+                isNull(), isNull(), any(), any(), isNull()))
+                .thenReturn(makeInstance("restored"));
         MultivaluedMap<String, String> p = params();
         p.putSingle("DBInstanceIdentifier", "restored");
         p.putSingle("DBSnapshotIdentifier", "source");
@@ -3192,11 +3243,13 @@ class RdsQueryHandlerTest {
 
         assertEquals(200, handler.handle("RestoreDBInstanceFromDBSnapshot", p).getStatus());
         verify(service).restoreDbInstanceFromDbSnapshot("restored", "source", null, null,
-                enabled, null, List.of(), Map.of(), null, null, null, null, null, null, null);
+                enabled, null, List.of(), Map.of(), null, null, null, AS_THE_SOURCES, null, null, null, null,
+                null);
         p.putSingle("Port", "5433");
         assertEquals(200, handler.handle("RestoreDBInstanceFromDBSnapshot", p).getStatus());
         verify(service).restoreDbInstanceFromDbSnapshot("restored", "source", null, null,
-                enabled, null, List.of(), Map.of(), null, 5433, null, null, null, null, null);
+                enabled, null, List.of(), Map.of(), null, 5433, null, AS_THE_SOURCES, null, null, null, null,
+                null);
     }
 
     @ParameterizedTest
@@ -3205,7 +3258,8 @@ class RdsQueryHandlerTest {
     void restoreInstanceSnapshotForwardsIamFlagWithAndWithoutPort(String value) {
         Boolean enabled = value == null ? null : Boolean.parseBoolean(value);
         when(service.restoreDbInstanceFromDbSnapshot(any(), any(), any(), any(), anyBoolean(),
-                any(), any(), any(), any(), any(), eq(enabled), isNull(), isNull(), isNull(), isNull()))
+                any(), any(), any(), any(), any(), eq(enabled), eq(AS_THE_SOURCES), isNull(), isNull(), any(), any(),
+                isNull()))
                 .thenReturn(makeInstance("restored"));
         MultivaluedMap<String, String> p = params();
         p.putSingle("DBInstanceIdentifier", "restored");
@@ -3215,11 +3269,13 @@ class RdsQueryHandlerTest {
         }
         assertEquals(200, handler.handle("RestoreDBInstanceFromDBSnapshot", p).getStatus());
         verify(service).restoreDbInstanceFromDbSnapshot("restored", "source", null, null,
-                false, null, List.of(), Map.of(), null, null, enabled, null, null, null, null);
+                false, null, List.of(), Map.of(), null, null, enabled, AS_THE_SOURCES, null, null, null, null,
+                null);
         p.putSingle("Port", "5433");
         assertEquals(200, handler.handle("RestoreDBInstanceFromDBSnapshot", p).getStatus());
         verify(service).restoreDbInstanceFromDbSnapshot("restored", "source", null, null,
-                false, null, List.of(), Map.of(), null, 5433, enabled, null, null, null, null);
+                false, null, List.of(), Map.of(), null, 5433, enabled, AS_THE_SOURCES, null, null, null, null,
+                null);
     }
 
     @ParameterizedTest
@@ -3229,10 +3285,10 @@ class RdsQueryHandlerTest {
         Boolean enabled = value == null ? null : Boolean.parseBoolean(value);
         when(service.restoreDbClusterFromSnapshot(eq("restored"), eq("snapshot"), eq("aurora-postgresql"),
                 isNull(), isNull(), isNull(), isNull(), isNull(), eq(List.of()), eq(enabled), isNull(),
-                eq(false), eq(Map.of()), isNull())).thenReturn(makeCluster("restored"));
+                eq(false), eq(Map.of()), isNull(), isNull(), eq(false), isNull())).thenReturn(makeCluster("restored"));
         when(service.restoreDbClusterToPointInTime(eq("restored"), eq("source"), isNull(), isNull(),
                 isNull(), eq(true), isNull(), isNull(), isNull(), eq(enabled), isNull(),
-                eq(false), eq(Map.of()), isNull())).thenReturn(makeCluster("restored"));
+                eq(false), eq(Map.of()), isNull(), isNull(), eq(false), isNull())).thenReturn(makeCluster("restored"));
         MultivaluedMap<String, String> p = params();
         p.putSingle("DBClusterIdentifier", "restored");
         p.putSingle("SnapshotIdentifier", "snapshot");
@@ -3243,12 +3299,36 @@ class RdsQueryHandlerTest {
 
         assertEquals(200, handler.handle("RestoreDBClusterFromSnapshot", p).getStatus());
         verify(service).restoreDbClusterFromSnapshot("restored", "snapshot", "aurora-postgresql",
-                null, null, null, null, null, List.of(), enabled, null, false, Map.of(), null);
+                null, null, null, null, null, List.of(), enabled, null, false, Map.of(), null, null,
+                false, null);
         p.putSingle("SourceDBClusterIdentifier", "source");
         p.putSingle("UseLatestRestorableTime", "true");
         assertEquals(200, handler.handle("RestoreDBClusterToPointInTime", p).getStatus());
         verify(service).restoreDbClusterToPointInTime("restored", "source", null, null, null, true,
-                null, null, null, enabled, null, false, Map.of(), null);
+                null, null, null, enabled, null, false, Map.of(), null, null, false, null);
+    }
+
+    /** A cluster restore gives a Multi-AZ DB cluster's instances what the request names, and asks for nothing else. */
+    @ParameterizedTest
+    @ValueSource(strings = {"RestoreDBClusterFromSnapshot", "RestoreDBClusterToPointInTime"})
+    void clusterRestoresGiveTheInstancesWhatTheyName(String action) {
+        MultivaluedMap<String, String> p = params();
+        p.putSingle("DBClusterIdentifier", "restored");
+        p.putSingle("SnapshotIdentifier", "multi-snap");
+        p.putSingle("SourceDBClusterIdentifier", "multi-az");
+        p.putSingle("UseLatestRestorableTime", "true");
+        p.putSingle("Engine", "postgres");
+        when(service.setDbClusterRequestSettings(eq("restored"), any(), any(), any(), any()))
+                .thenReturn(makeCluster("restored"));
+
+        assertEquals(200, handler.handle(action, p).getStatus());
+        verify(service, never()).setRestoredClusterInstances(any(), any(), any(), any(), any());
+
+        p.putSingle("DBClusterInstanceClass", "db.m6gd.2xlarge");
+        p.putSingle("StorageType", "io2");
+        p.putSingle("Iops", "3000");
+        assertEquals(200, handler.handle(action, p).getStatus());
+        verify(service).setRestoredClusterInstances(any(), eq("restored"), eq("db.m6gd.2xlarge"), eq("io2"), eq(3000));
     }
 
     @Test
@@ -3256,7 +3336,7 @@ class RdsQueryHandlerTest {
         DbInstance instance = makeInstance("mydb");
         when(service.restoreDbInstanceFromDbSnapshot(eq("mydb"), eq("mysnap"), eq("db.t3.large"), eq("us-east-1a"),
                 eq(true), eq("my-subnets"), eq(List.of("sg-123")), eq(Map.of("Env", "Prod")), isNull(), isNull(),
-                isNull(), isNull(), isNull(), eq(3000), eq("mariadb"))).thenReturn(instance);
+                isNull(), eq(AS_THE_SOURCES), isNull(), isNull(), any(), any(), eq("mariadb"))).thenReturn(instance);
 
         MultivaluedMap<String, String> p = params();
         p.add("DBInstanceIdentifier", "mydb");
@@ -3268,7 +3348,6 @@ class RdsQueryHandlerTest {
         p.add("VpcSecurityGroupIds.VpcSecurityGroupId.1", "sg-123");
         p.add("Tags.Tag.1.Key", "Env");
         p.add("Tags.Tag.1.Value", "Prod");
-        p.add("Iops", "3000");
         p.add("Engine", "mariadb");
 
         Response response = handler.handle("RestoreDBInstanceFromDBSnapshot", p);
@@ -3279,39 +3358,11 @@ class RdsQueryHandlerTest {
         assertTrue(body.contains("<DBInstanceIdentifier>mydb</DBInstanceIdentifier>"));
     }
 
-    /**
-     * Exactly one member names what a restore reads: DBSnapshotIdentifier "Can't be specified when
-     * DBClusterSnapshotIdentifier is specified. Must be specified when DBClusterSnapshotIdentifier isn't specified."
-     * A Multi-AZ DB cluster snapshot named by DBClusterSnapshotIdentifier is restored from.
-     */
-    @Test
-    void restoreDbInstanceFromDbSnapshotReadsTheOneSnapshotTheRequestNames() {
-        when(service.restoreDbInstanceFromDbClusterSnapshot(eq("from-cluster"), eq("multi-snap"), isNull(), isNull(),
-                eq(false), isNull(), eq(List.of()), eq(Map.of()), isNull(), isNull(), isNull(), isNull(), isNull(),
-                eq(2000), isNull())).thenReturn(makeInstance("from-cluster"));
-        MultivaluedMap<String, String> p = params();
-        p.add("DBInstanceIdentifier", "from-cluster");
-        p.add("DBClusterSnapshotIdentifier", "multi-snap");
-        p.add("Iops", "2000");
-        assertEquals(200, handler.handle("RestoreDBInstanceFromDBSnapshot", p).getStatus());
-
-        p.add("DBSnapshotIdentifier", "mysnap");
-        Response both = handler.handle("RestoreDBInstanceFromDBSnapshot", p);
-        assertEquals(400, both.getStatus());
-        assertTrue(((String) both.getEntity()).contains("<Code>InvalidParameterCombination</Code>"));
-        MultivaluedMap<String, String> neither = params();
-        neither.add("DBInstanceIdentifier", "from-nothing");
-        Response none = handler.handle("RestoreDBInstanceFromDBSnapshot", neither);
-        assertEquals(400, none.getStatus());
-        assertTrue(((String) none.getEntity()).contains("<Code>InvalidParameterCombination</Code>"));
-        verify(service, never()).restoreDbInstanceFromDbSnapshot(any(), any(), any(), any(), anyBoolean(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any(), any());
-    }
-
     @Test
     void restoreDbInstanceToPointInTimeForwardsTheEngineItNames() {
         ArgumentCaptor<PointInTimeRestoreRequest> pitr = ArgumentCaptor.forClass(PointInTimeRestoreRequest.class);
-        when(service.restoreDbInstanceToPointInTime(pitr.capture(), any())).thenReturn(makeInstance("pitr"));
+        when(service.restoreDbInstanceToPointInTime(pitr.capture(), any(), any(), any()))
+                .thenReturn(makeInstance("pitr"));
         MultivaluedMap<String, String> p = params();
         p.putSingle("TargetDBInstanceIdentifier", "pitr");
         p.putSingle("SourceDBInstanceIdentifier", "source");
@@ -3321,6 +3372,40 @@ class RdsQueryHandlerTest {
         p.putSingle("Engine", "postgres");
         assertEquals(200, handler.handle("RestoreDBInstanceToPointInTime", p).getStatus());
         assertEquals("postgres", pitr.getValue().engine());
+    }
+
+    @Test
+    void anInstanceIsRestoredFromAClusterSnapshotOrAnInstanceSnapshotAndNotFromBoth() {
+        when(service.restoreDbInstanceFromDbClusterSnapshot("mydb", "cluster-snap", "db.t3.large", null, false, null,
+                List.of(), Map.of(), null, 5433, true, new RequestedStorage(50, "gp3", 12000, 500), null, true,
+                null, null, "postgres"))
+                .thenReturn(makeInstance("mydb"));
+        MultivaluedMap<String, String> p = params();
+        p.add("DBInstanceIdentifier", "mydb");
+        p.add("DBClusterSnapshotIdentifier", "cluster-snap");
+        p.add("DBInstanceClass", "db.t3.large");
+        p.add("Port", "5433");
+        p.add("EnableIAMDatabaseAuthentication", "true");
+        p.add("StorageType", "gp3");
+        p.add("AllocatedStorage", "50");
+        p.add("Iops", "12000");
+        p.add("StorageThroughput", "500");
+        p.add("PubliclyAccessible", "true");
+        p.add("Engine", "postgres");
+
+        Response restored = handler.handle("RestoreDBInstanceFromDBSnapshot", p);
+        p.add("DBSnapshotIdentifier", "mysnap");
+        Response both = handler.handle("RestoreDBInstanceFromDBSnapshot", p);
+
+        assertEquals(200, restored.getStatus());
+        assertTrue(((String) restored.getEntity()).contains("<DBInstanceIdentifier>mydb</DBInstanceIdentifier>"));
+        assertEquals(400, both.getStatus());
+        assertTrue(((String) both.getEntity()).contains("<Code>InvalidParameterCombination</Code>"));
+        MultivaluedMap<String, String> neither = params();
+        neither.add("DBInstanceIdentifier", "from-nothing");
+        Response none = handler.handle("RestoreDBInstanceFromDBSnapshot", neither);
+        assertEquals(400, none.getStatus());
+        assertTrue(((String) none.getEntity()).contains("<Code>InvalidParameterCombination</Code>"));
     }
 
     // ─────────────── NotFound faults for missing identifiers (AWS parity) ───────────────
@@ -3719,7 +3804,7 @@ class RdsQueryHandlerTest {
         DbInstance instance = makeInstance("mydb");
         when(service.beginCreateDbInstance(any(), any(), any(), any(), any(), any(), any(),
                 anyInt(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), anyBoolean(),
-                any(), any(), anyList(), any(), any(), anyBoolean(), any(DbInstanceSettings.class), isNull(), isNull(), isNull()))
+                any(), any(), anyList(), any(), any(), anyBoolean(), any(DbInstanceSettings.class), isNull(), isNull(), isNull(), isNull()))
                 .thenReturn(instance);
 
         MultivaluedMap<String, String> p = params();
@@ -3731,7 +3816,7 @@ class RdsQueryHandlerTest {
         assertEquals(200, response.getStatus());
         verify(service).beginCreateDbInstance(eq("mydb"), eq("mysql"), any(), any(), any(), any(),
                 any(), anyInt(), anyBoolean(), any(), any(), any(), any(), anyBoolean(),
-                anyBoolean(), any(), any(), anyList(), eq("og1"), any(), anyBoolean(), any(DbInstanceSettings.class), isNull(), isNull(), isNull());
+                anyBoolean(), any(), any(), anyList(), eq("og1"), any(), anyBoolean(), any(DbInstanceSettings.class), isNull(), isNull(), isNull(), isNull());
     }
 
     // ──────────────────────────── Helpers ────────────────────────────
@@ -3747,7 +3832,7 @@ class RdsQueryHandlerTest {
         ExportTask task = exportTask("appdb-export", ExportTask.STATUS_STARTING);
         when(exportTaskService.startExportTask(eq("appdb-export"), eq(task.getSourceArn()), eq("exports"),
                 eq("items/rds"), eq("arn:aws:iam::000000000000:role/export"), eq("alias/export"),
-                eq(List.of("appdb.public.items", "appdb.audit")), eq("us-east-1"))).thenReturn(task);
+                eq(List.of("appdb.public.items", "appdb.audit")), eq("us-east-1"), any())).thenReturn(task);
         MultivaluedMap<String, String> params = params();
         params.add("ExportTaskIdentifier", "appdb-export");
         params.add("SourceArn", task.getSourceArn());
@@ -3979,6 +4064,21 @@ class RdsQueryHandlerTest {
     }
 
     @Test
+    void describeDbClusters_reportsTheInsightsKeyOnlyWhilePerformanceInsightsIsOn() {
+        DbCluster cluster = makeCluster("aurora");
+        cluster.setPerformanceInsightsKmsKeyId("arn:aws:kms:us-east-1:000000000000:key/abc");
+        when(service.listDbClusters(null, null)).thenReturn(List.of(cluster));
+
+        String off = (String) handler.handle("DescribeDBClusters", params()).getEntity();
+        assertFalse(off.contains("PerformanceInsightsKMSKeyId"), off);
+
+        cluster.setPerformanceInsightsEnabled(true);
+        String on = (String) handler.handle("DescribeDBClusters", params()).getEntity();
+        assertTrue(on.contains(
+                "<PerformanceInsightsKMSKeyId>arn:aws:kms:us-east-1:000000000000:key/abc</PerformanceInsightsKMSKeyId>"), on);
+    }
+
+    @Test
     void describeDbInstances_listFormIncludesDocumentDbInstancesAndHonoursEngineFilter() {
         DbInstance postgres = makeInstance("pg");
         postgres.setEngine(DatabaseEngine.POSTGRES);
@@ -4105,7 +4205,7 @@ class RdsQueryHandlerTest {
         DbInstance instance = makeInstance("mydb");
         when(service.beginCreateDbInstance(any(), any(), any(), any(), any(), any(), any(),
                 anyInt(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), anyBoolean(),
-                any(), any(), anyList(), any(), any(), anyBoolean(), any(DbInstanceSettings.class), isNull(), isNull(), isNull()))
+                any(), any(), anyList(), any(), any(), anyBoolean(), any(DbInstanceSettings.class), isNull(), isNull(), isNull(), isNull()))
                 .thenReturn(instance);
 
         MultivaluedMap<String, String> p = params();
@@ -4123,7 +4223,7 @@ class RdsQueryHandlerTest {
         ArgumentCaptor<DbInstanceSettings> captor = ArgumentCaptor.forClass(DbInstanceSettings.class);
         verify(service).beginCreateDbInstance(any(), any(), any(), any(), any(), any(), any(),
                 anyInt(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), anyBoolean(),
-                any(), any(), anyList(), any(), any(), anyBoolean(), captor.capture(), isNull(), isNull(), isNull());
+                any(), any(), anyList(), any(), any(), anyBoolean(), captor.capture(), isNull(), isNull(), isNull(), isNull());
         DbInstanceSettings settings = captor.getValue();
         assertEquals(Boolean.TRUE, settings.storageEncrypted());
         assertEquals("arn:aws:kms:us-east-1:123456789012:key/k1", settings.kmsKeyId());
@@ -4138,7 +4238,7 @@ class RdsQueryHandlerTest {
         DbInstance instance = makeInstance("mydb");
         when(service.beginCreateDbInstance(any(), any(), any(), any(), any(), any(), any(),
                 anyInt(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), anyBoolean(),
-                any(), any(), anyList(), any(), any(), anyBoolean(), any(DbInstanceSettings.class), isNull(), isNull(), isNull()))
+                any(), any(), anyList(), any(), any(), anyBoolean(), any(DbInstanceSettings.class), isNull(), isNull(), isNull(), isNull()))
                 .thenReturn(instance);
 
         MultivaluedMap<String, String> p = params();
@@ -4149,7 +4249,7 @@ class RdsQueryHandlerTest {
         ArgumentCaptor<DbInstanceSettings> captor = ArgumentCaptor.forClass(DbInstanceSettings.class);
         verify(service).beginCreateDbInstance(any(), any(), any(), any(), any(), any(), any(),
                 anyInt(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), anyBoolean(),
-                any(), any(), anyList(), any(), any(), anyBoolean(), captor.capture(), isNull(), isNull(), isNull());
+                any(), any(), anyList(), any(), any(), anyBoolean(), captor.capture(), isNull(), isNull(), isNull(), isNull());
         assertEquals(DbInstanceSettings.defaults(), captor.getValue());
     }
 
@@ -4167,7 +4267,8 @@ class RdsQueryHandlerTest {
         assertTrue(body.contains("<Code>InvalidParameterValue</Code>"), body);
         verify(service, never()).beginCreateDbInstance(any(), any(), any(), any(), any(), any(), any(),
                 anyInt(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), anyBoolean(),
-                any(), any(), anyList(), any(), any(), anyBoolean(), any(DbInstanceSettings.class), isNull(), isNull(), isNull());
+                any(), any(), anyList(), any(), any(), anyBoolean(), any(DbInstanceSettings.class), isNull(), isNull(),
+                isNull(), any());
     }
 
     @Test
@@ -4219,7 +4320,7 @@ class RdsQueryHandlerTest {
         DbInstance instance = makeInstance("mydb");
         when(service.modifyDbInstance(eq("mydb"), isNull(), isNull(), isNull(), anyList(), isNull(),
                 isNull(), isNull(), any(DbInstanceSettings.class), isNull(),
-                any(DbInstanceScalingChanges.class), isNull(), isNull())).thenReturn(instance);
+                any(DbInstanceScalingChanges.class), isNull(), isNull(), any())).thenReturn(instance);
 
         MultivaluedMap<String, String> p = params();
         p.add("DBInstanceIdentifier", "mydb");
@@ -4233,7 +4334,8 @@ class RdsQueryHandlerTest {
 
         ArgumentCaptor<DbInstanceSettings> captor = ArgumentCaptor.forClass(DbInstanceSettings.class);
         verify(service).modifyDbInstance(eq("mydb"), isNull(), isNull(), isNull(), anyList(), isNull(),
-                isNull(), isNull(), captor.capture(), isNull(), any(DbInstanceScalingChanges.class), isNull(), isNull());
+                isNull(), isNull(), captor.capture(), isNull(), any(DbInstanceScalingChanges.class), isNull(),
+                isNull(), any());
         assertEquals(new DbInstanceSettings(null, null, 3, "01:00-01:30", null, true), captor.getValue());
     }
 
@@ -4242,7 +4344,7 @@ class RdsQueryHandlerTest {
         DbInstance instance = makeInstance("mydb");
         when(service.modifyDbInstance(eq("mydb"), isNull(), isNull(), isNull(), anyList(), isNull(),
                 isNull(), isNull(), any(DbInstanceSettings.class), isNull(),
-                any(DbInstanceScalingChanges.class), isNull(), isNull())).thenReturn(instance);
+                any(DbInstanceScalingChanges.class), isNull(), isNull(), any())).thenReturn(instance);
 
         MultivaluedMap<String, String> p = params();
         p.add("DBInstanceIdentifier", "mydb");
@@ -4255,7 +4357,8 @@ class RdsQueryHandlerTest {
         ArgumentCaptor<DbInstanceScalingChanges> captor =
                 ArgumentCaptor.forClass(DbInstanceScalingChanges.class);
         verify(service).modifyDbInstance(eq("mydb"), isNull(), isNull(), isNull(), anyList(), isNull(),
-                isNull(), isNull(), any(DbInstanceSettings.class), isNull(), captor.capture(), isNull(), isNull());
+                isNull(), isNull(), any(DbInstanceSettings.class), isNull(), captor.capture(), isNull(),
+                isNull(), any());
         assertEquals(new DbInstanceScalingChanges("db.t3.large", 100, "14.7", true), captor.getValue());
     }
 
@@ -4264,7 +4367,7 @@ class RdsQueryHandlerTest {
         DbInstance instance = makeInstance("mydb");
         when(service.modifyDbInstance(eq("mydb"), isNull(), isNull(), isNull(), anyList(), isNull(),
                 isNull(), isNull(), any(DbInstanceSettings.class), isNull(),
-                any(DbInstanceScalingChanges.class), isNull(), isNull())).thenReturn(instance);
+                any(DbInstanceScalingChanges.class), isNull(), isNull(), any())).thenReturn(instance);
 
         MultivaluedMap<String, String> p = params();
         p.add("DBInstanceIdentifier", "mydb");
@@ -4274,7 +4377,8 @@ class RdsQueryHandlerTest {
         ArgumentCaptor<DbInstanceScalingChanges> captor =
                 ArgumentCaptor.forClass(DbInstanceScalingChanges.class);
         verify(service).modifyDbInstance(eq("mydb"), isNull(), isNull(), isNull(), anyList(), isNull(),
-                isNull(), isNull(), any(DbInstanceSettings.class), isNull(), captor.capture(), isNull(), isNull());
+                isNull(), isNull(), any(DbInstanceSettings.class), isNull(), captor.capture(), isNull(),
+                isNull(), any());
         assertEquals(DbInstanceScalingChanges.unchanged(), captor.getValue());
     }
 
@@ -4290,14 +4394,14 @@ class RdsQueryHandlerTest {
         assertEquals(400, response.getStatus());
         assertTrue(body.contains("<Code>InvalidParameterValue</Code>"), body);
         verify(service, never()).modifyDbInstance(any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
     void unhandledExceptionRendersXmlInternalFailure() {
         when(service.beginCreateDbInstance(any(), any(), any(), any(), any(), any(),
                 any(), anyInt(), anyBoolean(), any(), any(), any(), any(), anyBoolean(),
-                anyBoolean(), any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), any()))
+                anyBoolean(), any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), isNull()))
                 .thenThrow(new RuntimeException("Docker daemon connection failed"));
 
         MultivaluedMap<String, String> p = params();
@@ -4360,7 +4464,7 @@ class RdsQueryHandlerTest {
         instance.setMasterUserSecretArn("arn:aws:secretsmanager:us-east-1:000000000000:secret:rds!db-123456");
         when(service.getDbInstance(eq("mydb"), any())).thenReturn(instance);
         when(service.modifyDbInstance(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any())).thenReturn(instance);
+                any(), any(), any(), any())).thenReturn(instance);
         MultivaluedMap<String, String> p = params();
         p.add("DBInstanceIdentifier", "mydb");
         p.add("MasterUserSecretKmsKeyId", "kms-key-1");
@@ -4389,7 +4493,7 @@ class RdsQueryHandlerTest {
         }
         when(service.getDbInstance(eq("mydb"), any())).thenReturn(instance);
         when(service.modifyDbInstance(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any())).thenReturn(instance);
+                any(), any(), any(), any())).thenReturn(instance);
         MultivaluedMap<String, String> p = params();
         p.add("DBInstanceIdentifier", "mydb");
         p.add("ManageMasterUserPassword", "false");
