@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.XmlBuilder;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 
@@ -210,7 +211,7 @@ final class SqsQueueAttributes {
     }
 
     private static AwsException unknown(String name) {
-        return new AwsException("InvalidAttributeName", "Unknown Attribute " + name + ".", 400);
+        return new AwsException("InvalidAttributeName", "Unknown Attribute " + XmlBuilder.cleaned(name) + ".", 400);
     }
 
     private static AwsException invalid(String name, String reason) {
