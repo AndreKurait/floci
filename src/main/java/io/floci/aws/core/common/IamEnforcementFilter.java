@@ -979,12 +979,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         List<String> created = checkedOn;
         for (Companion companion : companions) {
             if (companion.held() != null) {
-                if (!companion.leftOut(member ->
-                        IamConditionContextResolver.requestValues(credentialScope, member, ctx))) {
-                    continue;
-                }
-                if (companion.member() != null && !companion.replacesHeld() && !companion.setTo(
-                        IamConditionContextResolver.requestValues(credentialScope, companion.member(), ctx))) {
+                Function<String, List<String>> given = member ->
+                        IamConditionContextResolver.requestValues(credentialScope, member, ctx);
+                if (!companion.leftOut(given) || !companion.callsForHeld(given)) {
                     continue;
                 }
                 if (companion.namesRegion()) {
@@ -1002,9 +999,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 List<String> heldOn = companion.replacesHeld()
                         ? leftOut(companion, checkedOn, arnBuilder::storedResourceArns, PassedRoles.jsonBody(ctx))
                         : heldBy(companion, checkedOn, arnBuilder::storedResourceArns);
-                if (!heldOn.isEmpty() && abortIfDenied(ctx, caller, principal, companion.action(), action,
-                        credentialScope, heldOn, withCompanionKeys(targetContexts, companion, credentialScope, ctx,
-                                region), region, accountId, akid)) {
+                if (!heldOn.isEmpty() && (companion.anyResource()
+                        ? abortIfAnywhereDenied(ctx, caller, principal, callerArns.orElse(null), companion, action,
+                                credentialScope, region, accountId, akid)
+                        : abortIfDenied(ctx, caller, principal, companion.action(), action, credentialScope, heldOn,
+                                withCompanionKeys(targetContexts, companion, credentialScope, ctx, region), region,
+                                accountId, akid))) {
                     return;
                 }
                 continue;

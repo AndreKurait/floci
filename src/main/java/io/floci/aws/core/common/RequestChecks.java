@@ -552,8 +552,13 @@ public final class RequestChecks {
                         contexts.forEach(context -> checks.add(new Check(companion.action(), resource,
                                 Map.copyOf(context))));
                     }
-                } else if (companion.member() == null || companion.setTo(request.values(companion.member()))) {
-                    for (String resource : IamEnforcementFilter.heldBy(companion, resources, services)) {
+                } else if (companion.callsForHeld(request::values)) {
+                    List<String> held = IamEnforcementFilter.heldBy(companion, resources, services);
+                    if (companion.anyResource() && !held.isEmpty()) {
+                        checks.add(new Check(companion.action(), "*", Map.of()));
+                        continue;
+                    }
+                    for (String resource : held) {
                         contexts.forEach(context -> checks.add(new Check(companion.action(), resource,
                                 Map.copyOf(context))));
                     }

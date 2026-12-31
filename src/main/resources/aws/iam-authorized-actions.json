@@ -7116,6 +7116,39 @@
           ],
           "makes": true,
           "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:CreateDBCluster",
+          "member": "Source",
+          "memberTypes": [
+            "cluster",
+            "global-cluster"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:CreateDBClusterEndpoint",
+          "member": "Source",
+          "memberTypes": [
+            "cluster",
+            "global-cluster"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:CreateDBInstance",
+          "member": "Source",
+          "memberTypes": [
+            "cluster",
+            "global-cluster"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
         }
       ],
       "CreateDBCluster": [
@@ -7160,6 +7193,39 @@
           "types": [
             "db"
           ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:DeleteDBCluster",
+          "held": "Source",
+          "types": [
+            "cluster",
+            "global-cluster"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:DeleteDBClusterEndpoint",
+          "held": "Source",
+          "types": [
+            "cluster",
+            "global-cluster"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:DeleteDBInstance",
+          "held": "Source",
+          "types": [
+            "cluster",
+            "global-cluster"
+          ],
+          "anyResource": true,
+          "keys": {},
           "callerPolicyWhenChained": false
         }
       ],
@@ -7219,6 +7285,21 @@
           ],
           "types": [
             "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ModifyDBClusterGroup": [
+        {
+          "action": "rds:ModifyDBCluster",
+          "member": "EngineVersion",
+          "held": "DBClusterGroupMembers.DBClusterArn",
+          "types": [
+            "cluster",
+            "cluster-pg",
+            "og",
+            "pg",
+            "subgrp"
           ],
           "callerPolicyWhenChained": false
         }
@@ -7327,6 +7408,28 @@
           "types": [
             "db"
           ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:ModifyDBCluster",
+          "held": "Source",
+          "types": [
+            "cluster",
+            "global-cluster"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:PromoteReadReplicaDBCluster",
+          "held": "Source",
+          "types": [
+            "cluster",
+            "global-cluster"
+          ],
+          "anyResource": true,
+          "keys": {},
           "callerPolicyWhenChained": false
         }
       ]

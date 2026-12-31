@@ -5369,8 +5369,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         Objects.requireNonNull(type);
         RdsResourceType resourceType = "proxy".equals(type) ? RdsResourceType.DB_PROXY
                 : "proxy-endpoint".equals(type) ? RdsResourceType.DB_PROXY_ENDPOINT
-                : RdsResourceType.DB_PROXY_TARGET_GROUP.kind().equals(type)
-                        ? RdsResourceType.DB_PROXY_TARGET_GROUP : null;
+                : List.of(RdsResourceType.DB_PROXY_TARGET_GROUP, RdsResourceType.AUTOMATED_BACKUP,
+                        RdsResourceType.CLUSTER_AUTOMATED_BACKUP).stream().filter(kind -> kind.kind().equals(type))
+                        .findFirst().orElse(null);
         Optional<String> found = switch (resourceType) {
             case DB_PROXY -> names.size() == 1
                     ? readScopedResource(proxies, account, effectiveRegion, names.getFirst()).map(DbProxy::getDbProxyArn)
@@ -5384,6 +5385,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     ? readScopedResource(proxyTargetGroups, account, effectiveRegion, names.getFirst())
                             .filter(group -> names.size() == 1 || names.get(1).equals(group.getTargetGroupName()))
                             .map(DbProxyTargetGroup::getTargetGroupArn) : Optional.empty();
+            // The automated backup of the DB instance or the DB cluster whose resource ID the request gives, compared
+            // whatever its case, as their deletes and describes compare it.
+            case AUTOMATED_BACKUP -> names.size() == 1
+                    ? instanceBackupArnOf(effectiveRegion, names.getFirst()) : Optional.empty();
+            case CLUSTER_AUTOMATED_BACKUP -> names.size() == 1
+                    ? clusterBackupArnOf(effectiveRegion, names.getFirst()) : Optional.empty();
             case null, default -> Optional.empty();
         };
         return found.filter(value -> AwsArnUtils.isArnFor(value, "rds"))

@@ -1457,10 +1457,15 @@ public final class IamAuthorizedActions {
      * record holds there of those types: a PublishPortal needs {@code apigateway:GetPortalProduct} on each portal
      * product its portal includes. With a {@code member} and its {@code values} too, only a request setting that flag
      * needs it: an RDS DeleteDBCluster setting {@code DeleteDBInstances} needs {@code rds:DeleteDBInstance} on each DB
-     * instance its cluster's {@code DBClusterMembers} name. With {@code namesRegion}, each value the record holds there
-     * names a Region, and the action is checked on the resource in it, invoked there: a DynamoDB UpdateTimeToLive of a
-     * global table needs {@code dynamodb:UpdateTimeToLive} on the table in the Region of each of its
-     * {@code Replicas}.
+     * instance its cluster's {@code DBClusterMembers} name; with a {@code member} alone, a request giving it any value:
+     * a ModifyDBClusterGroup giving an {@code EngineVersion} needs {@code rds:ModifyDBCluster} on each member cluster.
+     * With {@code anyResource} too, the action is checked on {@code *} where the record holds a resource of those types
+     * there: an RDS SwitchoverBlueGreenDeployment of a deployment whose {@code Source} is a DB cluster needs
+     * {@code rds:PromoteReadReplicaDBCluster}, as the Amazon Aurora user guide lists it for a user who switches over a
+     * blue/green deployment, of resources it names alone ("Only wildcards (*) are supported"). With
+     * {@code namesRegion}, each value the record holds there names a Region, and the action is checked on the resource
+     * in it, invoked there: a DynamoDB UpdateTimeToLive of a global table needs {@code dynamodb:UpdateTimeToLive} on
+     * the table in the Region of each of its {@code Replicas}.
      *
      * <p>With {@code keyResource}, the action is checked on the resource that condition key holds the ARN of, where
      * the request names one: a Converse applying a guardrail needs {@code bedrock:ApplyGuardrail} on it.
@@ -1720,6 +1725,19 @@ public final class IamAuthorizedActions {
          */
         public boolean setTo(List<String> given) {
             return given.stream().anyMatch(value -> RequestResources.among(values, value) || namesFlag(value));
+        }
+
+        /**
+         * Whether a request whose values of a member {@code given} reads calls for the action on what the resource's
+         * record holds ({@code held}): every one where no {@code member} is named beside it, one giving that member one
+         * of the {@code values}, or any value where none is named.
+         */
+        public boolean callsForHeld(Function<String, List<String>> given) {
+            if (member == null || replacesHeld()) {
+                return true;
+            }
+            List<String> sent = given.apply(member);
+            return values.isEmpty() ? !sent.isEmpty() : setTo(sent);
         }
 
         private boolean namesFlag(String value) {
@@ -5464,18 +5482,21 @@ public final class IamAuthorizedActions {
                     continue;
                 }
                 if (held != null) {
-                    // One the resource's record calls for, with nothing of the request beside it but a flag a member
-                    // named on its own sets to one of its values, or the list that takes the place of the record's.
+                    // One the resource's record calls for, with nothing of the request beside it but a member named
+                    // on its own it gives a value, or one of its values, or the list that takes the place of the
+                    // record's; or, checked on *, one what the record holds there calls for by being of some types.
                     List<String> values = texts(companion.path("values"));
                     boolean replaced = held.equals(member);
                     if (held.isEmpty() || attribute != null || claim != null || key != null
-                            || carried != null || always || anyResource || companion.has("header")
-                            || (member == null || replaced) != values.isEmpty()
+                            || carried != null || always || companion.has("header")
+                            || (member == null || replaced) && !values.isEmpty()
                             || member != null && !companion.has("types")
                             || member != null && !replaced && (member.indexOf('.') >= 0
                             || member.startsWith("/") || member.startsWith("?"))
                             || companion.has("on")
                             || companion.has("types") && texts(companion.path("types")).isEmpty()
+                            || anyResource && (member != null || texts(companion.path("types")).isEmpty()
+                            || held.indexOf('.') >= 0 || companion.has("namesRegion") || companion.has("without"))
                             || companion.has("regions") || companion.has("regionsAt")
                             || companion.has("namesRegion") && (member != null || !companion.has("types")
                             || !JsonNodes.asBoolean(companion.path("namesRegion"), false))
@@ -5489,7 +5510,7 @@ public final class IamAuthorizedActions {
                     needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
                             member, null, null, null, null,
                             JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
-                            texts(companion.path("types")), null, values, false, null, false, false,
+                            texts(companion.path("types")), null, values, false, null, false, anyResource,
                             companion.has("keys") ? companionKeys(namespace.getKey() + ":" + operation.getKey(),
                                     companion.path("keys")) : Map.of(),
                             List.of(), held, null, Map.of(), companion.has("namesRegion"), null, List.of(), null,

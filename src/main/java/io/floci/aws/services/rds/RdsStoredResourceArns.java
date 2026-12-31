@@ -130,12 +130,8 @@ public class RdsStoredResourceArns implements StoredResourceArns {
 
     @Override
     public List<String> through(String member, String value, String region) {
-        return switch (member) {
-            case "ExportTaskIdentifier" -> exports.storedSourceArn(value, region).stream().toList();
-            case "DbiResourceId" -> rds.instanceBackupArnOf(region, value).stream().toList();
-            case "DbClusterResourceId" -> rds.clusterBackupArnOf(region, value).stream().toList();
-            default -> List.of();
-        };
+        return "ExportTaskIdentifier".equals(member)
+                ? exports.storedSourceArn(value, region).stream().toList() : List.of();
     }
 
     @Override
@@ -230,10 +226,15 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         return members;
     }
 
-    /** What a read replica of a Multi-AZ DB cluster, or a cluster restored to a point in its time, takes from it. */
+    /**
+     * What a read replica of a Multi-AZ DB cluster, a cluster restored to a point in its time, or a blue/green
+     * deployment's copy of a cluster takes from it.
+     */
     private static Map<String, List<String>> multiAzClusterMembers(DbCluster cluster) {
         Map<String, List<String>> members = new LinkedHashMap<>();
         putClusterClass(members, cluster.getDbClusterInstanceClass());
+        put(members, "Engine", RdsQueryHandler.clusterEngine(cluster));
+        put(members, "StorageEncrypted", String.valueOf(cluster.isStorageEncrypted()));
         put(members, "AllocatedStorage", text(cluster.getAllocatedStorage()));
         putIops(members, cluster.getStorageType(), text(cluster.getIops()));
         return members;
