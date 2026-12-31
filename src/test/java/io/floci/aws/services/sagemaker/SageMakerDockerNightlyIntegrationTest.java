@@ -72,7 +72,7 @@ class SageMakerDockerNightlyIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/sagemaker/aws4_request";
     private static final TypeReference<Map<String, TrainingJobResource>> JOBS = new TypeReference<>() {};
     private static final String SAVE_MODEL =
-            "mkdir -p /opt/ml/model && cp /opt/ml/input/data/train/data.txt /opt/ml/model/model.txt";
+            "echo ok > /opt/ml/output/status && cp /opt/ml/input/data/train/data.txt /opt/ml/model/model.txt";
 
     @Inject DockerClient dockerClient;
     @Inject S3Service s3Service;
