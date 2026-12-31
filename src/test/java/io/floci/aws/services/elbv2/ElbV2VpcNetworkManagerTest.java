@@ -226,7 +226,7 @@ class ElbV2VpcNetworkManagerTest {
         doAnswer(invocation -> {
             assertTrue(helperExists.get(), "Policy retirement needs the helper until its writers finish");
             return null;
-        }).when(firewall).unregister("eni-first");
+        }).when(firewall).unregisterForGood(List.of("eni-first"));
 
         manager.release(balancer, () -> persisted.set(true));
 
@@ -246,7 +246,7 @@ class ElbV2VpcNetworkManagerTest {
         LoadBalancer balancer = storedLoadBalancer();
         AtomicBoolean persisted = new AtomicBoolean();
         doThrow(new IllegalStateException("Policy writer not drained")).doNothing()
-                .when(firewall).unregister("eni-first");
+                .when(firewall).unregisterForGood(List.of("eni-first"));
 
         assertThrows(IllegalStateException.class, () -> manager.release(balancer, () -> persisted.set(true)));
         assertEquals(List.of("eni-first"), balancer.getBackendNetworkInterfaceIds());
@@ -442,7 +442,7 @@ class ElbV2VpcNetworkManagerTest {
         manager.release(balancer, () -> {});
 
         InOrder ordered = inOrder(firewall, lifecycle, ec2);
-        ordered.verify(firewall).unregister("eni-first");
+        ordered.verify(firewall).unregisterForGood(List.of("eni-first"));
         ordered.verify(lifecycle).removeIfExistsStrict("first");
         ordered.verify(ec2).releaseNetworkInterfaceFromService("us-east-1", "eni-first");
         ordered.verify(ec2).deleteNetworkInterface("us-east-1", "eni-first");
@@ -456,7 +456,7 @@ class ElbV2VpcNetworkManagerTest {
         when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
                 .thenReturn(List.of(first));
         LoadBalancer balancer = releasedBalancer();
-        doThrow(new IllegalStateException("Peer reconciliation failed")).when(firewall).unregister("eni-first");
+        doThrow(new IllegalStateException("Peer reconciliation failed")).when(firewall).unregisterForGood(List.of("eni-first"));
 
         assertThrows(IllegalStateException.class, () -> manager.release(balancer, () -> {}));
 

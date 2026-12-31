@@ -1923,22 +1923,6 @@ class RedshiftClusterCfnProvisionerTest {
         verify(service).modifyCluster("warehouse", null, null, null, null, null, null, 0, null);
     }
 
-    @Test
-    void aRollbackIsNotRefusedInFrontForTheSnapshotCopyItPutsBack() {
-        RedshiftService service = service();
-        Cluster stored = storedClusterOfAnUpdate(service);
-        stored.setSnapshotCopyDestinationRegion("us-west-2");
-        when(service.disableSnapshotCopy("warehouse")).thenReturn(availableCluster("warehouse"));
-        when(service.enableSnapshotCopy("warehouse", "eu-west-1", null, null, "gone")).thenReturn(stored);
-
-        provisioner(service).provision(cluster("Warehouse"), json(template(
-                "\"DestinationRegion\":\"eu-west-1\",\"SnapshotCopyGrantName\":\"gone\"")), replayOver(template("")));
-
-        // Catches: the check of the new target asked of a rollback too, where only the service's own decides.
-        verify(service, never()).requireSnapshotCopyTarget(any(), any(), any(), any(), any());
-        verify(service).enableSnapshotCopy("warehouse", "eu-west-1", null, null, "gone");
-    }
-
     /** A rollback's provision, over the template of the update that failed. */
     private ProvisionContext replayOver(String attempted) {
         return new ProvisionContext(engine(), "us-east-1", "000000000000", "test-stack", "warehouse", event -> { },

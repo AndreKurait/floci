@@ -476,6 +476,11 @@ public class ElbV2FrontendManager {
         routing.unregisterRest(account, region, enis);
     }
 
+    /** {@link #releaseRoutes} for interfaces that are deleted next. */
+    void releaseRoutesForGood(String account, String region, List<String> enis) {
+        routing.unregisterRestForGood(account, region, enis);
+    }
+
     List<String> externalIpv6Addresses(LoadBalancer balancer) {
         if (!"dualstack".equals(balancer.getIpAddressType())) {
             return List.of();

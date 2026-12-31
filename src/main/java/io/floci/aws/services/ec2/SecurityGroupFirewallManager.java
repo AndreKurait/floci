@@ -1654,6 +1654,21 @@ public class SecurityGroupFirewallManager
      * cleanup state so its owner can retry individual retirements.
      */
     public void unregisterAll(List<String> eniIds) {
+        unregisterAll(eniIds, false);
+    }
+
+    /**
+     * {@link #unregisterAll(List)} for interfaces that their owner deletes. Returns once their helpers are gone and every
+     * other namespace refuses their addresses, without waiting until the routing has forgotten them.
+     */
+    public void unregisterForGood(List<String> eniIds) {
+        unregisterAll(eniIds, true);
+    }
+
+    private void unregisterAll(List<String> eniIds, boolean forGood) {
+        // The addresses of all instances change while they come and go, which is no reason for these to wait.
+        boolean peersKnowTheirAddress = !forGood || vpcRouting != null && !vpcRouting.isUnsatisfied()
+                && vpcRouting.get().anyPublicInstance(eniIds);
         retire(retirement -> {
             Set<String> helpers = new LinkedHashSet<>();
             Map<String, ProtectedEndpoint> capturedEndpoints = new LinkedHashMap<>();
@@ -1672,7 +1687,8 @@ public class SecurityGroupFirewallManager
                 retirementPrepared(retirement);
                 reconcileRetirements();
             }
-            completeUnregister(helpers, capturedEndpoints, previousPublicAddresses);
+            completeUnregister(helpers, capturedEndpoints,
+                    peersKnowTheirAddress ? previousPublicAddresses : null, forGood);
         });
     }
 
@@ -2043,17 +2059,18 @@ public class SecurityGroupFirewallManager
             retirementPrepared(retirement);
             reconcileRetirements();
         }
-        completeUnregister(helpers, Collections.singletonMap(eniId, captured), previousPublicAddresses);
+        completeUnregister(helpers, Collections.singletonMap(eniId, captured), previousPublicAddresses, false);
     }
 
+    /** @param previousPublicAddresses {@code null} when what leaves had no public address that its peers know */
     private void completeUnregister(Set<String> helpers, Map<String, ProtectedEndpoint> capturedEndpoints,
-                                    Set<String> previousPublicAddresses) {
+                                    Set<String> previousPublicAddresses, boolean forGood) {
         try {
             removeRequestedHelpers(helpers);
-            unregisterRouting(capturedEndpoints);
+            unregisterRouting(capturedEndpoints, forGood);
             // The peers gave up what leaves before its helper was removed. Only a public address that went with the
             // routes concerns them now; without one there is no reason to wait for the monitor and the passes of others.
-            if (!previousPublicAddresses.equals(publicInstanceAddresses())) {
+            if (previousPublicAddresses != null && !previousPublicAddresses.equals(publicInstanceAddresses())) {
                 synchronized (this) {
                     peerPoliciesNeedRefresh = true;
                     reconcileRetirements();
@@ -2071,7 +2088,7 @@ public class SecurityGroupFirewallManager
      * Without the monitor: what leaves at the same time then shares a routing pass, and what starts meanwhile is
      * admitted instead of waiting behind the pass of each that leaves.
      */
-    private void unregisterRouting(Map<String, ProtectedEndpoint> capturedEndpoints) {
+    private void unregisterRouting(Map<String, ProtectedEndpoint> capturedEndpoints, boolean forGood) {
         if (vpcRouting == null || vpcRouting.isUnsatisfied()) {
             return;
         }
@@ -2082,7 +2099,12 @@ public class SecurityGroupFirewallManager
             return current == null || captured != null && current.dnsOrigin() == captured.dnsOrigin();
         };
         List<String> leaving = capturedEndpoints.keySet().stream().filter(left).toList();
-        if (!leaving.isEmpty()) {
+        if (leaving.isEmpty()) {
+            return;
+        }
+        if (forGood) {
+            vpcRouting.get().unregisterForGood(leaving, left);
+        } else {
             vpcRouting.get().unregisterAll(leaving, left);
         }
     }

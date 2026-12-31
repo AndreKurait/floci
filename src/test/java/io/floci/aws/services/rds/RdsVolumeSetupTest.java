@@ -264,11 +264,16 @@ class RdsVolumeSetupTest {
         assertEquals(3, kills.get(), "after the first record, after the note is off and after the last record");
     }
 
-    /** Both halves of the note have to be there: an earlier version drops the one in the record and leaves the file. */
+    /**
+     * Both halves of the note have to be there: an earlier version drops the one in the record and leaves the file.
+     * One that left the address of the server beside them may have let a client in.
+     */
     @ParameterizedTest
-    @CsvSource({"false, false, CREATING", "true, false, CREATING", "false, true, CREATING", "true, false, FAILED",
-            "false, false, FAILED", "true, true, AVAILABLE", "true, true, STOPPED"})
-    void anyOtherInstanceKeepsItsVolume(boolean inTheFile, boolean inTheRecord, DbInstanceStatus status) {
+    @CsvSource({"false, false, CREATING, false", "true, false, CREATING, false", "false, true, CREATING, false",
+            "true, false, FAILED, false", "false, false, FAILED, false", "true, true, FAILED, true",
+            "true, true, AVAILABLE, false", "true, true, STOPPED, false"})
+    void anyOtherInstanceKeepsItsVolume(boolean inTheFile, boolean inTheRecord, DbInstanceStatus status,
+                                        boolean withAnAddress) {
         RdsDisk killed = killedDuringSetup(Create.REQUEST);
         DbInstance stored = instance(killed);
         String volume = stored.getDockerVolumeName();
@@ -278,6 +283,9 @@ class RdsVolumeSetupTest {
         }
         if (!inTheFile) {
             killed.stores.get(RdsDisk.VOLUME_SETUPS).deleteForAccount(ACCOUNT, stored.getDbiResourceId());
+        }
+        if (withAnAddress) {
+            leaveFailedWithAnAddress(stored);
         }
 
         RdsContainerManager after = containers();
@@ -459,7 +467,7 @@ class RdsVolumeSetupTest {
             while (wanted.getAsBoolean()) {
                 Thread.onSpinWait();
             }
-            return null;
+            return true;
         }).when(manager).awaitListening(any(), any(), any());
     }
 
@@ -640,9 +648,12 @@ class RdsVolumeSetupTest {
     void anInstanceWhoseDockerGoesAwayDuringTheSetUpIsSetUpAgain(String engine, String version) {
         doAnswer(call -> {
             volumes.add(call.getArgument(3));
-            when(containers.isDockerReachable()).thenReturn(false);
             return engine.equals("postgres") ? null : new RdsContainerHandle("gone", ARN, "localhost", 3306);
         }).when(containers).tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        when(containers.awaitListening(any(), any(), any())).thenAnswer(call -> {
+            when(containers.isDockerReachable()).thenReturn(false);
+            return engine.equals("postgres");
+        });
         RdsService service = service(containers, proxies, disk);
         Create.REQUEST.begin(service, engine, version);
         finishStarts(service);
@@ -656,6 +667,104 @@ class RdsVolumeSetupTest {
 
         assertEquals(DbInstanceStatus.AVAILABLE, instance(stopped).getStatus());
         assertNotEquals(half, instance(stopped).getDockerVolumeName());
+    }
+
+    /** One ping may go unanswered on a busy machine. */
+    @ParameterizedTest
+    @CsvSource({"REQUEST, postgres, 16.3", "REQUEST, mysql, 8.0", "STACK, postgres, 16.3", "STACK, mysql, 8.0"})
+    void aServerThatAnswersIsAvailableWhateverDockerSays(Create create, String engine, String version) {
+        onStart(containers, () -> when(containers.isDockerReachable()).thenReturn(false));
+        when(containers.awaitListening(any(), any(), any())).thenReturn(true);
+        RdsService service = service(containers, proxies, disk);
+
+        create.begin(service, engine, version);
+        finishStarts(service);
+
+        assertEquals(DbInstanceStatus.AVAILABLE, instance(disk).getStatus());
+        assertEquals("localhost", instance(disk).getContainerHost());
+        assertEquals(List.of(), disk.volumeSetups());
+    }
+
+    /** Only a volume that this start sets up can be left unfinished. */
+    @ParameterizedTest
+    @EnumSource(Create.class)
+    void aSlowServerOnAVolumeThatWasThereIsLeftToFinishWhateverDockerSays(Create create) {
+        doAnswer(call -> false).when(containers).setsUpNewVolume(any(), any());
+        onStart(containers, () -> when(containers.isDockerReachable()).thenReturn(false));
+
+        create.run(service(containers, proxies, disk));
+
+        assertEquals(DbInstanceStatus.AVAILABLE, instance(disk).getStatus());
+        assertEquals("localhost", instance(disk).getContainerHost());
+    }
+
+    /** Whatever its next start does: of a database without data, a deletion takes no snapshot. */
+    @ParameterizedTest
+    @CsvSource({"true, false", "true, true", "false, false"})
+    void aDatabaseThatAClientMayHaveUsedCountsAsHoldingData(boolean inTheFile, boolean parameterGroupRefused) {
+        RdsDisk killed = killedDuringSetup(Create.REQUEST);
+        leaveFailedWithAnAddress(instance(killed));
+        if (!inTheFile) {
+            killed.stores.get(RdsDisk.VOLUME_SETUPS).deleteForAccount(ACCOUNT, instance(killed).getDbiResourceId());
+        }
+        String volume = instance(killed).getDockerVolumeName();
+        RdsContainerManager after = containers();
+        doAnswer(call -> null).when(after).tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
+        when(after.refusedParameterGroup(ARN)).thenReturn(parameterGroupRefused);
+        when(after.isDockerReachable()).thenReturn(parameterGroupRefused);
+
+        RdsService service = start(after, killed);
+
+        verifyStartedOn(after, volume, 1);
+        assertEquals(volume, instance(killed).getDockerVolumeName());
+        assertNull(service.snapshotImpossibleReason(instance(killed)));
+        assertFalse(instance(killed).isBackendRefusedFirstStart());
+    }
+
+    /** As an earlier version did when it could not stop the container of a first start that failed. */
+    private static void leaveFailedWithAnAddress(DbInstance stored) {
+        stored.setStatus(DbInstanceStatus.FAILED);
+        stored.setBackendRefusedFirstStart(true);
+        stored.setContainerId("still-running");
+        stored.setContainerHost("localhost");
+        stored.setContainerPort(3306);
+    }
+
+    /**
+     * The server may finish its set-up later. RDS Data connects to the address of the record, and what it wrote then
+     * would be left behind on the former volume.
+     */
+    @ParameterizedTest
+    @CsvSource({"mysql, 8.0, false", "mysql, 8.0, true", "postgres, 16.3, true"})
+    void aFailedInstanceWhoseContainerStillRunsHasNoAddress(String engine, String version, boolean serverWasReady) {
+        RdsService service = service(containers, proxies, disk);
+        if (serverWasReady) {
+            doThrow(new UncheckedIOException(new IOException("disk full")))
+                    .when(disk.stores.get(RdsDisk.VOLUME_SETUPS)).flushOrThrow();
+        } else {
+            doThrow(new IllegalStateException("Docker went away")).when(containers)
+                    .awaitListening(any(), any(), any());
+        }
+        doThrow(new IllegalStateException("no answer")).when(containers).stopByRuntimeId(any());
+
+        Create.REQUEST.begin(service, engine, version);
+        finishStarts(service);
+
+        String half = instance(disk).getDockerVolumeName();
+        assertEquals(DbInstanceStatus.FAILED, instance(disk).getStatus());
+        assertEquals("container on " + half, instance(disk).getContainerId());
+        assertNull(service.ensureInstanceBackend(ID, REGION).getContainerHost());
+        assertEquals(0, instance(disk).getContainerPort());
+        verifyStartedOn(containers, half, 1);
+        verifyNobodyLetIn(proxies);
+        if (!serverWasReady) {
+            RdsContainerManager after = containers();
+            start(after, disk);
+            assertEquals(DbInstanceStatus.AVAILABLE, instance(disk).getStatus());
+            assertNotEquals(half, instance(disk).getDockerVolumeName());
+            verify(after).stopForDelete(ARN, half);
+        }
     }
 
     /** Creates a PostgreSQL instance, whose data a kept backup holds; a stack is told when it was deleted meanwhile. */
@@ -748,7 +857,7 @@ class RdsVolumeSetupTest {
             waited.set(true);
             assertNull(instance(disk).getContainerHost());
             assertFalse(disk.volumeSetups().isEmpty());
-            return null;
+            return true;
         }).when(containers).awaitListening(any(), any(), any());
 
         Create.STACK.run(service(containers, proxies, disk));
@@ -769,7 +878,7 @@ class RdsVolumeSetupTest {
         Answer<Object> noted = call -> {
             assertEquals(List.of(), disk.volumeSetups());
             assertEquals(List.of("snapshot snap"), disk.unfinished());
-            return null;
+            return true;
         };
         doAnswer(noted).when(containers).awaitListening(any(), any(), any());
 

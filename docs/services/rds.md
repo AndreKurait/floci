@@ -18,10 +18,11 @@ next start starts the instance again. The stack had no ID for it yet, so its rol
 before you create another one of that name.
 
 If Floci stops while a new MySQL, MariaDB or PostgreSQL instance sets up its volume, the next start sets the instance up
-on a new volume. The former volume may be unfinished. Unless an earlier version of Floci has run since, no client has
-reached it. Floci does not remove it, also not with `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true`: the log names it, so
-that you can remove it with `docker volume rm`. An instance whose first start fails is set up again in the same way when
-Floci starts next. If that fails too, the instance stays `failed` and can only be deleted, with deletion protection too.
+on a new volume. The former volume may be unfinished. Floci does not remove it, also not with
+`FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true`: the log names it. Look into it before you remove it with
+`docker volume rm`, because a client may have used it with an earlier version of Floci. An instance whose first start
+fails is set up again in the same way when Floci starts next. If that fails too, the instance stays `failed` and can
+only be deleted, with deletion protection too.
 
 A state reset waits up to 15 seconds for instance startup. If startup is still running, reset returns
 HTTP 503 before stopping any managed containers or clearing stored data. A create refused during
