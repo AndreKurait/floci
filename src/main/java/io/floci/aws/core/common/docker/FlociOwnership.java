@@ -97,8 +97,8 @@ public final class FlociOwnership {
      * the directory again has the record, and uses it. What this run creates names no state directory.
      */
     public static boolean seededByState(EmulatorConfig config, Map<String, String> labels) {
-        return "memory".equals(config.storage().mode()) && labels != null
-                && labels.get(ContainerStorageHelper.STATE_LABEL) != null;
+        return labels != null && labels.get(ContainerStorageHelper.STATE_LABEL) != null
+                && "memory".equals(config.storage().mode());
     }
 
     /**
