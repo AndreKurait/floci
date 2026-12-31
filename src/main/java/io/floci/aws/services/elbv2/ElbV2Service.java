@@ -136,6 +136,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private static final int MAX_IDENTITY_FILTER_VALUE_LENGTH = 256;
     /** How often a load balancer that has left tries to give its network interfaces back, before Floci starts again. */
     private static final int RELEASE_ATTEMPTS = 5;
+    /** From when on the log says how long such an interface stayed in use. */
+    Duration slowRelease = Duration.ofSeconds(10);
 
     private final ElbV2VpcNetworkManager vpcNetworks;
 
@@ -1176,9 +1178,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     /** Tries again after a failure, a few times now and once more whenever Floci starts, and gives up when a reset forgets it. */
     private void releaseLeaving(String region, LoadBalancer lb) {
         String arn = lb.getLoadBalancerArn();
+        long began = System.nanoTime();
+        Set<String> held = new LinkedHashSet<>(lb.getBackendNetworkInterfaceIds());
         for (int attempt = 1; leavingLoadBalancers.getOrDefault(region, Map.of()).containsKey(arn); attempt++) {
             try {
-                vpcNetworks.release(lb, () -> persistRegion(leavingLoadBalancers, region));
+                vpcNetworks.release(lb, () -> {
+                    persistRegion(leavingLoadBalancers, region);
+                    reportSlowRelease(arn, held, lb.getBackendNetworkInterfaceIds(), began);
+                });
                 Map<String, LoadBalancer> leaving = leavingLoadBalancers.get(region);
                 if (leaving != null) {
                     leaving.remove(arn);
@@ -1190,7 +1197,11 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                             arn, lb.getBackendNetworkInterfaceIds());
                     return;
                 }
-                LOG.debugv(failure, "The network interfaces of {0} could not be released yet", arn);
+                LOG.warnv(failure, "The network interfaces {0} of the deleted load balancer {1} are still in use after"
+                        + " {2} s, and attempt {3} of {4} to release them failed",
+                        // A copy, as the line can be written after the next attempt has emptied the list.
+                        List.copyOf(lb.getBackendNetworkInterfaceIds()), arn, secondsSince(began), attempt,
+                        RELEASE_ATTEMPTS);
                 try {
                     Thread.sleep(Duration.ofSeconds(attempt));
                 } catch (InterruptedException e) {
@@ -1199,6 +1210,24 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 }
             }
         }
+    }
+
+    /**
+     * Names those of {@code held} that are free now, each once, if that took long since {@code began}: the deletion, or
+     * the start of Floci that resumed it.
+     */
+    private void reportSlowRelease(String arn, Set<String> held, List<String> left, long began) {
+        Set<String> free = new LinkedHashSet<>(held);
+        left.forEach(free::remove);
+        held.removeAll(free);
+        if (!free.isEmpty() && System.nanoTime() - began >= slowRelease.toNanos()) {
+            LOG.infov("The network interfaces {0} of the deleted load balancer {1} became free after {2} s",
+                    free, arn, secondsSince(began));
+        }
+    }
+
+    private static long secondsSince(long began) {
+        return Duration.ofNanos(System.nanoTime() - began).toSeconds();
     }
 
     /** Takes the load balancer and its listeners away once {@code network} has dealt with its network interfaces. */
