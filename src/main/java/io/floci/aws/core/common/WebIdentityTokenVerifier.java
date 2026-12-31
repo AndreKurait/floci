@@ -156,7 +156,7 @@ public class WebIdentityTokenVerifier {
      */
     public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
                                    String requiredAudience) throws InvalidTokenException {
-        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience), List.of(AUDIENCE_CLAIM), null);
+        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience), List.of(AUDIENCE_CLAIM), "RS256");
     }
 
     /** Verifies Cognito identity pool tokens with its separately selected RS512 algorithm. */

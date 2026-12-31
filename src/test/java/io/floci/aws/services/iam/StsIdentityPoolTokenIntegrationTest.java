@@ -85,21 +85,18 @@ class StsIdentityPoolTokenIntegrationTest {
                 "InvalidIdentityToken");
     }
 
+    /** IAM stores no role for identity pools that names none, so one of another account names this one or another. */
     @Test
     void aRoleOfAnotherAccountHasToNameThePool() {
-        refused(assume(roleTrusting(OTHER_ACCOUNT, """
-                "ForAnyValue:StringLike":{"%1$s:amr":"unauthenticated"}""".formatted(ISSUER)), token), 403,
+        refused(assume(roleTrusting(OTHER_ACCOUNT, "us-east-1:00000000-0000-4000-8000-000000000000"), token), 403,
                 "AccessDenied");
-        assume(roleTrusting(ACCOUNT, """
-                "ForAnyValue:StringLike":{"%1$s:amr":"unauthenticated"}""".formatted(ISSUER)), token).statusCode(200);
-        assume(roleTrusting(OTHER_ACCOUNT, """
-                "StringEquals":{"%1$s:aud":"%2$s"}""".formatted(ISSUER, poolId)), token).statusCode(200);
+        assume(roleTrusting(OTHER_ACCOUNT, poolId), token).statusCode(200);
     }
 
-    private String roleTrusting(String account, String condition) {
+    private String roleTrusting(String account, String pool) {
         return createRole(cleanup, RestAssured.port, account, "/", uniqueName("identity-pool"), policyOf("""
-                {"Effect":"Allow","Principal":{"Federated":"%s"},"Action":"sts:AssumeRoleWithWebIdentity",
-                 "Condition":{%s}}""".formatted(ISSUER, condition)),
+                {"Effect":"Allow","Principal":{"Federated":"%1$s"},"Action":"sts:AssumeRoleWithWebIdentity",
+                 "Condition":{"StringEquals":{"%1$s:aud":"%2$s"}}}""".formatted(ISSUER, pool)),
                 policyOf(statement("Allow", "s3:ListBucket", "*")));
     }
 

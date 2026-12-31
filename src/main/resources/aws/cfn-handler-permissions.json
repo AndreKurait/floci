@@ -4865,6 +4865,7 @@
       "tags": {"property": "/properties/Tags", "form": "list"}
     },
     "AWS::Connect::ContactFlowAlias": {
+      "identifier": ["ContactFlowAliasArn"],
       "handlers": {
         "create": ["connect:CreateContactFlowAlias", "connect:DescribeContactFlowAlias"],
         "read": ["connect:DescribeContactFlowAlias"],
