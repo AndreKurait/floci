@@ -223,6 +223,8 @@ class RedshiftDataStatementStore {
         List<String> dbGroups = List.of();
         String sessionId;
         String resultFormat = "JSON";
+        /** The {@code ExecutionMode} a batch named, or null when it named none. */
+        String executionMode;
         Status status;
         String error;
         Instant createdAt;
@@ -273,6 +275,7 @@ class RedshiftDataStatementStore {
             copy.dbGroups = dbGroups;
             copy.sessionId = sessionId;
             copy.resultFormat = resultFormat;
+            copy.executionMode = executionMode;
             copy.status = status;
             copy.error = error;
             copy.createdAt = createdAt;
