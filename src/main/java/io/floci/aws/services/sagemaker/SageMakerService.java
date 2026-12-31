@@ -552,6 +552,11 @@ public class SageMakerService {
         // AWS only transitions InProgress/Stopping jobs; a job already in a terminal state is
         // left as-is rather than relabeled "Stopped" out from under its real outcome.
         if ("InProgress".equals(job.trainingJobStatus) || "Stopping".equals(job.trainingJobStatus)) {
+            // Stored before the container is stopped, so that a stop Floci's own stop cuts short is finished at the
+            // next start.
+            job.trainingJobStatus = "Stopping";
+            job.secondaryStatus = "Stopping";
+            trainingJobStore.put(regionKey(region, name), job);
             trainingRunner.stop(job);
             job.trainingJobStatus = "Stopped";
             job.secondaryStatus = "Stopped";
@@ -663,32 +668,44 @@ public class SageMakerService {
     }
 
     /**
-     * Brings the persisted endpoints back after Floci restarts. Shutdown stops their containers
+     * Brings the persisted endpoints and training jobs back after Floci restarts. Shutdown stops their containers
      * ({@link SageMakerEndpointManager#stopManagedContainers}), so an endpoint stored {@code InService}, or still
      * {@code Creating}, has nothing behind it. Each goes back to {@code Creating} and is started again from its
      * endpoint config and model, as {@code CreateEndpoint} starts one, which replaces a container a crash left
      * running: it reports {@code InService} once the container answers {@code /ping}, or {@code Failed} with the
      * reason. A {@code Failed} endpoint is left as it is, and one a crash left {@code Deleting} is deleted with its
-     * container. Every endpoint is tried, and the ones that could not be restored are thrown together at the end.
+     * container.
+     * <p>
+     * A training job that had not ended is taken up where it was ({@link SageMakerTrainingRunner#resumeAsync}). Every
+     * endpoint and job is tried, and the ones that could not be restored are thrown together at the end.
      */
     public synchronized void restorePersistedRuntime() {
-        RuntimeException failure = null;
-        for (AccountEntry<EndpointResource> entry : persistedEndpoints()) {
-            EndpointResource ep = entry.value();
-            try {
-                restoreEndpoint(entry.accountId(), entry.key(), ep);
-            } catch (RuntimeException e) {
-                RuntimeException restoreFailure = new IllegalStateException("Could not restore SageMaker endpoint "
-                        + ep.endpointName + " of account " + entry.accountId(), e);
-                if (failure == null) {
-                    failure = restoreFailure;
-                } else {
-                    failure.addSuppressed(restoreFailure);
-                }
+        List<RuntimeException> failures = new ArrayList<>();
+        for (AccountEntry<EndpointResource> entry : persisted(endpointStore, ep -> ep.accountId)) {
+            restore("endpoint " + entry.value().endpointName, entry.accountId(), failures,
+                    () -> restoreEndpoint(entry.accountId(), entry.key(), entry.value()));
+        }
+        for (AccountEntry<TrainingJobResource> entry : persisted(trainingJobStore, job -> job.accountId)) {
+            TrainingJobResource job = entry.value();
+            if ("InProgress".equals(job.trainingJobStatus) || "Stopping".equals(job.trainingJobStatus)) {
+                job.accountId = entry.accountId();
+                restore("training job " + job.trainingJobName, entry.accountId(), failures,
+                        () -> trainingRunner.resumeAsync(job, this));
             }
         }
-        if (failure != null) {
+        if (!failures.isEmpty()) {
+            RuntimeException failure = failures.removeFirst();
+            failures.forEach(failure::addSuppressed);
             throw failure;
+        }
+    }
+
+    private static void restore(String resource, String accountId, List<RuntimeException> failures, Runnable restore) {
+        try {
+            restore.run();
+        } catch (RuntimeException e) {
+            failures.add(new IllegalStateException("Could not restore SageMaker " + resource + " of account "
+                    + accountId, e));
         }
     }
 
@@ -714,13 +731,14 @@ public class SageMakerService {
         endpointManager.startEndpointAsync(startRun(ep), this);
     }
 
-    private List<AccountEntry<EndpointResource>> persistedEndpoints() {
-        if (endpointStore instanceof AccountAwareStorageBackend<EndpointResource> aware) {
+    /** What {@code store} holds of every account; {@code accountOf} gives it where the store keeps none. */
+    private static <T> List<AccountEntry<T>> persisted(StorageBackend<String, T> store,
+                                                       Function<T, String> accountOf) {
+        if (store instanceof AccountAwareStorageBackend<T> aware) {
             return aware.scanAllAccountEntries(key -> true);
         }
-        return endpointStore.scan(key -> true).stream()
-                .map(ep -> new AccountEntry<>(ep.accountId, regionKey(ep.region, ep.endpointName), ep))
-                .toList();
+        return store.keys().stream().flatMap(key -> store.get(key).stream()
+                .map(value -> new AccountEntry<>(accountOf.apply(value), key, value))).toList();
     }
 
     /**

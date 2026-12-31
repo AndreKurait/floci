@@ -76,6 +76,14 @@ class SpectrumInterceptorTest {
     }
 
     @Test
+    void forwardsQueriesWithEscapeStrings() {
+        for (String sql : List.of("SELECT E'a\\';b';", "SELECT * FROM local.events WHERE name = E'a\\'b'")) {
+            assertInstanceOf(SpectrumInterceptor.Decision.Forward.class,
+                    interceptor.intercept(sql, SESSION, backend));
+        }
+    }
+
+    @Test
     void delegatesCleanupToMaterializer() {
         SpectrumMaterializer.Materialization materialization = new SpectrumMaterializer.Materialization(
                 "spectrum_tmp_x", List.of());

@@ -76,6 +76,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.BiFunction;
+import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -2878,6 +2879,14 @@ public class IamConditionContextResolver {
         Set<String> members = sources.values().stream().map(RequestConditionKeys.Source::member)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
         Map<List<String>, Map<String, List<String>>> records = new HashMap<>();
+        Function<RequestResourceMembers.Resource, List<String>> findPaths = resource -> resource.find().stream()
+                .map(RequestResourceMembers.Member::path).toList();
+        // The value of each member a resource is found by, none where the request does not give each of them one.
+        Function<RequestResourceMembers.Resource, List<String>> findNames = resource -> {
+            List<List<String>> given = findPaths.apply(resource).stream().map(values).toList();
+            return given.stream().allMatch(value -> value.size() == 1) ? given.stream().map(List::getFirst).toList()
+                    : List.of();
+        };
         // A resource its service finds by the members the request gives is the one it found, whose record its ARN may
         // not name alone (StoredResourceArns#foundRecordedValues).
         BiFunction<RequestResourceMembers.Resource, String, Map<String, List<String>>> record = (resource, arn) -> {
@@ -2885,10 +2894,9 @@ public class IamConditionContextResolver {
                 // Only the caller's own record gives a key.
                 return Map.of();
             }
-            List<String> paths = resource.find().stream().map(RequestResourceMembers.Member::path).toList();
-            List<String> names = paths.stream().map(values).filter(held -> held.size() == 1).map(List::getFirst)
-                    .toList();
-            if (paths.isEmpty() || names.size() != paths.size()) {
+            List<String> paths = findPaths.apply(resource);
+            List<String> names = findNames.apply(resource);
+            if (names.isEmpty()) {
                 return records.computeIfAbsent(List.of(arn), held -> RequestScopes.callInAccount(accountId, region,
                         () -> stored.recordedValues(arn, members)));
             }
@@ -2908,10 +2916,15 @@ public class IamConditionContextResolver {
                             Map.of(member, value), partition, region, accountId, stored).getOrDefault(member, value),
                             region, arns)).stream()).distinct().toList();
         };
-        Map<String, Boolean> heldArns = new HashMap<>();
-        Predicate<String> held = arn -> accountId.equals(AwsArnUtils.accountOrDefault(arn, accountId))
-                && heldArns.computeIfAbsent(arn, name -> RequestScopes.callInAccount(accountId, region,
-                        () -> stored.held(name)));
+        Map<List<String>, Boolean> heldArns = new HashMap<>();
+        BiPredicate<RequestResourceMembers.Resource, String> held = (resource, arn) -> {
+            List<String> names = findNames.apply(resource);
+            return accountId.equals(AwsArnUtils.accountOrDefault(arn, accountId))
+                    && heldArns.computeIfAbsent(Stream.concat(Stream.of(arn), names.stream()).toList(),
+                            key -> RequestScopes.callInAccount(accountId, region, () -> names.isEmpty()
+                                    ? stored.held(arn) : stored.findByMembers(resource.types().getFirst(),
+                                            findPaths.apply(resource), names, region).filter(arn::equals).isPresent()));
+        };
         Map<String, List<String>> result = conditions == null ? new LinkedHashMap<>() : new LinkedHashMap<>(conditions);
         sources.forEach((key, source) -> {
             if (!result.containsKey(key) && RequestConditionKeys.members(entry, key).stream().noneMatch(carried)) {
@@ -2928,9 +2941,10 @@ public class IamConditionContextResolver {
     /**
      * What the records of the resources of {@code source} the request names hold in the source's member, or its unset
      * value where those records leave it out, a resource whose record holds none of the members asked for being held
-     * where its service says so ({@link StoredResourceArns#held}); nothing where no resource it names is held, or a
-     * record holds the member with no value it knows ({@link StoredResourceArns#recordedValues}). A resource the
-     * request names by its whole ARN, as {@code given} reads its members, is the one at that ARN, which its handler
+     * where its service says so ({@link StoredResourceArns#held}), or finds it by the members the request gives, though
+     * nothing live has its ARN (a deleted DB cluster its retained backup holds); nothing where no resource it names is
+     * held, or a record holds the member with no value it knows ({@link StoredResourceArns#recordedValues}). A resource
+     * the request names by its whole ARN, as {@code given} reads its members, is the one at that ARN, which its handler
      * reads ("If the source DB instance is in a different Amazon Web Services Region from the read replica, specify a
      * valid DB instance ARN"), and none of those authorization checks beside it in the request's account or Region. Of
      * these, {@code found} gives the ones the operation finds ({@link StoredResourceArns#sourceArns}). One in another
@@ -2941,7 +2955,8 @@ public class IamConditionContextResolver {
                                             BiFunction<RequestResourceMembers.Resource, List<String>,
                                                     List<String>> found,
                                             BiFunction<RequestResourceMembers.Resource, String,
-                                                    Map<String, List<String>>> record, Predicate<String> held) {
+                                                    Map<String, List<String>>> record,
+                                            BiPredicate<RequestResourceMembers.Resource, String> held) {
         Set<String> values = new LinkedHashSet<>();
         boolean leftOut = false;
         for (RequestResourceMembers.Resource resource : source.resources()) {
@@ -2951,7 +2966,7 @@ public class IamConditionContextResolver {
             for (String arn : found.apply(resource, asGiven.isEmpty() ? arns : asGiven)) {
                 Map<String, List<String>> recorded = record.apply(resource, arn);
                 values.addAll(recorded.getOrDefault(source.member(), List.of()));
-                leftOut |= recorded.isEmpty() ? held.test(arn) : !recorded.containsKey(source.member());
+                leftOut |= recorded.isEmpty() ? held.test(resource, arn) : !recorded.containsKey(source.member());
             }
         }
         if (values.isEmpty() && leftOut && source.unset() != null) {

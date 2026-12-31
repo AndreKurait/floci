@@ -125,6 +125,29 @@ class RdsStoredResourceArnsTest {
                 "1.3.2.1", false, Instant.EPOCH, Instant.EPOCH, settings, Map.of(), true, null);
     }
 
+    /** A cluster found by its resource ID records what it holds, not what a live one that has its ARN now does. */
+    @Test
+    void aClusterFoundByItsResourceIdRecordsWhatTheOneOfThatIdHolds() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:cluster:pool";
+        RdsService rds = mock(RdsService.class);
+        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
+                mock(NeptuneService.class), mock(RdsExportTaskService.class), mock(RegionResolver.class));
+        DbCluster deleted = new DbCluster();
+        deleted.setDbClusterArn(arn);
+        deleted.setDbClusterInstanceClass("db.m5d.large");
+        deleted.setAllocatedStorage(100);
+        when(rds.storedClusterByResourceId("cluster-GONE", "us-east-1")).thenReturn(Optional.of(deleted));
+        when(rds.storedClusterByResourceId("cluster-NONE", "us-east-1")).thenReturn(Optional.empty());
+        List<String> member = List.of("SourceDbClusterResourceId");
+        List<String> storage = List.of("DBClusterInstanceClass", "AllocatedStorage");
+        assertEquals(Optional.of(arn), lookup.findByMembers("cluster", member, List.of("cluster-GONE"), "us-east-1"));
+        assertEquals(Map.of("DBClusterInstanceClass", List.of("db.m5d.large"), "AllocatedStorage", List.of("100")),
+                lookup.foundRecordedValues(arn, "cluster", member, List.of("cluster-GONE"), "us-east-1", storage));
+        assertEquals(Optional.empty(), lookup.findByMembers("cluster", member, List.of("cluster-NONE"), "us-east-1"));
+        assertEquals(Map.of(),
+                lookup.foundRecordedValues(arn, "cluster", member, List.of("cluster-NONE"), "us-east-1", storage));
+    }
+
     /** What a cluster is restored from is asked of the service the request goes to, which is the one that has it. */
     @Test
     void theSourceOfARestoredClusterIsTheOneOfTheServiceThatHasIt() {
@@ -225,12 +248,13 @@ class RdsStoredResourceArnsTest {
         snapshot.setEngineIdentifier("postgres");
         snapshot.setAllocatedStorage(100);
         snapshot.setStorageType("gp2");
+        snapshot.setDatabaseName("orders");
         when(rds.storedClusterSnapshot(arn)).thenReturn(Optional.of(snapshot));
         List<String> members = List.of("DBInstanceClass", "DBClusterInstanceClass", "Engine", "Iops",
-                "AllocatedStorage");
+                "AllocatedStorage", "DBName");
         assertEquals(Map.of("DBInstanceClass", List.of("db.m6gd.large"), "DBClusterInstanceClass",
-                List.of("db.m6gd.large"), "Engine", List.of("postgres"), "AllocatedStorage", List.of("100")),
-                lookup.recordedValues(arn, members));
+                List.of("db.m6gd.large"), "Engine", List.of("postgres"), "AllocatedStorage", List.of("100"),
+                "DBName", List.of("orders")), lookup.recordedValues(arn, members));
         snapshot.setStorageType("io1");
         assertEquals(List.of(), lookup.recordedValues(arn, members).get("Iops"));
         when(rds.storedClusterSnapshot(arn)).thenReturn(Optional.empty());

@@ -144,6 +144,17 @@ account reaches the group by its ARN only where the policy allows it. Groups are
 
 `CreateTrainingJob` starts `AlgorithmSpecification.TrainingImage` with command `train` unless `ContainerEntrypoint`/`ContainerArguments` are supplied. Floci writes SageMaker config files under `/opt/ml/input/config`, downloads channel data from S3 into `/opt/ml/input/data/<channel>`, waits for container exit, and uploads `/opt/ml/model` as `model.tar.gz` under `OutputDataConfig.S3OutputPath/<TrainingJobName>/output/`.
 
+`StopTrainingJob` changes the status of a job to `Stopping`, and to `Stopped` once its container is stopped, [as in AWS](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_StopTrainingJob.html).
+
+With a [storage mode](../configuration/storage.md) that keeps the jobs over a restart, Floci takes up every job that had not ended when it stopped:
+
+- A job whose container still runs is followed to its end. Its log goes on from there, without what the container wrote while Floci was stopped, and `MaxRuntimeInSeconds` counts from the job's first start.
+- A job whose container has ended meanwhile gets the end its exit code says: `Completed` with its model artifacts, or `Failed` with its failure reason.
+- A job whose container is gone, and with it the exit code, is `Failed` with a `FailureReason` that says so. So is one that was still running when Floci shut down, since a shutdown removes the containers, and one that had not begun to train.
+- A job that was `Stopping` becomes `Stopped`.
+
+While Docker does not answer, a job stays as it is and Docker is asked again. A container that belongs to another Floci is left alone, and so is one that a run in memory knows from the [seed files](../configuration/shared-core.md) of a state directory.
+
 ## GPU-backed training
 
 On AWS, `ResourceConfig.InstanceType` *is* the hardware: `ml.g5.xlarge` provisions a machine that physically has one A10G. Floci has one host with whatever cards it has, so a GPU instance type is served by substituting a local device. That substitution is off by default and the SDK request is unchanged either way.

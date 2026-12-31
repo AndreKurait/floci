@@ -43941,6 +43941,18 @@
             "fill": {
               "DbClusterInstanceName": "SourceDBClusterIdentifier"
             }
+          },
+          {
+            "type": "cluster",
+            "fill": {},
+            "find": [
+              "SourceDbClusterResourceId"
+            ],
+            "when": {
+              "SourceDBClusterIdentifier": [
+                null
+              ]
+            }
           }
         ]
       },
@@ -43953,6 +43965,18 @@
             "fill": {
               "DbClusterInstanceName": "SourceDBClusterIdentifier"
             }
+          },
+          {
+            "type": "cluster",
+            "fill": {},
+            "find": [
+              "SourceDbClusterResourceId"
+            ],
+            "when": {
+              "SourceDBClusterIdentifier": [
+                null
+              ]
+            }
           }
         ]
       },
@@ -43963,6 +43987,18 @@
             "type": "cluster",
             "fill": {
               "DbClusterInstanceName": "SourceDBClusterIdentifier"
+            }
+          },
+          {
+            "type": "cluster",
+            "fill": {},
+            "find": [
+              "SourceDbClusterResourceId"
+            ],
+            "when": {
+              "SourceDBClusterIdentifier": [
+                null
+              ]
             }
           }
         ]
