@@ -204,6 +204,21 @@ class LambdaWebIamAuthTest {
                 .withHeader("X-Amz-Security-Token", null)));
     }
 
+    /** Without its caller's identity no policy that names the caller applies, a Deny included. */
+    @Test
+    void aSessionThatEndsWhileItsRequestIsCheckedIsRefused() {
+        enforceFor(ACCOUNT);
+        when(iamService.resolveAccountId(SESSION_KEY)).thenReturn(Optional.of(ACCOUNT));
+        when(iamService.resolveCallerContext(eq(SESSION_KEY), any(Instant.class)))
+                .thenReturn(CallerContext.of(List.of(allow("*", ""))));
+        LambdaWebRequestSigner session = signer().credentials(SESSION_KEY, "session-secret", "token");
+        assertTrue(allows(session.sign("GET", HOST, "/")));
+
+        when(iamService.sessionEnded(SESSION_KEY)).thenReturn(true);
+
+        assertFalse(allows(session.sign("GET", HOST, "/")));
+    }
+
     @Test
     void theSessionTokenIsReadFromWhereTheSignatureIsAndMayNotBeEmpty() {
         LambdaWebRequestSigner longTerm = signer().credentials(USER_KEY, USER_SECRET, null);

@@ -271,6 +271,9 @@ With IAM enforcement enabled, the caller needs permissions on the key as the
   Insights".
 - The AWS managed key's policy lets every principal of the account use it through DynamoDB, so a caller needs no policy
   of its own for it, but a policy that denies the action still refuses it.
+- An `UpdateTable` whose `ReplicaUpdates` give the table's home Region a `KMSMasterKeyId` chooses the table's key, as an
+  `SSESpecification` does. The key of another replica is kept and shown by `DescribeTable`, and is not checked: Floci
+  serves every replica from the one table.
 - A restore without `SSESpecificationOverride` chooses its source's key for the new table. The source's key must be usable
   with one too.
 - A Step Functions task, an API Gateway integration and an AppSync data source are checked as their role.

@@ -436,7 +436,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
         // Read before anything changes, so a document that cannot be read leaves the API as it was.
         JsonNode body = OpenApiDocuments.resolve(props, engine, documents, ctx.region(), objectMapper);
-        Map<String, Object> cors = parseCors(props != null ? props.get("CorsConfiguration") : null, ctx);
+        Map<String, Object> cors = parseCors(props, ctx);
         if (cors == null && body != null) {
             cors = corsSettings(body.path(ApiGatewayV2OpenApiImporter.EXT_CORS));
         }
@@ -1295,16 +1295,39 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         return out;
     }
 
-    private Map<String, Object> parseCors(JsonNode corsNode, ProvisionContext ctx) {
+    private Map<String, Object> parseCors(JsonNode props, ProvisionContext ctx) {
+        JsonNode corsNode = props != null ? props.get("CorsConfiguration") : null;
         if (corsNode == null || corsNode.isNull()) {
             return null;
         }
-        Map<String, Object> settings = corsSettings(ctx.engine().resolveNode(corsNode));
-        if (settings != null && settings.containsKey("maxAge")) {
-            // A reference to a parameter resolves to text.
-            settings.put("maxAge", ctx.resolveOptionalInt(ctx.engine().resolveNode(corsNode), "MaxAge"));
+        // A string an earlier version took for a list stays as it is until the template changes it.
+        boolean former = ctx.takesFormerValues() || !ctx.changes(API, props).written().contains("CorsConfiguration");
+        CloudFormationTemplateEngine engine = ctx.engine();
+        JsonNode cors = engine.resolvePropertyShape(corsNode);
+        if (!cors.isObject() || CloudFormationTemplateEngine.callsIntrinsic(cors)) {
+            return null;
+        }
+        Map<String, Object> settings = new HashMap<>();
+        for (Map.Entry<String, JsonNode> member : cors.properties()) {
+            String name = member.getKey();
+            JsonNode value = member.getValue();
+            if (value.isNull()) {
+                continue;
+            }
+            String key = corsKey(name);
+            switch (key) {
+                case "maxAge" -> settings.put(key, ctx.resolveOptionalInt(cors, name));
+                case "allowCredentials" -> settings.put(key, Boolean.parseBoolean(engine.resolve(value)));
+                default -> settings.put(key, former ? engine.resolveStringList(value)
+                        : CfnPropertyTypes.readStringList(name, value, engine));
+            }
         }
         return settings;
+    }
+
+    private static String corsKey(String name) {
+        return name.isEmpty() || !Character.isUpperCase(name.charAt(0)) ? name
+                : Character.toLowerCase(name.charAt(0)) + name.substring(1);
     }
 
     /**
@@ -1331,10 +1354,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
         Map<String, Object> out = new HashMap<>();
         resolved.properties().forEach(e -> {
-            String key = e.getKey();
-            String camel = key.isEmpty() || !Character.isUpperCase(key.charAt(0))
-                    ? key
-                    : Character.toLowerCase(key.charAt(0)) + key.substring(1);
+            String camel = corsKey(e.getKey());
             JsonNode v = e.getValue();
             if (v.isArray()) {
                 List<String> list = new ArrayList<>();

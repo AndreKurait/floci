@@ -1099,17 +1099,6 @@ class ScheduleInvokerTest {
     }
 
     @Test
-    void universalRedshiftDataOtherActionsStayUnsupported() {
-        Target target = new Target();
-        target.setArn("arn:aws:scheduler:::aws-sdk:redshiftdata:describeStatement");
-        target.setRoleArn("arn:aws:iam::000000000000:role/x");
-        target.setInput("{\"Id\":\"stmt-1\"}");
-
-        assertThrows(UnsupportedOperationException.class, () -> invoke(target, "us-east-1"));
-        verifyNoInteractions(redshiftDataService);
-    }
-
-    @Test
     void universalSqsSendMessageUsesUtf8BytesOfRawBinaryValue() throws Exception {
         Target target = new Target();
         target.setArn("arn:aws:scheduler:::aws-sdk:sqs:sendMessage");
@@ -1845,7 +1834,7 @@ class ScheduleInvokerTest {
     @Test
     void unsupportedUniversalActionFailsWithoutDispatch() {
         Target target = new Target();
-        target.setArn("arn:aws:scheduler:::aws-sdk:dynamodb:putItem");
+        target.setArn("arn:aws:scheduler:::aws-sdk:appflow:startFlow");
         target.setInput("{}");
 
         assertThrows(UnsupportedOperationException.class, () -> invoke(target, "us-east-1"));

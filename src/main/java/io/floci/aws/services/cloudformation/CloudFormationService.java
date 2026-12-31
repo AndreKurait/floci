@@ -3962,8 +3962,11 @@ public class CloudFormationService implements ResourceProvider {
         // The role a request names is refused before the stack's status is.
         stackOutputRoles.validateExecutionRole(roleArn, accountId, found.getStackId(),
                 AwsRegions.partitionFor(region));
+        // Refused before the stack changes too, where the caller's session has ended.
+        ExecutionIdentity caller = operationCaller(accountId, region);
         String stackName = found.getStackName();
         StackMutationSnapshot[] snapshot = new StackMutationSnapshot[1];
+        ExecutionIdentity[] identity = new ExecutionIdentity[1];
         StackEvent[] start = new StackEvent[1];
         String[] operationId = new String[1];
         CompletableFuture<Void> done = new CompletableFuture<>();
@@ -3977,8 +3980,8 @@ public class CloudFormationService implements ResourceProvider {
                         : ROLLBACK_REFUSED.formatted(existing.getStackId(), reportedStackStatus(existing)), 400);
             }
             String selectedRole = roleArn != null ? roleArn : existing.getRoleArn();
-            stackOutputRoles.validateExecutionRole(
-                    selectedRole, accountId, existing.getStackId(), AwsRegions.partitionFor(region));
+            identity[0] = stackOutputRoles.executionIdentity(
+                    selectedRole, accountId, existing.getStackId(), AwsRegions.partitionFor(region), caller);
             snapshot[0] = snapshot(existing);
             existing.setRoleArn(selectedRole);
             if (roleBoundaryArn != null) {
@@ -3997,14 +4000,11 @@ public class CloudFormationService implements ResourceProvider {
         });
         try {
             persistStack(stack);
-            ExecutionIdentity identity = stackOutputRoles.executionIdentity(
-                    stack.getRoleArn(), accountId, stack.getStackId(), AwsRegions.partitionFor(region),
-                    operationCaller(accountId, region));
             return new ClaimedRollback(stack.getStackId(), operationId[0],
-                    submitOperation(identity, () -> RequestScopes.runAs(accountId, region, () -> {
+                    submitOperation(identity[0], () -> RequestScopes.runAs(accountId, region, () -> {
                         try {
                             publish(stack, start[0]);
-                            rollback.accept(stack, identity);
+                            rollback.accept(stack, identity[0]);
                         } finally {
                             endExecution(stack, done, region, accountId);
                         }

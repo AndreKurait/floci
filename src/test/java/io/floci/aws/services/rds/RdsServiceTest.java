@@ -7238,7 +7238,7 @@ class RdsServiceTest {
                 20, false, "does-not-exist", null, null));
 
         assertEquals("DBParameterGroupNotFound", exception.getErrorCode());
-        assertEquals("DBParameterGroupName doesn't refer to an existing DB parameter group.", exception.getMessage());
+        assertEquals("DBParameterGroup not found: does-not-exist", exception.getMessage());
     }
 
     @Test
@@ -9961,6 +9961,54 @@ class RdsServiceTest {
         assertTrue(rawParameterGroups.get(otherAccount + "/us-east-1::legacy-pg").isEmpty());
         assertTrue(rawClusterParameterGroups.get(
                 otherAccount + "/us-east-1::legacy-cpg").isEmpty());
+    }
+
+    /** A group of such a name could be created before {@code default.*} groups were served as AWS's. */
+    @Test
+    void aStoredGroupOfADefaultNameCanStillBeChangedAndDeleted() {
+        String name = "default.mysql8.0";
+        InMemoryStorage<String, DbParameterGroup> groups = new InMemoryStorage<>();
+        groups.put(name, new DbParameterGroup(name, "mysql8.0", "mine"));
+        RdsService service = newService(containerManager, proxyManager, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), groups, new InMemoryStorage<>(), new InMemoryStorage<String, DbSubnetGroup>());
+
+        service.modifyDbParameterGroup(name, Map.of("max_connections", "50", "wait_timeout", "60"));
+        service.resetDbParameterGroup(name, false, List.of("wait_timeout"), "us-east-1");
+        assertEquals(Map.of("max_connections", "50"), service.getDbParameterGroup(name).getParameters());
+
+        service.deleteDbParameterGroup(name);
+        assertEquals(Map.of(), service.getDbParameterGroup(name).getParameters());
+        assertEquals("InvalidDBParameterGroupState",
+                assertThrows(AwsException.class, () -> service.deleteDbParameterGroup(name)).getErrorCode());
+    }
+
+    @Test
+    void anInstanceOnAStoredGroupOfADefaultNameKeepsItAndItsForcedTlsThroughAVersionChange() {
+        when(rdsConfig.mock()).thenReturn(true);
+        String name = "default.postgres16";
+        DbParameterGroup mine = new DbParameterGroup(name, "postgres16", "mine");
+        mine.getParameters().put("rds.force_ssl", "1");
+        InMemoryStorage<String, DbParameterGroup> groups = new InMemoryStorage<>();
+        groups.put(name, mine);
+        RdsService service = newService(containerManager, proxyManager, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), groups, new InMemoryStorage<>(), new InMemoryStorage<String, DbSubnetGroup>());
+        AtomicReference<Predicate<String>> forcesSsl = new AtomicReference<>();
+        doAnswer(call -> {
+            forcesSsl.set(call.getArgument(0));
+            return null;
+        }).when(proxyManager).forceSslWhen(any());
+        service.registerRelayPolicies();
+        String relay = "rds-resource:" + service.createDbInstance("forced", "postgres", "16.8", "admin", "Password123!",
+                "dbname", "db.t3.micro", 20, false, name, null, null).getDbInstanceArn();
+        assertTrue(forcesSsl.get().test(relay));
+
+        service.modifyDbInstance("forced", null, null, null, null, null, null, null, DbInstanceSettings.unchanged(),
+                null, new DbInstanceScalingChanges(null, null, "16.9", null));
+
+        DbInstance upgraded = service.getDbInstance("forced");
+        assertEquals("16.9", upgraded.getEngineVersion());
+        assertEquals(name, upgraded.getParameterGroupName());
+        assertTrue(forcesSsl.get().test(relay));
     }
 
     @Test

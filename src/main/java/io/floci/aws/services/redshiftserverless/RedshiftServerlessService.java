@@ -440,6 +440,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         namespace.setNamespaceArn(regionResolver.buildArn("redshift-serverless", region,
                 RedshiftServerlessResourceType.NAMESPACE.prefix() + namespace.getNamespaceId()));
         namespace.setAdminUsername(adminUsername);
+        namespace.setAdminUsername(adminUserOf(namespace));
         namespace.setAdminUserPassword(blankToNull(adminUserPassword));
         namespace.setDbName(validateDbName(dbName));
         namespace.setKmsKeyId(kmsKeyId == null || kmsKeyId.isBlank() ? AWS_OWNED_KMS_KEY : kmsKeyId);
@@ -450,7 +451,6 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         namespace.setCreationDate(Instant.now());
         namespace.setTags(tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags));
         if (Boolean.TRUE.equals(manageAdminPassword)) {
-            namespace.setAdminUsername(adminUserOf(namespace));
             namespace.setAdminUserPassword(runtime.generatePassword());
             requireAdminSecrets().create(namespace, adminPasswordSecretKmsKeyId, region, caller);
         }

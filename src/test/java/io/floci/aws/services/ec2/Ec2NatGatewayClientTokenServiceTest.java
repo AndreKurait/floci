@@ -11,6 +11,7 @@ import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.Address;
 import io.floci.aws.services.ec2.model.NatGateway;
+import io.floci.aws.services.ec2.model.NatGatewayZoneAddress;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
@@ -266,6 +267,26 @@ class Ec2NatGatewayClientTokenServiceTest {
             first.setClientToken("returned-token-mutated");
             assertEquals(expected, JSON.valueToTree(fixture.create(subnet, "10.198.1.40", "Detached", creationTags())));
             assertEquals(before, fixture.factory.snapshot());
+        }
+    }
+
+    /** The zones of a regional gateway's first request are stored as text, which a later version has to write alike. */
+    @Test
+    void aRegionalGatewaysZonesAreStoredInTheFormARepeatedRequestIsComparedWith() {
+        try (Fixture fixture = new Fixture("memory", directory)) {
+            String vpc = fixture.subnet(REGION, REGION + "a", "10.198.1.0/24").getVpcId();
+            fixture.service.attachInternetGateway(REGION,
+                    fixture.service.createInternetGateway(REGION).getInternetGatewayId(), vpc);
+            String eip = fixture.service.allocateAddress(REGION).getAllocationId();
+            List<NatGatewayZoneAddress> zones =
+                    List.of(new NatGatewayZoneAddress(REGION + "a", null, List.of(eip)));
+
+            NatGateway created = fixture.service.createRegionalNatGateway(REGION, vpc, zones, List.of(), "zones", false);
+
+            assertEquals(List.of("NatGatewayZone[availabilityZone=" + REGION + "a, availabilityZoneId=null, "
+                    + "allocationIds=[" + eip + "]]"), created.getCreationParameters().get("AvailabilityZoneAddresses"));
+            assertEquals(created.getNatGatewayId(), fixture.service.createRegionalNatGateway(REGION, vpc, zones,
+                    List.of(), "zones", false).getNatGatewayId());
         }
     }
 

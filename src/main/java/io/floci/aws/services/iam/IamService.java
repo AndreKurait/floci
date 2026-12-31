@@ -14,6 +14,7 @@ import io.floci.aws.core.common.CertificateMaterialException;
 import io.floci.aws.core.common.ClosedAccountLookup;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.IamResourceType;
@@ -155,6 +156,15 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static final String SCOPED_IDENTITY_SESSION_BASE_POLICY =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
     private static final String ALLOWS_NOTHING = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+    /** Between the condition keys a session's carried {@link IamPolicyEvaluator#UNKNOWN_KEYS} name; none holds one. */
+    private static final String UNKNOWN_KEY_SEPARATOR = ",";
+    /**
+     * The member of a session's carried keys that lists its unknown keys where it has more than one. The one of the
+     * context's own name then holds one name that covers them all: an earlier version of Floci reads that member as a
+     * single name, so it is stricter with the session, where it would take a list for the name of no key at all.
+     */
+    private static final String LISTED_UNKNOWN_KEYS = IamPolicyEvaluator.UNKNOWN_KEYS + "/listed";
+    private static final String GLOBAL_KEYS = "aws:";
     private static final String NO_COGNITO_IDENTITY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
             + "\"Action\":\"cognito-identity:*\",\"Resource\":\"*\"}]}";
     /**
@@ -6537,6 +6547,55 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
     }
 
+    /**
+     * Records the condition keys {@code sessionAccessKeyId}'s requests carry a value as that Floci does not know, each
+     * named as {@link IamPolicyEvaluator#UNKNOWN_KEYS} names it: no Allow that depends on one applies to the session's
+     * requests, and a Deny does.
+     */
+    void recordUnknownKeys(String sessionAccessKeyId, List<String> keys) {
+        if (keys.size() == 1) {
+            recordCarriedKey(sessionAccessKeyId, IamPolicyEvaluator.UNKNOWN_KEYS, keys.getFirst());
+        } else if (!keys.isEmpty()) {
+            String covering = keys.stream().allMatch(key -> key.startsWith(GLOBAL_KEYS)) ? GLOBAL_KEYS + "*" : "*";
+            recordCarriedKeys(sessionAccessKeyId, Map.of(IamPolicyEvaluator.UNKNOWN_KEYS, covering,
+                    LISTED_UNKNOWN_KEYS, String.join(UNKNOWN_KEY_SEPARATOR, keys)));
+        }
+    }
+
+    /**
+     * {@link #recordUnknownKeys} for a session made by assuming a role or the root user of {@code accountId} with a
+     * session of {@code callerAccountId} that has {@code callersKeys} ({@link #unknownKeys(String)}): the source
+     * identity among them, and the origin identity in the caller's account or organization. "If the role is within
+     * that boundary, AWS STS carries TIP context into the new role session"
+     * (https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_tip.html).
+     */
+    void passUnknownKeys(List<String> callersKeys, String callerAccountId, String sessionAccessKeyId,
+                         String accountId) {
+        List<String> passed = new ArrayList<>();
+        StsQueryHandler.sourceIdentityCompanion().ifPresent(companion -> passed.add(companion.carried()));
+        if (accountId.equals(callerAccountId) || PrincipalOrganization.OrganizationContext.ofOneOrganization(
+                organizationContextOf(accountId), organizationContextOf(callerAccountId))) {
+            passed.add(IamConditionContextResolver.ORIGIN_IDENTITY_KEYS);
+        }
+        passed.retainAll(callersKeys);
+        recordUnknownKeys(sessionAccessKeyId, passed);
+    }
+
+    /**
+     * The keys {@link #recordUnknownKeys} recorded for the session {@code accessKeyId}. A session that has run out has
+     * them too: without them a session it opened just before would pass for one whose values are all known.
+     */
+    List<String> unknownKeys(String accessKeyId) {
+        return unknownKeys(callerCarriedKeys(accessKeyId));
+    }
+
+    /** The keys {@link #recordUnknownKeys} recorded in {@code carriedKeys}. */
+    private static List<String> unknownKeys(Map<String, String> carriedKeys) {
+        String recorded = carriedKeys.getOrDefault(LISTED_UNKNOWN_KEYS,
+                carriedKeys.get(IamPolicyEvaluator.UNKNOWN_KEYS));
+        return recorded == null ? List.of() : List.of(recorded.split(UNKNOWN_KEY_SEPARATOR));
+    }
+
     /** Records several such values together, by the key each is carried as ({@link #recordCarriedKey}). */
     public void recordCarriedKeys(String sessionAccessKeyId, Map<String, String> values) {
         if (sessionAccessKeyId == null || values.isEmpty()) {
@@ -7165,11 +7224,25 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 .filter(token -> !token.isBlank());
     }
 
-    /** Source identity survives chaining only from a live, token-matched role session. */
+    /**
+     * The source identity of the session {@code accessKeyId} names, for its own token alone. A session that has expired
+     * since its request was let in still gives it: none would read as a session without one.
+     */
     public String findSourceIdentity(String accessKeyId, String sessionToken) {
-        return currentSession(accessKeyId)
+        return findSessionForCallerContext(accessKeyId)
                 .filter(session -> hasMatchingSessionToken(session, sessionToken))
                 .map(SessionCredential::getSourceIdentity).orElse(null);
+    }
+
+    /** Whether the session {@code accessKeyId} has a source identity Floci does not know; one it assumes has it too. */
+    public boolean hasUnknownSourceIdentity(String accessKeyId) {
+        return namesSourceIdentity(unknownKeys(accessKeyId));
+    }
+
+    /** Whether {@code unknownKeys} has the key a session carries its source identity as. */
+    static boolean namesSourceIdentity(List<String> unknownKeys) {
+        return StsQueryHandler.sourceIdentityCompanion()
+                .filter(companion -> unknownKeys.contains(companion.carried())).isPresent();
     }
 
     /**
@@ -9272,6 +9345,33 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 .isPresent();
     }
 
+    /**
+     * Whether {@code accessKeyId} is a temporary key without a live session: its session has expired, or is stored no
+     * more, as a lookup removes one it finds expired. Whoever has let a request of the session in asks this once it has
+     * read what the session says of its caller: of an ended session that reads as if no identity held the key. A
+     * forward access session ends with the session of the caller it acts for.
+     */
+    public boolean sessionEnded(String accessKeyId) {
+        if (!isTemporaryAccessKey(accessKeyId)) {
+            return false;
+        }
+        Optional<SessionCredential> session = currentSession(accessKeyId);
+        return session.isEmpty() || sessionEnded(session.get().getForwardedAccessKeyId());
+    }
+
+    /**
+     * Refuses the caller of a request let in already whose session has ended since ({@link #sessionEnded}), for whoever
+     * finds no identity for {@code accessKeyId} and takes the account's root in its place. Without IAM enforcement a
+     * temporary key that names no session is let in too, and is the root.
+     *
+     * @throws AwsException {@code ExpiredTokenException} for a session that has ended
+     */
+    public void refuseEndedSession(String accessKeyId) {
+        if (enforcementEnabled && sessionEnded(accessKeyId)) {
+            throw new AwsException("ExpiredTokenException", IamEnforcementFilter.EXPIRED_TOKEN, 403);
+        }
+    }
+
     private Optional<SessionCredential> findSessionForCallerContext(String accessKeyId) {
         if (accessKeyId == null || accessKeyId.isBlank()) {
             return Optional.empty();
@@ -9570,7 +9670,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             if (tokenIssueTime != null) {
                 IamGlobalConditionKeys.put(context, ValueSource.TOKEN_ISSUE_TIME, List.of(tokenIssueTime.toString()));
             }
-            carriedKeys.forEach((key, value) -> context.put(key, List.of(value)));
+            carriedKeys.forEach((key, value) -> {
+                if (IamPolicyEvaluator.UNKNOWN_KEYS.equals(key)) {
+                    IamPolicyEvaluator.addUnknownKeys(context, unknownKeys(carriedKeys));
+                } else if (!LISTED_UNKNOWN_KEYS.equals(key)) {
+                    context.put(key, List.of(value));
+                }
+            });
             if (verifiedIdentityContext != null) {
                 Map<String, List<String>> verified = verifiedIdentityContext.mergeInto(context);
                 context.clear();

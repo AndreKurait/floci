@@ -14,7 +14,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.UnaryOperator;
-import java.util.regex.Pattern;
 
 /**
  * The {@code Auth} of one {@code AWS::Serverless::HttpApi}: the authorizers it defines, and what guards each of its
@@ -33,7 +32,6 @@ final class SamHttpApiAuth {
             "EnableFunctionDefaultPermissions", "EnableSimpleResponses", "FunctionArn", "FunctionInvokeRole",
             "Identity");
     private static final Map<String, String> IDENTITY_PREFIXES = identityPrefixes();
-    private static final Pattern OPENAPI_3 = Pattern.compile("3(\\.\\d)(\\.\\d)?");
 
     /** What guards a route: an authorizer's name and the scopes it asks for, or no authorizer for a public route. */
     record Guard(String authorizer, JsonNode scopes) {
@@ -365,7 +363,7 @@ final class SamHttpApiAuth {
         }
         // The template engine keeps only the result of an intrinsic function, so what is written beside one is lost.
         if (!(body instanceof ObjectNode document) || !document.path("paths").isObject()
-                || !OPENAPI_3.matcher(JsonNodes.asText(document.path("openapi"), "")).matches()
+                || !SamRestApiAuth.isOpenApi3Version(document.path("openapi"))
                 || CloudFormationTemplateEngine.callsIntrinsic(document)
                 || CloudFormationTemplateEngine.callsIntrinsic(document.path("paths"))) {
             throw invalid("Unable to add Auth configuration because 'DefinitionBody' does not contain a valid "

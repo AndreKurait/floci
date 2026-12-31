@@ -1,11 +1,13 @@
 package io.floci.aws.services.ssm;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.core.Handler;
@@ -29,6 +31,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyShort;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.after;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
@@ -42,6 +45,8 @@ class SsmSessionServiceAccountPurgeTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RegionResolver regions = mock(RegionResolver.class);
     private final Vertx vertx = Vertx.vertx();
+    private final IamService iam = mock(IamService.class);
+    private final RequestContext request = mock(RequestContext.class);
     private SsmSessionService service;
 
     @BeforeEach
@@ -49,14 +54,13 @@ class SsmSessionServiceAccountPurgeTest {
         SsmCommandService commands = mock(SsmCommandService.class);
         when(commands.isInstanceRegistered(INSTANCE, REGION)).thenReturn(true);
         when(commands.messageGatewayConnected(INSTANCE, REGION)).thenReturn(true);
-        IamService iam = mock(IamService.class);
         String operator = "arn:aws:iam::" + CLOSED + ":user/operator";
         when(iam.resolveCallerArns(any())).thenReturn(Optional.of(
                 new CallerArns(operator, operator, CallerArns.TYPE_USER, "AIDAOPERATOR", "operator")));
         SsmService documents = mock(SsmService.class);
         when(documents.getDocument(any(), any())).thenThrow(new AwsException("InvalidDocument", "Unknown.", 400));
         service = new SsmSessionService(new InMemoryStorageFactory("000000000000"), documents,
-                commands, mock(SsmChannelAuthentication.class), regions, iam, mock(RequestContext.class),
+                commands, mock(SsmChannelAuthentication.class), regions, iam, request,
                 mock(CurrentVertxRequest.class), mapper, vertx, Clock.systemUTC());
     }
 
@@ -106,6 +110,19 @@ class SsmSessionServiceAccountPurgeTest {
 
         assertEquals(0, pending(CLOSED));
         assertEquals(1, pending(OTHER));
+    }
+
+    @Test
+    void aCallerWhoseSessionHasEndedStartsNoSession() {
+        when(request.getAccessKeyId()).thenReturn("ASIAENDED");
+        when(iam.resolveCallerArns("ASIAENDED")).thenReturn(Optional.empty());
+        doThrow(new AwsException("ExpiredTokenException", IamEnforcementFilter.EXPIRED_TOKEN, 403)).when(iam)
+                .refuseEndedSession("ASIAENDED");
+
+        AwsRefusals.assertRefused("ExpiredTokenException", 403, IamEnforcementFilter.EXPIRED_TOKEN,
+                () -> start(OTHER));
+
+        assertEquals(0, pending(OTHER));
     }
 
     private void as(String account) {

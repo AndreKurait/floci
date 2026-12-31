@@ -2,6 +2,7 @@ package io.floci.aws.services.dsql.dataplane;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PostgresWire;
@@ -390,6 +391,9 @@ public class DsqlEndpoint {
         if (!identified.allowed()) {
             return identified;
         }
+        if (iamService.sessionEnded(accessKeyId)) {
+            return Admission.refused(null);
+        }
         String principal = identified.principalArn();
         if (!ADMIN.equals(user)) {
             try {
@@ -426,13 +430,19 @@ public class DsqlEndpoint {
     /**
      * The hint DSQL gives for a connection the policies refused, {@code refusal} being why: DSQL hints only at an
      * explicit Deny in the cluster's resource-based policy (measured), naming the caller, the action and the cluster.
+     * None where the caller's session has ended since, which leaves nobody to name.
      */
     private String refusalHint(String refusal, String accessKeyId, String action, Route route) {
         String explicitDeny = PolicyType.RESOURCE_BASED_POLICY.explicitDeny();
-        return refusal.endsWith(explicitDeny)
-                ? AccessDeniedMessages.notAuthorized(principals.callerOf(accessKeyId).callerArn(), action, route.arn(),
-                        explicitDeny)
-                : null;
+        if (!refusal.endsWith(explicitDeny)) {
+            return null;
+        }
+        try {
+            return AccessDeniedMessages.notAuthorized(principals.callerOf(accessKeyId).callerArn(), action, route.arn(),
+                    explicitDeny);
+        } catch (AwsException sessionEnded) {
+            return null;
+        }
     }
 
     /**

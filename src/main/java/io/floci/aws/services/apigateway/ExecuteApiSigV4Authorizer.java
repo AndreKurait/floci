@@ -268,7 +268,11 @@ public class ExecuteApiSigV4Authorizer {
         if (SigV4Canonicalization.signatureMatches(httpMethod, request.rawPath(), canonicalQueryString,
                 canonicalHeaders,
                 signed.signedHeaders(), payloadHash, signed.amzDate(), scope, secretKey, signed.signature())) {
-            return new Result(null, null, resolveIdentity(scope.accessKeyId()), signed.credential());
+            CallerIdentity caller = resolveIdentity(scope.accessKeyId());
+            // Asked behind what is read of the caller, which for a session that has ended is the account's root.
+            return iamService.sessionEnded(scope.accessKeyId())
+                    ? Result.rejected(Failure.UNKNOWN_KEY, "the session of the access key has ended")
+                    : new Result(null, null, caller, signed.credential());
         }
 
         LOG.debugv("execute-api SigV4 signature mismatch for accessKey={0}",

@@ -17,6 +17,8 @@ import software.amazon.awssdk.services.eventbridgev2.model.EventSourceConfigurat
 import software.amazon.awssdk.services.eventbridgev2.model.Transformer;
 import software.amazon.awssdk.services.eventbridgev2.model.TransformerType;
 import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.KeyMetadata;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
@@ -46,6 +48,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
     private static EventBridgeV2Client remoteEvents;
     private static SsmClient ssm;
     private static EventBridgeClient classic;
+    private static KmsClient kms;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -62,6 +65,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         remoteEvents = AwsTestClients.create(EventBridgeV2Client.builder(), ACCOUNT, Region.AP_NORTHEAST_1);
         ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1);
         classic = AwsTestClients.create(EventBridgeClient.builder(), ACCOUNT, Region.US_EAST_1);
+        kms = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1);
     }
 
     @AfterAll
@@ -73,6 +77,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         remoteEvents.close();
         ssm.close();
         classic.close();
+        kms.close();
     }
 
     private record Scenario(String targetUrl, String targetArn, String deadUrl, String roleName, String roleArn,
@@ -124,7 +129,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         assertTrue(record.path("errorMessage").asString().matches("User: arn:aws:sts::" + ACCOUNT
                 + ":assumed-role/" + scenario.roleName() + "/AssumedByEventBridge\\.[A-Za-z0-9_-]{43} is not "
                 + "authorized to perform: sqs:sendmessage on resource: " + scenario.targetArn() + " because no "
-                + "identity-based policy allows the sqs:sendmessage action\\. \\(Service: Sqs, Status Code: 403, "
+                + "identity-based policy allows the sqs:sendmessage action \\(Service: Sqs, Status Code: 403, "
                 + "Request ID: " + requestId + "\\) \\(SDK Attempt Count: 1\\)"), record.toString());
         assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
     }
@@ -141,9 +146,35 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         assertTrue(record.path("errorMessage").asString().matches("User: arn:aws:sts::" + ACCOUNT
                 + ":assumed-role/" + scenario.roleName() + "/AssumedByEventBridge\\.[A-Za-z0-9_-]{43} is not "
                 + "authorized to perform: sqs:sendmessage on resource: " + scenario.targetArn() + " with an "
-                + "explicit deny in a resource-based policy\\. \\(Service: Sqs, Status Code: 403, Request ID: "
+                + "explicit deny in a resource-based policy \\(Service: Sqs, Status Code: 403, Request ID: "
                 + "[0-9a-f-]{36}\\) \\(SDK Attempt Count: 1\\)"), record.toString());
         assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
+    }
+
+    // Catches: a call that asks only for the action, and not for the key the service encrypts the message with.
+    @Test
+    void universalTarget_queueWithAKeyTheRoleMayNotUse_isRefusedUntilTheRoleMayUseIt() {
+        Scenario scenario = start(true, true);
+        KeyMetadata key = kms.createKey().keyMetadata();
+        cleanup.register(() -> kms.scheduleKeyDeletion(r -> r.keyId(key.keyId()).pendingWindowInDays(7)));
+        sqs.setQueueAttributes(r -> r.queueUrl(scenario.targetUrl())
+                .attributes(Map.of(QueueAttributeName.KMS_MASTER_KEY_ID, key.arn())));
+
+        put(scenario);
+
+        JsonNode record = body(receive(sqs, scenario.deadUrl()).getFirst());
+        assertEquals("CUSTOMER_VALIDATION", record.path("errorCode").asString());
+        assertTrue(record.path("errorMessage").asString().contains("kms:GenerateDataKey"), record.toString());
+        assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
+
+        iam.putRolePolicy(r -> r.roleName(scenario.roleName()).policyName("key").policyDocument("{\"Version\":"
+                + "\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"kms:GenerateDataKey\","
+                + "\"kms:Decrypt\"],\"Resource\":\"" + key.arn() + "\"}]}"));
+        cleanup.register(() -> iam.deleteRolePolicy(r -> r.roleName(scenario.roleName()).policyName("key")));
+
+        put(scenario);
+
+        assertEquals("sent", receive(sqs, scenario.targetUrl()).getFirst().body());
     }
 
     @Test

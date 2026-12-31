@@ -1,12 +1,16 @@
 package io.floci.aws.services.ec2.net;
 
+import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
 import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.InternetGatewayAttachment;
 import io.floci.aws.services.ec2.model.Route;
+import io.floci.aws.services.ec2.model.RouteTable;
+import io.floci.aws.services.ec2.model.RouteTableAssociation;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -19,8 +23,8 @@ class VpcFrontendIngressTest {
         Route specific = route(null, "igw");
         specific.setDestinationIpv6CidrBlock("fd11:2::/64");
         specific.setState("blackhole");
-        VpcFrontendIngress.Ipv6 decisions = VpcFrontendIngress.Ipv6.fromRoutes("fd22::42", "vpc", List.of(internet, specific),
-                List.of(gateway("vpc")), id -> List.of());
+        VpcFrontendIngress.Ipv6 decisions = VpcFrontendIngress.Ipv6.fromRoutes("fd22::42", "vpc",
+                ipv6(internet, specific), List.of(gateway("vpc")), null);
         VpcFrontendIngress frontend = new VpcFrontendIngress("192.0.2.10", "eth0", Set.of(443), List.of(), decisions);
         StringBuilder rules = new StringBuilder();
         frontend.appendIngress(rules);
@@ -32,15 +36,15 @@ class VpcFrontendIngressTest {
         assertTrue(script.indexOf(socket + "fd11:2::/64") < script.indexOf(socket + "::/0"));
         assertTrue(script.contains("ct original ip6 daddr fd22::42 ct original proto-dst { 443 } ip6 daddr ::/0 counter accept"));
         assertTrue(script.contains("ingress iifname \"eth0\" ip6 daddr fd22::42 counter drop"));
-        assertTrue(VpcFrontendIngress.Ipv6.fromRoutes("fd22::42", "vpc", List.of(internet), List.of(gateway("other")),
-                id -> List.of()).prefixes().containsValue(false));
+        assertTrue(VpcFrontendIngress.Ipv6.fromRoutes("fd22::42", "vpc", ipv6(internet), List.of(gateway("other")),
+                null).prefixes().containsValue(false));
     }
 
     @Test
     void theVpcInterfaceServesTheLoadBalancersOwnVpcWithoutAnInternetGateway() {
         VpcFrontendIngress.Ipv6 decisions = VpcFrontendIngress.Ipv6.fromRoutes("fd22::42", "vpc",
-                List.of(ipv6Route("::/0", "igw"), ipv6Route("2600:1f18:a::/56", "local")), List.of(gateway("vpc")),
-                id -> List.of(), "eth1");
+                ipv6(ipv6Route("::/0", "igw"), ipv6Route("2600:1f18:a::/56", "local")), List.of(gateway("vpc")),
+                "eth1");
         StringBuilder rules = new StringBuilder();
         VpcFrontendIngress frontend = new VpcFrontendIngress("192.0.2.10", "eth0", Set.of(443), List.of(), decisions);
         frontend.appendIngress(rules);
@@ -73,8 +77,15 @@ class VpcFrontendIngressTest {
     }
 
     private static boolean reaches(Route... routes) {
-        return VpcFrontendIngress.Ipv6.reaches("fd22::42", "vpc", List.of(routes), List.of(gateway("vpc")),
-                id -> List.of());
+        EgressOnlyInternetGateway egressOnly = new EgressOnlyInternetGateway();
+        egressOnly.setEgressOnlyInternetGatewayId("eigw");
+        egressOnly.setAttachments(List.of(new InternetGatewayAttachment("vpc", "attached")));
+        return VpcFrontendIngress.Ipv6.reaches("fd22::42", "vpc", ipv6(routes), List.of(gateway("vpc")),
+                List.of(egressOnly));
+    }
+
+    private static Map<String, Route> ipv6(Route... routes) {
+        return VpcRouteSelection.ipv6(List.of(routes), id -> List.of());
     }
 
     private static Route ipv6Route(String destination, String gateway) {
@@ -117,8 +128,9 @@ class VpcFrontendIngressTest {
 
     @Test
     void equalPrefixAmbiguityIsRejectedEvenUnderAMoreSpecificRoute() {
-        assertThrows(IllegalStateException.class, () -> decisions(route("0.0.0.0/0", "igw"),
-                route("0.0.0.0/0", "other-igw"), route("0.0.0.0/1", "igw")));
+        assertEquals(List.of(new VpcFrontendIngress.Decision(VpcRouteSelection.cidr("0.0.0.0/1"), true),
+                        new VpcFrontendIngress.Decision(VpcRouteSelection.cidr("0.0.0.0/0"), false)),
+                decisions(route("0.0.0.0/0", "igw"), route("0.0.0.0/0", "other-igw"), route("0.0.0.0/1", "igw")));
         assertEquals(1, decisions(route("0.0.0.0/0", "igw"), route("0.0.0.0/0", "igw")).size());
     }
 
@@ -167,8 +179,13 @@ class VpcFrontendIngressTest {
     }
 
     private static List<VpcRouteSelection.Entry> entries(Route... routes) {
-        return List.of(routes).stream().map(route ->
-                new VpcRouteSelection.Entry(VpcRouteSelection.cidr(route.getDestinationCidrBlock()), route)).toList();
+        RouteTableAssociation main = new RouteTableAssociation();
+        main.setMain(true);
+        RouteTable table = new RouteTable();
+        table.setVpcId("vpc");
+        table.setRoutes(List.of(routes));
+        table.setAssociations(List.of(main));
+        return VpcRouteSelection.entries("vpc", "subnet", List.of(table), id -> List.of());
     }
 
     private static Route route(String cidr, String gateway) {

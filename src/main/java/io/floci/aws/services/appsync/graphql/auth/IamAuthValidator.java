@@ -315,17 +315,21 @@ public class IamAuthValidator {
             // A credential whose identity went since the request was authenticated is known no more.
             return !iamService.isKnownAccessKey(accessKeyId);
         }
+        Optional<IamService.CallerArns> arns = iamService.resolveCallerArns(accessKeyId);
+        if (arns.isEmpty() && iamService.sessionEnded(accessKeyId)) {
+            return true;
+        }
         String action = IamAuthorizedActions.graphqlAction();
         return iamPolicyEvaluator.evaluate(caller, null, action, resourceArn,
-                conditionKeys(accessKeyId, action, resourceArn)) == IamPolicyEvaluator.Decision.DENY;
+                conditionKeys(arns, action, resourceArn)) == IamPolicyEvaluator.Decision.DENY;
     }
 
     /** The keys of the caller, of the request and of the connection it arrived on, for a policy's conditions. */
-    private Map<String, List<String>> conditionKeys(String accessKeyId, String action, String resourceArn) {
+    private Map<String, List<String>> conditionKeys(Optional<IamService.CallerArns> caller, String action,
+                                                    String resourceArn) {
         AwsArnUtils.Arn resource = AwsArnUtils.parse(resourceArn);
         Map<String, List<String>> callerKeys = new HashMap<>();
         String callerAccount = resource.accountId();
-        Optional<IamService.CallerArns> caller = iamService.resolveCallerArns(accessKeyId);
         if (caller.isPresent()) {
             caller.get().putPrincipalKeys(callerKeys);
             callerAccount = AwsArnUtils.parse(caller.get().principalArn()).accountId();

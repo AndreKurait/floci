@@ -38,7 +38,6 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -201,19 +200,37 @@ class FlinkContainerManagerTest {
         return storage;
     }
 
-    // Catches: "rm -rf file:/opt/...", which removes nothing and does not fail, and an rm of anything but a savepoint.
+    // Catches: "rm -rf file:/opt/...", which removes nothing and does not fail.
     @ParameterizedTest
-    @CsvSource({"file:/opt/flink/savepoints/savepoint-1a2b3c-4d5e, true",
-            "file:///opt/flink/savepoints/savepoint-1a2b3c-4d5e, true",
-            "/opt/flink/savepoints/savepoint-1a2b3c-4d5e, true",
-            "file:/opt/flink/savepoints, false",
-            "file:/opt/flink/savepoints/, false",
-            "file:/opt/flink/savepoints/.., false",
-            "file:/opt/flink/savepoints/savepoint-1/../../conf, false",
-            "file:/opt/flink/savepoints/%2e%2e, false",
-            "file:/opt/flink/savepoints-of-another/savepoint-1, false",
-            "s3://bucket/opt/flink/savepoints/savepoint-1, false"})
-    void deleteSnapshotFilesRemovesTheSavepointInsideTheJobManager(String location, boolean removed) {
+    @ValueSource(strings = {
+            "file:/opt/flink/savepoints/savepoint-abc-123",
+            "file:///opt/flink/savepoints/savepoint-abc-123",
+            "/opt/flink/savepoints/savepoint-abc-123"
+    })
+    void deleteSnapshotFilesRemovesTheLocalSavepoint(String location) {
+        assertEquals(List.of(List.of("rm", "-rf", "/opt/flink/savepoints/savepoint-abc-123")),
+                commandsForSnapshotDeletion(location));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "/opt/flink/savepoints",
+            "/opt/flink/savepoints/_metadata",
+            "s3://example/savepoint-abc-123",
+            "file://other-host/opt/flink/savepoints/savepoint-abc-123",
+            "file:/opt/flink/savepoints",
+            "file:/opt/flink/savepoints/",
+            "file:/opt/flink/savepoints/..",
+            "file:/opt/flink/savepoints/savepoint-1/../../conf",
+            "file:/opt/flink/savepoints/%2e%2e",
+            "file:/opt/flink/savepoints-of-another/savepoint-1",
+            "s3://bucket/opt/flink/savepoints/savepoint-1"
+    })
+    void deleteSnapshotFilesLeavesOtherLocationsAlone(String location) {
+        assertTrue(commandsForSnapshotDeletion(location).isEmpty());
+    }
+
+    private List<List<String>> commandsForSnapshotDeletion(String location) {
         DockerClient dockerClient = mock(DockerClient.class);
         when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, "jm-container-id", 0, "", "");
@@ -222,13 +239,12 @@ class FlinkContainerManagerTest {
         Snapshot snapshot = new Snapshot();
         snapshot.setFlinkLocation(location);
         Snapshot beside = new Snapshot();
-        beside.setFlinkLocation("file:/opt/flink/savepoints/savepoint-1a2b3c-4d5e6f");
+        beside.setFlinkLocation("file:/opt/flink/savepoints/savepoint-abc-1234");
         app.setSnapshots(Map.of("deleted", snapshot, "beside", beside));
 
         manager.deleteSnapshotFiles(app, snapshot);
 
-        assertEquals(removed ? List.of(List.of("rm", "-rf", "/opt/flink/savepoints/savepoint-1a2b3c-4d5e")) : List.of(),
-                commands);
+        return commands;
     }
 
     // Catches: a run in memory deletes the savepoint that a snapshot on its state directory still names.

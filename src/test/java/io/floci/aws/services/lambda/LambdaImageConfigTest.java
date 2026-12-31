@@ -291,7 +291,7 @@ class LambdaImageConfigTest {
                 callback.onStart(mock(Closeable.class));
                 return callback;
             });
-            when(logStreamer.attachBeforeStartForAccount(any(), any(), any(), any(), any(), any(), any()))
+            when(logStreamer.attachBeforeStartForAccount(any(), any(), any(), any(), any(), any(), any(), any()))
                     .thenReturn(mock(Closeable.class));
 
             lenient().when(dockerClient.copyArchiveToContainerCmd(any())).thenAnswer(inv -> {

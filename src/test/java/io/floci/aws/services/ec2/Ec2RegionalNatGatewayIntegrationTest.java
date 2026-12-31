@@ -1,327 +1,320 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
+import io.restassured.path.xml.XmlPath;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
-import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.ec2.Ec2Client;
-import software.amazon.awssdk.services.ec2.model.Address;
-import software.amazon.awssdk.services.ec2.model.AutoProvisionZonesState;
-import software.amazon.awssdk.services.ec2.model.AutoScalingIpsState;
-import software.amazon.awssdk.services.ec2.model.AvailabilityMode;
-import software.amazon.awssdk.services.ec2.model.AvailabilityZoneAddress;
-import software.amazon.awssdk.services.ec2.model.CreateNatGatewayRequest;
-import software.amazon.awssdk.services.ec2.model.Ec2Exception;
-import software.amazon.awssdk.services.ec2.model.NatGateway;
-import software.amazon.awssdk.services.ec2.model.NatGatewayAddress;
-import software.amazon.awssdk.services.ec2.model.NatGatewayState;
-import software.amazon.awssdk.services.ec2.model.RouteTable;
-import software.amazon.awssdk.services.ec2.model.ServiceManaged;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
-import java.net.URI;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.Consumer;
-import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.Ec2Requests.ec2;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** NAT gateways of a VPC instead of a subnet, with an address in each zone they serve. */
+/**
+ * A regional NAT gateway belongs to its VPC, not to a subnet: it has an Elastic IP per Availability
+ * Zone and a route table of its own.
+ */
 @QuarkusTest
 class Ec2RegionalNatGatewayIntegrationTest {
 
-    private static final AtomicLong ACCOUNTS = new AtomicLong(868800000000L);
-    private static final String A = "us-east-1a";
-    private static final String B = "us-east-1b";
+    private static final String ACCOUNT_ID = "000000000000";
+    private static final String REGION = "us-east-1";
+    private static final String ZONE_A = "us-east-1a";
+    private static final String ZONE_B = "us-east-1b";
 
-    @TestHTTPResource
-    URI baseUri;
-
-    private Ec2Client ec2;
-    private String vpc;
-    private String internetGateway;
-
-    @BeforeEach
-    void aVpcWithAnInternetGateway() {
-        ec2 = AwsTestClients.create(Ec2Client.builder(), Long.toString(ACCOUNTS.incrementAndGet()), Region.US_EAST_1,
-                baseUri);
-        vpc = ec2.createVpc(request -> request.cidrBlock("10.31.0.0/16")).vpc().vpcId();
-        internetGateway = ec2.createInternetGateway().internetGateway().internetGatewayId();
-        ec2.attachInternetGateway(request -> request.vpcId(vpc).internetGatewayId(internetGateway));
-    }
-
-    @AfterEach
-    void close() {
-        ec2.close();
-    }
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     @Test
-    void aGatewayWithoutZonesFollowsTheInterfacesOfItsVpc() {
-        String inA = networkInterface(subnet(A, 1));
-        String subnetB = subnet(B, 2);
+    void anAutomaticGatewayServesTheZonesOfTheVpcsNetworkInterfacesAndFollowsThem() {
+        Network network = network();
+        String first = networkInterface(subnet(network, 1, ZONE_A));
 
-        NatGateway created = create(request -> { });
-        assertEquals(AvailabilityMode.REGIONAL, created.availabilityMode());
-        assertEquals(AutoProvisionZonesState.ENABLED, created.autoProvisionZones());
-        assertEquals(AutoScalingIpsState.ENABLED, created.autoScalingIps());
-        assertEquals(vpc, created.vpcId());
-        assertNull(created.subnetId());
-        assertEquals(List.of(A), zones(created));
-
-        NatGatewayAddress first = created.natGatewayAddresses().getFirst();
-        assertEquals(zoneId(A), first.availabilityZoneId());
-        assertNull(first.networkInterfaceId());
-        assertNull(first.isPrimary());
-        Address managed = address(first.allocationId());
-        assertEquals(ServiceManaged.RNAT, managed.serviceManaged());
-        assertEquals(first.publicIp(), managed.publicIp());
-        assertEquals(first.associationId(), managed.associationId());
-        assertError("InvalidIPAddress.InUse",
-                () -> ec2.releaseAddress(request -> request.allocationId(first.allocationId())));
-
-        String inB = networkInterface(subnetB);
-        NatGateway both = describe(created.natGatewayId());
-        assertEquals(List.of(A, B), zones(both));
-        assertEquals(first, both.natGatewayAddresses().getFirst());
-        assertEquals(List.of(), ec2.describeNatGateways(request -> request.filter(
-                filter -> filter.name("subnet-id").values(subnetB))).natGateways());
-
-        ec2.deleteNetworkInterface(request -> request.networkInterfaceId(inB));
-        NatGateway one = describe(created.natGatewayId());
-        assertEquals(List.of(first), one.natGatewayAddresses());
-        assertEquals(List.of(first.allocationId()), allocations());
-
-        ec2.deleteNatGateway(request -> request.natGatewayId(created.natGatewayId()));
-        assertEquals(List.of(), allocations());
-        ec2.deleteNetworkInterface(request -> request.networkInterfaceId(inA));
-    }
-
-    @Test
-    void aGatewayHasTheElasticIpsGivenForEachZone() {
-        networkInterface(subnet("us-east-1c", 3));
-        String first = elasticIp();
-        String second = elasticIp();
-        String third = elasticIp();
-
-        NatGateway created = create(request -> request.availabilityZoneAddresses(
-                AvailabilityZoneAddress.builder().availabilityZone(A).allocationIds(first, second).build(),
-                AvailabilityZoneAddress.builder().availabilityZoneId(zoneId(B)).allocationIds(third).build()));
-        for (NatGateway gateway : List.of(created, describe(created.natGatewayId()))) {
-            assertEquals(AutoProvisionZonesState.DISABLED, gateway.autoProvisionZones());
-            assertEquals(AutoScalingIpsState.DISABLED, gateway.autoScalingIps());
-            assertEquals(Map.of(first, A, second, A, third, B), gateway.natGatewayAddresses().stream()
-                    .collect(Collectors.toMap(NatGatewayAddress::allocationId, NatGatewayAddress::availabilityZone)));
+        XmlPath created = nat(Map.of("VpcId", network.vpcId(), "AvailabilityMode", "regional"));
+        String natId = created.getString("natGatewayId");
+        XmlPath described = describe(natId);
+        for (XmlPath read : List.of(created, described)) {
+            assertEquals("regional", read.getString("availabilityMode"));
+            assertEquals("public", read.getString("connectivityType"));
+            assertEquals("available", read.getString("state"));
+            assertEquals("enabled", read.getString("autoProvisionZones"));
+            assertEquals("enabled", read.getString("autoScalingIps"));
+            assertEquals(network.vpcId(), read.getString("vpcId"));
+            assertEquals("", read.getString("subnetId"));
+            assertTrue(read.getString("routeTableId").startsWith("rtb-"));
+            assertEquals(List.of(ZONE_A), zones(read));
         }
-        assertNull(address(first).serviceManaged());
-        assertNotNull(address(third).associationId());
-        assertError("InvalidIPAddress.InUse", () -> ec2.releaseAddress(request -> request.allocationId(third)));
+        String firstEip = described.getString("natGatewayAddressSet.item[0].allocationId");
+        assertTrue(described.getString("natGatewayAddressSet.item[0].availabilityZoneId").startsWith("use1-az"));
+        assertTrue(described.getString("natGatewayAddressSet.item[0].associationId").startsWith("eipassoc-"));
 
-        ec2.deleteNatGateway(request -> request.natGatewayId(created.natGatewayId()));
-        assertNull(address(third).associationId());
-        ec2.releaseAddress(request -> request.allocationId(third));
+        // A second interface in a zone it serves and a subnet without one change nothing; one in another zone adds it.
+        networkInterface(subnet(network, 2, ZONE_A));
+        String otherSubnet = subnet(network, 3, ZONE_B);
+        assertEquals(List.of(firstEip), describe(natId).getList("natGatewayAddressSet.item.allocationId"));
+        String other = networkInterface(otherSubnet);
+        described = describe(natId);
+        assertEquals(List.of(ZONE_A, ZONE_B), zones(described));
+        assertEquals(firstEip, described.getString("natGatewayAddressSet.item[0].allocationId"));
+        String secondEip = described.getString("natGatewayAddressSet.item[1].allocationId");
+        XmlPath address = call("DescribeAddresses", Map.of("AllocationId.1", secondEip));
+        assertEquals("rnat", address.getString("DescribeAddressesResponse.addressesSet.item.serviceManaged"));
+        assertEquals(described.getString("natGatewayAddressSet.item[1].publicIp"),
+                address.getString("DescribeAddressesResponse.addressesSet.item.publicIp"));
+        refused("ReleaseAddress", Map.of("AllocationId", secondEip), "InvalidIPAddress.InUse");
+
+        // It leaves a zone with its last interface, and sits in none of the subnets, so they can go.
+        call("DeleteNetworkInterface", Map.of("NetworkInterfaceId", other));
+        assertEquals(List.of(ZONE_A), zones(describe(natId)));
+        assertAddressGone(secondEip);
+        call("DeleteSubnet", Map.of("SubnetId", otherSubnet));
+        call("DeleteNetworkInterface", Map.of("NetworkInterfaceId", first));
+        assertEquals(List.of(firstEip), describe(natId).getList("natGatewayAddressSet.item.allocationId"));
+
+        call("DeleteNatGateway", Map.of("NatGatewayId", natId));
+        assertAddressGone(firstEip);
     }
 
     @Test
-    void anElasticIpInUseFailsTheGatewayAsItDoesAZonalOne() {
-        String taken = elasticIp();
-        NatGateway holder = create(request -> request.availabilityZoneAddresses(zone(A, taken)));
-        int tables = routeTables().size();
+    void aManualGatewayHoldsTheElasticIpsItWasGivenPerZone() {
+        Network network = network();
+        subnet(network, 1, ZONE_A);
+        String first = allocate();
+        String second = allocate();
+        String third = allocate();
+        String zoneIdOfB = call("DescribeAvailabilityZones", Map.of("ZoneName.1", ZONE_B))
+                .getString("DescribeAvailabilityZonesResponse.availabilityZoneInfo.item.zoneId");
 
-        NatGateway failed = create(request -> request.availabilityZoneAddresses(zone(B, taken)));
-        assertEquals(NatGatewayState.FAILED, failed.state());
-        assertEquals("Resource.AlreadyAssociated", failed.failureCode());
-        assertEquals(List.of(), failed.natGatewayAddresses());
-        assertEquals(tables, routeTables().size());
-        assertEquals(holder.natGatewayAddresses().getFirst().associationId(), address(taken).associationId());
+        String natId = nat(Map.of("VpcId", network.vpcId(), "AvailabilityMode", "regional",
+                "AvailabilityZoneAddress.1.AvailabilityZone", ZONE_A,
+                "AvailabilityZoneAddress.1.AllocationId.1", first,
+                "AvailabilityZoneAddress.1.AllocationId.2", second,
+                "AvailabilityZoneAddress.2.AvailabilityZoneId", zoneIdOfB,
+                "AvailabilityZoneAddress.2.AllocationId.1", third)).getString("natGatewayId");
 
-        String twice = elasticIp();
-        assertEquals(NatGatewayState.FAILED,
-                create(request -> request.availabilityZoneAddresses(zone(A, twice), zone(B, twice))).state());
-        assertNull(address(twice).associationId());
+        XmlPath described = describe(natId);
+        assertEquals("disabled", described.getString("autoProvisionZones"));
+        assertEquals("disabled", described.getString("autoScalingIps"));
+        assertEquals(List.of(ZONE_A, ZONE_A, ZONE_B), zones(described));
+        assertEquals(List.of(first, second, third), described.getList("natGatewayAddressSet.item.allocationId"));
+
+        networkInterface(subnet(network, 2, "us-east-1c"));
+        assertEquals(3, zones(describe(natId)).size(), "a manual gateway follows nothing");
+        refused("ReleaseAddress", Map.of("AllocationId", third), "InvalidIPAddress.InUse");
+
+        // As for a zonal gateway, an Elastic IP in use makes a failed gateway that holds nothing.
+        XmlPath failed = nat(Map.of("VpcId", network.vpcId(), "AvailabilityMode", "regional",
+                "AvailabilityZoneAddress.1.AvailabilityZone", ZONE_A,
+                "AvailabilityZoneAddress.1.AllocationId.1", first));
+        assertEquals("failed", failed.getString("state"));
+        assertEquals("Resource.AlreadyAssociated", failed.getString("failureCode"));
+        assertEquals("", failed.getString("routeTableId"));
+
+        // The caller's own Elastic IPs stay allocated when the gateway goes.
+        call("DeleteNatGateway", Map.of("NatGatewayId", natId));
+        call("ReleaseAddress", Map.of("AllocationId", third));
     }
 
     @Test
-    void theGatewaysRouteTableIsItsOwn() {
-        String subnet = subnet(A, 1);
-        NatGateway gateway = create(request -> { });
-        String own = gateway.routeTableId();
-        RouteTable table = routeTables().stream().filter(each -> own.equals(each.routeTableId())).findFirst()
-                .orElseThrow();
-        assertTrue(table.routes().stream().anyMatch(route -> "0.0.0.0/0".equals(route.destinationCidrBlock())
-                && internetGateway.equals(route.gatewayId())), table.toString());
+    void theGatewaysRouteTableLeadsToTheInternetGatewayAndLivesAsLongAsTheGateway() {
+        Network network = network();
+        String subnetId = subnet(network, 1, ZONE_A);
+        XmlPath gateway = nat(Map.of("VpcId", network.vpcId(), "AvailabilityMode", "regional"));
+        String natId = gateway.getString("natGatewayId");
+        String tableId = gateway.getString("routeTableId");
 
-        assertError("InvalidParameterValue",
-                () -> ec2.associateRouteTable(request -> request.routeTableId(own).subnetId(subnet)));
-        String other = ec2.createRouteTable(request -> request.vpcId(vpc)).routeTable().routeTableId();
-        String association = ec2.associateRouteTable(request -> request.routeTableId(other).subnetId(subnet))
-                .associationId();
-        assertError("InvalidParameterValue", () -> ec2.replaceRouteTableAssociation(
-                request -> request.associationId(association).routeTableId(own)));
-        assertError("DependencyViolation", () -> ec2.deleteRouteTable(request -> request.routeTableId(own)));
-        ec2.createRoute(request -> request.routeTableId(other).destinationCidrBlock("0.0.0.0/0")
-                .natGatewayId(gateway.natGatewayId()));
+        String table = "DescribeRouteTablesResponse.routeTableSet.item.";
+        XmlPath described = call("DescribeRouteTables", Map.of("RouteTableId.1", tableId));
+        assertEquals(network.vpcId(), described.getString(table + "vpcId"));
+        assertEquals(List.of("local", network.internetGatewayId()), described.getList(table + "routeSet.item.gatewayId"));
+        assertEquals("0.0.0.0/0", described.getString(table + "routeSet.item[1].destinationCidrBlock"));
+        assertEquals("active", described.getString(table + "routeSet.item[1].state"));
 
-        ec2.deleteNatGateway(request -> request.natGatewayId(gateway.natGatewayId()));
-        assertTrue(routeTables().stream().noneMatch(each -> own.equals(each.routeTableId())));
+        // Routes can be added to it, but it takes no subnet and cannot be deleted on its own.
+        call("CreateRoute", Map.of("RouteTableId", tableId, "DestinationCidrBlock", "10.0.0.0/8",
+                "GatewayId", network.internetGatewayId()));
+        refused("AssociateRouteTable", Map.of("RouteTableId", tableId, "SubnetId", subnetId), "InvalidParameterValue");
+        refused("DeleteRouteTable", Map.of("RouteTableId", tableId), "DependencyViolation");
+
+        // Private subnets of every zone route to the one gateway id.
+        String privateTable = call("CreateRouteTable", Map.of("VpcId", network.vpcId()))
+                .getString("CreateRouteTableResponse.routeTable.routeTableId");
+        deleteAfterwards("DeleteRouteTable", "RouteTableId", privateTable);
+        call("CreateRoute", Map.of("RouteTableId", privateTable, "DestinationCidrBlock", "0.0.0.0/0",
+                "NatGatewayId", natId));
+        call("DeleteNatGateway", Map.of("NatGatewayId", natId));
+        assertEquals("", call("DescribeRouteTables", Map.of("Filter.1.Name", "route-table-id",
+                "Filter.1.Value.1", tableId)).getString("DescribeRouteTablesResponse.routeTableSet"));
+        assertEquals("blackhole", call("DescribeRouteTables", Map.of("RouteTableId.1", privateTable))
+                .getString(table + "routeSet.item[1].state"));
     }
 
     @Test
-    void theVpcStaysWhileItHasTheGatewayAndItsSubnetsDoNot() {
-        String subnet = subnet(A, 1);
-        NatGateway gateway = create(request -> { });
+    void theVpcCannotBeDeletedWhileTheGatewayExists() {
+        Network network = network();
+        String natId = nat(Map.of("VpcId", network.vpcId(), "AvailabilityMode", "regional")).getString("natGatewayId");
+        call("DetachInternetGateway", Map.of("VpcId", network.vpcId(),
+                "InternetGatewayId", network.internetGatewayId()));
 
-        ec2.deleteSubnet(request -> request.subnetId(subnet));
-        ec2.detachInternetGateway(request -> request.vpcId(vpc).internetGatewayId(internetGateway));
-        assertError("DependencyViolation", () -> ec2.deleteVpc(request -> request.vpcId(vpc)));
-        ec2.deleteNatGateway(request -> request.natGatewayId(gateway.natGatewayId()));
-        ec2.deleteVpc(request -> request.vpcId(vpc));
+        refused("DeleteVpc", Map.of("VpcId", network.vpcId()), "DependencyViolation");
+        call("DeleteNatGateway", Map.of("NatGatewayId", natId));
+        call("DeleteVpc", Map.of("VpcId", network.vpcId()));
     }
 
     @Test
-    void aRepeatedClientTokenGivesTheSameGateway() {
-        String elasticIp = elasticIp();
-        Consumer<CreateNatGatewayRequest.Builder> request =
-                each -> each.clientToken("regional-token").availabilityZoneAddresses(zone(A, elasticIp));
-        String first = create(request).natGatewayId();
-        assertEquals(first, create(request).natGatewayId());
-        assertError("IdempotentParameterMismatch",
-                () -> create(each -> each.clientToken("regional-token").availabilityZoneAddresses(zone(B, elasticIp))));
-        assertError("IdempotentParameterMismatch", () -> create(each -> each.clientToken("regional-token")));
-        assertEquals(1, gateways().size());
+    void aVpcWithoutAnInternetGatewayGetsAFailedGateway() {
+        String vpcId = vpc();
+        XmlPath failed = nat(Map.of("VpcId", vpcId, "AvailabilityMode", "regional"));
+
+        assertEquals("failed", failed.getString("state"));
+        assertEquals("Gateway.NotAttached", failed.getString("failureCode"));
+        assertEquals("Network " + vpcId + " has no Internet gateway attached", failed.getString("failureMessage"));
+        call("DeleteVpc", Map.of("VpcId", vpcId));
     }
 
     @Test
-    void aDryRunLeavesNothing() {
-        String elasticIp = elasticIp();
-        int tables = routeTables().size();
-        assertError("DryRunOperation",
-                () -> create(request -> request.dryRun(true).availabilityZoneAddresses(zone(A, elasticIp))));
-        assertError("InvalidAllocationID.NotFound", () -> create(request -> request.dryRun(true)
-                .availabilityZoneAddresses(zone(A, "eipalloc-0123456789abcdef0"))));
-        assertEquals(List.of(), gateways());
-        assertEquals(tables, routeTables().size());
-    }
+    void aDryRunCreatesNothingAndDoesNotReportWhatWouldFailTheGateway() {
+        String vpcId = vpc();
 
-    @ParameterizedTest
-    @CsvSource(textBlock = """
-            SubnetId,               InvalidParameterCombination
-            AllocationId,           InvalidParameterCombination
-            PrivateIpAddress,       InvalidParameterCombination
-            SecondaryAllocationIds, InvalidParameterCombination
-            private,                InvalidParameterCombination
-            zonal,                  InvalidParameterCombination
-            no VPC,                 MissingParameter
-            unknown VPC,            InvalidVpcID.NotFound
-            unknown zone,           InvalidParameterValue
-            no zone,                MissingParameter
-            no Elastic IP,          MissingParameter
-            unknown Elastic IP,     InvalidAllocationID.NotFound
-            """)
-    void aRequestThatDoesNotFitIsRefusedAndLeavesNothing(String what, String code) {
-        String subnet = subnet(A, 1);
-        String elasticIp = elasticIp();
-        int tables = routeTables().size();
-        assertError(code, () -> create(request -> {
-            switch (what) {
-                case "SubnetId" -> request.subnetId(subnet);
-                case "AllocationId" -> request.allocationId(elasticIp);
-                case "PrivateIpAddress" -> request.privateIpAddress("10.31.1.9");
-                case "SecondaryAllocationIds" -> request.secondaryAllocationIds(elasticIp);
-                case "private" -> request.connectivityType("private");
-                case "zonal" -> request.availabilityMode("zonal").subnetId(subnet).allocationId(elasticIp)
-                        .availabilityZoneAddresses(zone(A, elasticIp()));
-                case "no VPC" -> request.vpcId(null);
-                case "unknown VPC" -> request.vpcId("vpc-0123456789abcdef0");
-                case "unknown zone" -> request.availabilityZoneAddresses(zone("us-east-1z", elasticIp));
-                case "no zone" -> request.availabilityZoneAddresses(zone(null, elasticIp));
-                case "no Elastic IP" -> request.availabilityZoneAddresses(zone(A));
-                case "unknown Elastic IP" ->
-                        request.availabilityZoneAddresses(zone(A, "eipalloc-0123456789abcdef0"));
-                default -> throw new IllegalArgumentException(what);
-            }
-        }));
-        assertEquals(List.of(), gateways());
-        assertEquals(tables, routeTables().size());
-        assertNull(address(elasticIp).associationId());
+        assertEquals("DryRunOperation", send("CreateNatGateway",
+                Map.of("VpcId", vpcId, "AvailabilityMode", "regional", "DryRun", "true"))
+                .then().statusCode(412).extract().xmlPath().getString("Response.Errors.Error.Code"));
+
+        assertEquals("", call("DescribeNatGateways", Map.of("Filter.1.Name", "vpc-id", "Filter.1.Value.1", vpcId))
+                .getString("DescribeNatGatewaysResponse.natGatewaySet"));
     }
 
     @Test
-    void theVpcOfAZonalRequestIsTheOneOfItsSubnet() {
-        String subnet = subnet(A, 1);
-        String elasticIp = elasticIp();
-        String other = ec2.createVpc(request -> request.cidrBlock("10.32.0.0/16")).vpc().vpcId();
-        Consumer<CreateNatGatewayRequest.Builder> zonal =
-                request -> request.availabilityMode((String) null).subnetId(subnet).allocationId(elasticIp);
-        assertError("InvalidParameterCombination", () -> create(zonal.andThen(request -> request.vpcId(other))));
-        assertEquals(AvailabilityMode.ZONAL, create(zonal).availabilityMode());
+    void aRepeatedClientTokenReturnsTheFirstGateway() {
+        Network network = network();
+        Map<String, String> request = Map.of("VpcId", network.vpcId(), "AvailabilityMode", "regional",
+                "ClientToken", "regional-" + network.vpcId());
+        String natId = nat(request).getString("natGatewayId");
+        assertEquals(natId, nat(request).getString("natGatewayId"));
+
+        refused("CreateNatGateway", Map.of("VpcId", network().vpcId(), "AvailabilityMode", "regional",
+                "ClientToken", "regional-" + network.vpcId()), "IdempotentParameterMismatch");
+        call("DeleteNatGateway", Map.of("NatGatewayId", natId));
+        assertNotEquals(natId, nat(request).getString("natGatewayId"));
     }
 
-    private NatGateway create(Consumer<CreateNatGatewayRequest.Builder> change) {
-        CreateNatGatewayRequest.Builder request = CreateNatGatewayRequest.builder().vpcId(vpc)
-                .availabilityMode(AvailabilityMode.REGIONAL);
-        change.accept(request);
-        return ec2.createNatGateway(request.build()).natGateway();
+    @Test
+    void whatARegionalGatewayCannotTakeIsRefused() {
+        Network network = network();
+        String subnetId = subnet(network, 1, ZONE_A);
+        String eip = allocate();
+        Map<Map<String, String>, String> refusals = Map.of(
+                Map.of("SubnetId", subnetId), "InvalidParameterCombination",
+                Map.of("AllocationId", eip), "InvalidParameterCombination",
+                Map.of("PrivateIpAddress", "10.97.1.50"), "InvalidParameterCombination",
+                Map.of("SecondaryAllocationId.1", eip), "InvalidParameterCombination",
+                Map.of("ConnectivityType", "private"), "InvalidParameterCombination",
+                Map.of("AvailabilityZoneAddress.1.AllocationId.1", eip), "MissingParameter",
+                Map.of("AvailabilityZoneAddress.1.AvailabilityZone", ZONE_A), "MissingParameter",
+                Map.of("AvailabilityZoneAddress.1.AvailabilityZone", "us-east-1z",
+                        "AvailabilityZoneAddress.1.AllocationId.1", eip), "InvalidParameterValue",
+                Map.of("AvailabilityZoneAddress.1.AvailabilityZone", ZONE_A,
+                        "AvailabilityZoneAddress.1.AllocationId.1", eip,
+                        "AvailabilityZoneAddress.2.AvailabilityZone", ZONE_B,
+                        "AvailabilityZoneAddress.2.AllocationId.1", eip), "InvalidParameterValue",
+                Map.of("AvailabilityZoneAddress.1.AvailabilityZone", ZONE_A,
+                        "AvailabilityZoneAddress.1.AllocationId.1", "eipalloc-0123456789abcdef0"),
+                "InvalidAllocationID.NotFound");
+        refusals.forEach((extra, code) -> {
+            Map<String, String> request = new HashMap<>(extra);
+            request.put("VpcId", network.vpcId());
+            request.put("AvailabilityMode", "regional");
+            refused("CreateNatGateway", request, code);
+            request.put("DryRun", "true");
+            refused("CreateNatGateway", request, code);
+        });
+        refused("CreateNatGateway", Map.of("AvailabilityMode", "regional"), "MissingParameter");
+        assertEquals("", call("DescribeNatGateways", Map.of("Filter.1.Name", "vpc-id",
+                "Filter.1.Value.1", network.vpcId())).getString("DescribeNatGatewaysResponse.natGatewaySet"));
     }
 
-    private NatGateway describe(String id) {
-        return ec2.describeNatGateways(request -> request.natGatewayIds(id)).natGateways().getFirst();
+    private record Network(String vpcId, String internetGatewayId) {}
+
+    private Network network() {
+        String vpcId = vpc();
+        String igwId = call("CreateInternetGateway", Map.of())
+                .getString("CreateInternetGatewayResponse.internetGateway.internetGatewayId");
+        deleteAfterwards("DeleteInternetGateway", "InternetGatewayId", igwId);
+        call("AttachInternetGateway", Map.of("VpcId", vpcId, "InternetGatewayId", igwId));
+        cleanup.register(() -> send("DetachInternetGateway", Map.of("VpcId", vpcId, "InternetGatewayId", igwId)));
+        return new Network(vpcId, igwId);
     }
 
-    private List<NatGateway> gateways() {
-        return ec2.describeNatGateways().natGateways();
+    private String vpc() {
+        String vpcId = call("CreateVpc", Map.of("CidrBlock", "10.97.0.0/16")).getString("CreateVpcResponse.vpc.vpcId");
+        deleteAfterwards("DeleteVpc", "VpcId", vpcId);
+        return vpcId;
     }
 
-    private List<RouteTable> routeTables() {
-        return ec2.describeRouteTables(request -> request.filters(filter -> filter.name("vpc-id").values(vpc)))
-                .routeTables();
+    private String subnet(Network network, int index, String zone) {
+        String subnetId = call("CreateSubnet", Map.of("VpcId", network.vpcId(), "CidrBlock", "10.97." + index + ".0/24",
+                "AvailabilityZone", zone)).getString("CreateSubnetResponse.subnet.subnetId");
+        deleteAfterwards("DeleteSubnet", "SubnetId", subnetId);
+        return subnetId;
     }
 
-    private String subnet(String zone, int octet) {
-        return ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock("10.31." + octet + ".0/24")
-                .availabilityZone(zone)).subnet().subnetId();
+    private String networkInterface(String subnetId) {
+        String interfaceId = call("CreateNetworkInterface", Map.of("SubnetId", subnetId))
+                .getString("CreateNetworkInterfaceResponse.networkInterface.networkInterfaceId");
+        deleteAfterwards("DeleteNetworkInterface", "NetworkInterfaceId", interfaceId);
+        return interfaceId;
     }
 
-    private String networkInterface(String subnet) {
-        return ec2.createNetworkInterface(request -> request.subnetId(subnet)).networkInterface()
-                .networkInterfaceId();
+    private String allocate() {
+        String allocationId = call("AllocateAddress", Map.of("Domain", "vpc"))
+                .getString("AllocateAddressResponse.allocationId");
+        deleteAfterwards("ReleaseAddress", "AllocationId", allocationId);
+        return allocationId;
     }
 
-    private String elasticIp() {
-        return ec2.allocateAddress(request -> request.domain("vpc")).allocationId();
+    private XmlPath nat(Map<String, String> params) {
+        XmlPath created = call("CreateNatGateway", params).setRootPath("CreateNatGatewayResponse.natGateway");
+        deleteAfterwards("DeleteNatGateway", "NatGatewayId", created.getString("natGatewayId"));
+        return created;
     }
 
-    private Address address(String allocation) {
-        return ec2.describeAddresses(request -> request.allocationIds(allocation)).addresses().getFirst();
+    /** Deletes the resource after the test, which may have deleted it already. */
+    private void deleteAfterwards(String action, String parameter, String id) {
+        cleanup.register(() -> send(action, Map.of(parameter, id)));
     }
 
-    private List<String> allocations() {
-        return ec2.describeAddresses().addresses().stream().map(Address::allocationId).toList();
+    private static XmlPath describe(String natGatewayId) {
+        return call("DescribeNatGateways", Map.of("NatGatewayId.1", natGatewayId))
+                .setRootPath("DescribeNatGatewaysResponse.natGatewaySet.item");
     }
 
-    private String zoneId(String zone) {
-        return ec2.describeAvailabilityZones(request -> request.zoneNames(zone)).availabilityZones().getFirst()
-                .zoneId();
+    private static List<String> zones(XmlPath natGateway) {
+        return natGateway.getList("natGatewayAddressSet.item.availabilityZone");
     }
 
-    private static List<String> zones(NatGateway gateway) {
-        return gateway.natGatewayAddresses().stream().map(NatGatewayAddress::availabilityZone).toList();
+    private static void assertAddressGone(String allocationId) {
+        assertEquals("", call("DescribeAddresses", Map.of("Filter.1.Name", "allocation-id",
+                "Filter.1.Value.1", allocationId)).getString("DescribeAddressesResponse.addressesSet"));
     }
 
-    private static AvailabilityZoneAddress zone(String zone, String... allocations) {
-        return AvailabilityZoneAddress.builder().availabilityZone(zone).allocationIds(allocations).build();
+    private static Response send(String action, Map<String, String> params) {
+        return ec2(action, ACCOUNT_ID, REGION).formParams(params).post("/");
     }
 
-    private static void assertError(String code, Runnable request) {
-        assertEquals(code, assertThrows(Ec2Exception.class, request::run).awsErrorDetails().errorCode());
+    private static XmlPath call(String action, Map<String, String> params) {
+        return send(action, params)
+                .then().log().ifValidationFails().statusCode(200).extract().xmlPath();
+    }
+
+    private static void refused(String action, Map<String, String> params, String code) {
+        String answer = send(action, params)
+                .then().statusCode(400).extract().xmlPath().getString("Response.Errors.Error.Code");
+        assertEquals(code, answer, action + " " + params);
     }
 }

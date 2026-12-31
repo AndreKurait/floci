@@ -46,7 +46,7 @@ import java.util.Set;
 public class NativeDynamoDbTableService {
 
     private static final String DEFAULT_ACCOUNT_ID = "000000000000";
-    private static final String SSE_TYPE_KMS = "KMS";
+    static final String SSE_TYPE_KMS = "KMS";
     // AWS says "enable" on Disable and Update too.
     private static final String DESTINATION_STATE = "Table is not in a valid state to enable Kinesis Streaming Destination: ";
     // The order AWS prints the enum constraint in.
@@ -112,7 +112,8 @@ public class NativeDynamoDbTableService {
                               List<GsiThroughputUpdate> gsiUpdates,
                               List<DynamoDbService.VectorIndexCreate> vectorCreates, List<String> vectorDeletes,
                               List<String> replicaAdds, List<String> replicaRemoves, List<String> replicaUpdates,
-                              TableSettings settings, WarmThroughput warmThroughput, boolean indexWindows,
+                              List<DynamoDbReplicaSettings> replicaSettings, TableSettings settings,
+                              WarmThroughput warmThroughput, boolean indexWindows,
                               DynamoDbConsistencyChange consistency) {
         UpdateTableRequest(String tableName, Throughput provisionedThroughput,
                               List<AttributeDefinition> attributeDefinitions,
@@ -133,8 +134,8 @@ public class NativeDynamoDbTableService {
                            List<String> replicaAdds, List<String> replicaRemoves, List<String> replicaUpdates,
                            TableSettings settings, WarmThroughput warmThroughput, boolean indexWindows) {
             this(tableName, provisionedThroughput, attributeDefinitions, gsiCreates, gsiDeletes, gsiUpdates,
-                    vectorCreates, vectorDeletes, replicaAdds, replicaRemoves, replicaUpdates, settings,
-                    warmThroughput, indexWindows, DynamoDbConsistencyChange.NONE);
+                    vectorCreates, vectorDeletes, replicaAdds, replicaRemoves, replicaUpdates, List.of(),
+                    settings, warmThroughput, indexWindows, DynamoDbConsistencyChange.NONE);
         }
 
         UpdateTableRequest(String tableName, Throughput provisionedThroughput,
@@ -580,6 +581,11 @@ public class NativeDynamoDbTableService {
         if (replicaUpdates) {
             dynamoDbService.validateReplicaUpdates(
                     tableName, addRegions, removeRegions, updateRegions, consistency, region);
+            TableDefinition current = dynamoDbService.describeTable(tableName, region);
+            request.replicaSettings().forEach(replica -> {
+                replica.requireToFit(current);
+                requireKeyTypeOfTable(replica, current, addRegions.contains(replica.region()));
+            });
         }
 
         // Validated up front, same as the replica check above: updateTable and the mutations that
@@ -674,6 +680,9 @@ public class NativeDynamoDbTableService {
                 table.setSseType(null);
                 table.setKmsMasterKeyArn(null);
             }
+            if (!isCustomerKey(table.getKmsMasterKeyArn(), table)) {
+                table.getReplicaKmsKeys().clear();
+            }
         }
 
         // Same flush as CreateTable: the stream and SSE mutations above land after updateTable's
@@ -688,6 +697,11 @@ public class NativeDynamoDbTableService {
         if (replicaUpdates) {
             table = dynamoDbService.applyReplicaUpdates(tableName, addRegions, removeRegions, updateRegions,
                     consistency, region);
+            if (!request.replicaSettings().isEmpty()) {
+                table = dynamoDbService.updateReplicaSettings(tableName, region, stored -> request.replicaSettings()
+                        .stream().filter(replica -> !replica.region().equals(stored.getGlobalTableHomeRegion()))
+                        .forEach(replica -> applyReplicaSettings(replica, stored)));
+            }
         }
         return table;
     }
@@ -1001,10 +1015,39 @@ public class NativeDynamoDbTableService {
         if (kmsMasterKeyId == null) {
             return defaultKmsMasterKeyArn(tableArn);
         }
-        AwsArnUtils.Arn table = AwsArnUtils.parse(tableArn);
+        return namedKmsKeyArn(kmsMasterKeyId, tableArn, AwsArnUtils.parse(tableArn).region());
+    }
+
+    private String namedKmsKeyArn(String kmsMasterKeyId, String tableArn, String region) {
         return Optional.ofNullable(kmsService)
-                .flatMap(kms -> kms.findKeyArnOfAccount(kmsMasterKeyId, table.accountId(), table.region()))
+                .flatMap(kms -> kms.findKeyArnOfAccount(kmsMasterKeyId, AwsArnUtils.parse(tableArn).accountId(),
+                        region))
                 .orElse(kmsMasterKeyId);
+    }
+
+    /** A new replica without a key gets the AWS managed one, or the AWS owned one of a table without KMS. */
+    private void requireKeyTypeOfTable(DynamoDbReplicaSettings replica, TableDefinition table, boolean added) {
+        String key = replica.kmsMasterKeyId();
+        if (key == null && !added) {
+            return;
+        }
+        boolean customerKey = key != null
+                && isCustomerKey(namedKmsKeyArn(key, table.getTableArn(), replica.region()), table);
+        if (key != null && !table.isSseEnabled() || customerKey != isCustomerKey(table.getKmsMasterKeyArn(), table)) {
+            throw DynamoDbUpdateTableChecks.replicaKeyOfAnotherType();
+        }
+    }
+
+    private boolean isCustomerKey(String keyArn, TableDefinition table) {
+        return keyArn != null && !keyArn.equals(defaultKmsMasterKeyArn(table.getTableArn()))
+                && (kmsService == null || !kmsService.isAwsManagedKey(keyArn));
+    }
+
+    private void applyReplicaSettings(DynamoDbReplicaSettings settings, TableDefinition table) {
+        String key = settings.kmsMasterKeyId();
+        DynamoDbReplicaSettings resolved = key == null ? settings
+                : settings.withKey(namedKmsKeyArn(key, table.getTableArn(), settings.region()));
+        resolved.applyTo(table);
     }
 
     /** CreateTable's checks on the members of {@code SSESpecification}, in the order DynamoDB reports them. */

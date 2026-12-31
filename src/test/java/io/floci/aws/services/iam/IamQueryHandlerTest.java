@@ -1,5 +1,9 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.model.IamRole;
@@ -12,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.w3c.dom.Document;
 import org.w3c.dom.NodeList;
 
@@ -23,10 +28,14 @@ import java.util.stream.Stream;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** Direct Query handler tests with a mocked service, without a Quarkus application or HTTP server. */
@@ -163,5 +172,82 @@ class IamQueryHandlerTest {
         NodeList matches = document.getElementsByTagNameNS("*", member);
         assertEquals(1, matches.getLength(), member);
         assertEquals(expected, matches.item(0).getTextContent(), member);
+    }
+
+    /** A report is read by the one it was generated for, so an ended session must not become the root user for it. */
+    @Test
+    void aCallerWhoseSessionHasEndedReadsNoAccessReport() {
+        RequestContext context = new RequestContext();
+        context.setAccessKeyId("ASIAENDED");
+        IamService service = iamAfterTheSessionEnded();
+        ServiceLastAccessedService reports = mock(ServiceLastAccessedService.class);
+        IamQueryHandler handler = new IamQueryHandler(service, null, null, null, reports, null, null, null,
+                new RegionResolver("us-east-1", "000000000000"), context, null, mock(IamCloudTrailEvents.class),
+                mock(SsoAdminService.class));
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("JobId", "00000000-0000-0000-0000-000000000000");
+
+        assertRefusedAsExpired(handler, "GetServiceLastAccessedDetails", params);
+        verifyNoInteractions(reports);
+    }
+
+    /** What the account's root approves gives the delegation the root's own permissions. */
+    @ParameterizedTest
+    @ValueSource(strings = {"AssociateDelegationRequest", "AcceptDelegationRequest", "SendDelegationToken"})
+    void aCallerWhoseSessionHasEndedActsOnNoDelegationRequest(String action) {
+        String authorization = "signed with ASIAENDED";
+        AccountResolver accounts = mock(AccountResolver.class);
+        when(accounts.extractAccessKeyId(authorization)).thenReturn("ASIAENDED");
+        DelegationRequestService requests = mock(DelegationRequestService.class);
+        IamQueryHandler handler = new IamQueryHandler(iamAfterTheSessionEnded(), null, accounts, null, null, null,
+                requests, null, new RegionResolver("us-east-1", "000000000000"), new RequestContext(), null,
+                mock(IamCloudTrailEvents.class), mock(SsoAdminService.class));
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("DelegationRequestId", "dr-0123456789abcdef");
+
+        assertRefusedAsExpired(handler, action, authorization, params);
+        verifyNoInteractions(requests);
+    }
+
+    /** The cap a delegation puts on roles is kept with its session, so nothing tells of it once IAM removed that. */
+    @ParameterizedTest
+    @ValueSource(strings = {"CreateRole", "PutRolePermissionsBoundary", "DeleteRolePermissionsBoundary"})
+    void aCallerWhoseSessionHasEndedIsNotTakenForOneNoDelegationCaps(String action) {
+        RequestContext context = new RequestContext();
+        context.setAccessKeyId("ASIAENDED");
+        IamService service = iamAfterTheSessionEnded();
+        IamQueryHandler handler = new IamQueryHandler(service, null, null, null, null, null, null, null, null,
+                context, null, mock(IamCloudTrailEvents.class), mock(SsoAdminService.class));
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("RoleName", ROLE_NAME);
+        params.putSingle("AssumeRolePolicyDocument", EMPTY_POLICY_DOCUMENT);
+        params.putSingle("PermissionsBoundary", "arn:aws:iam::000000000000:policy/other");
+
+        assertRefusedAsExpired(handler, action, params);
+        verify(service, never()).createRole(any(), any(), any(), any(), anyInt(), any(), any(), any());
+        verify(service, never()).putRolePermissionsBoundary(any(), any());
+        verify(service, never()).deleteRolePermissionsBoundary(any());
+    }
+
+    /** IAM once the session {@code ASIAENDED} has ended and is removed, which leaves nothing to read of it. */
+    private static IamService iamAfterTheSessionEnded() {
+        IamService service = mock(IamService.class);
+        doThrow(new AwsException("ExpiredTokenException", IamEnforcementFilter.EXPIRED_TOKEN, 403)).when(service)
+                .refuseEndedSession("ASIAENDED");
+        return service;
+    }
+
+    private static void assertRefusedAsExpired(IamQueryHandler handler, String action,
+                                               MultivaluedMap<String, String> params) {
+        assertRefusedAsExpired(handler, action, null, params);
+    }
+
+    private static void assertRefusedAsExpired(IamQueryHandler handler, String action, String authorization,
+                                               MultivaluedMap<String, String> params) {
+        try (Response response = handler.handle(action, params, authorization)) {
+            assertEquals(403, response.getStatus());
+            assertTrue(String.valueOf(response.getEntity()).contains("<Code>ExpiredTokenException</Code>"),
+                    String.valueOf(response.getEntity()));
+        }
     }
 }

@@ -40,6 +40,14 @@ class StsSourceIdentityTest {
     }
 
     @Test
+    void noIdentityIsNamedOverOneThatIsNotKnown() {
+        assertNull(StsSourceIdentity.resolve(null, null, true));
+        assertEquals("ValidationError", assertThrows(AwsException.class,
+                () -> StsSourceIdentity.resolve("changed", null, true)).getErrorCode());
+        assertEquals("named", StsSourceIdentity.resolve("named", null, false));
+    }
+
+    @Test
     void metadataCopiesKeepIdentityWithoutInventingIt() throws Exception {
         IamService.CallerArns caller = new IamService.CallerArns("session", "role")
                 .withSourceIdentity("original").withTokenIssueTime(Instant.EPOCH)

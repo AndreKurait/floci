@@ -1570,8 +1570,7 @@ public class IamQueryHandler {
         // are created or managed through temporary access". It is a cap the customer registered
         // rather than a choice of the caller, so it is the role's boundary wherever the request
         // restricts one, and what the call asked for applies only when it does not.
-        String boundary = iamService.delegatedRoleBoundaryArn(requestContext.getAccessKeyId())
-                .orElseGet(() -> getParam(params, "PermissionsBoundary"));
+        String boundary = delegatedCap().orElseGet(() -> getParam(params, "PermissionsBoundary"));
         Integer maxSigninSession = getOptionalIntParam(params, "MaxSigninSessionDuration");
         IamRole role = iamService.createRole(roleName, path, trustPolicy, description, maxSession,
                 maxSigninSession, tags, boundary);
@@ -2458,8 +2457,7 @@ public class IamQueryHandler {
      * it reaches only a caller holding a delegated session whose registration the role carries.
      */
     private void refuseLiftingADelegatedCap(String roleName) {
-        String delegated = iamService.delegatedRoleBoundaryArn(requestContext.getAccessKeyId())
-                .orElse(null);
+        String delegated = delegatedCap().orElse(null);
         if (delegated == null) {
             return;
         }
@@ -2469,6 +2467,20 @@ public class IamQueryHandler {
                     + " was set by the delegation these credentials come from and cannot be changed"
                     + " with them.", 403);
         }
+    }
+
+    /**
+     * The boundary the delegation behind the caller's credentials registers ({@link
+     * IamService#delegatedRoleBoundaryArn}). It is kept with the session, so a caller whose session has ended is
+     * refused rather than read as one no delegation caps.
+     */
+    private Optional<String> delegatedCap() {
+        String accessKeyId = requestContext.getAccessKeyId();
+        Optional<String> cap = iamService.delegatedRoleBoundaryArn(accessKeyId);
+        if (cap.isEmpty()) {
+            iamService.refuseEndedSession(accessKeyId);
+        }
+        return cap;
     }
 
     /**
@@ -3045,6 +3057,7 @@ public class IamQueryHandler {
     private String reportReader() {
         IamService.CallerArns caller = iamService.resolveCallerArns(requestContext.getAccessKeyId()).orElse(null);
         if (caller == null) {
+            iamService.refuseEndedSession(requestContext.getAccessKeyId());
             return regionResolver.getAccountId();
         }
         if (caller.userId() == null) {
@@ -3551,14 +3564,17 @@ public class IamQueryHandler {
      * The caller's principal ARN, or the account-root stand-in when the access key maps to no IAM
      * user, which is the same synthesized principal {@code IamEnforcementFilter} uses. An owner has
      * to be an identity ARN, and the credentials a local caller signs with are usually not a
-     * stored user's.
+     * stored user's. A caller whose session has ended is refused.
      */
     private String callerPrincipalArn(String authorization) {
         String accessKeyId = accountResolver.extractAccessKeyId(authorization);
         return Optional.ofNullable(accessKeyId)
                 .flatMap(iamService::resolveCallerArns)
                 .map(IamService.CallerArns::callerArn)
-                .orElseGet(() -> regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix()));
+                .orElseGet(() -> {
+                    iamService.refuseEndedSession(accessKeyId);
+                    return regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix());
+                });
     }
 
     /** An integer member on a delegation operation, refused with the code those operations model. */

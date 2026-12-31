@@ -1,18 +1,16 @@
 package io.floci.aws.services.ec2.net;
 
-import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.services.ec2.SecurityGroupPolicy;
+import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
 import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.Route;
 
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -44,56 +42,27 @@ record VpcFrontendIngress(String address, String device, Set<Integer> ports, Lis
             prefixes = Map.copyOf(prefixes);
         }
 
-        static Ipv6 fromRoutes(String address, String vpc, List<Route> routes, List<InternetGateway> gateways,
-                               Function<String, List<String>> prefixLists) {
-            return fromRoutes(address, vpc, routes, gateways, prefixLists, null);
-        }
-
-        static Ipv6 fromRoutes(String address, String vpc, List<Route> routes, List<InternetGateway> gateways,
-                               Function<String, List<String>> prefixLists, String vpcDevice) {
-            Map<String, Route> selected = byPrefix(routes, prefixLists);
-            return new Ipv6(address, decide(selected, route -> VpcRouteSelection.internet(route, vpc, gateways)),
-                    vpcDevice == null ? null : new Vpc(vpcDevice, decide(selected,
+        /** {@code routes} are those the node's subnet takes, by their blocks. */
+        static Ipv6 fromRoutes(String address, String vpc, Map<String, Route> routes, List<InternetGateway> gateways,
+                               String vpcDevice) {
+            return new Ipv6(address, decide(routes, route -> VpcRouteSelection.internet(route, vpc, gateways)),
+                    vpcDevice == null ? null : new Vpc(vpcDevice, decide(routes,
                             route -> VpcRouteSelection.local(route) || VpcRouteSelection.internet(route, vpc, gateways))));
         }
 
         /** Whether the most specific of the client's routes to {@code address} leads out of its VPC to the internet. */
-        static boolean reaches(String address, String vpc, List<Route> routes, List<InternetGateway> gateways,
-                               Function<String, List<String>> prefixLists) {
-            return byPrefix(routes, prefixLists).entrySet().stream()
+        static boolean reaches(String address, String vpc, Map<String, Route> routes, List<InternetGateway> gateways,
+                               List<EgressOnlyInternetGateway> egressOnly) {
+            return routes.entrySet().stream()
                     .filter(entry -> SecurityGroupPolicy.inCidr(address, entry.getKey()))
                     .max(Comparator.comparingInt(entry -> prefixLength(entry.getKey()))).map(Map.Entry::getValue)
                     .filter(route -> VpcRouteSelection.internet(route, vpc, gateways)
-                            || VpcRouteSelection.egressOnly(route)).isPresent();
+                            || VpcRouteSelection.egressOnly(route, vpc, egressOnly)).isPresent();
         }
 
         private static Map<String, Boolean> decide(Map<String, Route> selected, Predicate<Route> allowed) {
             return selected.entrySet().stream()
                     .collect(Collectors.toMap(Map.Entry::getKey, entry -> allowed.test(entry.getValue())));
-        }
-
-        private static Map<String, Route> byPrefix(List<Route> routes, Function<String, List<String>> prefixLists) {
-            Map<String, Route> selected = new LinkedHashMap<>();
-            for (Route route : routes) {
-                List<String> destinations;
-                if (route.getDestinationIpv6CidrBlock() != null) {
-                    destinations = List.of(route.getDestinationIpv6CidrBlock());
-                } else if (route.getDestinationPrefixListId() != null) {
-                    destinations = prefixLists.apply(route.getDestinationPrefixListId());
-                } else {
-                    continue;
-                }
-                for (String cidr : destinations) {
-                    if (cidr.contains(":")) {
-                        String canonical = CidrCanonicalizer.canonicalize(cidr).orElseThrow();
-                        Route previous = selected.putIfAbsent(canonical, route);
-                        if (previous != null && !VpcRouteSelection.sameTarget(previous, route)) {
-                            throw new IllegalStateException("Conflicting IPv6 frontend routes for " + canonical);
-                        }
-                    }
-                }
-            }
-            return selected;
         }
     }
 
@@ -119,13 +88,8 @@ record VpcFrontendIngress(String address, String device, Set<Integer> ports, Lis
 
     static List<Decision> decisions(String vpc, List<VpcRouteSelection.Entry> entries,
                                     List<InternetGateway> gateways) {
-        return entries.stream().map(VpcRouteSelection.Entry::destination).distinct().map(destination -> {
-            // Reject conflicting targets even if another prefix shadows this prefix's first IP.
-            List<VpcRouteSelection.Entry> samePrefix = entries.stream()
-                    .filter(entry -> entry.destination().equals(destination)).toList();
-            Route selected = VpcRouteSelection.to(destination.addressAt(0).orElseThrow(), samePrefix).orElseThrow();
-            return new Decision(destination, VpcRouteSelection.internet(selected, vpc, gateways));
-        }).toList();
+        return entries.stream().map(entry -> new Decision(entry.destination(),
+                VpcRouteSelection.internet(entry.route(), vpc, gateways))).toList();
     }
 
     void appendIngress(StringBuilder rules) {
@@ -172,7 +136,7 @@ record VpcFrontendIngress(String address, String device, Set<Integer> ports, Lis
         rules.append(destination).append(" counter drop\n");
     }
 
-    private static int prefixLength(String prefix) {
+    static int prefixLength(String prefix) {
         return Integer.parseInt(prefix.substring(prefix.lastIndexOf('/') + 1));
     }
 

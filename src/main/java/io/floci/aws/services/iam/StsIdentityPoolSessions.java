@@ -87,7 +87,11 @@ public class StsIdentityPoolSessions implements IdentityPoolSessions {
 
     @Override
     public boolean opened(String accessKeyId) {
-        return iamService.isIdentityCredentials(accessKeyId);
+        boolean opened = iamService.isIdentityCredentials(accessKeyId);
+        if (!opened) {
+            iamService.refuseEndedSession(accessKeyId);
+        }
+        return opened;
     }
 
     /** Whether an account has to enable {@code region}, one of those the guide calls "all other Regions". */

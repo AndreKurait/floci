@@ -148,6 +148,9 @@ public class GetStackOutputRoleAuthorizer {
         Basis basis = accessKey == null ? Basis.NO_KEY
                 : caller == null && LEGACY_ACCESS_KEY_ID.equals(accessKey) ? Basis.LEGACY_KEY : Basis.RESOLVED;
         if (caller == null) {
+            if (accessKey != null) {
+                iamService.refuseEndedSession(accessKey);
+            }
             caller = CallerArns.accountRoot(
                     AwsArnUtils.Arn.global(partition, "iam", accountId, IamResourceType.ROOT.prefix()).toString(), accountId);
         }

@@ -10,6 +10,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -487,10 +489,11 @@ class S3AnonymousIamEnforcementIntegrationTest {
      * decided, which would skip the checks S3 makes of an anonymous one. A form credential S3 cannot read is refused
      * too.
      */
-    @Test
-    void aKeyIamDoesNotHoldIsRefusedOnTheRoutesTheFilterLeavesToS3() {
+    @ParameterizedTest
+    @ValueSource(strings = {"AKIA", "ASIA"})
+    void aKeyIamDoesNotHoldIsRefusedOnTheRoutesTheFilterLeavesToS3(String prefix) {
         String bucket = bucketHoldingAnObject();
-        String madeUp = "AKIA" + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
+        String madeUp = prefix + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
 
         given().header("Authorization", auth(madeUp, "s3")).contentType("application/xml")
             .body("<Delete><Object><Key>object.txt</Key></Object></Delete>")
