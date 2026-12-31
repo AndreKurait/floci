@@ -758,6 +758,81 @@ class SecurityGroupFirewallRetirementTest {
         verify(fixture.lifecycle).removeIfExistsStrict(fixture.helper(1));
     }
 
+    // Catches: a retirement that has done everything and still waits for the firewall's monitor, which passes for other
+    // namespaces hold most of the time while many start and end.
+    @Test
+    void aRetirementWaitsForNoOtherPassOnceItsRoutesAreGone() throws Exception {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        for (int index = 0; index < 2; index++) {
+            manager.register(fixture.endpoint(index), fixture.helper(index), Map.of());
+        }
+        VpcRoutingManager routing = routing(manager);
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch retired = new CountDownLatch(1);
+        AtomicBoolean retiredInTime = new AtomicBoolean();
+        Thread pass = new Thread(() -> {
+            synchronized (manager) {
+                held.countDown();
+                try {
+                    retiredInTime.set(retired.await(10, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        doAnswer(ignored -> {
+            pass.start();
+            assertTrue(held.await(10, TimeUnit.SECONDS));
+            return null;
+        }).when(routing).unregisterAll(any(), any());
+
+        manager.unregister("eni-0");
+        retired.countDown();
+        pass.join();
+
+        assertTrue(retiredInTime.get(), "the retirement waited for the monitor");
+        assertFalse(fixture.installed.get(fixture.helper(1)).contains("172.18.0.2"));
+        verify(fixture.lifecycle).removeIfExistsStrict(fixture.helper(0));
+    }
+
+    // Catches: a peer that still admits a public address which went with the routes of what left.
+    @Test
+    void aPublicAddressThatGoesWithTheRoutesRefreshesThePeers() {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        for (int index = 0; index < 2; index++) {
+            manager.register(fixture.endpoint(index), fixture.helper(index), Map.of());
+        }
+        VpcRoutingManager routing = routing(manager);
+        AtomicBoolean gone = new AtomicBoolean();
+        AtomicInteger readsAfterwards = new AtomicInteger();
+        when(routing.publicInstanceAddresses()).thenAnswer(ignored -> {
+            if (gone.get()) {
+                readsAfterwards.incrementAndGet();
+                return Set.of();
+            }
+            return Set.of("198.51.100.7");
+        });
+        doAnswer(ignored -> {
+            gone.set(true);
+            return null;
+        }).when(routing).unregisterAll(any(), any());
+
+        manager.unregister("eni-0");
+
+        assertTrue(readsAfterwards.get() > 1, "one read compares, and the pass over the peers makes its own");
+    }
+
+    private static VpcRoutingManager routing(SecurityGroupFirewallManager manager) {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        @SuppressWarnings("unchecked")
+        Instance<VpcRoutingManager> routingInstance = mock(Instance.class);
+        when(routingInstance.get()).thenReturn(routing);
+        manager.vpcRouting = routingInstance;
+        return routing;
+    }
+
     @Test
     void failedRouteRetirementCanBeRetriedAfterTheHelpersWereRemoved() {
         SecurityGroupFirewallPeerFixture fixture = fixture();
