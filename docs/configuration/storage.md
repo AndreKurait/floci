@@ -96,7 +96,7 @@ version of Floci from before this directory neither reads nor deletes it.
 
 A newer version of Floci can store members that an older one does not know. The older one reads such a record without them and logs a `WARN` that names the file, the member and its class once. When it writes the record again, the members are gone, so keep a copy of the data directory before you go back.
 
-A member whose loss would let a request through or delete data has a name that begins with `must-`, and is stored only where it says something. A version that does not know it does not open the store, as described in the next section.
+A member whose loss would let a request through, delete data or restore wrong data has a name that begins with `must-`, and is stored only where it says something. A version that does not know it does not open the store, as described in the next section.
 
 ## A store file or journal that cannot be read
 

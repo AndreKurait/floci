@@ -899,8 +899,9 @@ public class SecurityGroupFirewallManager
 
     /**
      * {@link #createNamespace(String, String, String, String, Optional, Map, Map)} for what has IPv4 only: once its
-     * first process runs, none of its interfaces has an IPv6 address, link-local ones included. Otherwise each namespace whose groups allow all IPv6
-     * needs a rule of its own against the address that Docker gives the helper on a network with IPv6.
+     * first process runs, none of its interfaces has an IPv6 address, link-local ones included. Otherwise each
+     * namespace whose groups allow all IPv6 needs a rule of its own against the address that Docker gives the helper
+     * on a network with IPv6.
      */
     public Namespace createIpv4Namespace(String service, String resourceId, String accountId, String region,
                                          Optional<String> dockerNetwork, Map<String, String> extraLabels) {
@@ -914,7 +915,11 @@ public class SecurityGroupFirewallManager
     private boolean networkHasIpv6(String networkMode) {
         String network = networkMode == null || networkMode.isBlank() || "default".equals(networkMode) ? "bridge"
                 : networkMode;
-        return Boolean.TRUE.equals(dockerClient.inspectNetworkCmd().withNetworkId(network).exec().getEnableIPv6());
+        try {
+            return Boolean.TRUE.equals(dockerClient.inspectNetworkCmd().withNetworkId(network).exec().getEnableIPv6());
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("Cannot tell whether Docker network " + network + " has IPv6", e);
+        }
     }
 
     /** Whether an interface in the helper has an IPv6 address. True also when that can't be told: peers then drop it. */
@@ -1057,11 +1062,6 @@ public class SecurityGroupFirewallManager
         }
         if (ipv6 == Ipv6.ON) {
             enableIpv6(builder);
-        } else if (ipv6 == Ipv6.OFF && networkHasIpv6(builder.build().networkMode())) {
-            // Only there, as a host whose kernel has no IPv6 refuses a container with these settings.
-            // Those that come later start as "default" says.
-            builder.withNetworkSysctl("net.ipv6.conf.all.disable_ipv6", "1")
-                    .withNetworkSysctl("net.ipv6.conf.default.disable_ipv6", "1");
         }
         linkLocalIps.forEach(builder::withLinkLocalIp);
         if (portBindings != null) {
@@ -1073,8 +1073,16 @@ public class SecurityGroupFirewallManager
                 }
             });
         }
-        ContainerSpec spec = builder.build();
-        return withTransientRetry(resourceId, () -> prepareNamespace(spec, resourceId));
+        return withTransientRetry(resourceId, () -> {
+            if (ipv6 == Ipv6.OFF && networkHasIpv6(builder.build().networkMode())) {
+                // Only there, as Docker gives no IPv6 address elsewhere, and a host whose kernel has no IPv6 lacks
+                // these settings; that Docker refuses the container then is expected, not tried.
+                // Interfaces that come later start as "default" says.
+                builder.withNetworkSysctl("net.ipv6.conf.all.disable_ipv6", "1")
+                        .withNetworkSysctl("net.ipv6.conf.default.disable_ipv6", "1");
+            }
+            return prepareNamespace(builder.build(), resourceId);
+        });
     }
 
     /** Back-offs between the attempts to prepare a namespace: three attempts, 250 ms, 1 s and 4 s apart at most. */

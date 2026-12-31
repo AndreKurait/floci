@@ -1730,6 +1730,26 @@ class AutoScalingRefreshStorageTest {
         assertTrue(service.describeScheduledActions(REGION, "suspended-group", null).isEmpty());
     }
 
+    // Catches: a deletion that Floci's end cuts off, described as an ordinary group or not at all afterwards.
+    @ParameterizedTest
+    @ValueSource(strings = {"persistent", "hybrid", "wal"})
+    void aDeletionCutOffWhileItsInstancesEndIsDescribedAndRepeatedAfterRestart(String mode) throws IOException {
+        setUp(mode);
+        when(ec2.terminateInstances(eq(REGION), anyList())).thenThrow(new IllegalStateException("Floci ends"));
+        assertThrows(IllegalStateException.class,
+                () -> service.deleteAutoScalingGroup(REGION, "suspended-group", true));
+
+        restart(mode);
+
+        AutoScalingGroup described = service.describeAutoScalingGroups(REGION, List.of("suspended-group")).getFirst();
+        assertEquals("Delete in progress", described.getStatus());
+        assertEquals(0, described.getDesiredCapacity());
+        assertEquals(List.of("i-original"), described.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        doReturn(List.of()).when(ec2).terminateInstances(eq(REGION), anyList());
+        service.deleteAutoScalingGroup(REGION, "suspended-group", true);
+        assertTrue(service.describeAutoScalingGroups(REGION, List.of("suspended-group")).isEmpty());
+    }
+
     private static Reservation reservation(String id) {
         Instance instance = new Instance();
         instance.setInstanceId(id);

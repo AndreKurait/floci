@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.DynamoDbServiceConfig.NativeEngine;
 import io.floci.aws.core.common.JacksonConfig;
@@ -10,19 +11,26 @@ import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.PointInTimeChange;
+import io.floci.aws.testing.RandomText;
+import io.floci.core.storage.StorageException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.LongStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -36,6 +44,7 @@ class DynamoDbPointInTimeJournalTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final int WRITES = 500;
+    private static final String HISTORY = "dynamodb-point-in-time.json";
 
     @TempDir
     Path directory;
@@ -47,7 +56,7 @@ class DynamoDbPointInTimeJournalTest {
         service.createTable("Locks", List.of(new KeySchemaElement("id", "HASH")),
                 List.of(new AttributeDefinition("id", "S")), 5L, 5L, REGION);
         service.updateContinuousBackups("Locks", true, null, REGION);
-        Path history = directory.resolve("dynamodb-point-in-time.json");
+        Path history = directory.resolve(HISTORY);
         Path journal = directory.resolve("dynamodb-point-in-time.wal");
 
         long[] sizes = new long[WRITES + 1];
@@ -64,11 +73,54 @@ class DynamoDbPointInTimeJournalTest {
         factory.shutdownAll();
         assertTrue(Files.exists(history));
 
+        assertTrue(entriesOfTheChanges(WRITES) < WRITES);
         StorageFactory reopened = factory();
-        assertEquals(WRITES, reopened.create("dynamodb", history.getFileName().toString(),
-                new TypeReference<Map<String, PointInTimeChange>>() {}, WriteProfile.APPEND_HEAVY).keys().size());
         assertTrue(service(reopened).describeContinuousBackups("Locks", REGION).table().isPointInTimeRecoveryEnabled());
         reopened.shutdownAll();
+    }
+
+    /** As a version declares it that packs no changes, or one that has no mark on the packed ones. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record ChangeOfAnEarlierVersion(long sequence, Instant time, String itemKey, JsonNode oldItem) {
+    }
+
+    @Test
+    void aPackedHistoryIsReadAgainAndNoVersionThatDoesNotKnowItReadsPastIt() throws IOException {
+        StorageFactory factory = factory();
+        DynamoDbService service = service(factory);
+        service.createTable("Locks", List.of(new KeySchemaElement("id", "HASH")),
+                List.of(new AttributeDefinition("id", "S")), 5L, 5L, REGION);
+        service.updateContinuousBackups("Locks", true, null, REGION);
+        for (int write = 0; write < 10; write++) {
+            service.putItem("Locks", MAPPER.readTree("{\"id\": {\"S\": \"lock\"}, \"text\": {\"S\": \""
+                    + RandomText.of(write, 40_000) + "\"}}"), null, null, null, REGION, null);
+        }
+        factory.shutdownAll();
+
+        assertTrue(entriesOfTheChanges(10) < 10);
+        StorageFactory earlier = factory();
+        StorageException refused = assertThrows(StorageException.class, () -> earlier.create("dynamodb", HISTORY,
+                new TypeReference<Map<String, ChangeOfAnEarlierVersion>>() {}, WriteProfile.APPEND_HEAVY));
+        earlier.shutdownAll();
+        assertTrue(refused.getMessage().contains("must-block"), refused::getMessage);
+
+        // Builds without the mark store it under this name.
+        Path history = directory.resolve(HISTORY);
+        Files.writeString(history, Files.readString(history).replace("\"must-block\"", "\"block\""));
+        assertTrue(entriesOfTheChanges(10) < 10);
+    }
+
+    /** Checks that the history on disk holds the first {@code changes} changes, and counts its entries. */
+    private int entriesOfTheChanges(int changes) {
+        StorageFactory reopened = factory();
+        PointInTimeStore store = new PointInTimeStore(reopened.create("dynamodb", HISTORY,
+                new TypeReference<Map<String, PointInTimeChange>>() {}, WriteProfile.APPEND_HEAVY), ACCOUNT);
+        PointInTimeHistory history = store.load().iterator().next();
+        List<Long> sequences = new ArrayList<>();
+        store.changesFrom(0, history).forEach(change -> sequences.add(change.getSequence()));
+        reopened.shutdownAll();
+        assertEquals(LongStream.range(0, changes).boxed().toList(), sequences);
+        return history.entriesFrom(0).size();
     }
 
     private static DynamoDbService service(StorageFactory factory) {
