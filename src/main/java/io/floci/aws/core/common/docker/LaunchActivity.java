@@ -3,10 +3,11 @@ package io.floci.aws.core.common.docker;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
- * The requests with which this process launches containers: to create one, to start it, to connect it to a network
+ * The requests with which this process launches containers: to create one, to start it or start it again, to connect it to a network
  * ({@link LaunchTrackingDockerHttpClient}). A machine connects its containers to networks one after the other, so launches at the same
  * time hold each other up. Here one that nobody waits for lets the others go first, with each of its requests.
  */
@@ -26,8 +27,20 @@ public final class LaunchActivity {
     private final ThreadLocal<Boolean> inBackground = ThreadLocal.withInitial(() -> false);
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition oneEnded = lock.newCondition();
+    private final LongSupplier nanoTime;
     private int underWay;
     private int underWayInBackground;
+    private boolean anyEnded;
+    private long lastEndedNanos;
+
+    public LaunchActivity() {
+        this(System::nanoTime);
+    }
+
+    /** @param nanoTime the clock that {@link #isQuietFor} goes by */
+    public LaunchActivity(LongSupplier nanoTime) {
+        this.nanoTime = nanoTime;
+    }
 
     /** Runs {@code request}, a part of a launch. One of a launch in the background lets the others go first for a while. */
     public <T> T track(Supplier<T> request) {
@@ -38,7 +51,10 @@ public final class LaunchActivity {
         try {
             return request.get();
         } finally {
-            change(() -> underWay--);
+            change(() -> {
+                underWay--;
+                ended();
+            });
         }
     }
 
@@ -59,8 +75,16 @@ public final class LaunchActivity {
         try {
             return request.get();
         } finally {
-            change(() -> underWayInBackground--);
+            change(() -> {
+                underWayInBackground--;
+                ended();
+            });
         }
+    }
+
+    private void ended() {
+        anyEnded = true;
+        lastEndedNanos = nanoTime.getAsLong();
     }
 
     private void change(Runnable count) {
@@ -78,6 +102,17 @@ public final class LaunchActivity {
         lock.lock();
         try {
             return underWay > 0;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Whether no launch at all, one in the background included, has asked Docker for something in the last {@code nanos}. */
+    public boolean isQuietFor(long nanos) {
+        lock.lock();
+        try {
+            return underWay == 0 && underWayInBackground == 0
+                    && (!anyEnded || nanoTime.getAsLong() - lastEndedNanos >= nanos);
         } finally {
             lock.unlock();
         }

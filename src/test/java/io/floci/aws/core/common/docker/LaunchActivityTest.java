@@ -5,10 +5,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -33,7 +35,8 @@ class LaunchActivityTest {
 
     @ParameterizedTest
     @CsvSource({"POST,/containers/create,true", "POST,/v1.47/containers/create?name=floci-aws-fn,true",
-            "POST,/v1.47/containers/abc123/start,true", "POST,/v1.47/networks/create,true",
+            "POST,/v1.47/containers/abc123/start,true", "POST,/v1.47/containers/abc123/restart?t=5,true",
+            "POST,/v1.47/networks/create,true",
             "POST,/v1.47/networks/bridge/connect,true", "POST,/v1.47/networks/bridge/disconnect,false",
             "POST,/v1.47/containers/abc123/stop,false", "POST,/v1.47/exec/abc123/start,false",
             "POST,/v1.47/images/create?fromImage=busybox,false", "GET,/v1.47/containers/abc123/json,false",
@@ -101,6 +104,31 @@ class LaunchActivityTest {
         assertTrue(System.nanoTime() - began < LaunchActivity.BACKGROUND_WAIT_NANOS);
         activity.runInBackground(() -> activity.track(() -> null));
         assertTrue(System.nanoTime() - began >= LaunchActivity.BACKGROUND_WAIT_NANOS, "two are under way already");
+    }
+
+    /** A launch has pauses between its requests. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void itIsQuietOnceNoLaunchHasAskedForSomethingForAWhile(boolean background) throws Exception {
+        AtomicLong now = new AtomicLong();
+        LaunchActivity timed = new LaunchActivity(now::get);
+        assertTrue(timed.isQuietFor(10), "nothing has been launched yet");
+        Runnable request = () -> timed.track(() -> {
+            now.addAndGet(100);
+            assertFalse(timed.isQuietFor(10));
+            return null;
+        });
+
+        if (background) {
+            timed.runInBackground(request);
+        } else {
+            request.run();
+        }
+
+        now.addAndGet(9);
+        assertFalse(timed.isQuietFor(10));
+        now.addAndGet(1);
+        assertTrue(timed.isQuietFor(10));
     }
 
     @Test

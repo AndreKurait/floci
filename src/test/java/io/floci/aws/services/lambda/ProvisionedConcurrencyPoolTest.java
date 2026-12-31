@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.concurrent.DeadlineWaits;
+import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.core.common.docker.LaunchActivity;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -19,6 +20,7 @@ import io.floci.aws.services.lambda.launcher.RetainedLaunchException;
 import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.aws.services.lambda.runtime.RuntimeApiPortsExhaustedException;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testing.TimelineDeadlineWaits;
@@ -47,6 +49,7 @@ import java.util.OptionalInt;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -59,6 +62,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.awaitility.Awaitility.await;
@@ -738,6 +742,53 @@ class ProvisionedConcurrencyPoolTest {
         await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                 .until(() -> "FAILED".equals(get().status()));
         assertEquals(1, launcher.starts.get());
+    }
+
+    // Catches: an allocation that fails for want of a port or of Docker budget while an idle on-demand environment is
+    // over the warm pool's limit; or one that costs another function an environment within it.
+    @ParameterizedTest
+    @CsvSource({"5,true", "5,false", "4,true"})
+    void aFullLimitTakesAnIdleEnvironmentFromOverTheWarmPoolsLimitAlone(int idle, boolean noPort) throws Exception {
+        LambdaRuntimeLauncher onDemand = mock(LambdaRuntimeLauncher.class);
+        when(onDemand.launch(any())).thenAnswer(launch -> {
+            String name = launch.<LambdaFunction>getArgument(0).getFunctionName();
+            return new ContainerHandle(name, name, null, ContainerState.COLD);
+        });
+        List<String> stopped = new CopyOnWriteArrayList<>();
+        doAnswer(stop -> stopped.add(stop.<ContainerHandle>getArgument(0).getFunctionName())).when(onDemand).stop(any());
+        EmulatorConfig config = drainConfig(15);
+        when(config.services().lambda().warmPoolMaxTotal()).thenReturn(4);
+        when(config.services().lambda().preInitializedFunctions()).thenReturn(Optional.empty());
+        MovingClock clock = new MovingClock();
+        WarmPool warmPool = new WarmPool(onDemand, config, clock, pool);
+        warmPool.starts = new LaunchActivity();
+        CountDownLatch otherLaunch = new CountDownLatch(1);
+        CountDownLatch launching = new CountDownLatch(1);
+        Thread.ofVirtual().start(() -> warmPool.starts.track(() -> {
+            launching.countDown();
+            return assertDoesNotThrow(() -> otherLaunch.await(20, TimeUnit.SECONDS));
+        }));
+        assertTrue(launching.await(5, TimeUnit.SECONDS));
+        for (int i = 1; i <= idle; i++) {
+            warmPool.release(warmPool.acquire(LambdaFunctionTestFixtures.function(ACCOUNT, REGION, "idle-" + i, "1")));
+            clock.advance(Duration.ofMillis(1));
+        }
+        launcher.fullLimit = () -> !stopped.isEmpty() ? null : noPort
+                ? new RuntimeApiPortsExhaustedException("no free ports") : new DockerCapacityExceededException("lambda", idle);
+
+        put(1);
+
+        if (idle > 4) {
+            launched().initialized.complete(null);
+            ready();
+            assertEquals(List.of("idle-1"), stopped);
+        } else {
+            await().atMost(Duration.ofSeconds(5)).until(() -> "FAILED".equals(get().status()));
+            assertEquals(List.of(), stopped);
+            assertEquals(1, launcher.launchCalls.get());
+        }
+        otherLaunch.countDown();
+        warmPool.shutdown();
     }
 
     @Test
@@ -2531,6 +2582,8 @@ class ProvisionedConcurrencyPoolTest {
         final AtomicInteger transientLaunchFailures = new AtomicInteger();
         final AtomicInteger launchCalls = new AtomicInteger();
         volatile boolean failedLaunchesKeepTheirContainer;
+        /** The refusal of a full limit, null while there is room. */
+        volatile Supplier<RuntimeException> fullLimit = () -> null;
 
         @Override
         public ContainerHandle launch(LambdaFunction fn) {
@@ -2545,6 +2598,10 @@ class ProvisionedConcurrencyPoolTest {
         @Override
         public ContainerHandle launchProvisioned(LambdaFunction fn) {
             launchCalls.incrementAndGet();
+            RuntimeException full = fullLimit.get();
+            if (full != null) {
+                throw full;
+            }
             if (transientLaunchFailures.getAndUpdate(value -> Math.max(0, value - 1)) > 0) {
                 IllegalStateException hiccup = new IllegalStateException("Cannot prepare protected network namespace",
                         new InternalServerErrorException("daemon hiccup"));
