@@ -261,13 +261,14 @@ class RedshiftDataOwnerKeysIntegrationTest {
                 refused.asString());
     }
 
-    /** The statement's description, its rows in both forms and a cancel of it, which comes too late, reach it. */
+    /** The statement's description, its rows and a cancel of it, which comes too late, reach it. */
     private static void reaches(Signer signer, String id) {
         String named = "{\"Id\":\"" + id + "\"}";
         data(signer, "DescribeStatement", named).statusCode(200).body("Status", equalTo("FINISHED"));
         data(signer, "GetStatementResult", named).statusCode(200)
                 .body("Records[0][0].longValue", equalTo(41));
-        data(signer, "GetStatementResultV2", named).statusCode(200).body("TotalNumRows", equalTo(1));
+        // The second form is of a statement run for CSV, which its signer is told as it reaches this one.
+        data(signer, "GetStatementResultV2", named).statusCode(400).body(containsString("result format must be CSV"));
         data(signer, "CancelStatement", named).statusCode(400).body(containsString("already in FINISHED state"));
     }
 

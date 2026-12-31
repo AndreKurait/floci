@@ -99,6 +99,7 @@ class ForwardAccessSessionTest {
         CallerContext forwarded = iam.resolveCallerContext(session.accessKeyId());
         assertNotNull(forwarded);
         assertTrue(forwarded.identityPolicies().isEmpty());
+        assertEquals(ending == Ending.EXPIRED, iam.sessionEnded(session.accessKeyId()));
     }
 
     @Test

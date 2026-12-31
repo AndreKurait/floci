@@ -14,6 +14,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SdkActionCaller;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -1764,10 +1765,13 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
 
     private static void requireDeliverable(SubscriberV2 subscriber) {
         String targetArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn"));
-        if (TargetType.of(subscriber) == TargetType.UNIVERSAL
-                && !UniversalTargets.requireAction(AwsArnUtils.parse(targetArn)).isSqsSendMessage()) {
-            throw invalidInput("Floci delivers EventBridge V2 events to a universal target only through "
-                    + UniversalTargets.SQS_SEND_MESSAGE_ARN + "; " + targetArn + " is not one.");
+        if (TargetType.of(subscriber) != TargetType.UNIVERSAL) {
+            return;
+        }
+        UniversalTargets.Action action = UniversalTargets.requireAction(AwsArnUtils.parse(targetArn));
+        if (!SdkActionCaller.supports(action.service(), action.name())) {
+            throw invalidInput("Floci delivers EventBridge V2 events to a universal target only when it serves the "
+                    + "target's service. It does not serve that of " + targetArn + ".");
         }
     }
 
@@ -1847,8 +1851,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
                 ? UniversalTargets.requireAction(target) : null;
         TargetType type = TargetType.of(target).orElseThrow(() -> invalidInput("Floci delivers EventBridge V2 "
                 + "events only to Amazon SQS queues, Amazon SNS topics, AWS Lambda functions, EventBridge V2 "
-                + "event buses, EventBridge event buses and the universal target "
-                + UniversalTargets.SQS_SEND_MESSAGE_ARN + "; " + targetArn + " is not one."));
+                + "event buses, EventBridge event buses and universal targets; " + targetArn + " is not one."));
         if (type == TargetType.FUNCTION && !LAMBDA_FUNCTION_RESOURCE.matcher(target.resource()).matches()) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
                     + "function:{name}[:{qualifier}]");

@@ -4,7 +4,7 @@
   "scanSbom": {"method": "POST", "uri": "/scan/sbom", "input": "ScanSbomRequest"}
  },
  "shapes": {
-  "Sbom": {"type": "structure", "members": {}},
+  "Sbom": {"type": "structure", "members": {}, "document": true},
   "ScanSbomRequest": {"type": "structure", "members": {"sbom": {"shape": "Sbom", "sdkName": "Sbom"}, "outputFormat": {"shape": "string", "sdkName": "OutputFormat"}, "truncated": {"shape": "boolean", "sdkName": "Truncated"}, "scanDuplicates": {"shape": "boolean", "sdkName": "ScanDuplicates"}, "useVendorAdvisories": {"shape": "boolean", "sdkName": "UseVendorAdvisories"}}}
  }
 }

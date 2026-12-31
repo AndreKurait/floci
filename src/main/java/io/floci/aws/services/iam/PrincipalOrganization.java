@@ -53,6 +53,13 @@ public interface PrincipalOrganization {
      */
     record OrganizationContext(String organizationId, Map<String, Map<String, String>> descriptions, String path) {
 
+        /** Whether two accounts' contexts are of one organization, which an account in none shares with no other. */
+        public static boolean ofOneOrganization(Optional<OrganizationContext> context,
+                                                Optional<OrganizationContext> other) {
+            Optional<String> organization = context.map(OrganizationContext::organizationId);
+            return organization.isPresent() && organization.equals(other.map(OrganizationContext::organizationId));
+        }
+
         /**
          * Writes the organization keys onto a request context, beside the principal keys
          * {@link IamService.CallerArns#putPrincipalKeys} writes, so every context an organization's

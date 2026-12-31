@@ -1062,7 +1062,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         } else if (priorPhysicalId != null) {
             name = priorPhysicalId;
         } else {
-            name = ctx.generatePhysicalName(r.getLogicalId(), 60, true);
+            name = RdsCfnParameters.generatedName(r, 60, ctx);
         }
         RdsCfnParameters.dropUndo(r);
         String description = firstNonBlank(requiredText(r, "Description", props, ctx), "Managed by CloudFormation");

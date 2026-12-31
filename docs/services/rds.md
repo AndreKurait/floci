@@ -474,9 +474,10 @@ is of the snapshot's major version, else the version of that major in Floci's ca
 a PostgreSQL snapshot keeps its own version. A MySQL one is refused with `InvalidParameterCombination` if the catalogue
 has its major version for `mysql` alone: to restore a MySQL 8.4 snapshot as `aurora-mysql`, name an 8.4 version such as
 `8.4.mysql_aurora.8.4.7`. A MySQL snapshot of a major version the catalogue does not have at all, such as 5.7, runs the
-engine's default. The cluster takes the snapshot's credentials, database, port, encryption and KMS key, storage and
-Provisioned IOPS, not the class or storage type of the one instance it was taken of, and Floci loads the snapshot's
-data into it. A cluster restored from a cluster snapshot takes that snapshot's KMS key too.
+version the request names, which Floci does not compare with the snapshot's, or the engine's default. The cluster takes
+the snapshot's credentials, database, port, encryption and KMS key, storage and Provisioned IOPS, not the class or
+storage type of the one instance it was taken of, and Floci loads the snapshot's data into it. A cluster restored from a
+cluster snapshot takes that snapshot's KMS key too.
 
 ### Engine version of a DB cluster
 
@@ -507,6 +508,19 @@ A CloudFormation update sends `EngineVersion` when the template changes it, allo
 changed `DBInstanceParameterGroupName` with it. `DBClusterParameterGroupName` is sent with every change of a setting. A
 rollback leaves the new version, as AWS's handler sends none then, and puts the parameter group of the previous template
 back. The stack ends in `UPDATE_ROLLBACK_FAILED` when that is one of the former major version, which RDS refuses.
+
+## Instance parameter groups
+
+Instance DB parameter groups also include the read-only `default.<family>` groups AWS provides in
+every account. `DescribeDBParameterGroups` lists them, and an instance can name one. Modifying or
+resetting any `default.*` group is refused with `InvalidParameterValue`, deleting one with
+`InvalidDBParameterGroupState`. A default group is not stored, so it cannot be tagged.
+A group with such a name that an earlier version of Floci let you create stays yours: it keeps its
+parameters and can be modified, tagged and deleted.
+An instance created without a parameter group reports the AWS family name, for example `default.mysql8.0`,
+`default.postgres16`, `default.oracle-ee-19`, `default.sqlserver-se-15.0` and `default.db2-ae-11.5`.
+A default group of another version family is refused on create and modify with `InvalidParameterCombination`,
+except for SQL Server, where the family is not checked.
 
 ## Cluster parameter groups
 

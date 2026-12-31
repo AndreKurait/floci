@@ -410,6 +410,18 @@ class IamAuthValidatorTest {
         assertFalse(validator.isDenied("AKIAGOOD", api));
     }
 
+    /** A condition on who calls cannot be decided for a session that has ended: it is denied, not let through. */
+    @Test
+    void aCallerWhoseSessionHasEndedIsDenied() {
+        when(iamService.resolveCallerContext("ASIAENDED")).thenReturn(CallerContext.of(List.of(ALLOW)));
+        String api = IamAuthValidator.requestArn("us-east-1", "000000000000", "api-1");
+        assertFalse(validator.isDenied("ASIAENDED", api));
+
+        when(iamService.sessionEnded("ASIAENDED")).thenReturn(true);
+
+        assertTrue(validator.isDenied("ASIAENDED", api));
+    }
+
     @Test
     void aConditionOnTheCallerOrItsAddressIsRead() {
         String api = IamAuthValidator.requestArn("us-east-1", "000000000000", "api-1");

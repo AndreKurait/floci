@@ -46,6 +46,8 @@ class CloudFormationRegionalNatGatewayIamIntegrationTest extends CloudFormationE
     void aVpcAndTwoAddresses() {
         ec2 = AwsTestClients.create(Ec2Client.builder(), account, Region.US_EAST_1, baseUri);
         vpc = ec2.createVpc(request -> request.cidrBlock("10.9.0.0/16")).vpc().vpcId();
+        String internet = ec2.createInternetGateway().internetGateway().internetGatewayId();
+        ec2.attachInternetGateway(request -> request.vpcId(vpc).internetGatewayId(internet));
         first = ec2.allocateAddress(request -> request.domain("vpc")).allocationId();
         second = ec2.allocateAddress(request -> request.domain("vpc")).allocationId();
     }
@@ -134,6 +136,17 @@ class CloudFormationRegionalNatGatewayIamIntegrationTest extends CloudFormationE
                         && route.gatewayId().startsWith("igw-")));
         deleteStack(root);
         assertEquals(List.of(), ec2.describeNatGateways().natGateways());
+    }
+
+    @Test
+    void aVpcWithoutAnInternetGatewayFailsTheResourceAndLeavesNothing() {
+        String bare = ec2.createVpc(request -> request.cidrBlock("10.10.0.0/16")).vpc().vpcId();
+        send("CreateStack", root, gateway(zone(A, first)).replace(vpc, bare), null);
+        assertEquals("ROLLBACK_COMPLETE", terminal());
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("Network " + bare + " has no Internet gateway attached"));
+        assertEquals(List.of(), ec2.describeNatGateways().natGateways());
+        ec2.deleteVpc(request -> request.vpcId(bare));
     }
 
     @Test
