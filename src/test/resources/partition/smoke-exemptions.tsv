@@ -10,6 +10,7 @@ amplifyuibuilder	no non-commercial partition publishes the service, so a case wo
 appintegrations	no non-commercial partition publishes the service, so a case would be skipped in every partition
 athena	internal workgroup authorization ARN covered by AthenaBatchQueryIamIntegrationTest in each offered non-commercial partition; query history has no delete API
 bcmpricingcalculator	the only ARN it builds is the workload estimate's own, in the request's partition, which an IAM tag lookup compares against the ARN a request names, and it never reaches the wire, so a case has nothing to assert
+bedrockruntime	the only ARN it builds is that of an inference profile the catalog leaves out, in the partition of the batch inference job's Region, for the check of the job's role under IAM enforcement, which the smoke test runs without; BatchInferenceRoleIamIntegrationTest covers it (one partition)
 budgets	the only ARN it builds is the budget's or budget action's own, in the request's partition, which an IAM tag lookup compares against the ARN a request names, and it never reaches the wire, so a case has nothing to assert
 cloudformation	covered by PartitionArnMintingIntegrationTest (all partitions)
 cloudhsmv2	the only ARN on the wire is the automatic backup's, and a backup is never removed (DeleteBackup only marks it), so a case would leak state into the shared emulator
