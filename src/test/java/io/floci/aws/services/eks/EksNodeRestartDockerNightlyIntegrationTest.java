@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.model.Container;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2VolumeBlockDeviceManager;
 import io.floci.aws.services.ec2.model.Instance;
@@ -23,15 +24,21 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * An EKS cluster's k3s node on a real container: killed outside Floci, as k3s crashing ends it, it runs again as the
- * same container, with the device of the EBS volume attached to it made again. Runs on
+ * same container, with the device of the EBS volume attached to it made again. Killed before its cluster was ever
+ * ready, it is made again on fresh data, but only if its data volume was made for that cluster. Runs on
  * {@link IndependentServiceSettingsProfile}, whose EC2 attaches volumes as block devices; the node is started through
  * {@link EksClusterManager}, which runs a k3s container whatever the EKS mock setting.
  */
@@ -44,6 +51,7 @@ class EksNodeRestartDockerNightlyIntegrationTest {
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
     private static final String DEVICE = "/dev/xvdf";
+    private static final String MARKER = "/var/lib/rancher/k3s/first-start";
 
     @Inject
     DockerClient dockerClient;
@@ -65,11 +73,11 @@ class EksNodeRestartDockerNightlyIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        boolean available = DockerAvailability.answers(dockerClient) && volumeBlockDevices.isAvailable();
+        boolean available = DockerAvailability.answers(dockerClient);
         if (!available) {
-            LOG.warn("Docker or EBS block devices are not available; skipping EksNodeRestartDockerNightlyIntegrationTest");
+            LOG.warn("Docker is not available; skipping EksNodeRestartDockerNightlyIntegrationTest");
         }
-        Assumptions.assumeTrue(available, "Docker and EBS block devices must be available for the node restart test");
+        Assumptions.assumeTrue(available, "Docker must be available for the node restart test");
     }
 
     @AfterEach
@@ -103,15 +111,14 @@ class EksNodeRestartDockerNightlyIntegrationTest {
     @Test
     @Timeout(value = 10, unit = TimeUnit.MINUTES)
     void aNodeKilledOutsideFlociRunsAgainWithItsVolumesDevice() {
+        Assumptions.assumeTrue(volumeBlockDevices.isAvailable(), "EBS block devices must be available");
         cluster = EksTestNode.cluster(ACCOUNT, "restart-" + UUID.randomUUID().toString().substring(0, 8));
         EksTestNode.start(dockerClient, eksClusterManager, cluster, Duration.ofSeconds(120));
         // Stored, as EksService, which handles a node's exit, only starts an existing cluster's node again.
         cluster.setStatus(ClusterStatus.ACTIVE);
         eksService.putClusterForAccount(ACCOUNT, cluster);
         String containerId = cluster.getContainerId();
-        Instance node = eksClusterManager.listInstances(ACCOUNT, REGION).stream()
-                .filter(instance -> containerId.equals(instance.getDockerContainerId()))
-                .findFirst().orElseThrow();
+        Instance node = nodeInstance(containerId).orElseThrow();
         // Attached as the EBS CSI driver's AttachVolume attaches it: through EC2, to the node's instance.
         Volume volume = ec2Service.createVolume(REGION, node.getPlacement().getAvailabilityZone(), "gp3", 1, false,
                 3000, 125, null, null);
@@ -138,8 +145,100 @@ class EksNodeRestartDockerNightlyIntegrationTest {
         assertEquals(ClusterStatus.ACTIVE, cluster.getStatus());
     }
 
+    @Test
+    @Timeout(value = 10, unit = TimeUnit.MINUTES)
+    void aNodeKilledBeforeItsClusterWasReadyIsMadeAgainOnFreshDataAndTheClusterBecomesActive() {
+        startRecordedCluster(newCluster("early-exit-"));
+        String first = cluster.getContainerId();
+        assertEquals(0, inNode(first, "touch " + MARKER).exitCode(), "a file in the first data volume");
+
+        String second = killAndAwaitANewNode(first);
+
+        assertTrue(container(first).isEmpty(), "the exited container is removed");
+        assertNotEquals(0, inNode(second, "test -e " + MARKER).exitCode(), "the data volume is a new one");
+        await("cluster ACTIVE").atMost(Duration.ofMinutes(4)).pollInterval(Duration.ofSeconds(3))
+                .until(() -> cluster.getStatus() == ClusterStatus.ACTIVE);
+        assertEquals(second, cluster.getContainerId());
+    }
+
+    @Test
+    @Timeout(value = 10, unit = TimeUnit.MINUTES)
+    void aNodeKilledEveryTimeBeforeItsClusterWasReadyLeavesTheClusterFailed() {
+        startRecordedCluster(newCluster("failing-exit-"));
+        for (int restart = 0; restart < EksClusterManager.MAX_NODE_RESTARTS; restart++) {
+            killAndAwaitANewNode(cluster.getContainerId());
+        }
+
+        dockerClient.killContainerCmd(cluster.getContainerId()).exec();
+
+        awaitFailed();
+    }
+
+    /** The volume that DeleteCluster kept of an earlier cluster of the name, account and Region stays as it is. */
+    @Test
+    @Timeout(value = 10, unit = TimeUnit.MINUTES)
+    void aNodeKilledOnTheDataVolumeOfADeletedClusterLeavesTheVolumeAndTheClusterFailed() {
+        Cluster created = newCluster("kept-data-");
+        Cluster deleted = EksTestNode.cluster(ACCOUNT, created.getName());
+        deleted.setCreatedAt(created.getCreatedAt().minusSeconds(60));
+        String volume = eksClusterManager.clusterResourceName(created);
+        Map<String, String> labels = eksClusterManager.dataVolumeIdentity(deleted);
+        dockerClient.createVolumeCmd().withName(volume).withLabels(labels).exec();
+        startRecordedCluster(created);
+        String node = cluster.getContainerId();
+
+        dockerClient.killContainerCmd(node).exec();
+
+        awaitFailed();
+        assertEquals(labels, dockerClient.inspectVolumeCmd(volume).exec().getLabels(), "the volume that stood before");
+        assertEquals(node, cluster.getContainerId());
+        assertEquals(1, container(node).size(), "the exited container stays");
+        String issue = cluster.getHealth().issues().getFirst().message();
+        assertTrue(issue.contains("Its data volume " + volume + " is kept"), issue);
+    }
+
+    private static Cluster newCluster(String prefix) {
+        return EksTestNode.cluster(ACCOUNT, prefix + UUID.randomUUID().toString().substring(0, 8));
+    }
+
+    /** Stores {@code created} as CREATING, as CreateCluster does, and starts its node. */
+    private void startRecordedCluster(Cluster created) {
+        cluster = created;
+        cluster.setStatus(ClusterStatus.CREATING);
+        eksService.putClusterForAccount(ACCOUNT, cluster);
+        eksClusterManager.startCluster(cluster);
+    }
+
+    /** The new node's container, once it is the cluster's instance: killed earlier, its start would fail. */
+    private String killAndAwaitANewNode(String containerId) {
+        dockerClient.killContainerCmd(containerId).exec();
+        await("node made again").atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofMillis(200))
+                .until(() -> !containerId.equals(cluster.getContainerId())
+                        && nodeInstance(cluster.getContainerId()).isPresent());
+        return cluster.getContainerId();
+    }
+
+    private Optional<Instance> nodeInstance(String containerId) {
+        return eksClusterManager.listInstances(ACCOUNT, REGION).stream()
+                .filter(instance -> containerId != null && containerId.equals(instance.getDockerContainerId()))
+                .findFirst();
+    }
+
+    private void awaitFailed() {
+        await("cluster FAILED").atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofSeconds(1))
+                .until(() -> cluster.getStatus() == ClusterStatus.FAILED);
+    }
+
+    /** The container, running or not, if Docker has it. */
+    private List<Container> container(String containerId) {
+        return dockerClient.listContainersCmd().withIdFilter(List.of(containerId)).withShowAll(true).exec();
+    }
+
+    private ContainerExec.Result inNode(String containerId, String command) {
+        return eksClusterManager.execInContainerForResult(containerId, new String[]{"sh", "-c", command}, 15);
+    }
+
     private ContainerExec.Result deviceCheck(String containerId) {
-        return eksClusterManager.execInContainerForResult(containerId,
-                new String[]{"sh", "-c", "test -b " + DEVICE}, 15);
+        return inNode(containerId, "test -b " + DEVICE);
     }
 }

@@ -3285,6 +3285,29 @@ class EksServiceTest {
         assertEquals(ClusterStatus.ACTIVE, service.describeCluster("was-ready").getStatus());
     }
 
+    /** A never-ready cluster whose data volume had to stay is FAILED at once, and its health names the volume. */
+    @Test
+    void aNeverReadyClusterWhoseDataVolumeIsKeptIsFailedWithTheVolumesName() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        Cluster cluster = activeClusterWithRunningNode(service, "kept-data");
+        cluster.setStatus(ClusterStatus.CREATING);
+        cluster.setCertificateAuthority(new CertificateAuthority(""));
+        cluster.setDockerName("floci-aws-eks-kept-data");
+        EksClusterManager.NodeExit exit = new EksClusterManager.NodeExit(cluster, "existing-container", 1);
+        when(clusterManager.restartExitedNode(exit, cluster))
+                .thenReturn(EksClusterManager.NodeExitOutcome.DATA_VOLUME_KEPT);
+
+        service.onNodeExit(exit);
+
+        assertEquals(ClusterStatus.FAILED, service.describeCluster("kept-data").getStatus());
+        assertEquals("The control plane never became ready: its node exited with code 1. Its data volume "
+                + "floci-aws-eks-kept-data is kept, because Floci can't tell that it was made for this cluster: a "
+                + "deleted cluster of the same name may have left it. If its data isn't needed, delete the cluster, "
+                + "remove the volume and create the cluster again",
+                service.describeCluster("kept-data").getHealth().issues().getFirst().message());
+    }
+
     /**
      * A late exit of a cluster deleted and created again under its name leaves the new cluster alone: its node isn't
      * touched and it isn't failed.
